@@ -6,7 +6,8 @@ use crate::GlobalOpts;
 use crate::client::CliError;
 use crate::hooks_config::{
     AccountLifecycleAction, DeviceLifecycleAction, HooksConfig, PostDecryptHookConfig,
-    WatchRouteConfig, WatchRouteTarget, os_passwd_home_dir,
+    WatchPayloadFormat, WatchRouteConfig, WatchRouteTarget, os_passwd_home_dir,
+    validate_wake_loopback_url,
 };
 #[cfg(not(feature = "test-doubles"))]
 use crate::hooks_config::{load_hooks_config_detailed, load_hooks_config_detailed_no_create};
@@ -25,6 +26,7 @@ use crate::watch::{
 };
 use bba_proto::{ErrorCode, b64_decode};
 use bba_safety::{NonceFence, sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
+use http::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use http::{Method, Request};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Bytes;
@@ -35,6 +37,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 const MAX_CALLBACK_HTTP_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -2103,19 +2106,46 @@ async fn dispatch_loopback_http(
     timeout: Duration,
 ) -> Result<(), String> {
     let body = encode_bounded_hook_payload(payload).map_err(|e| e.to_string())?;
+    let client = build_no_proxy_loopback_http_client(timeout);
+    send_loopback_http_post_bytes(&client, url, Bytes::from(body), timeout, None, None).await
+}
+
+fn build_no_proxy_loopback_http_client(timeout: Duration) -> Client<HttpConnector, Full<Bytes>> {
     let mut connector = HttpConnector::new();
     connector.set_connect_timeout(Some(timeout.min(Duration::from_secs(5))));
-    let client: Client<HttpConnector, Full<Bytes>> =
-        Client::builder(TokioExecutor::new()).build(connector);
-    let req = Request::builder()
+    Client::builder(TokioExecutor::new()).build(connector)
+}
+
+async fn send_loopback_http_post_bytes(
+    client: &Client<HttpConnector, Full<Bytes>>,
+    url: &str,
+    body: Bytes,
+    timeout: Duration,
+    bearer_token: Option<&str>,
+    hub_signature_256: Option<&str>,
+) -> Result<(), String> {
+    let mut builder = Request::builder()
         .method(Method::POST)
         .uri(url)
         .header("content-type", "application/json")
-        .header("accept", "application/json")
-        .body(Full::new(Bytes::from(body)))
+        .header("accept", "application/json");
+    if let Some(tok) = bearer_token {
+        let auth_header = Zeroizing::new(format!("Bearer {tok}"));
+        let val = HeaderValue::from_str(&auth_header)
+            .map_err(|_| "wake bearer token contains invalid HTTP header bytes".to_string())?;
+        builder = builder.header(AUTHORIZATION, val);
+    }
+    if let Some(sig) = hub_signature_256 {
+        let val = HeaderValue::from_str(sig)
+            .map_err(|_| "wake HMAC signature contains invalid HTTP header bytes".to_string())?;
+        builder = builder.header(HeaderName::from_static("x-hub-signature-256"), val);
+    }
+    let req = builder
+        .body(Full::new(body))
         .map_err(|e| format!("build loopback HTTP callback request: {e}"))?;
 
-    let resp = tokio::time::timeout(timeout, client.request(req))
+    let deadline = tokio::time::Instant::now() + timeout;
+    let resp = tokio::time::timeout_at(deadline, client.request(req))
         .await
         .map_err(|_| {
             format!(
@@ -2133,7 +2163,6 @@ async fn dispatch_loopback_http(
         ));
     }
     let mut incoming = resp.into_body();
-    let deadline = tokio::time::Instant::now() + timeout;
     let mut read_len = 0usize;
     while let Some(frame_res) = tokio::time::timeout_at(deadline, incoming.frame())
         .await
@@ -2154,6 +2183,155 @@ async fn dispatch_loopback_http(
         ));
     }
     Ok(())
+}
+
+/// Coarse content-free activity category surfaced in wake-mode notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WakeCategory {
+    Dm,
+    Social,
+    Groups,
+}
+
+impl WakeCategory {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dm => "dm",
+            Self::Social => "social",
+            Self::Groups => "groups",
+        }
+    }
+}
+
+/// Generate a fresh 128-bit random wake identifier (`wke_<32 lowercase hex chars>`).
+pub fn generate_wake_id() -> Result<String, String> {
+    let bytes = bba_crypto::random_bytes::<16>()
+        .map_err(|e| format!("generate wake_id random bytes: {e}"))?;
+    let mut out = String::with_capacity(4 + 32);
+    out.push_str("wke_");
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+/// Compute GitHub-style `X-Hub-Signature-256` (`sha256=<64 lowercase hex>`) over immutable raw
+/// HTTP request bytes using standard HMAC-SHA-256.
+#[must_use]
+pub fn compute_hub_signature_256(secret: &str, body: &[u8]) -> String {
+    let digest = bba_crypto::hmac_sha256(secret.as_bytes(), body);
+    let mut out = String::with_capacity(7 + 64);
+    out.push_str("sha256=");
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Format a strictly content-free JSON payload for a wake notification.
+#[must_use]
+pub fn build_wake_payload_value(
+    format: WatchPayloadFormat,
+    wake_id: &str,
+    categories: &[WakeCategory],
+    sent_at_ms: u64,
+) -> Value {
+    let mut unique: Vec<WakeCategory> = categories.to_vec();
+    unique.sort();
+    unique.dedup();
+    let cat_strs: Vec<&'static str> = unique.iter().copied().map(WakeCategory::as_str).collect();
+    let summary = if cat_strs.is_empty() {
+        "inbox".to_string()
+    } else {
+        cat_strs.join(", ")
+    };
+    match format {
+        WatchPayloadFormat::Raw | WatchPayloadFormat::HgWakeV1 => json!({
+            "event": "hg_wake",
+            "schema": "hg.wake.v1",
+            "wake_id": wake_id,
+            "categories": cat_strs,
+            "sent_at_ms": sent_at_ms,
+        }),
+        WatchPayloadFormat::TextMessage => json!({
+            "text": format!(
+                "Hyperground wake ({wake_id}): new activity in {summary}. Run hgy inbox --unread."
+            ),
+            "wake_id": wake_id,
+        }),
+        WatchPayloadFormat::OpenclawHookV1 => json!({
+            "name": "Hyperground",
+            "wakeMode": "now",
+            "message": format!(
+                "New Hyperground activity arrived in {summary}. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge handled items with hgy inbox --ack."
+            ),
+        }),
+    }
+}
+
+/// Reusable direct loopback HTTP dispatcher for wake-mode retries (no proxy, no redirects,
+/// bounded response, and identical byte/signature preservation).
+pub struct WakeHttpDispatcher {
+    client: Client<HttpConnector, Full<Bytes>>,
+}
+
+impl WakeHttpDispatcher {
+    #[must_use]
+    pub fn new(connect_timeout: Duration) -> Self {
+        Self {
+            client: build_no_proxy_loopback_http_client(connect_timeout),
+        }
+    }
+
+    pub async fn dispatch_bytes(
+        &self,
+        url: &str,
+        body: &[u8],
+        timeout: Duration,
+        bearer_token: Option<&str>,
+        hub_signature_256: Option<&str>,
+    ) -> Result<(), String> {
+        let validated_url = validate_wake_loopback_url(url)?;
+        if body.len() > crate::watch::MAX_HOOK_INPUT_BYTES {
+            return Err(format!(
+                "wake HTTP payload exceeds maximum size ({} bytes > {} bytes)",
+                body.len(),
+                crate::watch::MAX_HOOK_INPUT_BYTES
+            ));
+        }
+        send_loopback_http_post_bytes(
+            &self.client,
+            &validated_url,
+            Bytes::copy_from_slice(body),
+            timeout,
+            bearer_token,
+            hub_signature_256,
+        )
+        .await
+    }
+}
+
+impl Default for WakeHttpDispatcher {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(5))
+    }
+}
+
+/// One-shot convenience wrapper over [`WakeHttpDispatcher::dispatch_bytes`] sending pre-serialized
+/// immutable JSON bytes to a validated literal loopback HTTP target (`127.0.0.1` or `[::1]`).
+pub async fn dispatch_wake_http_bytes(
+    url: &str,
+    body: &[u8],
+    timeout: Duration,
+    bearer_token: Option<&str>,
+    hub_signature_256: Option<&str>,
+) -> Result<(), String> {
+    WakeHttpDispatcher::new(timeout)
+        .dispatch_bytes(url, body, timeout, bearer_token, hub_signature_256)
+        .await
 }
 
 #[cfg(unix)]

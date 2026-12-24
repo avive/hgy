@@ -19,7 +19,8 @@ use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_account::{load_root_identity_for_account, normalize_confirm_username, now_unix_ms};
 use crate::cmd_item::staging::{wipe_items_deliver_cursor_if_owned, wipe_items_staging_if_owned};
 use crate::hooks_config::{
-    AccountLifecycleAction, WatchDaemonConfig, os_passwd_home_dir, try_default_bba_state_path,
+    AccountLifecycleAction, WatchDaemonConfig, derive_wake_cursor_path, os_passwd_home_dir,
+    try_default_bba_state_path,
 };
 use crate::hooks_runtime::{
     enforce_account_lifecycle_floor, enforce_pre_delete_hook, load_hooks_config_for_read_opts,
@@ -35,7 +36,8 @@ use crate::keystore::{
 use crate::mls_state::{LocalFileWipeOutcome, resolve_mls_state_path, wipe_mls_state_if_owned};
 use crate::pay_quotes::wipe_pay_quotes_if_owned;
 use crate::watch_stream::{
-    wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_watch_cursor_if_owned,
+    wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned,
+    wipe_watch_cursor_if_owned,
 };
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
 use bba_crypto::{
@@ -404,6 +406,10 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         .unwrap_or_else(|| {
             crate::hooks_config::derive_sibling_cursor_path(&watch_cursor_path, ".groups")
         });
+    let watch_wake_cursor_path = hooks_cfg
+        .as_ref()
+        .map(|c| c.watch.wake_cursor_path.clone())
+        .unwrap_or_else(|| derive_wake_cursor_path(&watch_cursor_path));
     let watch_dlq_path = hooks_cfg
         .as_ref()
         .map(|c| c.watch.dead_letter_path.clone())
@@ -520,6 +526,23 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         }
         LocalFileWipeOutcome::SkippedForeign => {
             push_unique_path(&mut skipped_foreign, &watch_groups_cursor_path)
+        }
+        LocalFileWipeOutcome::NotPresent => {}
+    }
+
+    match wipe_wake_cursor_if_owned(
+        &watch_wake_cursor_path,
+        &canonical_origin,
+        &agent_id,
+        &device_id,
+    )
+    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?
+    {
+        LocalFileWipeOutcome::Removed => {
+            push_unique_path(&mut removed_paths, &watch_wake_cursor_path)
+        }
+        LocalFileWipeOutcome::SkippedForeign => {
+            push_unique_path(&mut skipped_foreign, &watch_wake_cursor_path)
         }
         LocalFileWipeOutcome::NotPresent => {}
     }

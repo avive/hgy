@@ -223,6 +223,7 @@ mod hgy_watch_suppressed_silent_groups_and_own_send_unread;
 mod hooks_no_floor_warning_reads_vs_writes;
 mod hooks_stdin_size_cap_and_fail_closed;
 mod hooks_toml_validation_and_guardrails;
+mod hooks_wake_only_foundation_tests;
 mod hooks_watch_acknowledge_no_owner_floor;
 mod inbox_burned_ratchet_forward_distance_deferral;
 mod inbox_burned_unstaged_recovery_expiry;

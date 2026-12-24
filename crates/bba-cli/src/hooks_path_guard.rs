@@ -606,7 +606,7 @@ fn validate_root_owned_regular_file_meta(
 }
 
 #[cfg(unix)]
-fn validate_root_owned_ancestors(
+pub(crate) fn validate_root_owned_ancestors(
     target: &Path,
     label: &str,
     forbid_immediate_parent_symlink: bool,

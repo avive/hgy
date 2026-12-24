@@ -7,6 +7,10 @@
 //! Private key material never leaves the host; temp files use unpredictable names with
 //! `create_new(true)` at `0o600` and `sync_all()` before atomic rename.
 
+use crate::secret_file::{
+    ReadSecretError, SecretModeConstraint, apply_safe_secret_open_flags,
+    read_regular_secret_bytes_with_policy,
+};
 use bba_crypto::{
     CryptoError, DeviceKeyMaterial, ML_DSA_87_SEED_BYTES, PqHpkeBox, RootIdentity, SealedKeystore,
     open_keystore, random_bytes, seal_keystore, serde_b64_or_bytes, sha384,
@@ -790,105 +794,19 @@ impl LocalKeystoreState {
     }
 }
 
-/// Platform-accurate `O_NOFOLLOW | O_NONBLOCK` open flags via `libc` constants,
-/// closing symlink and FIFO open races across macOS, Linux (`x86_64` and `aarch64`),
-/// and BSD without unsafe code.
-#[cfg(unix)]
-fn apply_safe_secret_open_flags(opts: &mut OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-}
-
-struct ReadSecretError {
-    not_found: bool,
-    message: String,
-}
-
-impl ReadSecretError {
-    fn other(message: String) -> Self {
-        Self {
-            not_found: false,
-            message,
-        }
-    }
-}
-
-/// Open and read a regular `0o600` secret file (passphrase, key, or sealed keystore) into a
-/// bounded zeroizing byte buffer, refusing symlinks, FIFOs/directories, TOCTOU swaps, oversize
-/// files, and group/world-readable modes.
 fn read_regular_secret_bytes_typed(
     path: &Path,
     max_bytes: u64,
     label: &str,
 ) -> Result<Zeroizing<Vec<u8>>, ReadSecretError> {
-    let link_meta = std::fs::symlink_metadata(path).map_err(|e| ReadSecretError {
-        not_found: e.kind() == std::io::ErrorKind::NotFound,
-        message: format!("stat {label} {}: {e}", path.display()),
-    })?;
-    if link_meta.file_type().is_symlink() {
-        return Err(ReadSecretError::other(format!(
-            "refusing symlink {label} {}",
-            path.display()
-        )));
-    }
-    if !link_meta.file_type().is_file() {
-        return Err(ReadSecretError::other(format!(
-            "{label} {} must be a regular file",
-            path.display()
-        )));
-    }
-    let mut open_opts = OpenOptions::new();
-    open_opts.read(true);
-    #[cfg(unix)]
-    apply_safe_secret_open_flags(&mut open_opts);
-    let file = open_opts.open(path).map_err(|e| ReadSecretError {
-        not_found: e.kind() == std::io::ErrorKind::NotFound,
-        message: format!("open {label} {}: {e}", path.display()),
-    })?;
-    let meta = file
-        .metadata()
-        .map_err(|e| ReadSecretError::other(format!("fstat {label} {}: {e}", path.display())))?;
-    if !meta.file_type().is_file() {
-        return Err(ReadSecretError::other(format!(
-            "{label} {} must be a regular file",
-            path.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        if meta.dev() != link_meta.dev() || meta.ino() != link_meta.ino() {
-            return Err(ReadSecretError::other(format!(
-                "{label} {} changed during open",
-                path.display()
-            )));
-        }
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o177 != 0 {
-            return Err(ReadSecretError::other(format!(
-                "refusing insecure {label} {} (mode {:04o}; expected 0600)",
-                path.display(),
-                mode
-            )));
-        }
-    }
-    if meta.len() > max_bytes {
-        return Err(ReadSecretError::other(format!(
-            "{label} {} exceeds maximum size ({max_bytes} bytes)",
-            path.display()
-        )));
-    }
-    let mut buf = Zeroizing::new(Vec::new());
-    file.take(max_bytes + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| ReadSecretError::other(format!("read {label} {}: {e}", path.display())))?;
-    if buf.len() as u64 > max_bytes {
-        return Err(ReadSecretError::other(format!(
-            "{label} {} exceeds maximum size ({max_bytes} bytes)",
-            path.display()
-        )));
-    }
-    Ok(buf)
+    read_regular_secret_bytes_with_policy(
+        path,
+        max_bytes,
+        label,
+        SecretModeConstraint::OwnerOnly0600Mask,
+        false,
+        None,
+    )
 }
 
 fn read_regular_secret_bytes(

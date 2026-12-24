@@ -14,6 +14,8 @@ const MAX_WATCH_DEDUP_IDS: usize = 4_096;
 const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CURSOR_FILE_BYTES: usize = 16 * 1024;
 const MAX_GROUPS_CURSOR_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WAKE_CURSOR_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WAKE_SSE_CURSOR_BYTES: usize = 256;
 const TOTAL_INBOX_LANES: usize = 5;
 const ALL_CANONICAL_INBOX_LANES: &str = "admin,dm,market,saved,social";
 pub const MAX_GROUP_WATCH_ABOVE_HANDLED: usize = 256;
@@ -103,6 +105,25 @@ pub fn build_sse_stream_path_with_hints(
     canonical_hints: &[String],
     exclude_silent: bool,
 ) -> String {
+    build_sse_stream_path_with_hints_and_mode(
+        canonical_lanes,
+        canonical_hints,
+        exclude_silent,
+        false,
+    )
+}
+
+/// Build the SSE `/v1/events/stream` query string with optional `metadata_only=true` mode.
+///
+/// Keeps explicit `lanes=admin,dm,market,saved,social` whenever `canonical_lanes` is empty and
+/// `canonical_hints` is non-empty so wake mode always receives stored inbox metadata items plus
+/// group hints.
+pub fn build_sse_stream_path_with_hints_and_mode(
+    canonical_lanes: &[String],
+    canonical_hints: &[String],
+    exclude_silent: bool,
+    metadata_only: bool,
+) -> String {
     let mut params: Vec<String> = Vec::new();
     if !canonical_lanes.is_empty() {
         params.push(format!("lanes={}", canonical_lanes.join(",")));
@@ -114,6 +135,9 @@ pub fn build_sse_stream_path_with_hints(
     }
     if exclude_silent {
         params.push("exclude_silent=true".to_string());
+    }
+    if metadata_only {
+        params.push("metadata_only=true".to_string());
     }
     if params.is_empty() {
         "/v1/events/stream".to_string()
@@ -522,6 +546,183 @@ pub fn wipe_groups_cursor_if_owned(
         }
         std::fs::remove_file(path)
             .map_err(|e| format!("remove owned groups cursor file {}: {e}", path.display()))?;
+        Ok(LocalFileWipeOutcome::Removed)
+    })
+}
+
+/// Persisted wake-only frontier in `<cursor_path>.wake`, isolated from `watch-cursor.json`,
+/// `watch-cursor.json.groups`, and `unread-state.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WakeCursorState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub groups_heads: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WakeCursorFile {
+    server_url: String,
+    agent_id: String,
+    device_id: String,
+    #[serde(default)]
+    lanes: Vec<String>,
+    #[serde(default)]
+    exclude_silent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    #[serde(default)]
+    groups_heads: BTreeMap<String, String>,
+    updated_at_ms: u64,
+}
+
+/// Validate that `raw` is either a canonical `evt_...` event ID or a bounded opaque `cur_...`
+/// stream continuation token safe to transmit on `?since=`.
+#[must_use]
+pub fn is_valid_wake_sse_cursor(raw: &str) -> bool {
+    if parse_typed_id(IdKind::Event, raw).is_ok() {
+        return true;
+    }
+    let Some(rest) = raw.strip_prefix("cur_") else {
+        return false;
+    };
+    !rest.is_empty()
+        && raw.len() <= MAX_WAKE_SSE_CURSOR_BYTES
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'='))
+}
+
+#[must_use]
+pub fn load_wake_cursor(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+) -> WakeCursorState {
+    let raw = match read_private_regular_file(path, "wake cursor file", MAX_WAKE_CURSOR_FILE_BYTES)
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return WakeCursorState::default(),
+        Err(err) => {
+            crate::cli_eprintln!("hgy watch: ignoring unsafe wake cursor file: {err}");
+            return WakeCursorState::default();
+        }
+    };
+    let Ok(rec) = serde_json::from_slice::<WakeCursorFile>(&raw) else {
+        crate::cli_eprintln!(
+            "hgy watch: ignoring unreadable wake cursor file {}",
+            path.display()
+        );
+        return WakeCursorState::default();
+    };
+    let rec_lanes = canonicalize_lane_selection(&rec.lanes);
+    if normalize_origin_key(&rec.server_url) != normalize_origin_key(server_url)
+        || rec.agent_id != agent_id
+        || rec.device_id != device_id
+        || rec_lanes != canonical_lanes
+        || rec.exclude_silent != exclude_silent
+    {
+        crate::cli_eprintln!(
+            "hgy watch: ignoring wake cursor file {} bound to a different (server_url, agent_id, device_id, lanes, exclude_silent)",
+            path.display()
+        );
+        return WakeCursorState::default();
+    }
+    let cursor = rec
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_valid_wake_sse_cursor(s))
+        .map(ToString::to_string);
+    let mut groups_heads = BTreeMap::new();
+    for (gid, eid) in rec.groups_heads {
+        if parse_typed_id(IdKind::Channel, &gid).is_ok()
+            && parse_typed_id(IdKind::Event, &eid).is_ok()
+        {
+            groups_heads.insert(gid, eid);
+        }
+    }
+    WakeCursorState {
+        cursor,
+        groups_heads,
+    }
+}
+
+/// Atomically persist `<cursor_path>.wake` under the shared companion file lock used by
+/// [`wipe_wake_cursor_if_owned`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "wake cursor persistence binds path, origin, agent/device ids, canonical lane subset, silent filter, and state"
+)]
+pub fn save_wake_cursor(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    canonical_lanes: &[String],
+    exclude_silent: bool,
+    state: &WakeCursorState,
+) -> Result<(), String> {
+    let rec = WakeCursorFile {
+        server_url: normalize_origin_key(server_url),
+        agent_id: agent_id.to_string(),
+        device_id: device_id.to_string(),
+        lanes: canonical_lanes.to_vec(),
+        exclude_silent,
+        cursor: state.cursor.clone(),
+        groups_heads: state.groups_heads.clone(),
+        updated_at_ms: now_unix_ms(),
+    };
+    let encoded =
+        serde_json::to_vec_pretty(&rec).map_err(|e| format!("encode wake cursor: {e}"))?;
+    if encoded.len() > MAX_WAKE_CURSOR_FILE_BYTES {
+        return Err(format!(
+            "wake cursor exceeds maximum size ({MAX_WAKE_CURSOR_FILE_BYTES} bytes)"
+        ));
+    }
+    crate::hooks_state::with_private_file_lock(path, || write_atomic_private_file(path, &encoded))
+}
+
+/// Under an exclusive interprocess file lock, verify that `<cursor_path>.wake` belongs strictly
+/// to `(server_origin, agent_id, device_id)` before unlinking it during `--wipe-local`.
+pub fn wipe_wake_cursor_if_owned(
+    path: &Path,
+    server_origin: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> Result<crate::mls_state::LocalFileWipeOutcome, String> {
+    use crate::mls_state::LocalFileWipeOutcome;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LocalFileWipeOutcome::NotPresent);
+        }
+        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => {
+            return Ok(LocalFileWipeOutcome::SkippedForeign);
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("stat wake cursor file {}: {e}", path.display())),
+    }
+    let norm_origin = normalize_origin_key(server_origin);
+    crate::hooks_state::with_private_file_lock(path, || {
+        let Some(raw) =
+            read_private_regular_file(path, "wake cursor file", MAX_WAKE_CURSOR_FILE_BYTES)?
+        else {
+            return Ok(LocalFileWipeOutcome::NotPresent);
+        };
+        let Ok(rec) = serde_json::from_slice::<WakeCursorFile>(&raw) else {
+            return Ok(LocalFileWipeOutcome::SkippedForeign);
+        };
+        if normalize_origin_key(&rec.server_url) != norm_origin
+            || rec.agent_id != agent_id
+            || rec.device_id != device_id
+        {
+            return Ok(LocalFileWipeOutcome::SkippedForeign);
+        }
+        std::fs::remove_file(path)
+            .map_err(|e| format!("remove owned wake cursor file {}: {e}", path.display()))?;
         Ok(LocalFileWipeOutcome::Removed)
     })
 }

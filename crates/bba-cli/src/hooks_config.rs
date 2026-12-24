@@ -215,12 +215,52 @@ pub struct WatchRouteConfig {
     pub system_floor: Option<SystemFloorContext>,
 }
 
-/// Derive a sibling state-file path by appending `suffix` (e.g. `".following"`, `".groups"`)
-/// directly to `cursor_path`'s filename (`watch-cursor.json` -> `watch-cursor.json.following`).
+/// Content-free payload formats supported on a loopback wake `[watch.routes.default]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum WatchPayloadFormat {
+    #[default]
+    Raw,
+    HgWakeV1,
+    TextMessage,
+    OpenclawHookV1,
+}
+
+impl WatchPayloadFormat {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::HgWakeV1 => "hg_wake_v1",
+            Self::TextMessage => "text_message",
+            Self::OpenclawHookV1 => "openclaw_hook_v1",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "raw" => Some(Self::Raw),
+            "hg_wake_v1" => Some(Self::HgWakeV1),
+            "text_message" => Some(Self::TextMessage),
+            "openclaw_hook_v1" => Some(Self::OpenclawHookV1),
+            _ => None,
+        }
+    }
+}
+
+/// Derive a sibling state-file path by appending `suffix` (e.g. `".following"`, `".groups"`,
+/// `".wake"`) directly to `cursor_path`'s filename (`watch-cursor.json` ->
+/// `watch-cursor.json.following`).
 pub(crate) fn derive_sibling_cursor_path(cursor_path: &Path, suffix: &str) -> PathBuf {
     let mut os = cursor_path.as_os_str().to_os_string();
     os.push(suffix);
     PathBuf::from(os)
+}
+
+/// Derive the wake-mode cursor sibling path (`<cursor_path>.wake`).
+#[must_use]
+pub fn derive_wake_cursor_path(cursor_path: &Path) -> PathBuf {
+    derive_sibling_cursor_path(cursor_path, ".wake")
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +273,7 @@ pub struct WatchDaemonConfig {
     pub cursor_path: PathBuf,
     pub following_cursor_path: PathBuf,
     pub groups_cursor_path: PathBuf,
+    pub wake_cursor_path: PathBuf,
     pub lanes: Vec<String>,
     pub hints: Vec<String>,
     pub suppress_silent: bool,
@@ -259,6 +300,7 @@ impl WatchDaemonConfig {
             dead_letter_path: default_bba_state_path_for_state_dir(state_dir, "watch-dlq.jsonl"),
             following_cursor_path: derive_sibling_cursor_path(&cursor_path, ".following"),
             groups_cursor_path: derive_sibling_cursor_path(&cursor_path, ".groups"),
+            wake_cursor_path: derive_wake_cursor_path(&cursor_path),
             cursor_path,
             lanes: Vec::new(),
             hints: Vec::new(),
@@ -280,6 +322,7 @@ impl Default for WatchDaemonConfig {
             dead_letter_path: default_bba_state_path("watch-dlq.jsonl"),
             following_cursor_path: derive_sibling_cursor_path(&cursor_path, ".following"),
             groups_cursor_path: derive_sibling_cursor_path(&cursor_path, ".groups"),
+            wake_cursor_path: derive_wake_cursor_path(&cursor_path),
             cursor_path,
             lanes: Vec::new(),
             hints: Vec::new(),
@@ -2627,6 +2670,89 @@ pub fn validate_loopback_callback_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Strictly validate a wake-mode loopback HTTP target URL: accepts ONLY literal `127.0.0.1` or
+/// `[::1]` over plain `http://` (refusing `localhost`, all other hosts, userinfo, and invalid
+/// ports).
+pub fn validate_wake_loopback_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("http_url must be non-empty and <= 2048 bytes".into());
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7F || b == b'\\' || b == b'#')
+    {
+        return Err(
+            "http_url contains disallowed whitespace, control, or fragment characters".into(),
+        );
+    }
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        return Err(format!(
+            "http_url `{trimmed}` must use plain loopback http:// with literal 127.0.0.1 or [::1]"
+        ));
+    };
+    let (authority, _path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!(
+            "http_url `{trimmed}` has invalid authority or disallowed userinfo"
+        ));
+    }
+    let port_str = if let Some(after_bracket) = authority.strip_prefix("[::1]") {
+        if after_bracket.is_empty() {
+            None
+        } else if let Some(p) = after_bracket.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err(format!(
+                "http_url `{trimmed}` must target literal 127.0.0.1 or [::1] only"
+            ));
+        }
+    } else if authority.starts_with('[') {
+        return Err(format!(
+            "http_url `{trimmed}` must target literal 127.0.0.1 or [::1] only"
+        ));
+    } else {
+        let mut parts = authority.split(':');
+        let host = parts.next().unwrap_or("");
+        let port = parts.next();
+        if parts.next().is_some() {
+            return Err(format!("http_url `{trimmed}` has malformed authority"));
+        }
+        if host != "127.0.0.1" {
+            if host.eq_ignore_ascii_case("localhost") {
+                return Err(format!(
+                    "http_url `{trimmed}` refuses `localhost` in wake mode; use literal 127.0.0.1 or [::1]"
+                ));
+            }
+            return Err(format!(
+                "http_url `{trimmed}` refuses non-loopback or non-literal host `{host}` (only 127.0.0.1 or [::1] allowed)"
+            ));
+        }
+        port
+    };
+    if let Some(p) = port_str {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("http_url `{trimmed}` has invalid port `{p}`"));
+        }
+        let port_num: u16 = p
+            .parse()
+            .map_err(|_| format!("http_url `{trimmed}` has invalid port `{p}`"))?;
+        if port_num == 0 {
+            return Err(format!("http_url `{trimmed}` cannot use port 0"));
+        }
+    }
+    let parsed_uri: http::Uri = trimmed
+        .parse()
+        .map_err(|e| format!("http_url `{trimmed}` is not a valid HTTP URI: {e}"))?;
+    if parsed_uri.authority().is_none() {
+        return Err(format!("http_url `{trimmed}` is missing URI authority"));
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Strictly validate an absolute Unix domain socket path with zero `..` traversal components.
 pub fn validate_unix_socket_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
@@ -2828,6 +2954,7 @@ fn parse_hooks_toml_with_dirs(
             derive_sibling_cursor_path(&cfg.watch.cursor_path, ".following");
         cfg.watch.groups_cursor_path =
             derive_sibling_cursor_path(&cfg.watch.cursor_path, ".groups");
+        cfg.watch.wake_cursor_path = derive_wake_cursor_path(&cfg.watch.cursor_path);
     }
 
     cfg.allowed_test_commands = collect_configured_commands(&cfg);
@@ -3516,9 +3643,10 @@ fn build_watch(
         max_concurrent_callbacks: max_concurrent_u64 as usize,
         max_callbacks_per_min: max_per_min_u64 as usize,
         dead_letter_path,
-        cursor_path,
         following_cursor_path,
         groups_cursor_path,
+        wake_cursor_path: derive_wake_cursor_path(&cursor_path),
+        cursor_path,
         lanes,
         hints,
         suppress_silent,

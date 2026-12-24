@@ -103,6 +103,7 @@ pub mod pay_quotes;
 pub mod payment_commitment_cli;
 pub(crate) mod quarantine_retire;
 pub mod screened_message;
+pub mod secret_file;
 pub(crate) mod stderr_out;
 mod text_fence;
 mod untrusted_fields;
@@ -145,15 +146,25 @@ pub use cmd_commitments::run_commitments_terms_to_with_keychain_for_test;
 pub use cmd_device::{format_device_recover_plain, format_device_revoke_plain};
 #[cfg(feature = "test-doubles")]
 pub use cmd_market_trust::run_market_get_with_keychain_for_test;
-pub use hooks_config::{expand_user_path, expand_user_path_with_homes};
+pub use hooks_config::{
+    WatchPayloadFormat, derive_wake_cursor_path, expand_user_path, expand_user_path_with_homes,
+    validate_wake_loopback_url,
+};
 pub use hooks_runtime::{
-    PostDecryptOutcome, ResolvedPaymentDetails, apply_post_decrypt_hook, dispatch_watch_route,
+    PostDecryptOutcome, ResolvedPaymentDetails, WakeCategory, WakeHttpDispatcher,
+    apply_post_decrypt_hook, build_wake_payload_value, compute_hub_signature_256,
+    dispatch_wake_http_bytes, dispatch_watch_route, generate_wake_id,
     resolve_authoritative_payment_details, resolve_watch_route_name,
 };
 pub use inbox_decrypt::{
     InboxDecryptContext, is_mls_past_generation_error, is_mls_secret_reuse_or_own_error,
     mls_replay_pointer_text, mls_replay_pointer_text_for, mls_watch_pointer_text,
     mls_watch_pointer_text_for, sealed_mls_item_for_replay,
+};
+pub use secret_file::{
+    MAX_WAKE_SECRET_FILE_BYTES, MAX_WAKE_SECRET_VALUE_BYTES, WakeSecretFileTier,
+    open_and_read_wake_secret_file, validate_wake_secret_file_metadata,
+    validate_wake_secret_file_path_syntax,
 };
 pub use text_fence::{
     format_cents_decimal, is_safe_iso_date, is_two_decimal_currency, plain_any_typed_id,
@@ -168,7 +179,9 @@ pub use watch::{
 };
 pub use watch_hints::{compute_group_callback_dlq_retention, is_group_watch_message_expired};
 pub use watch_stream::{
-    GroupWatchCursorEntry, MAX_GROUP_WATCH_ABOVE_HANDLED, build_sse_stream_path_with_hints,
-    load_groups_cursor, save_following_cursor, save_groups_cursor, save_watch_cursor,
-    wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_watch_cursor_if_owned,
+    GroupWatchCursorEntry, MAX_GROUP_WATCH_ABOVE_HANDLED, WakeCursorState,
+    build_sse_stream_path_with_hints, build_sse_stream_path_with_hints_and_mode,
+    is_valid_wake_sse_cursor, load_groups_cursor, load_wake_cursor, save_following_cursor,
+    save_groups_cursor, save_wake_cursor, save_watch_cursor, wipe_following_cursor_if_owned,
+    wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned, wipe_watch_cursor_if_owned,
 };
