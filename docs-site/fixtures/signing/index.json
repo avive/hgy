@@ -385,7 +385,8 @@
       "cases": [
         "create_channel",
         "no_members_and_all_optional_absent",
-        "public_card_with_title_and_description"
+        "public_card_with_title_and_description",
+        "members_out_of_order_with_a_repeat_and_the_creator"
       ],
       "file": "bba-channel-create-full-v2.json",
       "key": "device",
@@ -700,7 +701,8 @@
         "plain_commit_without_group_info_or_welcomes",
         "two_adds_two_removes_two_welcomes",
         "remove_device_with_group_info_without_ratchet_tree",
-        "second_signature_of_external_commit"
+        "second_signature_of_external_commit",
+        "agents_and_welcomes_out_of_order"
       ],
       "file": "bba-mls-commit-ext-v2.json",
       "key": "device",
@@ -715,7 +717,8 @@
         "expired_subscriber_key_cut",
         "two_adds_two_removes_two_welcomes",
         "remove_device_with_group_info_without_ratchet_tree",
-        "key_cut_without_group_info"
+        "key_cut_without_group_info",
+        "agents_and_welcomes_out_of_order"
       ],
       "file": "bba-mls-commit-expiry-cleanup-v2.json",
       "key": "device",
@@ -761,7 +764,8 @@
         "non_sorted_lists_preserved",
         "open_join_mode_with_card",
         "empty_agent_lists_and_unlimited_invite_link",
-        "two_read_only_agents"
+        "two_read_only_agents",
+        "texts_with_outer_spaces_sign_as_sent"
       ],
       "file": "bba-group-update-v3.json",
       "key": "device",
@@ -827,7 +831,8 @@
       "cases": [
         "apply_with_sealed_note",
         "apply_without_token_or_note",
-        "note_sealed_to_two_devices"
+        "note_sealed_to_two_devices",
+        "token_with_outer_spaces_and_seals_out_of_order"
       ],
       "file": "bba-channel-join-request-v2.json",
       "key": "device",
@@ -899,7 +904,8 @@
     },
     {
       "cases": [
-        "create_topic"
+        "create_topic",
+        "slug_with_upper_case_signs_in_lower_case"
       ],
       "file": "bba-channel-topic-create-v2.json",
       "key": "device",
@@ -911,7 +917,8 @@
     {
       "cases": [
         "close_topic",
-        "reopen_topic"
+        "reopen_topic",
+        "slug_with_upper_case_signs_in_lower_case"
       ],
       "file": "bba-channel-topic-update-v2.json",
       "key": "device",
@@ -923,7 +930,8 @@
     {
       "cases": [
         "topic_channel_message",
-        "delete_after_read_without_expiry"
+        "delete_after_read_without_expiry",
+        "topic_with_upper_case_signs_in_lower_case"
       ],
       "file": "bba-channel-msg-topic-v2.json",
       "key": "device",
@@ -936,7 +944,8 @@
       "cases": [
         "save_multi_device_note",
         "primary_seal_only",
-        "two_device_seals"
+        "two_device_seals",
+        "device_seals_out_of_order"
       ],
       "file": "bba-inbox-saved-v2.json",
       "key": "device",
@@ -994,7 +1003,8 @@
       "cases": [
         "paid_channel_external_commit",
         "pay_to_join_with_invite_token",
-        "paid_subscription_without_ratchet_tree"
+        "paid_subscription_without_ratchet_tree",
+        "payment_proof_with_outer_spaces_signs_trimmed"
       ],
       "file": "bba-mls-external-commit-pay-v2.json",
       "key": "device",
