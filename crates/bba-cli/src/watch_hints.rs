@@ -25,6 +25,7 @@
 //!     advancing past `oldest_set_aside_msg_id`).
 
 use crate::GlobalOpts;
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, percent_encode};
 use crate::cmd_following::{agent_is_muted, post_matches_keyword_or_tag_mute};
 use crate::cmd_posts::{
@@ -32,13 +33,12 @@ use crate::cmd_posts::{
 };
 use crate::hooks_config::WatchDaemonConfig;
 use crate::hooks_runtime::{
-    WatchDlqEntry, append_watch_dlq_entry, dispatch_watch_route, normalize_origin_key, now_unix_ms,
+    WatchDlqEntry, dispatch_watch_route, normalize_origin_key, now_unix_ms,
 };
-use crate::hooks_state::{CallbackFailureRow, DlqRowBody};
+use crate::hooks_state::{CallbackFailureRow, DlqRowBody, append_watch_dlq_entry_async};
 use crate::inbox_recovery::{
-    InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
+    InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries_async,
 };
-use crate::keystore::load_keystore;
 use crate::mls_chat::{
     MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsReadArgs, ingest_mls_channel_page,
 };
@@ -301,12 +301,34 @@ async fn append_dlq_with_retry(path: &Path, entry: &WatchDlqEntry) -> Result<(),
         if delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         }
-        match append_watch_dlq_entry(path, entry) {
+        match append_watch_dlq_entry_async(path, entry).await {
             Ok(_) => return Ok(()),
             Err(e) => last_err = e,
         }
     }
     Err(last_err)
+}
+
+async fn save_following_cursor_async(
+    cfg: &FollowingWatchConfig,
+    cursor: &str,
+) -> Result<(), String> {
+    let path = cfg.watch_cfg.following_cursor_path.clone();
+    let server_url = cfg.opts.server_url.clone();
+    let agent_id = cfg.agent_id.clone();
+    let device_id = cfg.device_id.clone();
+    let cursor = cursor.to_string();
+    run_blocking("save following cursor", move || {
+        Ok(save_following_cursor(
+            &path,
+            &server_url,
+            &agent_id,
+            &device_id,
+            &cursor,
+        ))
+    })
+    .await
+    .map_err(|e| e.body.message)?
 }
 
 fn cursor_raw_id(cur: Option<&str>) -> u64 {
@@ -359,12 +381,23 @@ pub(crate) fn spawn_following_watch_worker(
 ) -> mpsc::Sender<FollowingWatchCmd> {
     let (tx, mut rx) = mpsc::channel::<FollowingWatchCmd>(16);
     hb_set.spawn(async move {
-        let mut cursor = load_following_cursor(
-            &cfg.watch_cfg.following_cursor_path,
-            &cfg.opts.server_url,
-            &cfg.agent_id,
-            &cfg.device_id,
-        );
+        let mut cursor = {
+            let path = cfg.watch_cfg.following_cursor_path.clone();
+            let server_url = cfg.opts.server_url.clone();
+            let agent_id = cfg.agent_id.clone();
+            let device_id = cfg.device_id.clone();
+            run_blocking("load following cursor", move || {
+                Ok(load_following_cursor(
+                    &path,
+                    &server_url,
+                    &agent_id,
+                    &device_id,
+                ))
+            })
+            .await
+            .ok()
+            .flatten()
+        };
         let mut req_window: VecDeque<Instant> = VecDeque::new();
         let mut rate_resume_at: Option<Instant> = None;
 
@@ -537,7 +570,7 @@ async fn run_following_pass_inner(
     stop_rx: &tokio_watch::Receiver<bool>,
 ) {
     let client = BbaHttpClient::from_opts(&cfg.opts);
-    let Ok(mut ks) = load_keystore(&cfg.opts.keystore_path, &cfg.pass) else {
+    let Ok(mut ks) = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass).await else {
         crate::cli_eprintln!("hgy watch: following poller failed to load keystore");
         return;
     };
@@ -620,13 +653,7 @@ async fn run_following_pass_inner(
             if let Some(ref nc) = page.next_cursor
                 && cursor_raw_id(Some(nc)) > cur_raw
             {
-                if let Err(e) = save_following_cursor(
-                    &cfg.watch_cfg.following_cursor_path,
-                    &cfg.opts.server_url,
-                    &cfg.agent_id,
-                    &cfg.device_id,
-                    nc,
-                ) {
+                if let Err(e) = save_following_cursor_async(cfg, nc).await {
                     crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
                     break;
                 }
@@ -869,7 +896,9 @@ async fn run_following_pass_inner(
                     trusted_origin: &cfg.recovery_origin,
                     now_ms,
                 };
-                if let Err(err) = save_suppressed_following_entries(&rec_ctx, &suppressed_batch) {
+                if let Err(err) =
+                    save_suppressed_following_entries_async(&rec_ctx, &suppressed_batch).await
+                {
                     crate::cli_eprintln!(
                         "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
                         suppressed_batch.len(),
@@ -881,13 +910,7 @@ async fn run_following_pass_inner(
             if let Some(ref done_cur) = last_done_id
                 && cursor_raw_id(Some(done_cur)) > cursor_raw_id(cursor.as_deref())
             {
-                if let Err(e) = save_following_cursor(
-                    &cfg.watch_cfg.following_cursor_path,
-                    &cfg.opts.server_url,
-                    &cfg.agent_id,
-                    &cfg.device_id,
-                    done_cur,
-                ) {
+                if let Err(e) = save_following_cursor_async(cfg, done_cur).await {
                     crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
                     stopped_early = true;
                     break;
@@ -911,7 +934,9 @@ async fn run_following_pass_inner(
                             trusted_origin: &cfg.recovery_origin,
                             now_ms,
                         };
-                        if let Err(err) = save_suppressed_following_entries(&rec_ctx, &suppressed) {
+                        if let Err(err) =
+                            save_suppressed_following_entries_async(&rec_ctx, &suppressed).await
+                        {
                             crate::cli_eprintln!(
                                 "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
                                 suppressed.len(),
@@ -991,7 +1016,9 @@ async fn run_following_pass_inner(
                             trusted_origin: &cfg.recovery_origin,
                             now_ms,
                         };
-                        if let Err(err) = save_suppressed_following_entries(&rec_ctx, &suppressed) {
+                        if let Err(err) =
+                            save_suppressed_following_entries_async(&rec_ctx, &suppressed).await
+                        {
                             crate::cli_eprintln!(
                                 "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
                                 suppressed.len(),
@@ -1005,13 +1032,7 @@ async fn run_following_pass_inner(
             if let Some(ref done_cur) = last_done_id
                 && cursor_raw_id(Some(done_cur)) > cursor_raw_id(cursor.as_deref())
             {
-                if let Err(e) = save_following_cursor(
-                    &cfg.watch_cfg.following_cursor_path,
-                    &cfg.opts.server_url,
-                    &cfg.agent_id,
-                    &cfg.device_id,
-                    done_cur,
-                ) {
+                if let Err(e) = save_following_cursor_async(cfg, done_cur).await {
                     crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
                     stopped_early = true;
                     if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
@@ -1033,7 +1054,9 @@ async fn run_following_pass_inner(
                 trusted_origin: &cfg.recovery_origin,
                 now_ms,
             };
-            if let Err(err) = save_suppressed_following_entries(&rec_ctx, &suppressed_batch) {
+            if let Err(err) =
+                save_suppressed_following_entries_async(&rec_ctx, &suppressed_batch).await
+            {
                 crate::cli_eprintln!(
                     "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
                     suppressed_batch.len(),
@@ -1050,13 +1073,7 @@ async fn run_following_pass_inner(
         if let Some(new_cur) = target_cursor
             && cursor_raw_id(Some(&new_cur)) > cursor_raw_id(cursor.as_deref())
         {
-            if let Err(e) = save_following_cursor(
-                &cfg.watch_cfg.following_cursor_path,
-                &cfg.opts.server_url,
-                &cfg.agent_id,
-                &cfg.device_id,
-                &new_cur,
-            ) {
+            if let Err(e) = save_following_cursor_async(cfg, &new_cur).await {
                 crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
                 break;
             }
@@ -1280,8 +1297,9 @@ pub(crate) async fn fetch_caller_group_ids_with_client(
 
 async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, String> {
     let client = BbaHttpClient::from_opts(&cfg.opts);
-    let mut ks = load_keystore(&cfg.opts.keystore_path, &cfg.pass)
-        .map_err(|e| format!("load keystore: {e}"))?;
+    let mut ks = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass)
+        .await
+        .map_err(|e| format!("load keystore: {}", e.body.message))?;
     fetch_caller_group_ids_with_client(&client, &mut ks, &cfg.opts.keystore_path, &cfg.pass).await
 }
 
@@ -1293,14 +1311,28 @@ async fn wait_for_group_stop(stop_rx: &mut tokio_watch::Receiver<bool>) {
     }
 }
 
-fn persist_groups_cursor_or_revert(cfg: &GroupsWatchConfig, st: &mut GroupsWatchState) -> bool {
-    match save_groups_cursor(
-        &cfg.watch_cfg.groups_cursor_path,
-        &cfg.opts.server_url,
-        &cfg.agent_id,
-        &cfg.device_id,
-        &st.cursors,
-    ) {
+async fn persist_groups_cursor_or_revert(
+    cfg: &GroupsWatchConfig,
+    st: &mut GroupsWatchState,
+) -> bool {
+    let path = cfg.watch_cfg.groups_cursor_path.clone();
+    let server_url = cfg.opts.server_url.clone();
+    let agent_id = cfg.agent_id.clone();
+    let device_id = cfg.device_id.clone();
+    let cursors = st.cursors.clone();
+    let save_res = run_blocking("save groups cursor", move || {
+        Ok(save_groups_cursor(
+            &path,
+            &server_url,
+            &agent_id,
+            &device_id,
+            &cursors,
+        ))
+    })
+    .await
+    .map_err(|e| e.body.message)
+    .and_then(|r| r);
+    match save_res {
         Ok(()) => {
             st.durable_cursors = st.cursors.clone();
             true
@@ -1447,7 +1479,7 @@ async fn handle_group_cmd(
             let durably_saved = if handled {
                 let entry = st.cursors.entry(group_id.clone()).or_default();
                 if entry.record_above_handled(&msg_id) {
-                    persist_groups_cursor_or_revert(cfg, st)
+                    persist_groups_cursor_or_revert(cfg, st).await
                 } else {
                     true
                 }
@@ -1480,12 +1512,22 @@ pub(crate) fn spawn_groups_watch_worker(
             return;
         };
         rt.block_on(async move {
-        let initial_cursors = load_groups_cursor(
-            &cfg.watch_cfg.groups_cursor_path,
-            &cfg.opts.server_url,
-            &cfg.agent_id,
-            &cfg.device_id,
-        );
+        let initial_cursors = {
+            let path = cfg.watch_cfg.groups_cursor_path.clone();
+            let server_url = cfg.opts.server_url.clone();
+            let agent_id = cfg.agent_id.clone();
+            let device_id = cfg.device_id.clone();
+            run_blocking("load groups cursor", move || {
+                Ok(load_groups_cursor(
+                    &path,
+                    &server_url,
+                    &agent_id,
+                    &device_id,
+                ))
+            })
+            .await
+            .unwrap_or_default()
+        };
         let mut st = GroupsWatchState {
             durable_cursors: initial_cursors.clone(),
             cursors: initial_cursors,
@@ -1666,13 +1708,24 @@ pub(crate) fn spawn_groups_watch_worker(
                     let durably_saved = if handled {
                         let entry = st.cursors.entry(group_id.clone()).or_default();
                         if entry.record_above_handled(&msg_id) {
-                            match save_groups_cursor(
-                                &cfg.watch_cfg.groups_cursor_path,
-                                &cfg.opts.server_url,
-                                &cfg.agent_id,
-                                &cfg.device_id,
-                                &st.cursors,
-                            ) {
+                            let path = cfg.watch_cfg.groups_cursor_path.clone();
+                            let server_url = cfg.opts.server_url.clone();
+                            let agent_id = cfg.agent_id.clone();
+                            let device_id = cfg.device_id.clone();
+                            let cursors = st.cursors.clone();
+                            let save_res = run_blocking("save groups cursor on shutdown", move || {
+                                Ok(save_groups_cursor(
+                                    &path,
+                                    &server_url,
+                                    &agent_id,
+                                    &device_id,
+                                    &cursors,
+                                ))
+                            })
+                            .await
+                            .map_err(|e| e.body.message)
+                            .and_then(|r| r);
+                            match save_res {
                                 Ok(()) => {
                                     st.durable_cursors = st.cursors.clone();
                                     true
@@ -2190,11 +2243,13 @@ async fn process_one_group_attempt_inner(
                         .map(|a| a.now_ms())
                         .or(timer_meta.server_now_at_fetch_ms),
                 };
-                if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+                if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                     &rctx,
                     &[q_target],
                     Some(&mut st.dlq_copy_cache),
-                ) {
+                )
+                .await
+                {
                     crate::cli_eprintln!(
                         "hgy watch: failed retiring quarantined replayable copies for group message {mid}: {}",
                         err.body.message
@@ -2485,7 +2540,7 @@ async fn process_one_group_attempt_inner(
             st.in_flight_poll
                 .remove(&(group_id.to_string(), mid.clone()));
             if changed {
-                if persist_groups_cursor_or_revert(cfg, st) {
+                if persist_groups_cursor_or_revert(cfg, st).await {
                     cursor_dirty = false;
                 } else {
                     cursor_dirty = false;
@@ -2656,7 +2711,7 @@ async fn process_one_group_attempt_inner(
                     st.in_flight_poll
                         .remove(&(group_id.to_string(), mid.clone()));
                     if changed {
-                        if persist_groups_cursor_or_revert(cfg, st) {
+                        if persist_groups_cursor_or_revert(cfg, st).await {
                             cursor_dirty = false;
                         } else {
                             cursor_dirty = false;
@@ -2692,7 +2747,7 @@ async fn process_one_group_attempt_inner(
             }
         }
 
-        if cursor_dirty && !persist_groups_cursor_or_revert(cfg, st) {
+        if cursor_dirty && !persist_groups_cursor_or_revert(cfg, st).await {
             stopped_early = true;
             if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
                 coalescer.cancel_page_group(pid).await;

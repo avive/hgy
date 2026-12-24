@@ -3630,6 +3630,146 @@ pub(crate) async fn load_all_recovered_mls_entries_read_only_async(
     .await
 }
 
+fn to_owned_recovery_ctx(ctx: &InboxRecoveryContext<'_>) -> OwnedInboxRecoveryContext {
+    OwnedInboxRecoveryContext {
+        keystore_path: ctx.keystore_path.to_path_buf(),
+        passphrase: Zeroizing::new(ctx.passphrase.to_vec()),
+        agent_id: ctx.agent_id.to_string(),
+        device_id: ctx.device_id.to_string(),
+        trusted_origin: ctx.trusted_origin.to_string(),
+        now_ms: ctx.now_ms,
+    }
+}
+
+/// Async variant of [`preflight_inbox_recovery_cached`] running file I/O and Argon2id off Tokio
+/// worker threads while preserving the caller's single [`InboxRecoveryKeyCache`].
+pub(crate) async fn preflight_inbox_recovery_cached_async(
+    ctx: &InboxRecoveryContext<'_>,
+    lane: &str,
+    since_cursor: Option<&str>,
+    load_items: bool,
+    require_write_capacity: bool,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<InboxRecoveryPreflight, CliError> {
+    let owned = to_owned_recovery_ctx(ctx);
+    let lane = lane.to_string();
+    let since_cursor = since_cursor.map(str::to_string);
+    crate::blocking_io::run_blocking_with_cache(
+        "preflight inbox recovery",
+        key_cache,
+        |err| err,
+        move |cache| {
+            preflight_inbox_recovery_cached(
+                &owned.as_ctx(),
+                &lane,
+                since_cursor.as_deref(),
+                load_items,
+                require_write_capacity,
+                cache,
+            )
+        },
+    )
+    .await
+}
+
+/// Async variant of [`save_suppressed_inbox_items_with_cursors_cached`] running off Tokio worker
+/// threads while preserving the caller's single [`InboxRecoveryKeyCache`].
+pub(crate) async fn save_suppressed_inbox_items_with_cursors_cached_async(
+    ctx: &InboxRecoveryContext<'_>,
+    suppressed: &[(SealedInboxItemDto, String, Vec<String>)],
+    server_now_ms: Option<u64>,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<SaveRecoveryOutcome, CliError> {
+    let owned = to_owned_recovery_ctx(ctx);
+    let suppressed = suppressed.to_vec();
+    crate::blocking_io::run_blocking_with_cache(
+        "save suppressed inbox items",
+        key_cache,
+        |err| err,
+        move |cache| {
+            save_suppressed_inbox_items_with_cursors_cached(
+                &owned.as_ctx(),
+                &suppressed,
+                server_now_ms,
+                cache,
+            )
+        },
+    )
+    .await
+}
+
+/// Async variant of [`save_suppressed_inbox_items_with_mls_fingerprints_cached`] running off Tokio
+/// worker threads while preserving the caller's single [`InboxRecoveryKeyCache`].
+pub(crate) async fn save_suppressed_inbox_items_with_mls_fingerprints_cached_async(
+    ctx: &InboxRecoveryContext<'_>,
+    suppressed: &[(SealedInboxItemDto, String, Vec<String>)],
+    suppressed_mls_fingerprints: &[(String, SuppressedMlsFingerprintRecord)],
+    server_now_ms: Option<u64>,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<SaveRecoveryOutcome, CliError> {
+    let owned = to_owned_recovery_ctx(ctx);
+    let suppressed = suppressed.to_vec();
+    let suppressed_mls_fingerprints = suppressed_mls_fingerprints.to_vec();
+    crate::blocking_io::run_blocking_with_cache(
+        "save suppressed inbox items with mls fingerprints",
+        key_cache,
+        |err| err,
+        move |cache| {
+            save_suppressed_inbox_items_with_mls_fingerprints_cached(
+                &owned.as_ctx(),
+                &suppressed,
+                &suppressed_mls_fingerprints,
+                server_now_ms,
+                cache,
+            )
+        },
+    )
+    .await
+}
+
+/// Async variant of [`tighten_existing_recovered_inbox_deadlines_cached`] running off Tokio worker
+/// threads while preserving the caller's single [`InboxRecoveryKeyCache`].
+pub(crate) async fn tighten_existing_recovered_inbox_deadlines_cached_async(
+    ctx: &InboxRecoveryContext<'_>,
+    observed: &[(String, Option<bool>, u64)],
+    current_server_now_ms: Option<u64>,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<usize, CliError> {
+    let owned = to_owned_recovery_ctx(ctx);
+    let observed = observed.to_vec();
+    crate::blocking_io::run_blocking_with_cache(
+        "tighten recovered inbox deadlines",
+        key_cache,
+        |err| err,
+        move |cache| {
+            tighten_existing_recovered_inbox_deadlines_cached(
+                &owned.as_ctx(),
+                &observed,
+                current_server_now_ms,
+                cache,
+            )
+        },
+    )
+    .await
+}
+
+/// Async variant of [`save_suppressed_following_entries`] running lock acquisition, file I/O, and
+/// Argon2id encryption off Tokio worker threads.
+pub(crate) async fn save_suppressed_following_entries_async(
+    ctx: &InboxRecoveryContext<'_>,
+    incoming: &[SuppressedFollowingEntry],
+) -> Result<usize, CliError> {
+    if incoming.is_empty() {
+        return Ok(0);
+    }
+    let owned = to_owned_recovery_ctx(ctx);
+    let incoming = incoming.to_vec();
+    run_blocking("save suppressed following entries", move || {
+        save_suppressed_following_entries(&owned.as_ctx(), &incoming)
+    })
+    .await
+}
+
 /// Rotate or remove a prior device's encrypted inbox recovery file during in-place
 /// `hgy device recover`, strictly verifying `(old_agent_id, old_device_id, old_origin)` ownership
 /// under the sibling advisory lock before moving or deleting anything. Never touches foreign

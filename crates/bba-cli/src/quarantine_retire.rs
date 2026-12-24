@@ -16,6 +16,7 @@
 //!    `hgy-inbox-burned-filtered`, non-staged kept rows, and `cached_messages` entries.
 
 use crate::GlobalOpts;
+use crate::blocking_io::run_blocking_with_cache;
 use crate::hooks_state::{
     QuarantinedDlqTarget, WatchDlqEntry, retire_replayable_dlq_rows_for_quarantine,
 };
@@ -23,7 +24,8 @@ use crate::keystore::LocalKeystoreState;
 use crate::mls_sync::MlsSession;
 use bba_proto::{ErrorCode, IdKind, parse_typed_id};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 /// One delivery whose `[post_decrypt]` verdict was an explicit quarantine
 /// (`quarantined && !hook_failed`).
@@ -71,6 +73,75 @@ pub(crate) struct QuarantineRetireContext<'a> {
     pub passphrase: &'a [u8],
     pub now_ms: u64,
     pub server_now_ms: Option<u64>,
+}
+
+/// Owned copy of [`QuarantineRetireContext`] moved into the blocking worker.
+struct OwnedQuarantineRetireContext {
+    dlq_path: PathBuf,
+    mls_ctx: Option<(GlobalOpts, LocalKeystoreState)>,
+    server_url: String,
+    trusted_origin: String,
+    agent_id: String,
+    device_id: String,
+    passphrase: Zeroizing<Vec<u8>>,
+    now_ms: u64,
+    server_now_ms: Option<u64>,
+}
+
+impl QuarantineRetireContext<'_> {
+    fn to_owned_ctx(&self) -> OwnedQuarantineRetireContext {
+        OwnedQuarantineRetireContext {
+            dlq_path: self.dlq_path.to_path_buf(),
+            mls_ctx: self
+                .mls_ctx
+                .map(|(o, k)| (o.clone_for_background_task(), k.clone())),
+            server_url: self.server_url.to_string(),
+            trusted_origin: self.trusted_origin.to_string(),
+            agent_id: self.agent_id.to_string(),
+            device_id: self.device_id.to_string(),
+            passphrase: Zeroizing::new(self.passphrase.to_vec()),
+            now_ms: self.now_ms,
+            server_now_ms: self.server_now_ms,
+        }
+    }
+}
+
+impl OwnedQuarantineRetireContext {
+    fn as_ctx(&self) -> QuarantineRetireContext<'_> {
+        QuarantineRetireContext {
+            dlq_path: &self.dlq_path,
+            mls_ctx: self.mls_ctx.as_ref().map(|(o, k)| (o, k)),
+            server_url: &self.server_url,
+            trusted_origin: &self.trusted_origin,
+            agent_id: &self.agent_id,
+            device_id: &self.device_id,
+            passphrase: &self.passphrase,
+            now_ms: self.now_ms,
+            server_now_ms: self.server_now_ms,
+        }
+    }
+}
+
+/// Async variant of [`retire_quarantined_deliveries`] running all four local encrypted-store
+/// updates off Tokio worker threads while preserving the caller's single
+/// [`bba_crypto::InboxRecoveryKeyCache`].
+pub(crate) async fn retire_quarantined_deliveries_async(
+    ctx: &QuarantineRetireContext<'_>,
+    targets: &[QuarantinedDeliveryTarget],
+    cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+) -> Result<(), crate::CliError> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let owned = ctx.to_owned_ctx();
+    let targets = targets.to_vec();
+    run_blocking_with_cache(
+        "retire quarantined deliveries",
+        cache,
+        |err| err,
+        move |cache| retire_quarantined_deliveries(&owned.as_ctx(), &targets, cache),
+    )
+    .await
 }
 
 /// Retire every replayable copy of `targets` across `watch-dlq.jsonl`,

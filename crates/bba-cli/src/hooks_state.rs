@@ -3546,3 +3546,304 @@ pub fn wipe_watch_dlq_for_account(
         })
     })
 }
+
+async fn run_dlq_blocking<T, F>(op_name: &'static str, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    crate::blocking_io::run_blocking(op_name, move || Ok(f()))
+        .await
+        .map_err(|e| e.body.message)?
+}
+
+/// Async variant of [`append_watch_dlq_entry`] running lock acquisition and atomic DLQ write off
+/// Tokio worker threads.
+pub(crate) async fn append_watch_dlq_entry_async(
+    path: &Path,
+    entry: &WatchDlqEntry,
+) -> Result<WatchDlqAppendOutcome, String> {
+    let path = path.to_path_buf();
+    let entry = entry.clone();
+    run_dlq_blocking("append watch dlq entry", move || {
+        append_watch_dlq_entry(&path, &entry)
+    })
+    .await
+}
+
+/// Async variant of [`replace_watch_dlq_row_body`] running lock acquisition and atomic rewrite off
+/// Tokio worker threads.
+pub(crate) async fn replace_watch_dlq_row_body_async(
+    path: &Path,
+    entry_id: &str,
+    new_fenced_body: &str,
+    new_mls_replay: Option<DlqMlsReplay>,
+) -> Result<(), String> {
+    let path = path.to_path_buf();
+    let entry_id = entry_id.to_string();
+    let new_fenced_body = new_fenced_body.to_string();
+    run_dlq_blocking("replace watch dlq row body", move || {
+        replace_watch_dlq_row_body(&path, &entry_id, &new_fenced_body, new_mls_replay)
+    })
+    .await
+}
+
+/// Async variant of [`replace_watch_dlq_row_body_and_retire_replayable`] running lock acquisition,
+/// Argon2id, and atomic rewrite off Tokio worker threads while preserving the caller's single
+/// [`bba_crypto::InboxRecoveryKeyCache`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors replace_watch_dlq_row_body_and_retire_replayable"
+)]
+pub(crate) async fn replace_watch_dlq_row_body_and_retire_replayable_async(
+    path: &Path,
+    entry_id: &str,
+    new_fenced_body: &str,
+    new_mls_replay: Option<DlqMlsReplay>,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    passphrase: &[u8],
+    group_msg_id: Option<&str>,
+    cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+) -> Result<usize, String> {
+    let path = path.to_path_buf();
+    let entry_id = entry_id.to_string();
+    let new_fenced_body = new_fenced_body.to_string();
+    let server_url = server_url.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    let passphrase = zeroize::Zeroizing::new(passphrase.to_vec());
+    let group_msg_id = group_msg_id.map(str::to_string);
+    crate::blocking_io::run_blocking_with_cache(
+        "replace watch dlq row and retire replayable",
+        cache,
+        |err| err.body.message,
+        move |cache| {
+            replace_watch_dlq_row_body_and_retire_replayable(
+                &path,
+                &entry_id,
+                &new_fenced_body,
+                new_mls_replay,
+                &server_url,
+                &agent_id,
+                &device_id,
+                &passphrase,
+                group_msg_id.as_deref(),
+                cache,
+            )
+        },
+    )
+    .await
+}
+
+/// Async variant of [`retire_dlq_sealed_item_rows_for_delivery`] running lock acquisition and
+/// atomic rewrite off Tokio worker threads.
+pub(crate) async fn retire_dlq_sealed_item_rows_for_delivery_async(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    route: &str,
+    event_id: &str,
+) -> Result<usize, String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    let route = route.to_string();
+    let event_id = event_id.to_string();
+    run_dlq_blocking("retire dlq sealed item rows", move || {
+        retire_dlq_sealed_item_rows_for_delivery(
+            &path,
+            &server_url,
+            &agent_id,
+            &device_id,
+            &route,
+            &event_id,
+        )
+    })
+    .await
+}
+
+/// Async variant of [`watch_dlq_needs_legacy_sealed_item_upgrade`] running lock acquisition and
+/// file read off Tokio worker threads.
+pub(crate) async fn watch_dlq_needs_legacy_sealed_item_upgrade_async(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> Result<bool, String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    run_dlq_blocking("check legacy watch dlq upgrade", move || {
+        watch_dlq_needs_legacy_sealed_item_upgrade(&path, &server_url, &agent_id, &device_id)
+    })
+    .await
+}
+
+/// Async variant of [`watch_dlq_has_server_expiring_entries`] running lock acquisition and file
+/// read off Tokio worker threads.
+pub(crate) async fn watch_dlq_has_server_expiring_entries_async(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> Result<bool, String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    run_dlq_blocking("check server expiring watch dlq entries", move || {
+        watch_dlq_has_server_expiring_entries(&path, &server_url, &agent_id, &device_id)
+    })
+    .await
+}
+
+/// Async variant of [`upgrade_legacy_v019_sealed_item_rows_if_needed`] running lock acquisition,
+/// Argon2id, and atomic rewrite off Tokio worker threads while preserving the caller's single
+/// [`bba_crypto::InboxRecoveryKeyCache`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors upgrade_legacy_v019_sealed_item_rows_if_needed"
+)]
+pub(crate) async fn upgrade_legacy_v019_sealed_item_rows_if_needed_async(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    passphrase: &[u8],
+    now_ms: u64,
+    current_server_now_ms: Option<u64>,
+    record_marker_if_empty: bool,
+    cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+) -> Result<LegacySealedItemUpgradeOutcome, String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    let passphrase = zeroize::Zeroizing::new(passphrase.to_vec());
+    crate::blocking_io::run_blocking_with_cache(
+        "upgrade legacy watch dlq sealed items",
+        cache,
+        |err| err.body.message,
+        move |cache| {
+            upgrade_legacy_v019_sealed_item_rows_if_needed(
+                &path,
+                &server_url,
+                &agent_id,
+                &device_id,
+                &passphrase,
+                now_ms,
+                current_server_now_ms,
+                record_marker_if_empty,
+                cache,
+            )
+        },
+    )
+    .await
+}
+
+/// Async variant of [`claim_watch_dlq_batch_at_server_time`] running lock acquisition and atomic
+/// rewrite off Tokio worker threads.
+pub(crate) async fn claim_watch_dlq_batch_at_server_time_async(
+    path: &Path,
+    server_url: &str,
+    agent_id: &str,
+    device_id: &str,
+    now_ms: u64,
+    current_server_now_ms: Option<u64>,
+) -> Result<WatchDlqReplayClaim, String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    let agent_id = agent_id.to_string();
+    let device_id = device_id.to_string();
+    run_dlq_blocking("claim watch dlq batch", move || {
+        claim_watch_dlq_batch_at_server_time(
+            &path,
+            &server_url,
+            &agent_id,
+            &device_id,
+            now_ms,
+            current_server_now_ms,
+        )
+    })
+    .await
+}
+
+/// Async variant of [`commit_watch_dlq_replay_at_server_time`] running lock acquisition and atomic
+/// rewrite off Tokio worker threads.
+pub(crate) async fn commit_watch_dlq_replay_at_server_time_async(
+    path: &Path,
+    server_url: &str,
+    succeeded_ids: &HashSet<String>,
+    failed_updates: &HashMap<String, (String, u64)>,
+    current_server_now_ms: Option<u64>,
+) -> Result<(), String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    let succeeded_ids = succeeded_ids.clone();
+    let failed_updates = failed_updates.clone();
+    run_dlq_blocking("commit watch dlq replay", move || {
+        commit_watch_dlq_replay_at_server_time(
+            &path,
+            &server_url,
+            &succeeded_ids,
+            &failed_updates,
+            current_server_now_ms,
+        )
+    })
+    .await
+}
+
+/// Async variant of [`mark_watch_dlq_clock_step_withheld`] running lock acquisition and atomic
+/// rewrite off Tokio worker threads.
+pub(crate) async fn mark_watch_dlq_clock_step_withheld_async(
+    path: &Path,
+    withheld_ids: &HashSet<String>,
+) -> Result<(), String> {
+    let path = path.to_path_buf();
+    let withheld_ids = withheld_ids.clone();
+    run_dlq_blocking("mark watch dlq clock step withheld", move || {
+        mark_watch_dlq_clock_step_withheld(&path, &withheld_ids)
+    })
+    .await
+}
+
+/// Async variant of [`prune_expired_watch_dlq_recovery_entries`] running lock acquisition and
+/// atomic rewrite off Tokio worker threads.
+pub(crate) async fn prune_expired_watch_dlq_recovery_entries_async(
+    path: &Path,
+) -> Result<usize, String> {
+    let path = path.to_path_buf();
+    run_dlq_blocking("prune expired watch dlq entries", move || {
+        prune_expired_watch_dlq_recovery_entries(&path)
+    })
+    .await
+}
+
+/// Async variant of [`prune_expired_watch_dlq_recovery_entries_at_server_time`] running lock
+/// acquisition and atomic rewrite off Tokio worker threads.
+pub(crate) async fn prune_expired_watch_dlq_recovery_entries_at_server_time_async(
+    path: &Path,
+    server_url: &str,
+    now_ms: u64,
+    current_server_now_ms: Option<u64>,
+) -> Result<usize, String> {
+    let path = path.to_path_buf();
+    let server_url = server_url.to_string();
+    run_dlq_blocking(
+        "prune expired watch dlq entries at server time",
+        move || {
+            prune_expired_watch_dlq_recovery_entries_at_server_time(
+                &path,
+                &server_url,
+                now_ms,
+                current_server_now_ms,
+            )
+        },
+    )
+    .await
+}

@@ -801,14 +801,34 @@ impl ReadOnlyMlsSnapshot {
         group_ids: std::collections::BTreeSet<String>,
         max_wait: Option<Duration>,
     ) -> Result<Option<Self>, CliError> {
+        let empty_cached = std::collections::BTreeSet::new();
+        Self::open_if_exists_with_cached_async(
+            opts,
+            ks,
+            passphrase,
+            &group_ids,
+            &empty_cached,
+            max_wait,
+        )
+        .await
+    }
+
+    /// Async variant of [`Self::open_if_exists_with_cached`] bounded by `max_wait`, opening
+    /// `mls-state.enc`, selected `<grp_id>.enc` files, and requested cached decrypted payloads off
+    /// Tokio worker threads and releasing `.bba-mls-state.lock` strictly before returning.
+    pub(crate) async fn open_if_exists_with_cached_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        group_ids: &std::collections::BTreeSet<String>,
+        cached_refs: &std::collections::BTreeSet<(String, String)>,
+        max_wait: Option<Duration>,
+    ) -> Result<Option<Self>, CliError> {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        let group_ids = group_ids.clone();
+        let cached_refs = cached_refs.clone();
         run_blocking("open readonly mls snapshot", move || {
-            Self::open_if_exists_with_cached_params(
-                &params,
-                &group_ids,
-                &std::collections::BTreeSet::new(),
-                max_wait,
-            )
+            Self::open_if_exists_with_cached_params(&params, &group_ids, &cached_refs, max_wait)
         })
         .await
     }

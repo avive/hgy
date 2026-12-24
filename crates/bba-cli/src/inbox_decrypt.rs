@@ -3512,6 +3512,71 @@ impl MlsReadOnlyBatch {
         Ok(true)
     }
 
+    /// Async variant of [`Self::prepare`] running lock probing and `ReadOnlyMlsSnapshot` loading
+    /// off Tokio worker threads.
+    async fn prepare_async(
+        &mut self,
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        pass: &[u8],
+        group_id: &str,
+    ) -> Result<bool, CliError> {
+        if self.attempted >= mls_in_memory_decrypts_per_batch() {
+            // Bound the clones' lifetime: start over, so later items are still decrypted.
+            self.snapshot = None;
+            self.groups.clear();
+            self.attempted = 0;
+        }
+        self.attempted += 1;
+        // A group the batch didn't expect: reopen the snapshot with it (the clones go with the
+        // snapshot they came from).
+        if !self.wanted_groups.contains(group_id) {
+            self.wanted_groups.insert(group_id.to_string());
+            if matches!(self.snapshot, Some(Some(_))) {
+                self.snapshot = None;
+                self.groups.clear();
+            }
+        }
+        self.lock_blocked = false;
+        if self.snapshot.is_none() && self.never_wait {
+            let locked = if mls_state_lock_held_for_tests() {
+                true
+            } else {
+                let state_path = crate::mls_state::resolve_mls_state_path(
+                    opts.mls_state_path.as_deref(),
+                    &opts.keystore_path,
+                );
+                crate::blocking_io::run_blocking("probe mls state lock", move || {
+                    Ok(mls_state_lock_is_held_at(&state_path))
+                })
+                .await?
+            };
+            if locked {
+                self.lock_blocked = true;
+                return Ok(false);
+            }
+        }
+        if self.snapshot.is_none() {
+            match ReadOnlyMlsSnapshot::open_if_exists_with_cached_async(
+                opts,
+                ks,
+                pass,
+                &self.wanted_groups,
+                &self.cached_refs,
+                None,
+            )
+            .await
+            {
+                Ok(snapshot) => self.snapshot = Some(snapshot),
+                Err(err) => {
+                    self.snapshot = Some(None);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Decrypt `item` for `hgy export --decrypt` (`is_group_or_stream = true`, stripping any
     /// commitment signature into `extra_fields`).
     ///
@@ -3564,41 +3629,6 @@ impl MlsReadOnlyBatch {
         }
     }
 
-    /// Variant of [`Self::replay_sealed_raw`] for a targeted group copy `hgy watch` claimed from
-    /// the groups worker (`msg_id` in `group_id`).
-    ///
-    /// # Errors
-    /// Opening `mls-state.enc` failed (the batch then decrypts nothing more).
-    pub fn decrypt_claimed_raw(
-        &mut self,
-        opts: &GlobalOpts,
-        ks: &LocalKeystoreState,
-        pass: &[u8],
-        item: &SealedInboxItemDto,
-        group_id: &str,
-        msg_id: &str,
-    ) -> Result<ClaimedMlsRawRead, CliError> {
-        if !is_mls_inbox_item(item) {
-            return Ok(ClaimedMlsRawRead::NotReadable);
-        }
-        let read = match self.replay_sealed_raw(opts, ks, pass, item)? {
-            MlsReplayRawRead::Passed => self.replay_cached_raw(opts, ks, pass, group_id, msg_id)?,
-            MlsReplayRawRead::AlreadyDecryptedLocally => {
-                match self.replay_cached_raw(opts, ks, pass, group_id, msg_id)? {
-                    MlsReplayRawRead::Gone => MlsReplayRawRead::AlreadyDecryptedLocally,
-                    other => other,
-                }
-            }
-            other => other,
-        };
-        Ok(match read {
-            MlsReplayRawRead::Readable(raw) => ClaimedMlsRawRead::Readable(raw),
-            MlsReplayRawRead::Unavailable if self.lock_blocked => ClaimedMlsRawRead::Locked,
-            MlsReplayRawRead::AlreadyDecryptedLocally => ClaimedMlsRawRead::AlreadyDecryptedLocally,
-            _ => ClaimedMlsRawRead::NotReadable,
-        })
-    }
-
     /// Decrypt a dead-letter row's sealed MLS item again in memory into [`MlsInboxDecryptedRaw`].
     ///
     /// # Errors
@@ -3630,12 +3660,84 @@ impl MlsReadOnlyBatch {
         ))
     }
 
+    /// Variant of [`Self::replay_sealed_raw_async`] for a targeted group copy `hgy watch` claimed
+    /// from the groups worker (`msg_id` in `group_id`), loading `ReadOnlyMlsSnapshot` off Tokio
+    /// worker threads.
+    ///
+    /// # Errors
+    /// Opening `mls-state.enc` failed (the batch then decrypts nothing more).
+    pub(crate) async fn decrypt_claimed_raw_async(
+        &mut self,
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        pass: &[u8],
+        item: &SealedInboxItemDto,
+        group_id: &str,
+        msg_id: &str,
+    ) -> Result<ClaimedMlsRawRead, CliError> {
+        if !is_mls_inbox_item(item) {
+            return Ok(ClaimedMlsRawRead::NotReadable);
+        }
+        let read = match self.replay_sealed_raw_async(opts, ks, pass, item).await? {
+            MlsReplayRawRead::Passed => {
+                self.replay_cached_raw_async(opts, ks, pass, group_id, msg_id)
+                    .await?
+            }
+            MlsReplayRawRead::AlreadyDecryptedLocally => {
+                match self
+                    .replay_cached_raw_async(opts, ks, pass, group_id, msg_id)
+                    .await?
+                {
+                    MlsReplayRawRead::Gone => MlsReplayRawRead::AlreadyDecryptedLocally,
+                    other => other,
+                }
+            }
+            other => other,
+        };
+        Ok(match read {
+            MlsReplayRawRead::Readable(raw) => ClaimedMlsRawRead::Readable(raw),
+            MlsReplayRawRead::Unavailable if self.lock_blocked => ClaimedMlsRawRead::Locked,
+            MlsReplayRawRead::AlreadyDecryptedLocally => ClaimedMlsRawRead::AlreadyDecryptedLocally,
+            _ => ClaimedMlsRawRead::NotReadable,
+        })
+    }
+
+    /// Async variant of [`Self::replay_sealed_raw`] loading `ReadOnlyMlsSnapshot` off Tokio worker
+    /// threads.
+    pub(crate) async fn replay_sealed_raw_async(
+        &mut self,
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        pass: &[u8],
+        item: &SealedInboxItemDto,
+    ) -> Result<MlsReplayRawRead, CliError> {
+        if !is_mls_inbox_item(item) {
+            return Ok(MlsReplayRawRead::Passed);
+        }
+        let Some(group_id) = item
+            .context_id
+            .as_deref()
+            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+        else {
+            return Ok(MlsReplayRawRead::Passed);
+        };
+        if !self.prepare_async(opts, ks, pass, group_id).await? {
+            return Ok(MlsReplayRawRead::Unavailable);
+        }
+        let snapshot = self.snapshot.as_ref().and_then(Option::as_ref);
+        Ok(raw_outcome_to_replay_read(
+            &item.event_id,
+            try_decrypt_mls_channel_raw_read_only(item, snapshot, &mut self.groups),
+        ))
+    }
+
     /// Read back a group message the groups worker already read from this device's kept set or
-    /// cache into [`MlsInboxDecryptedRaw`].
+    /// cache into [`MlsInboxDecryptedRaw`], loading `ReadOnlyMlsSnapshot` off Tokio worker
+    /// threads.
     ///
     /// # Errors
     /// Opening `mls-state.enc` failed (the batch then reads nothing more).
-    pub fn replay_cached_raw(
+    pub(crate) async fn replay_cached_raw_async(
         &mut self,
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -3656,7 +3758,7 @@ impl MlsReadOnlyBatch {
             self.snapshot = None;
             self.groups.clear();
         }
-        if !self.prepare(opts, ks, pass, group_id)? {
+        if !self.prepare_async(opts, ks, pass, group_id).await? {
             return Ok(MlsReplayRawRead::Unavailable);
         }
         let Some(snapshot) = self.snapshot.as_ref().and_then(Option::as_ref) else {
@@ -3700,6 +3802,10 @@ fn mls_state_lock_is_held(opts: &GlobalOpts) -> bool {
         opts.mls_state_path.as_deref(),
         &opts.keystore_path,
     );
+    mls_state_lock_is_held_at(&state_path)
+}
+
+fn mls_state_lock_is_held_at(state_path: &std::path::Path) -> bool {
     let Some(lock_path) = state_path.parent().map(|p| p.join(".bba-mls-state.lock")) else {
         return false;
     };

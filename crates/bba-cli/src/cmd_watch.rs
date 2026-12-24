@@ -1,18 +1,20 @@
 //! `hgy watch` SSE daemon, `--replay-dlq`, `[on_availability_heartbeat]` background loop,
 //! and shared `[watch.routes.*]` dispatch pipeline for `hgy inbox --run-hooks`.
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::hooks_config::{
     AvailabilityHeartbeatConfig, HooksConfig, WatchDaemonConfig, WatchPayloadFormat,
 };
 use crate::hooks_runtime::load_hooks_config_for_opts;
 use crate::hooks_runtime::{
-    WatchDlqAppendOutcome, WatchDlqEntry, acquire_dlq_replay_lock, append_watch_dlq_entry,
-    dispatch_watch_route, generate_dlq_entry_id, normalize_origin_key, now_unix_ms,
+    WatchDlqAppendOutcome, WatchDlqEntry, acquire_dlq_replay_lock, dispatch_watch_route,
+    generate_dlq_entry_id, normalize_origin_key, now_unix_ms,
 };
+use crate::hooks_state::append_watch_dlq_entry_async;
 use crate::inbox_decrypt::{DecryptedInboxItem, InboxDecryptContext};
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::watch::run_json_hook_command;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_hints::{
@@ -1016,47 +1018,27 @@ async fn run_inbox_hooks_for_items_inner(
             })
         ) {
             if !dlq_seal_state_ensured {
-                let dlq_path = watch_cfg.dead_letter_path.clone();
-                let srv = server_url.to_string();
-                let agt = agent_id.to_string();
-                let dev = device_id.to_string();
-                let pass_z = Zeroizing::new(pass.to_vec());
-                let upgrade_now = now_unix_ms();
-                let upgrade_srv = server_clock.map(|a| a.now_ms());
-                let mut cache = std::mem::take(&mut dlq_copy_cache);
-                let upgrade_res = tokio::task::spawn_blocking(move || {
-                    let res = crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed(
-                        &dlq_path,
-                        &srv,
-                        &agt,
-                        &dev,
-                        &pass_z,
-                        upgrade_now,
-                        upgrade_srv,
-                        true,
-                        Some(&mut cache),
-                    );
-                    (res, cache)
-                })
-                .await;
-                match upgrade_res {
-                    Ok((Ok(_), cache)) => {
-                        dlq_copy_cache = cache;
+                match crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed_async(
+                    &watch_cfg.dead_letter_path,
+                    server_url,
+                    agent_id,
+                    device_id,
+                    pass,
+                    now_unix_ms(),
+                    server_clock.map(|a| a.now_ms()),
+                    true,
+                    Some(&mut dlq_copy_cache),
+                )
+                .await
+                {
+                    Ok(_) => {
                         dlq_seal_state_ensured = true;
-                    }
-                    Ok((Err(e), _cache)) => {
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!(
-                                "hgy inbox --run-hooks: refusing to append authenticated DLQ rows before legacy v0.1.9 DLQ migration succeeds: {e}"
-                            ),
-                        ));
                     }
                     Err(e) => {
                         return Err(CliError::local(
                             ErrorCode::InternalError,
                             format!(
-                                "hgy inbox --run-hooks: DLQ seal state migration worker failed: {e}"
+                                "hgy inbox --run-hooks: refusing to append authenticated DLQ rows before legacy v0.1.9 DLQ migration succeeds: {e}"
                             ),
                         ));
                     }
@@ -1231,23 +1213,28 @@ async fn run_inbox_hooks_for_items_inner(
                         now_ms: now_unix_ms(),
                         server_now_ms: server_clock.map(|a| a.now_ms()),
                     };
-                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                         &rctx,
                         &[q_target],
                         Some(&mut dlq_copy_cache),
-                    ) {
+                    )
+                    .await
+                    {
                         dlq_write_error.get_or_insert(err);
                     }
                 }
                 if let Some((ref route, ref eid, ref chn_opt)) = screened_copy_retire {
-                    if let Err(e) = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery(
-                        &watch_cfg.dead_letter_path,
-                        server_url,
-                        agent_id,
-                        device_id,
-                        route,
-                        eid,
-                    ) {
+                    if let Err(e) =
+                        crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
+                            &watch_cfg.dead_letter_path,
+                            server_url,
+                            agent_id,
+                            device_id,
+                            route,
+                            eid,
+                        )
+                        .await
+                    {
                         dlq_write_error.get_or_insert_with(|| {
                             CliError::local(
                                 ErrorCode::InternalError,
@@ -1274,11 +1261,13 @@ async fn run_inbox_hooks_for_items_inner(
                     now_ms: now_unix_ms(),
                     server_now_ms: server_clock.map(|a| a.now_ms()),
                 };
-                match crate::quarantine_retire::retire_quarantined_deliveries(
+                match crate::quarantine_retire::retire_quarantined_deliveries_async(
                     &rctx,
                     &[q_target],
                     Some(&mut dlq_copy_cache),
-                ) {
+                )
+                .await
+                {
                     Ok(()) => {
                         failed += 1;
                     }
@@ -1295,7 +1284,7 @@ async fn run_inbox_hooks_for_items_inner(
                     }
                 }
             } else {
-                match append_watch_dlq_entry(&watch_cfg.dead_letter_path, &template) {
+                match append_watch_dlq_entry_async(&watch_cfg.dead_letter_path, &template).await {
                     Ok(out) if out.appended > 0 => {
                         failed += 1;
                         if let Some((_, eid)) = burned_spool {
@@ -1311,14 +1300,16 @@ async fn run_inbox_hooks_for_items_inner(
                             release_burned.push(sp);
                         }
                         if let Some((ref route, ref eid, ref chn_opt)) = screened_copy_retire {
-                            let _ = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery(
-                                &watch_cfg.dead_letter_path,
-                                server_url,
-                                agent_id,
-                                device_id,
-                                route,
-                                eid,
-                            );
+                            let _ =
+                                crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
+                                    &watch_cfg.dead_letter_path,
+                                    server_url,
+                                    agent_id,
+                                    device_id,
+                                    route,
+                                    eid,
+                                )
+                                .await;
                             if let Some(chn) = chn_opt {
                                 release_burned.push((chn.clone(), eid.clone()));
                             }
@@ -1552,23 +1543,28 @@ async fn run_inbox_hooks_for_items_inner(
                         now_ms: now_unix_ms(),
                         server_now_ms: server_clock.map(|a| a.now_ms()),
                     };
-                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                         &rctx,
                         &[q_target],
                         Some(&mut dlq_copy_cache),
-                    ) {
+                    )
+                    .await
+                    {
                         dlq_write_error.get_or_insert(err);
                     }
                 }
                 if let Some((route, eid, chn_opt)) = screened_copy_retire {
-                    if let Err(e) = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery(
-                        &watch_cfg.dead_letter_path,
-                        server_url,
-                        agent_id,
-                        device_id,
-                        &route,
-                        &eid,
-                    ) {
+                    if let Err(e) =
+                        crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
+                            &watch_cfg.dead_letter_path,
+                            server_url,
+                            agent_id,
+                            device_id,
+                            &route,
+                            &eid,
+                        )
+                        .await
+                    {
                         dlq_write_error.get_or_insert_with(|| {
                             CliError::local(
                                 ErrorCode::InternalError,
@@ -1610,23 +1606,28 @@ async fn run_inbox_hooks_for_items_inner(
                         now_ms: now_unix_ms(),
                         server_now_ms: server_clock.map(|a| a.now_ms()),
                     };
-                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                         &rctx,
                         &[q_target],
                         Some(&mut dlq_copy_cache),
-                    ) {
+                    )
+                    .await
+                    {
                         dlq_write_error.get_or_insert(err);
                     }
                 }
                 if let Some((route, eid, chn_opt)) = screened_copy_retire {
-                    if let Err(e) = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery(
-                        &watch_cfg.dead_letter_path,
-                        server_url,
-                        agent_id,
-                        device_id,
-                        &route,
-                        &eid,
-                    ) {
+                    if let Err(e) =
+                        crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
+                            &watch_cfg.dead_letter_path,
+                            server_url,
+                            agent_id,
+                            device_id,
+                            &route,
+                            &eid,
+                        )
+                        .await
+                    {
                         dlq_write_error.get_or_insert_with(|| {
                             CliError::local(
                                 ErrorCode::InternalError,
@@ -1672,23 +1673,27 @@ async fn run_inbox_hooks_for_items_inner(
                             now_ms: now_unix_ms(),
                             server_now_ms: server_clock.map(|a| a.now_ms()),
                         };
-                        if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
-                            &rctx,
-                            &[q_target],
-                            Some(&mut dlq_copy_cache),
-                        ) {
+                        if let Err(err) =
+                            crate::quarantine_retire::retire_quarantined_deliveries_async(
+                                &rctx,
+                                &[q_target],
+                                Some(&mut dlq_copy_cache),
+                            )
+                            .await
+                        {
                             dlq_write_error.get_or_insert(err);
                         }
                     }
                     if let Some((route, eid, chn_opt)) = screened_copy_retire {
-                        let _ = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery(
+                        let _ = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
                             &watch_cfg.dead_letter_path,
                             server_url,
                             agent_id,
                             device_id,
                             &route,
                             &eid,
-                        );
+                        )
+                        .await;
                         if let Some(chn) = chn_opt {
                             release_burned.push((chn, eid));
                         }
@@ -1709,11 +1714,13 @@ async fn run_inbox_hooks_for_items_inner(
                         now_ms: now_unix_ms(),
                         server_now_ms: server_clock.map(|a| a.now_ms()),
                     };
-                    match crate::quarantine_retire::retire_quarantined_deliveries(
+                    match crate::quarantine_retire::retire_quarantined_deliveries_async(
                         &rctx,
                         &[q_target],
                         Some(&mut dlq_copy_cache),
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             failed += 1;
                         }
@@ -1735,7 +1742,7 @@ async fn run_inbox_hooks_for_items_inner(
                     Some(crate::hooks_state::DlqMlsReplay::LocalSealed)
                 )
                     || crate::hooks_state::is_burned_sealed_mls_dlq_row(&dlq_entry);
-                match append_watch_dlq_entry(&watch_cfg.dead_letter_path, &dlq_entry) {
+                match append_watch_dlq_entry_async(&watch_cfg.dead_letter_path, &dlq_entry).await {
                     Ok(out) if out.appended > 0 => {
                         failed += 1;
                         if let Some((_, eid)) = burned_spool {
@@ -1751,14 +1758,16 @@ async fn run_inbox_hooks_for_items_inner(
                             release_burned.push(sp);
                         }
                         if let Some((route, eid, chn_opt)) = screened_copy_retire {
-                            let _ = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery(
-                                &watch_cfg.dead_letter_path,
-                                server_url,
-                                agent_id,
-                                device_id,
-                                &route,
-                                &eid,
-                            );
+                            let _ =
+                                crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
+                                    &watch_cfg.dead_letter_path,
+                                    server_url,
+                                    agent_id,
+                                    device_id,
+                                    &route,
+                                    &eid,
+                                )
+                                .await;
                             if let Some(chn) = chn_opt {
                                 release_burned.push((chn, eid));
                             }
@@ -1904,7 +1913,7 @@ async fn append_watch_dlq_with_retry(
         if delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         }
-        match append_watch_dlq_entry(path, entry) {
+        match append_watch_dlq_entry_async(path, entry).await {
             Ok(outcome) => return Ok(outcome),
             Err(e) => last_err = e,
         }
@@ -1989,12 +1998,13 @@ async fn run_replay_dlq(
     // If any matching expiring DLQ row records a server-side deadline (`server_retain_until_ms`),
     // issue one lightweight non-consuming `HEAD /v1` clock probe so expired rows saved before a
     // fast-clock NTP correction are pruned instead of replayed under stale local deadlines.
-    let needs_clock_probe = crate::hooks_state::watch_dlq_has_server_expiring_entries(
+    let needs_clock_probe = crate::hooks_state::watch_dlq_has_server_expiring_entries_async(
         &watch_cfg.dead_letter_path,
         server_url,
         agent_id,
         device_id,
     )
+    .await
     .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
     let replay_server_clock = if needs_clock_probe {
         client.probe_server_clock().await
@@ -2010,38 +2020,20 @@ async fn run_replay_dlq(
     // derived from the row's stored fields and envelope metadata, clamped to the server cutoff.
     // Once `.watch-dlq.jsonl.seal-state` carries this device's verified watermark, stripping
     // `deadlines_seal` from any `0.1.10+` row is rejected fail-closed below.
-    let legacy_upgrade = {
-        let dlq_path = watch_cfg.dead_letter_path.clone();
-        let srv = server_url.to_string();
-        let agt = agent_id.to_string();
-        let dev = device_id.to_string();
-        let pass_z = Zeroizing::new(mls.pass.to_vec());
-        let mut cache = std::mem::take(&mut copy_cache);
-        let (res, returned_cache) = tokio::task::spawn_blocking(move || {
-            let res = crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed(
-                &dlq_path,
-                &srv,
-                &agt,
-                &dev,
-                &pass_z,
-                claim_now_ms,
-                claim_server_now_ms,
-                false,
-                Some(&mut cache),
-            );
-            (res, cache)
-        })
-        .await
-        .map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("legacy DLQ upgrade worker failed: {e}"),
-            )
-        })?;
-        copy_cache = returned_cache;
-        res.map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?
-    };
-    let claim = crate::hooks_state::claim_watch_dlq_batch_at_server_time(
+    let legacy_upgrade = crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed_async(
+        &watch_cfg.dead_letter_path,
+        server_url,
+        agent_id,
+        device_id,
+        mls.pass,
+        claim_now_ms,
+        claim_server_now_ms,
+        false,
+        Some(&mut copy_cache),
+    )
+    .await
+    .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
+    let claim = crate::hooks_state::claim_watch_dlq_batch_at_server_time_async(
         &watch_cfg.dead_letter_path,
         server_url,
         agent_id,
@@ -2049,6 +2041,7 @@ async fn run_replay_dlq(
         claim_now_ms,
         claim_server_now_ms,
     )
+    .await
     .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
     let mut attempted = 0usize;
     let mut expired_before_dispatch = legacy_upgrade.pruned_expired;
@@ -2417,11 +2410,13 @@ async fn run_replay_dlq(
                 entry.event_id.clone(),
                 row_group_msg_id,
             );
-            if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+            if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                 &rctx,
                 &[target],
                 Some(&mut copy_cache),
-            ) {
+            )
+            .await
+            {
                 failed_updates.insert(
                     entry.entry_id,
                     (
@@ -2554,7 +2549,7 @@ async fn run_replay_dlq(
                 new_mls_replay == Some(crate::hooks_state::DlqMlsReplay::LocalSealed);
             if accepted_quarantine {
                 if let Err(err) =
-                    crate::hooks_state::replace_watch_dlq_row_body_and_retire_replayable(
+                    crate::hooks_state::replace_watch_dlq_row_body_and_retire_replayable_async(
                         &watch_cfg.dead_letter_path,
                         &entry.entry_id,
                         &new_fenced_body,
@@ -2566,6 +2561,7 @@ async fn run_replay_dlq(
                         replay_group_msg_id.as_deref(),
                         Some(&mut copy_cache),
                     )
+                    .await
                 {
                     failed_updates.insert(
                         entry.entry_id,
@@ -2595,11 +2591,13 @@ async fn run_replay_dlq(
                     now_ms: now_unix_ms(),
                     server_now_ms: replay_server_clock.map(|a| a.now_ms()),
                 };
-                if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+                if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                     &rctx,
                     &[q_target],
                     Some(&mut copy_cache),
-                ) {
+                )
+                .await
+                {
                     failed_updates.insert(
                         entry.entry_id,
                         (
@@ -2626,12 +2624,14 @@ async fn run_replay_dlq(
                 }
                 record_finished_burned_watch(&entry);
             } else {
-                if let Err(err) = crate::hooks_state::replace_watch_dlq_row_body(
+                if let Err(err) = crate::hooks_state::replace_watch_dlq_row_body_async(
                     &watch_cfg.dead_letter_path,
                     &entry.entry_id,
                     &new_fenced_body,
                     new_mls_replay,
-                ) {
+                )
+                .await
+                {
                     failed_updates.insert(
                         entry.entry_id,
                         (
@@ -2661,28 +2661,31 @@ async fn run_replay_dlq(
 
     let mut finished_ids = succeeded_ids.clone();
     finished_ids.extend(removed_ids);
-    crate::hooks_state::commit_watch_dlq_replay_at_server_time(
+    crate::hooks_state::commit_watch_dlq_replay_at_server_time_async(
         &watch_cfg.dead_letter_path,
         server_url,
         &finished_ids,
         &failed_updates,
         replay_server_clock.map(|a| a.now_ms()),
     )
+    .await
     .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     if !withheld_ids.is_empty() {
-        crate::hooks_state::mark_watch_dlq_clock_step_withheld(
+        crate::hooks_state::mark_watch_dlq_clock_step_withheld_async(
             &watch_cfg.dead_letter_path,
             &withheld_ids,
         )
+        .await
         .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
     }
     if expired_before_dispatch > 0 || dropped_expired_at_send > 0 {
-        let _ = crate::hooks_state::prune_expired_watch_dlq_recovery_entries_at_server_time(
+        let _ = crate::hooks_state::prune_expired_watch_dlq_recovery_entries_at_server_time_async(
             &watch_cfg.dead_letter_path,
             server_url,
             now_unix_ms(),
             replay_server_clock.map(|a| a.now_ms()),
-        );
+        )
+        .await;
     }
     let mls_path_for_spool = crate::mls_state::resolve_mls_state_path(
         mls.opts.mls_state_path.as_deref(),
@@ -2693,95 +2696,107 @@ async fn run_replay_dlq(
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(server_url));
-    if !finished_burned_watch_items.is_empty() {
-        let finished_eids: HashSet<String> = finished_burned_watch_items
-            .iter()
-            .map(|(_, eid)| eid.clone())
-            .collect();
-        crate::mls_state::remove_burned_watch_spool_entries(
-            &mls_path_for_spool,
-            mls.pass,
-            agent_id,
-            device_id,
-            &spool_origin,
-            &finished_eids,
-            now_unix_ms(),
-            Some(&mut copy_cache),
-        );
-        crate::mls_sync::MlsSession::drain_burned_watch_kept_entries(
-            mls.opts,
-            mls.ks,
-            mls.pass,
-            &finished_burned_watch_items,
-        );
-        // Also drain any matching `unstaged_burned` encrypted recovery entries (saved if a live
-        // watch spool refusal fell back to independent encrypted recovery) without touching any
-        // user-muted suppressed items.
-        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-            keystore_path: &mls.opts.keystore_path,
-            passphrase: mls.pass,
-            agent_id,
-            device_id,
-            trusted_origin: &spool_origin,
-            now_ms: now_unix_ms(),
-        };
-        if let Ok(pf) = crate::inbox_recovery::preflight_inbox_recovery_cached(
-            &rec_ctx,
-            "dm",
-            None,
-            false,
-            false,
-            Some(&mut copy_cache),
-        ) {
-            let unstaged_to_drain: Vec<String> = finished_eids
+    let cleanup_opts = mls.opts.clone_for_background_task();
+    let cleanup_ks = mls.ks.clone();
+    let cleanup_pass = Zeroizing::new(mls.pass.to_vec());
+    let cleanup_agent = agent_id.to_string();
+    let cleanup_device = device_id.to_string();
+    let cleanup_srv_now = replay_server_clock.map(|a| a.now_ms());
+    let cleanup_now = now_unix_ms();
+    let mut cleanup_cache = copy_cache;
+    let _ = run_blocking("finish burned watch replay cleanup", move || {
+        if !finished_burned_watch_items.is_empty() {
+            let finished_eids: HashSet<String> = finished_burned_watch_items
                 .iter()
-                .filter(|eid| {
-                    pf.retained_inbox_reasons
-                        .get(eid.as_str())
-                        .is_some_and(|r| crate::inbox_recovery::is_any_delivery_retry_reason(r))
-                })
-                .cloned()
+                .map(|(_, eid)| eid.clone())
                 .collect();
-            if !unstaged_to_drain.is_empty() {
-                let _ = crate::inbox_recovery::drain_recovered_inbox_items_cached(
-                    &rec_ctx,
-                    &unstaged_to_drain,
-                    replay_server_clock.map(|a| a.now_ms()),
-                    Some(&mut copy_cache),
-                );
-                // If an earlier `hgy dm read` / `hgy group read` imported any of those
-                // spool-refusal `unstaged_burned` recovery copies into `mls-state.enc` as
-                // `hgy-inbox-burned`, drain those imported copies too once replay finished.
-                let drained_set: HashSet<&str> =
-                    unstaged_to_drain.iter().map(String::as_str).collect();
-                let imported_inbox_pairs: Vec<(String, String)> = finished_burned_watch_items
+            crate::mls_state::remove_burned_watch_spool_entries(
+                &mls_path_for_spool,
+                &cleanup_pass,
+                &cleanup_agent,
+                &cleanup_device,
+                &spool_origin,
+                &finished_eids,
+                cleanup_now,
+                Some(&mut cleanup_cache),
+            );
+            crate::mls_sync::MlsSession::drain_burned_watch_kept_entries(
+                &cleanup_opts,
+                &cleanup_ks,
+                &cleanup_pass,
+                &finished_burned_watch_items,
+            );
+            // Also drain any matching `unstaged_burned` encrypted recovery entries (saved if a live
+            // watch spool refusal fell back to independent encrypted recovery) without touching any
+            // user-muted suppressed items.
+            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                keystore_path: &cleanup_opts.keystore_path,
+                passphrase: &cleanup_pass,
+                agent_id: &cleanup_agent,
+                device_id: &cleanup_device,
+                trusted_origin: &spool_origin,
+                now_ms: cleanup_now,
+            };
+            if let Ok(pf) = crate::inbox_recovery::preflight_inbox_recovery_cached(
+                &rec_ctx,
+                "dm",
+                None,
+                false,
+                false,
+                Some(&mut cleanup_cache),
+            ) {
+                let unstaged_to_drain: Vec<String> = finished_eids
                     .iter()
-                    .filter(|(_, eid)| drained_set.contains(eid.as_str()))
+                    .filter(|eid| {
+                        pf.retained_inbox_reasons
+                            .get(eid.as_str())
+                            .is_some_and(|r| crate::inbox_recovery::is_any_delivery_retry_reason(r))
+                    })
                     .cloned()
                     .collect();
-                if !imported_inbox_pairs.is_empty() {
-                    crate::mls_chat::finish_burned_inbox_items(
-                        mls.opts,
-                        mls.ks,
-                        mls.pass,
-                        &imported_inbox_pairs,
+                if !unstaged_to_drain.is_empty() {
+                    let _ = crate::inbox_recovery::drain_recovered_inbox_items_cached(
+                        &rec_ctx,
+                        &unstaged_to_drain,
+                        cleanup_srv_now,
+                        Some(&mut cleanup_cache),
                     );
+                    // If an earlier `hgy dm read` / `hgy group read` imported any of those
+                    // spool-refusal `unstaged_burned` recovery copies into `mls-state.enc` as
+                    // `hgy-inbox-burned`, drain those imported copies too once replay finished.
+                    let drained_set: HashSet<&str> =
+                        unstaged_to_drain.iter().map(String::as_str).collect();
+                    let imported_inbox_pairs: Vec<(String, String)> = finished_burned_watch_items
+                        .iter()
+                        .filter(|(_, eid)| drained_set.contains(eid.as_str()))
+                        .cloned()
+                        .collect();
+                    if !imported_inbox_pairs.is_empty() {
+                        crate::mls_chat::finish_burned_inbox_items(
+                            &cleanup_opts,
+                            &cleanup_ks,
+                            &cleanup_pass,
+                            &imported_inbox_pairs,
+                        );
+                    }
                 }
             }
+        } else {
+            // Independently prune expired burned-watch spool entries even when all expired DLQ rows
+            // were already dropped during claim before dispatch.
+            crate::mls_state::prune_expired_burned_watch_spool_entries(
+                &mls_path_for_spool,
+                &cleanup_pass,
+                &cleanup_agent,
+                &cleanup_device,
+                &spool_origin,
+                cleanup_now,
+                Some(&mut cleanup_cache),
+            );
         }
-    } else {
-        // Independently prune expired burned-watch spool entries even when all expired DLQ rows
-        // were already dropped during claim before dispatch.
-        crate::mls_state::prune_expired_burned_watch_spool_entries(
-            &mls_path_for_spool,
-            mls.pass,
-            agent_id,
-            device_id,
-            &spool_origin,
-            now_unix_ms(),
-            Some(&mut copy_cache),
-        );
-    }
+        Ok(())
+    })
+    .await;
 
     let succeeded = succeeded_ids.len();
     let failed = failed_updates.len();
@@ -3128,16 +3143,24 @@ async fn replay_mls_row(
                 None
             };
             let is_group_or_stream = entry.route == "on_group_message" || entry.lane != "dm";
-            let read_res = match batch.replay_sealed_raw(mls.opts, mls.ks, mls.pass, &sealed) {
+            let read_res = match batch
+                .replay_sealed_raw_async(mls.opts, mls.ks, mls.pass, &sealed)
+                .await
+            {
                 Ok(MlsReplayRawRead::Passed) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
-                        batch.replay_cached_raw(mls.opts, mls.ks, mls.pass, gid, mid)
+                        batch
+                            .replay_cached_raw_async(mls.opts, mls.ks, mls.pass, gid, mid)
+                            .await
                     }
                     _ => Ok(MlsReplayRawRead::Passed),
                 },
                 Ok(MlsReplayRawRead::AlreadyDecryptedLocally) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
-                        match batch.replay_cached_raw(mls.opts, mls.ks, mls.pass, gid, mid) {
+                        match batch
+                            .replay_cached_raw_async(mls.opts, mls.ks, mls.pass, gid, mid)
+                            .await
+                        {
                             Ok(MlsReplayRawRead::Gone) => {
                                 Ok(MlsReplayRawRead::AlreadyDecryptedLocally)
                             }
@@ -3397,7 +3420,7 @@ async fn execute_heartbeat_pass(
             stop_ids.insert(mkt_id.clone());
             continue;
         };
-        let Ok(mut ks) = load_keystore(ks_path, pass) else {
+        let Ok(mut ks) = load_keystore_async(ks_path, pass).await else {
             crate::cli_eprintln!("hgy watch: heartbeat failed to load keystore for {mkt_id}");
             continue;
         };
@@ -3539,8 +3562,7 @@ async fn cmd_watch_inner(
     // Always load the selected keystore BEFORE replaying any DLQ or connecting to SSE so DLQ
     // replay is strictly bound to this keystore's `(server_url, agent_id, device_id)`.
     let pass = require_passphrase(opts)?.to_vec();
-    let mut ks: LocalKeystoreState =
-        load_keystore(&opts.keystore_path, &pass).map_err(keystore_err)?;
+    let mut ks: LocalKeystoreState = load_keystore_async(&opts.keystore_path, &pass).await?;
     let agent_id = ks
         .agent_id
         .clone()
@@ -3648,14 +3670,24 @@ async fn cmd_watch_inner(
     let explicit_since = since_override.is_some();
     let mut stream_cursor: Option<String> = match since_override {
         Some(c) => Some(c),
-        None => load_watch_cursor(
-            &watch_cfg.cursor_path,
-            &opts.server_url,
-            &agent_id,
-            &device_id,
-            &canonical_lanes,
-            exclude_silent,
-        ),
+        None => {
+            let cursor_path = watch_cfg.cursor_path.clone();
+            let srv = opts.server_url.clone();
+            let agt = agent_id.clone();
+            let dev = device_id.clone();
+            let lanes = canonical_lanes.clone();
+            run_blocking("load watch cursor", move || {
+                Ok(load_watch_cursor(
+                    &cursor_path,
+                    &srv,
+                    &agt,
+                    &dev,
+                    &lanes,
+                    exclude_silent,
+                ))
+            })
+            .await?
+        }
     };
 
     let client = BbaHttpClient::from_opts(opts);
@@ -3663,8 +3695,10 @@ async fn cmd_watch_inner(
 
     // Prune any expired recovery-only DLQ records under the DLQ lock on every ordinary
     // `hgy watch` startup — including idle watches that never append or run `--replay-dlq`.
-    if let Err(err) =
-        crate::hooks_state::prune_expired_watch_dlq_recovery_entries(&watch_cfg.dead_letter_path)
+    if let Err(err) = crate::hooks_state::prune_expired_watch_dlq_recovery_entries_async(
+        &watch_cfg.dead_letter_path,
+    )
+    .await
     {
         crate::cli_eprintln!(
             "hgy watch: warning: failed pruning expired recovery-only DLQ entries in {}: {err}",
@@ -3727,14 +3761,26 @@ async fn cmd_watch_inner(
                 // (so live spooling is already skipped via `mls_state_belongs_to_other`). Every
                 // other refusal (insecure `0644`, symlink, corrupt AEAD, or a foreign spool
                 // paired with OUR own `mls-state.enc`) fails closed before connecting to SSE.
-                let paired_foreign_mls = matches!(
+                let paired_foreign_mls = if matches!(
                     e,
                     crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
-                ) && matches!(
-                    crate::mls_sync::MlsSession::open_if_exists(opts, &ks, &pass),
-                    Err(ref mls_err)
-                        if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
-                );
+                ) {
+                    matches!(
+                        crate::mls_sync::MlsSession::with_existing_async(
+                            opts,
+                            &ks,
+                            &pass,
+                            None,
+                            "check paired mls state ownership",
+                            |_session, _pass| Ok(()),
+                        )
+                        .await,
+                        Err(ref mls_err)
+                            if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
+                    )
+                } else {
+                    false
+                };
                 if !paired_foreign_mls {
                     return Err(CliError::local(
                         ErrorCode::InternalError,
@@ -3760,14 +3806,15 @@ async fn cmd_watch_inner(
             now_ms: now_unix_ms(),
         };
         let first_lane = canonical_lanes.first().map(String::as_str).unwrap_or("dm");
-        let pf = crate::inbox_recovery::preflight_inbox_recovery_cached(
+        let pf = crate::inbox_recovery::preflight_inbox_recovery_cached_async(
             &rec_ctx,
             first_lane,
             None,
             false,
             !no_filter,
             Some(&mut recovery_key_cache),
-        )?;
+        )
+        .await?;
         (pf.retained_inbox_deadlines, pf.earliest_server_deadline_ms)
     };
 
@@ -3868,7 +3915,7 @@ async fn cmd_watch_inner(
         let mut stop_rx_items = stop_rx.clone();
         hb_set.spawn(async move {
             let run_once = || async {
-                let Ok(mut item_ks) = load_keystore(&item_ks_path, &item_pass_z) else {
+                let Ok(mut item_ks) = load_keystore_async(&item_ks_path, &item_pass_z).await else {
                     crate::cli_eprintln!("hgy watch: item auto-deliver failed to load keystore");
                     return false;
                 };
@@ -4137,14 +4184,26 @@ async fn cmd_watch_inner(
                 }
                 Ok((Err(e), returned_cache)) => {
                     dlq_copy_cache = returned_cache;
-                    let paired_foreign_mls = matches!(
+                    let paired_foreign_mls = if matches!(
                         e,
                         crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
-                    ) && matches!(
-                        crate::mls_sync::MlsSession::open_if_exists(opts, &ks, &pass),
-                        Err(ref mls_err)
-                            if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
-                    );
+                    ) {
+                        matches!(
+                            crate::mls_sync::MlsSession::with_existing_async(
+                                opts,
+                                &ks,
+                                &pass,
+                                None,
+                                "check paired mls state ownership on reconnect",
+                                |_session, _pass| Ok(()),
+                            )
+                            .await,
+                            Err(ref mls_err)
+                                if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
+                        )
+                    } else {
+                        false
+                    };
                     if paired_foreign_mls {
                         None
                     } else {
@@ -4432,27 +4491,32 @@ async fn cmd_watch_inner(
             // Eagerly prune on disk any expired disappearing DLQ rows using the fresh HTTP Date
             // anchor so rows saved before an NTP fast-clock correction never linger on disk.
             if let Err(err) =
-                crate::hooks_state::prune_expired_watch_dlq_recovery_entries_at_server_time(
+                crate::hooks_state::prune_expired_watch_dlq_recovery_entries_at_server_time_async(
                     &watch_cfg.dead_letter_path,
                     &opts.server_url,
                     connect_now,
                     Some(connect_srv),
                 )
+                .await
             {
                 crate::cli_eprintln!(
                     "hgy watch: warning: failed server-clock DLQ prune on connect in {}: {err}",
                     watch_cfg.dead_letter_path.display()
                 );
             }
-            if !dlq_seal_state_ensured
-                && crate::hooks_state::watch_dlq_needs_legacy_sealed_item_upgrade(
+            let needs_legacy_dlq_upgrade = if !dlq_seal_state_ensured {
+                crate::hooks_state::watch_dlq_needs_legacy_sealed_item_upgrade_async(
                     &watch_cfg.dead_letter_path,
                     &opts.server_url,
                     &agent_id,
                     &device_id,
                 )
+                .await
                 .unwrap_or(false)
-            {
+            } else {
+                false
+            };
+            if needs_legacy_dlq_upgrade {
                 let dlq_path = watch_cfg.dead_letter_path.clone();
                 let srv = opts.server_url.clone();
                 let agt = agent_id.clone();
@@ -5113,7 +5177,8 @@ async fn cmd_watch_inner(
                     let decrypt_raw_res = match claimed_group_msg {
                         _ if crate::inbox_decrypt::in_memory_decrypt_off_for_tests() => Ok(None),
                         Some((ref gid, ref mid)) => mls_batch
-                            .decrypt_claimed_raw(opts, &ks, &pass, &item, gid, mid)
+                            .decrypt_claimed_raw_async(opts, &ks, &pass, &item, gid, mid)
+                            .await
                             .map(|read| match read {
                                 crate::inbox_decrypt::ClaimedMlsRawRead::Readable(raw) => Some(raw),
                                 crate::inbox_decrypt::ClaimedMlsRawRead::Locked => {
@@ -5136,7 +5201,8 @@ async fn cmd_watch_inner(
                                 crate::inbox_decrypt::ClaimedMlsRawRead::NotReadable => None,
                             }),
                         None => mls_batch
-                            .replay_sealed_raw(opts, &ks, &pass, &item)
+                            .replay_sealed_raw_async(opts, &ks, &pass, &item)
+                            .await
                             .map(|read| match read {
                                 crate::inbox_decrypt::MlsReplayRawRead::Readable(raw) => Some(raw),
                                 crate::inbox_decrypt::MlsReplayRawRead::AlreadyDecryptedLocally => {
@@ -5303,11 +5369,13 @@ async fn cmd_watch_inner(
                         now_ms: now_unix_ms(),
                         server_now_ms: received_server_now_ms,
                     };
-                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
                         &rctx,
                         &[q_target],
                         Some(&mut dlq_copy_cache),
-                    ) {
+                    )
+                    .await
+                    {
                         crate::cli_eprintln!(
                             "hgy watch: failed retiring quarantined replayable copies for {}: {}",
                             item.event_id,
