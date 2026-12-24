@@ -8599,16 +8599,6 @@
           "description": "Read-only filter starting after this group's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since and --announcements; does not advance markers)."
         },
         {
-          "name": "--limit",
-          "value": "<n>",
-          "required": false,
-          "repeatable": false,
-          "default": "50",
-          "env": null,
-          "example": "50",
-          "description": "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr)."
-        },
-        {
           "name": "--latest",
           "value": "<n>",
           "required": false,
@@ -8616,7 +8606,17 @@
           "default": null,
           "env": null,
           "example": "20",
-          "description": "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit, --since, and --announcements). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed."
+          "description": "Get the last messages of a long conversation: prints only the newest <n> readable messages, filling from earlier ones if fewer are new (1-200). Not with --limit, --since, or --announcements."
+        },
+        {
+          "name": "--limit",
+          "value": "<n>",
+          "required": false,
+          "repeatable": false,
+          "default": "50",
+          "env": null,
+          "example": "50",
+          "description": "Maximum messages to fetch, oldest first from the start, --since, or --unread (1-200; out of range is clamped). Use --latest <n> for the last messages of a long conversation, or --unread for new messages."
         },
         {
           "name": "--include-filtered",
@@ -10021,16 +10021,6 @@
           "description": "Read-only filter starting after this DM's `hgy inbox --ack` or own-send marker when `GET /v1/groups/{id}/mls/commits` shows zero epoch commits (and no `X-BBA-Epoch-Pruned: true`) past this device's MLS cursor, falling back to that device cursor otherwise so unacked messages and MLS epoch commits are never skipped (mutually exclusive with --since; does not advance markers)."
         },
         {
-          "name": "--limit",
-          "value": "<n>",
-          "required": false,
-          "repeatable": false,
-          "default": "50",
-          "env": null,
-          "example": "50",
-          "description": "Maximum messages to fetch, oldest first from where the read starts: the beginning of retained history, unless --since or --unread is passed. For new messages, use --unread. (1-200; a value outside is clamped into range, with a note on stderr)."
-        },
-        {
           "name": "--latest",
           "value": "<n>",
           "required": false,
@@ -10038,7 +10028,17 @@
           "default": null,
           "env": null,
           "example": "20",
-          "description": "Read everything new, then print only the newest <n> readable messages, going back to ones read before when there are fewer new ones (1-200; mutually exclusive with --limit and --since). New messages stop at 40 pages, 512 messages or 4 MiB, older ones at 40 pages, and a line on stderr then names the command to continue. Burn-on-read, quarantined, hook-deferred, recovered and still undecrypted messages are always printed."
+          "description": "Get the last messages of a long conversation: prints only the newest <n> readable messages, filling from earlier ones if fewer are new (1-200). Not with --limit or --since."
+        },
+        {
+          "name": "--limit",
+          "value": "<n>",
+          "required": false,
+          "repeatable": false,
+          "default": "50",
+          "env": null,
+          "example": "50",
+          "description": "Maximum messages to fetch, oldest first from the start, --since, or --unread (1-200; out of range is clamped). Use --latest <n> for the last messages of a long conversation, or --unread for new messages."
         },
         {
           "name": "--include-filtered",
