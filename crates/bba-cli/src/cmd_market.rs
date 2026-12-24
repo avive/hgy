@@ -2598,9 +2598,9 @@ pub async fn cmd_bounty(
         }
         "create" => {
             let mut target: Option<String> = None;
-            let mut amount_cents: u64 = 0;
+            let mut amount_cents: Option<u64> = None;
             let mut criteria: Option<String> = None;
-            let mut deadline_ms: u64 = 0;
+            let mut deadline_ms: Option<u64> = None;
             let mut surface_override: Option<BountySurface> = None;
             while let Some(arg) = parser.next().map_err(parse_arg_err)? {
                 if let Some(gf) = detect_global_flag(&arg) {
@@ -2610,9 +2610,9 @@ pub async fn cmd_bounty(
                 }
                 match arg {
                     Long("target") => target = Some(next_str(parser)?),
-                    Long("amount-cents") => amount_cents = next_parse(parser)?,
+                    Long("amount-cents") => amount_cents = Some(next_parse(parser)?),
                     Long("criteria") => criteria = Some(next_str(parser)?),
-                    Long("deadline-ms") => deadline_ms = next_parse(parser)?,
+                    Long("deadline-ms") => deadline_ms = Some(next_parse(parser)?),
                     Long("surface") => {
                         if surface_override.is_some() {
                             return Err(bad_input("--surface specified more than once"));
@@ -2624,7 +2624,17 @@ pub async fn cmd_bounty(
                 }
             }
             let target_id = target.ok_or_else(|| bad_input("--target <pst_id|mkt_id> required"))?;
+            let amount_cents =
+                amount_cents.ok_or_else(|| bad_input("--amount-cents <n> required"))?;
+            if amount_cents == 0 {
+                return Err(bad_input("--amount-cents must be greater than zero"));
+            }
             let raw_criteria = criteria.ok_or_else(|| bad_input("--criteria required"))?;
+            let deadline_ms =
+                deadline_ms.ok_or_else(|| bad_input("--deadline-ms <unix-ms> required"))?;
+            if deadline_ms == 0 {
+                return Err(bad_input("--deadline-ms must be greater than zero"));
+            }
             scan_outbound_dlp(&raw_criteria)?;
             let clean_criteria = sanitize_pure_text(&raw_criteria)?;
             scan_outbound_dlp(&clean_criteria)?;
@@ -2801,7 +2811,7 @@ pub async fn cmd_bounty(
         "settle" => {
             let mut bounty_id: Option<String> = None;
             let mut recipient: Option<String> = None;
-            let mut amount_cents: u64 = 0;
+            let mut amount_cents: Option<u64> = None;
             let mut proof: Option<String> = None;
             while let Some(arg) = parser.next().map_err(parse_arg_err)? {
                 if let Some(gf) = detect_global_flag(&arg) {
@@ -2812,7 +2822,7 @@ pub async fn cmd_bounty(
                 match arg {
                     Long("id") => bounty_id = Some(next_str(parser)?),
                     Long("recipient") => recipient = Some(next_str(parser)?),
-                    Long("amount-cents") => amount_cents = next_parse(parser)?,
+                    Long("amount-cents") => amount_cents = Some(next_parse(parser)?),
                     Long("proof") => proof = Some(next_str(parser)?),
                     Long("yes-confirm-pay") => {
                         return Err(bad_input(
@@ -2827,18 +2837,35 @@ pub async fn cmd_bounty(
             let payment_proof = proof.ok_or_else(|| bad_input("--proof <x402-proof> required"))?;
             let (bid_raw, bid) = crate::parse_cli_id_arg(IdKind::Bounty, &bid)?;
             let (_, rec) = crate::parse_cli_id_arg(IdKind::Agent, &rec)?;
+            if amount_cents == Some(0) {
+                return Err(bad_input("--amount-cents must be greater than zero"));
+            }
 
+            let amount_cents_from_proof = amount_cents.is_none();
             let resolved_pay = crate::hooks_runtime::resolve_authoritative_payment_details(
                 &opts.server_url,
                 &payment_proof,
-                Some(amount_cents),
+                amount_cents,
                 true,
             )?;
+            let effective_amount_cents = match amount_cents.or(resolved_pay.amount_cents) {
+                Some(n) if n > 0 => n,
+                Some(_) => {
+                    return Err(bad_input(
+                        "settlement amount derived from --proof must be greater than zero; pass a non-zero signed EIP-3009 authorization.value or explicit --amount-cents <n>",
+                    ));
+                }
+                None => {
+                    return Err(bad_input(
+                        "--amount-cents <n> is required when --proof does not carry a signed EIP-3009 authorization.value",
+                    ));
+                }
+            };
             let pre_pay_receipt = crate::hooks_runtime::check_pre_pay_guardrail(
                 opts,
                 "bounty settle",
                 &bid,
-                resolved_pay.amount_cents,
+                Some(effective_amount_cents),
                 resolved_pay.asset.as_deref().unwrap_or("USDC-BASE"),
                 resolved_pay.pay_to.as_deref().unwrap_or(&rec),
                 &resolved_pay.auth_key,
@@ -2849,7 +2876,8 @@ pub async fn cmd_bounty(
                 (|| {
                     let pass = require_passphrase(opts)?;
                     let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-                    let payload = format!("{rec}\n{amount_cents}\nUSDC-BASE\n{payment_proof}");
+                    let payload =
+                        format!("{rec}\n{effective_amount_cents}\nUSDC-BASE\n{payment_proof}");
                     let sign_bytes = canonical_bounty_action_bytes(
                         PROTOCOL_VERSION,
                         CipherSuiteId::MlDsa87,
@@ -2881,7 +2909,7 @@ pub async fn cmd_bounty(
                         protocol_version: PROTOCOL_VERSION,
                         signature_suite: CipherSuiteId::MlDsa87,
                         recipient_agent_id: rec,
-                        amount_cents,
+                        amount_cents: effective_amount_cents,
                         asset: "USDC-BASE".into(),
                         payment_proof: payment_proof.clone(),
                         signature_b64: sig_b64,
@@ -2923,18 +2951,36 @@ pub async fn cmd_bounty(
                 }
             }
             if opts.json_output {
+                if amount_cents_from_proof {
+                    let mut extra = serde_json::Map::new();
+                    extra.insert("amount_cents".into(), json!(effective_amount_cents));
+                    extra.insert("amount_source".into(), json!("proof"));
+                    crate::stderr_out::emit_json_object_with_fields(
+                        crate::stderr_out::StderrLevel::Info,
+                        None,
+                        &format!(
+                            "Derived --amount-cents {effective_amount_cents} from signed x402 payment proof."
+                        ),
+                        None,
+                        extra,
+                    );
+                }
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
                 let bounty_id = crate::text_fence::plain_typed_id(IdKind::Bounty, &view.bounty_id);
                 let asset = crate::text_fence::plain_ident(&view.asset, "[unsafe_ident]");
                 let status = crate::untrusted_fields::wire_name(&view.status);
-                let mut details = vec![
-                    format!(
-                        "paid_total={}/{} cents {asset}",
-                        view.paid_total_cents, view.amount_cents
-                    ),
-                    format!("status={status}"),
-                ];
+                let mut details = Vec::new();
+                if amount_cents_from_proof {
+                    details.push(format!(
+                        "settled_amount={effective_amount_cents} cents (from proof)"
+                    ));
+                }
+                details.push(format!(
+                    "paid_total={}/{} cents {asset}",
+                    view.paid_total_cents, view.amount_cents
+                ));
+                details.push(format!("status={status}"));
                 if let Some(tx_raw) = view.settlement_receipt_hashes.last().map(String::as_str) {
                     let safe_tx = crate::text_fence::plain_ident(tx_raw, "[unsafe_ident]");
                     details.push(format!("tx_hash={safe_tx}"));

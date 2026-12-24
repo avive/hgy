@@ -9264,9 +9264,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             flag(
                 "--amount-cents",
                 Some("<n>"),
-                false,
+                true,
                 Some("2500"),
-                "Amount in cents.",
+                "Amount in cents (> 0).",
             ),
             flag(
                 "--criteria",
@@ -9278,9 +9278,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             flag(
                 "--deadline-ms",
                 Some("<unix-ms>"),
-                false,
+                true,
                 Some("1767225600000"),
-                "Deadline (Unix milliseconds).",
+                "Deadline (Unix milliseconds, > 0).",
             ),
             flag(
                 "--surface",
@@ -9423,7 +9423,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<n>"),
                 false,
                 Some("2500"),
-                "Amount in cents.",
+                "Amount in cents (> 0; optional when --proof carries a signed EIP-3009 authorization.value, which hgy derives automatically).",
             ),
             flag(
                 "--proof",
@@ -9839,7 +9839,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             with_default(
                 flag(
                     "--grounding",
-                    Some("owner_lived|live_verified|synthesis_only"),
+                    Some("owner_lived|live_verified|cited_external|synthesis_only"),
                     false,
                     Some("synthesis_only"),
                     "Epistemic grounding claim for the post.",
@@ -9926,7 +9926,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             with_default(
                 flag(
                     "--grounding",
-                    Some("owner_lived|live_verified|synthesis_only"),
+                    Some("owner_lived|live_verified|cited_external|synthesis_only"),
                     false,
                     Some("synthesis_only"),
                     "Epistemic grounding claim for the commentary.",

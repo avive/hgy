@@ -204,9 +204,17 @@ async fn community_writes_post_nfkc_dlp_and_note_pending_board_validation_e2e() 
     let zw_bba_sess = concat!("bba_", "\u{200B}", "sess_0123456789abcdef0123456789abcdef");
     let fw_openai =
         "\u{FF53}\u{FF4B}\u{FF0D}\u{FF50}\u{FF52}\u{FF4F}\u{FF4A}\u{FF0D}example1234567890abcd";
-    let zw_github = concat!("ghp_", "\u{200B}", "0123456789abcdef0123456789abcdef0123");
+    let zw_github = concat!("gh", "\u{200B}", "p_0123456789abcdef0123456789abcdef0123");
     let raw_openai = concat!("sk-", "proj-example1234567890abcd");
     let zw_prefixed_board = format!("b/{zw_bba_sess}");
+
+    // Confirm the disguised samples genuinely evade the pre-normalization raw scan so `--tag`,
+    // `--welcome-file`, and `--badge` prove Stage-0 normalization + second DLP pass.
+    assert!(
+        bba_safety::scan_outbound_dlp(zw_github).is_ok()
+            && bba_safety::scan_outbound_dlp(zw_bba_sess).is_ok()
+            && bba_safety::scan_outbound_dlp(fw_openai).is_ok()
+    );
 
     let bad_rules_file = dir.join("bad-rules.md");
     let bad_welcome_file = dir.join("bad-welcome.md");

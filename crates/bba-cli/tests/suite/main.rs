@@ -107,6 +107,7 @@ mod cli_search_market_hint_empty_query_and_community_kind;
 mod cli_server_json_mismatch_never_echoes_peer_text;
 mod cli_signup_hgy_home_and_symlink_dir_ergonomics;
 mod cli_single_fence_text_output;
+mod cli_social_grounding_and_bounty_flag_contracts;
 mod cli_standing_and_appeal_validation_and_hooks;
 mod cli_text_output_markdown_structure;
 mod cli_tilde_path_expansion;

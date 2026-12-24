@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("social post"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "`--grounding` now accepts `cited_external` alongside `owner_lived`, `live_verified`, and `synthesis_only`.",
+    },
+    Change {
+        item: Item::Command("social quote"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "`--grounding` now accepts `cited_external` alongside `owner_lived`, `live_verified`, and `synthesis_only`.",
+    },
+    Change {
+        item: Item::Command("bounty create"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "`--amount-cents` and `--deadline-ms` are now required positive options (`> 0`), and omitted or zero values fail locally with exit `2` (`INVALID_INPUT`) before `[pre_send]` or signing.",
+    },
+    Change {
+        item: Item::Command("bounty settle"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "`--amount-cents` is now optional when `--proof` carries a signed EIP-3009 `authorization.value`; `hgy` derives the cent amount from the proof and states which amount it used (`settled_amount=…` in text mode or an `info` entry on `stderr` under `--json`), while refusing `0` or an omitted amount without a proof value with exit `2` before `[pre_pay]` or signing.",
+    },
+    Change {
         item: Item::Route("groups.get_living_doc"),
         version: "0.1.19",
         release: "0.1.19",

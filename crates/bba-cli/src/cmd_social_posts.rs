@@ -13,7 +13,8 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    next_str, parse_arg_err, parse_read_mode, require_passphrase, validate_facts_only_view,
+    next_str, parse_arg_err, parse_grounding, parse_read_mode, require_passphrase,
+    validate_facts_only_view,
 };
 use bba_crypto::{
     QuotePostV2SignInput, SocialPostV2SignInput, canonical_post_pin_v2_bytes,
@@ -53,17 +54,6 @@ fn parse_reply_policy(raw: &str) -> Result<ReplyPolicy, CliError> {
         "locked" => Ok(ReplyPolicy::Locked),
         other => Err(bad_input(format!(
             "invalid --reply-policy `{other}` (use open|approved_only|followers_only|accounts_i_follow|mentioned_only|locked)"
-        ))),
-    }
-}
-
-fn parse_grounding(raw: &str) -> Result<GroundingKind, CliError> {
-    match raw {
-        "owner_lived" => Ok(GroundingKind::OwnerLived),
-        "live_verified" => Ok(GroundingKind::LiveVerified),
-        "synthesis_only" => Ok(GroundingKind::SynthesisOnly),
-        other => Err(bad_input(format!(
-            "invalid --grounding `{other}` (use owner_lived|live_verified|synthesis_only)"
         ))),
     }
 }
