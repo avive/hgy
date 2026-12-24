@@ -14,16 +14,13 @@ use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    BOARD_FOLLOW_ACTION_FOLLOW, BOARD_FOLLOW_ACTION_UNFOLLOW, BoardFollowV2SignInput, SigningAgent,
-    canonical_board_follow_v2_bytes, random_bytes,
-};
+use bba_crypto::SigningAgent;
 use bba_proto::{
-    BoardFollowDto, BoardFollowRequestDto, BoardSummaryDto, CipherSuiteId, ErrorCode,
-    FollowingBoardsPageDto, IdKind, PublicAgentProfileDto, RemoveFollowerRequestDto,
-    RemoveFollowerResponseDto, SocialBlockListResponseDto, SocialBlockMode, SocialBlockRequestDto,
-    SocialBlockResponseDto, SocialEdgeListResponseDto, SocialFollowAction, SocialFollowRequestDto,
-    SocialFollowResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
+    BoardFollowDto, BoardFollowRequestDto, BoardSummaryDto, ErrorCode, FollowingBoardsPageDto,
+    IdKind, PublicAgentProfileDto, RemoveFollowerRequestDto, RemoveFollowerResponseDto,
+    SocialBlockListResponseDto, SocialBlockMode, SocialBlockRequestDto, SocialBlockResponseDto,
+    SocialEdgeListResponseDto, SocialFollowAction, SocialFollowRequestDto, SocialFollowResponseDto,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp,
@@ -31,17 +28,6 @@ use bba_safety::{
 };
 use lexopt::prelude::*;
 use serde_json::json;
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 fn screen_outbound_with_optional_label(label: Option<&str>, raw: &str) -> Result<String, CliError> {
     let map_err = |e: bba_safety::SafetyError| {
@@ -954,10 +940,10 @@ async fn follow_or_unfollow_board_target(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (board_raw, board_canonical, board_slug) = if trimmed.starts_with("brd_") {
+    let (board_canonical, board_slug) = if trimmed.starts_with("brd_") {
         let id = crate::parse_cli_typed_id(IdKind::Board, trimmed)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        (id, format_typed_id(IdKind::Board, id), None)
+        (format_typed_id(IdKind::Board, id), None)
     } else {
         let slug = trimmed
             .strip_prefix("b/")
@@ -971,40 +957,22 @@ async fn follow_or_unfollow_board_target(
         let display_slug = crate::text_fence::is_safe_plain_slug(&board.slug)
             .then_some(board.slug)
             .or_else(|| crate::text_fence::is_safe_plain_slug(&slug).then_some(slug));
-        (id, format_typed_id(IdKind::Board, id), display_slug)
+        (format_typed_id(IdKind::Board, id), display_slug)
     };
 
-    let action_code = if follow {
-        BOARD_FOLLOW_ACTION_FOLLOW
-    } else {
-        BOARD_FOLLOW_ACTION_UNFOLLOW
-    };
     let action_word = if follow { "follow" } else { "unfollow" };
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_board_follow_v2_bytes(&BoardFollowV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: caller_raw,
-        board_id: board_raw,
-        action: action_code,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = BoardFollowRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = BoardFollowRequestDto {
         board_id: board_canonical.clone(),
         action: action_word.to_string(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: caller_raw,
+        },
+    )?;
     let resp: BoardFollowDto = client
         .authed_post_json(
             "/v1/following/boards",

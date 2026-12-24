@@ -5,23 +5,20 @@
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::execute_stateful_channel_remove_member;
-use crate::cmd_community::{
-    fresh_v2_nonce, normalize_community_target, now_unix_ms, screen_outbound_text,
-};
+use crate::cmd_community::{normalize_community_target, screen_outbound_text};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, unexpected_arg_err,
+    parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{CommunityBanV2SignInput, canonical_community_ban_v2_bytes};
+use bba_crypto::CommunityContext;
 use bba_proto::{
-    COMMUNITY_TIMEOUT_MAX_MS, COMMUNITY_TIMEOUT_MIN_MS, CipherSuiteId, CommunityBanRequestDto,
+    COMMUNITY_TIMEOUT_MAX_MS, COMMUNITY_TIMEOUT_MIN_MS, CommunityBanRequestDto,
     CommunityBanStateDto, CommunityBansPageDto, CommunityViewDto, ErrorCode, GroupRemovalsPageDto,
-    IdKind, MAX_COMMUNITY_BAN_REASON_BYTES, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    parse_typed_id,
+    IdKind, MAX_COMMUNITY_BAN_REASON_BYTES, format_typed_id, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -120,14 +117,6 @@ impl BanSubAction {
             Self::Ban => "ban",
             Self::Timeout => "timeout",
             Self::Unban => "unban",
-        }
-    }
-
-    const fn action_code(self) -> u8 {
-        match self {
-            Self::Ban => 1,
-            Self::Timeout => 2,
-            Self::Unban => 3,
         }
     }
 
@@ -271,36 +260,21 @@ async fn run_community_ban_action(
     let (target_agent_id, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
 
     let path = format!("/v1/communities/{}/bans", percent_encode(&community_id_str));
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let msg = canonical_community_ban_v2_bytes(&CommunityBanV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: actor_agent_id,
-        community_id,
-        target_agent_id,
-        action: sub.action_code(),
-        duration_ms,
-        reason: clean_reason.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&msg)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CommunityBanRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CommunityBanRequestDto {
         target_agent_id: target_agent_str.clone(),
         action: sub.wire_action().to_string(),
         duration_ms,
         reason: clean_reason,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &CommunityContext {
+            agent_id: actor_agent_id,
+            community_id,
+        },
+    )?;
     let resp: CommunityBanStateDto = client
         .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;

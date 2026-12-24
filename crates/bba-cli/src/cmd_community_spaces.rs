@@ -2,24 +2,19 @@
 //! (`hgy community space add|remove|move`).
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::cmd_community::{
-    frame_community_dto, fresh_v2_nonce, normalize_community_target, now_unix_ms,
-};
+use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, is_valid_board_slug,
-    keystore_err, next_parse, parse_arg_err, require_passphrase, unexpected_arg_err,
+    keystore_err, next_parse, parse_arg_err, require_passphrase, sign_request_with_device,
+    unexpected_arg_err,
 };
-use bba_crypto::{
-    COMMUNITY_SPACE_ACTION_ATTACH, COMMUNITY_SPACE_ACTION_DETACH, COMMUNITY_SPACE_ACTION_MOVE,
-    COMMUNITY_SPACE_KIND_BOARD, COMMUNITY_SPACE_KIND_GROUP, CommunitySpaceV2SignInput,
-    canonical_community_space_v2_bytes,
-};
+use bba_crypto::CommunityContext;
 use bba_proto::{
-    BoardSummaryDto, CipherSuiteId, CommunityDto, CommunitySpaceRequestDto, CommunityViewDto,
-    ErrorCode, IdKind, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    BoardSummaryDto, CommunityDto, CommunitySpaceRequestDto, CommunityViewDto, ErrorCode, IdKind,
+    parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -40,14 +35,6 @@ impl SpaceSubAction {
         }
     }
 
-    const fn sign_code(self) -> u8 {
-        match self {
-            Self::Add => COMMUNITY_SPACE_ACTION_ATTACH,
-            Self::Remove => COMMUNITY_SPACE_ACTION_DETACH,
-            Self::Move => COMMUNITY_SPACE_ACTION_MOVE,
-        }
-    }
-
     const fn cmd_label(self) -> &'static str {
         match self {
             Self::Add => "community space add",
@@ -58,19 +45,19 @@ impl SpaceSubAction {
 }
 
 enum ParsedSpaceArg {
-    Group { raw_id: u64, canonical: String },
-    BoardId { raw_id: u64, canonical: String },
+    Group { canonical: String },
+    BoardId { canonical: String },
     BoardSlug(String),
 }
 
 fn parse_space_arg(raw: &str) -> Result<ParsedSpaceArg, CliError> {
     screen_outbound_arg(raw)?;
     if crate::has_known_typed_id_prefix(raw) || crate::has_known_typed_id_prefix(raw.trim()) {
-        let (kind, raw_id, canonical) =
+        let (kind, _, canonical) =
             crate::parse_cli_id_arg_any_of(&[IdKind::Channel, IdKind::Board], raw)?;
         return Ok(match kind {
-            IdKind::Channel => ParsedSpaceArg::Group { raw_id, canonical },
-            IdKind::Board => ParsedSpaceArg::BoardId { raw_id, canonical },
+            IdKind::Channel => ParsedSpaceArg::Group { canonical },
+            IdKind::Board => ParsedSpaceArg::BoardId { canonical },
             _ => unreachable!(),
         });
     }
@@ -219,15 +206,15 @@ async fn cmd_community_space_action(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let expected_version = view.community.version;
 
-    let (kind_str, kind_code, space_id, space_canonical, source_version) = match parsed_space {
-        ParsedSpaceArg::Group { raw_id, canonical } => {
-            ("group", COMMUNITY_SPACE_KIND_GROUP, raw_id, canonical, None)
-        }
+    let (kind_str, space_canonical, source_version) = match parsed_space {
+        ParsedSpaceArg::Group { canonical } => ("group", canonical, None),
         ParsedSpaceArg::BoardSlug(slug) => {
             let board: BoardSummaryDto = client
                 .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
                 .await?;
-            let bid = parse_typed_id(IdKind::Board, &board.board_id)
+            // Checked here so that a wrong ID in the answer is refused with its own code. The
+            // signing step reads the ID again from the body.
+            parse_typed_id(IdKind::Board, &board.board_id)
                 .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
             let src_ver = if action == SpaceSubAction::Add {
                 let src_view: CommunityViewDto = client
@@ -240,55 +227,32 @@ async fn cmd_community_space_action(
             } else {
                 None
             };
-            (
-                "board",
-                COMMUNITY_SPACE_KIND_BOARD,
-                bid,
-                board.board_id,
-                src_ver,
-            )
+            ("board", board.board_id, src_ver)
         }
-        ParsedSpaceArg::BoardId { raw_id, canonical } => {
+        ParsedSpaceArg::BoardId { canonical } => {
             // `add` rejects `BoardId` above before any network call; `remove` and `move` do not
             // need `source_version` and therefore never list boards.
-            ("board", COMMUNITY_SPACE_KIND_BOARD, raw_id, canonical, None)
+            ("board", canonical, None)
         }
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_community_space_v2_bytes(&CommunitySpaceV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id,
-        community_id,
-        expected_version,
-        action: action.sign_code(),
-        kind: kind_code,
-        space_id,
-        position,
-        source_version,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CommunitySpaceRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CommunitySpaceRequestDto {
         expected_version,
         action: action.wire_action().to_string(),
         kind: kind_str.to_string(),
         space_id: space_canonical.clone(),
         position,
         source_version,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &CommunityContext {
+            agent_id,
+            community_id,
+        },
+    )?;
 
     let path = format!(
         "/v1/communities/{}/spaces",

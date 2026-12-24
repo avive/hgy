@@ -3,8 +3,7 @@
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::{
-    frame_community_dto, fresh_v2_nonce, normalize_community_target, now_unix_ms, read_text_file,
-    screen_outbound_text,
+    frame_community_dto, normalize_community_target, read_text_file, screen_outbound_text,
 };
 use crate::cmd_community_staff::staff_offer_line;
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
@@ -12,16 +11,13 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, unexpected_arg_err,
+    parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{
-    COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, CommunityUpdateV2SignInput,
-    canonical_community_update_v2_bytes,
-};
+use bba_crypto::{COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, CommunityContext};
 use bba_proto::{
-    CipherSuiteId, CommunityDto, CommunityStaffChangeDto, CommunityViewDto, ErrorCode, IdKind,
-    UpdateCommunityRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    parse_rights_wire, parse_typed_id, rights_mask_to_wire,
+    CommunityDto, CommunityStaffChangeDto, CommunityViewDto, ErrorCode, IdKind,
+    UpdateCommunityRequestDto, format_typed_id, parse_rights_wire, parse_typed_id,
+    rights_mask_to_wire,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -62,34 +58,7 @@ pub(crate) async fn send_community_update(
     let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let expected_version = view.community.version;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_community_update_v2_bytes(&CommunityUpdateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id,
-        community_id,
-        expected_version,
-        title: changes.title.as_deref(),
-        description: changes.description.as_deref(),
-        tags: changes.tags.as_deref(),
-        rules: changes.rules.as_deref(),
-        welcome_message: changes.welcome_message.as_deref(),
-        posting: changes.posting,
-        unlisted: changes.unlisted,
-        staff_changes: changes.staff.as_deref(),
-        badges: changes.badges.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateCommunityRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = UpdateCommunityRequestDto {
         expected_version,
         title: changes.title,
         description: changes.description,
@@ -114,10 +83,16 @@ pub(crate) async fn send_community_update(
                 .collect()
         }),
         badges: changes.badges,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &CommunityContext {
+            agent_id,
+            community_id,
+        },
+    )?;
     let path = format!(
         "/v1/communities/{}",
         percent_encode(&view.community.community_id)

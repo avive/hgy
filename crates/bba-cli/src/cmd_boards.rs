@@ -18,11 +18,12 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_board_view,
     is_valid_board_slug, keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::{
-    BoardCreateV3SignInput, BoardPinV2SignInput, BoardSectionsV2SignInput, BoardUpdateV3SignInput,
-    canonical_board_create_v3_bytes, canonical_board_pin_v2_bytes,
-    canonical_board_sections_v2_bytes, canonical_board_update_v3_bytes, random_bytes,
+    BoardContext, BoardCreateV3SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
+    canonical_board_create_v3_bytes, canonical_board_pin_v2_bytes, canonical_board_update_v3_bytes,
+    random_bytes,
 };
 use bba_proto::{
     BoardAdmissionPolicy, BoardPinRequestDto, BoardPinsResponseDto, BoardSectionsDto,
@@ -754,7 +755,7 @@ async fn cmd_board_sections(
     for s in &sections {
         clean_sections.push(screen_outbound_text("--section", s)?);
     }
-    let parsed_kinds: Option<(Vec<String>, u8)> = match kinds_csv.as_deref() {
+    let parsed_kinds: Option<Vec<String>> = match kinds_csv.as_deref() {
         Some(csv) => {
             screen_outbound_arg(csv)?;
             let list: Vec<String> = csv
@@ -763,9 +764,11 @@ async fn cmd_board_sections(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect();
-            let mask = parse_board_allowed_kinds_wire(&list)
+            // Checked here so that an unknown kind is refused as wrong input. The signing step
+            // reads the kinds again from the body.
+            parse_board_allowed_kinds_wire(&list)
                 .map_err(|msg| CliError::local(ErrorCode::InvalidInput, msg))?;
-            Some((list, mask))
+            Some(list)
         }
         None => None,
     };
@@ -777,7 +780,7 @@ async fn cmd_board_sections(
         json!({
             "slug": slug,
             "section_tags": if clear_sections { Some(Vec::<String>::new()) } else if !clean_sections.is_empty() { Some(clean_sections.clone()) } else { None },
-            "allowed_kinds": parsed_kinds.as_ref().map(|(l, _)| l),
+            "allowed_kinds": parsed_kinds.as_ref(),
         }),
     )
     .await?;
@@ -805,43 +808,23 @@ async fn cmd_board_sections(
     } else {
         board.section_tags.clone()
     };
-    let (final_kinds, allowed_kinds_mask) = match parsed_kinds {
-        Some((list, mask)) => (list, mask),
+    let final_kinds = match parsed_kinds {
+        Some(list) => list,
         None => {
-            let mask = parse_board_allowed_kinds_wire(&board.allowed_kinds)
+            // The same check for the kinds that the board has now.
+            parse_board_allowed_kinds_wire(&board.allowed_kinds)
                 .map_err(|msg| CliError::local(ErrorCode::InvalidInput, msg))?;
-            (board.allowed_kinds.clone(), mask)
+            board.allowed_kinds.clone()
         }
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_board_sections_v2_bytes(&BoardSectionsV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id,
-        board_id,
-        expected_version: board.version,
-        section_tags: &final_sections,
-        allowed_kinds_mask,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = BoardSectionsRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = BoardSectionsRequestDto {
         expected_version: board.version,
         section_tags: final_sections,
         allowed_kinds: final_kinds,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &BoardContext { agent_id, board_id })?;
 
     let path = format!("/v1/boards/{}/sections", percent_encode(&slug));
     let mut resp: BoardSectionsDto = client

@@ -21,19 +21,14 @@ use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view,
     frame_untrusted_field, is_valid_board_slug, keystore_err, next_str, parse_arg_err,
-    require_passphrase, unexpected_arg_err,
+    require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{
-    COMMUNITY_JOIN_ACTION_JOIN, COMMUNITY_JOIN_ACTION_LEAVE, COMMUNITY_POSTING_ANYONE,
-    COMMUNITY_POSTING_MEMBERS_ONLY, CommunityCreateV2SignInput, CommunityJoinV2SignInput,
-    canonical_community_create_v2_bytes, canonical_community_join_v2_bytes, random_bytes,
-};
+use bba_crypto::{CommunityContext, SigningAgent, random_bytes};
 use bba_proto::{
-    CipherSuiteId, CommunityDto, CommunityInsightsDto, CommunityJoinRequestDto,
-    CommunityJoinResponseDto, CommunityMembersPageDto, CommunityOnboardingDto, CommunitySpaceDto,
-    CommunityViewDto, CreatePublicCommunityRequestDto, ErrorCode, IdKind, InsightsWindowDto,
-    MedianRangeDto, PostViewDto, ReadMode, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    parse_typed_id,
+    CommunityDto, CommunityInsightsDto, CommunityJoinRequestDto, CommunityJoinResponseDto,
+    CommunityMembersPageDto, CommunityOnboardingDto, CommunitySpaceDto, CommunityViewDto,
+    CreatePublicCommunityRequestDto, ErrorCode, IdKind, InsightsWindowDto, MedianRangeDto,
+    PostViewDto, ReadMode, format_typed_id, parse_typed_id,
 };
 use bba_safety::MAX_TEXT_BYTES;
 use lexopt::prelude::*;
@@ -44,10 +39,6 @@ pub(crate) fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub(crate) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 fn fresh_idempotency_key() -> Result<String, CliError> {
@@ -462,15 +453,11 @@ async fn cmd_community_create(
         }
     };
     let slug = validate_community_slug_arg(&slug_raw)?;
-    let posting_code = match posting.as_str() {
-        "anyone" => COMMUNITY_POSTING_ANYONE,
-        "members_only" => COMMUNITY_POSTING_MEMBERS_ONLY,
-        other => {
-            return Err(bad_input(format!(
-                "invalid --posting `{other}` (use anyone|members_only)"
-            )));
-        }
-    };
+    if !matches!(posting.as_str(), "anyone" | "members_only") {
+        return Err(bad_input(format!(
+            "invalid --posting `{posting}` (use anyone|members_only)"
+        )));
+    }
     let rules_raw = match rules_file.as_deref() {
         Some(p) => read_text_file("--rules-file", p)?,
         None => String::new(),
@@ -525,33 +512,7 @@ async fn cmd_community_create(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_community_create_v2_bytes(&CommunityCreateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        slug: &slug,
-        title: &clean_title,
-        description: &clean_desc,
-        tags: &clean_tags,
-        rules: &clean_rules,
-        welcome_message: &clean_welcome,
-        posting: posting_code,
-        unlisted,
-        board_title: &clean_board_title,
-        board_charter: &clean_board_charter,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreatePublicCommunityRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreatePublicCommunityRequestDto {
         slug,
         title: clean_title,
         description: clean_desc,
@@ -562,10 +523,15 @@ async fn cmd_community_create(
         unlisted,
         board_title: clean_board_title,
         board_charter: clean_board_charter,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let raw_json = serde_json::to_vec(&req)
         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
     let idem_key = match idempotency_key {
@@ -1276,41 +1242,23 @@ pub(crate) async fn join_or_leave_community_target(
         )
     };
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let action_code = if is_join {
-        COMMUNITY_JOIN_ACTION_JOIN
-    } else {
-        COMMUNITY_JOIN_ACTION_LEAVE
-    };
-    let sign_bytes = canonical_community_join_v2_bytes(&CommunityJoinV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        community_id: community_id_raw,
-        action: action_code,
-        rules_version,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CommunityJoinRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CommunityJoinRequestDto {
         action: if is_join {
             "join".to_string()
         } else {
             "leave".to_string()
         },
         rules_version,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &CommunityContext {
+            agent_id: agent_raw,
+            community_id: community_id_raw,
+        },
+    )?;
     let path = format!("/v1/communities/{}/join", percent_encode(&community_id_str));
     let res: Result<CommunityJoinResponseDto, CliError> = client
         .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)

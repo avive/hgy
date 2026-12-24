@@ -30,7 +30,8 @@ use bba_proto::{
     parse_rights_wire,
 };
 
-/// The signer and the community that the path names, found in the store.
+/// The signer and the community that the path names. A path with a `cmy_` ID gives the ID
+/// itself, and a path with a slug gives the ID that the store has for that slug.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommunityContext {
     pub agent_id: u64,

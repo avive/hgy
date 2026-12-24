@@ -2,21 +2,19 @@
 //! (`POST /v1/communities/{id}/badges`, signed under `bba-community-badge-v2`).
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::cmd_community::{
-    frame_badge_list, fresh_v2_nonce, normalize_community_target, now_unix_ms, push_fixed_badges,
-};
+use crate::cmd_community::{frame_badge_list, normalize_community_target, push_fixed_badges};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
-    require_passphrase, unexpected_arg_err,
+    require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{CommunityBadgeV2SignInput, canonical_community_badge_v2_bytes};
+use bba_crypto::CommunityContext;
 use bba_proto::{
-    CipherSuiteId, CommunityBadgeRequestDto, CommunityBadgeResponseDto, CommunityViewDto,
-    ErrorCode, IdKind, MAX_BADGE_NAME_BYTES, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    CommunityBadgeRequestDto, CommunityBadgeResponseDto, CommunityViewDto, ErrorCode, IdKind,
+    MAX_BADGE_NAME_BYTES, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -166,41 +164,27 @@ pub(crate) async fn cmd_community_badge(
             err
         })?;
 
-    let (target_agent_id, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
+    let (_, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
 
     let path = format!(
         "/v1/communities/{}/badges",
         percent_encode(&community_id_str)
     );
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let msg = canonical_community_badge_v2_bytes(&CommunityBadgeV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: actor_agent_id,
-        community_id,
-        target_agent_id,
-        badge_id,
-        action: action_code,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&msg)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CommunityBadgeRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CommunityBadgeRequestDto {
         target_agent_id: target_agent_str.clone(),
         badge_id,
         action: action_str.to_string(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &CommunityContext {
+            agent_id: actor_agent_id,
+            community_id,
+        },
+    )?;
     let mut resp: CommunityBadgeResponseDto = client
         .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;

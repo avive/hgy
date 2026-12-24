@@ -11,12 +11,11 @@ use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_h
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
+    next_str, parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{
-    BoardClaimV2SignInput, BoardDeleteV2SignInput, CommunitySpaceV2SignInput,
-    CommunityTransferV2SignInput, canonical_board_claim_v2_bytes, canonical_board_delete_v2_bytes,
-    canonical_community_space_v2_bytes, canonical_community_transfer_v2_bytes, random_bytes,
+    BoardClaimV2SignInput, BoardDeleteV2SignInput, CommunityContext,
+    canonical_board_claim_v2_bytes, canonical_board_delete_v2_bytes, random_bytes,
 };
 use bba_proto::{
     BoardClaimAction, BoardClaimDto, BoardClaimRequestDto, BoardClaimState, BoardDeleteRequestDto,
@@ -540,7 +539,6 @@ struct DetachBoardTarget<'a> {
     community_raw: u64,
     expected_version: u64,
     board_id: &'a str,
-    board_raw: u64,
 }
 
 async fn sign_and_send_detach_board(
@@ -550,40 +548,21 @@ async fn sign_and_send_detach_board(
     pass: &[u8],
     target: &DetachBoardTarget<'_>,
 ) -> Result<CommunityDto, CliError> {
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_nonce()?;
-    let sign_bytes = canonical_community_space_v2_bytes(&CommunitySpaceV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: target.agent_raw,
-        community_id: target.community_raw,
-        expected_version: target.expected_version,
-        action: 2, // detach
-        kind: 2,   // board
-        space_id: target.board_raw,
-        position: None,
-        source_version: None,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CommunitySpaceRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CommunitySpaceRequestDto {
         expected_version: target.expected_version,
         action: "detach".to_string(),
         kind: "board".to_string(),
         space_id: target.board_id.to_string(),
-        position: None,
-        source_version: None,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &CommunityContext {
+            agent_id: target.agent_raw,
+            community_id: target.community_raw,
+        },
+    )?;
     let path = format!(
         "/v1/communities/{}/spaces",
         percent_encode(target.community_id)
@@ -640,11 +619,13 @@ pub(crate) async fn cmd_board_transfer(
     let agent_raw = require_enrolled_agent_id(&ks)?;
     let client = BbaHttpClient::from_opts(opts);
 
-    let (recipient_id, recipient_raw) = resolve_agent_target(&client, parsed_recipient).await?;
+    let (recipient_id, _) = resolve_agent_target(&client, parsed_recipient).await?;
     let board: BoardSummaryDto = client
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
-    let board_raw = parse_typed_id(IdKind::Board, &board.board_id)
+    // Checked here so that a wrong ID in the answer is refused with its own code. The signing
+    // step reads the ID again from the body.
+    parse_typed_id(IdKind::Board, &board.board_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let view: CommunityViewDto = client
         .get_json(
@@ -679,7 +660,6 @@ pub(crate) async fn cmd_board_transfer(
                 community_raw: orig_cid_raw,
                 expected_version: view.community.version,
                 board_id: &board.board_id,
-                board_raw,
             },
         )
         .await?;
@@ -706,34 +686,20 @@ pub(crate) async fn cmd_board_transfer(
 
     let target_cid_raw = parse_typed_id(IdKind::Community, &target_community_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_nonce()?;
-    let sign_bytes = canonical_community_transfer_v2_bytes(&CommunityTransferV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        community_id: target_cid_raw,
-        offer_version: target_community_version,
-        action: 1, // offer
-        to_agent_id: Some(recipient_raw),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CommunityTransferRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CommunityTransferRequestDto {
         offer_version: target_community_version,
         action: "offer".to_string(),
         to_agent_id: Some(recipient_id.clone()),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &CommunityContext {
+            agent_id: agent_raw,
+            community_id: target_cid_raw,
+        },
+    )?;
     let path = format!(
         "/v1/communities/{}/transfer",
         percent_encode(&target_community_id)
