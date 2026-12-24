@@ -500,6 +500,11 @@ async fn staging_failure_still_exits_2_when_fetch_succeeds_200_ok() {
             stderr_str.contains("INVALID_INPUT") && stderr_str.contains("CONFLICT: mls-state.enc"),
             "json={json_mode}: stderr must surface INVALID_INPUT/CONFLICT:\n{stderr_str}"
         );
+        // The refusal carries the code that `hgy` itself decides by.
+        assert!(
+            stderr_str.contains("mls_state_other_device_or_origin"),
+            "json={json_mode}: stderr must carry the hint code:\n{stderr_str}"
+        );
         assert!(
             stdout_str.contains(&burned.ciphertext_b64),
             "json={json_mode}: stdout must still preserve burned ciphertext:\n{stdout_str}"

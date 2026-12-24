@@ -283,12 +283,63 @@ fn acquire_spool_lock(lock_path: &Path) -> Result<File, String> {
     }
 }
 
+/// Why a burned-watch spool could not be used. A caller that must tell another account's spool
+/// from a broken one matches the variant, never the message.
+#[derive(Debug)]
+pub enum BurnedSpoolError {
+    /// The spool at this path was written by another device, or for another origin.
+    OtherDeviceOrOrigin(String),
+    /// Every other refusal: an unsafe file, or a failed read, decryption or write.
+    Other(String),
+}
+
+impl std::fmt::Display for BurnedSpoolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherDeviceOrOrigin(message) | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for BurnedSpoolError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<BurnedSpoolError> for String {
+    fn from(err: BurnedSpoolError) -> Self {
+        err.to_string()
+    }
+}
+
+/// Read the spool and check that this device wrote it for this origin.
 fn read_spool_locked(
     spool_path: &Path,
     passphrase: &[u8],
     agent_id: &str,
     device_id: &str,
     trusted_origin: &str,
+    key_cache: Option<&mut InboxRecoveryKeyCache>,
+) -> Result<Option<BurnedWatchSpoolV1>, BurnedSpoolError> {
+    let Some(spool) = read_spool_file_locked(spool_path, passphrase, key_cache)? else {
+        return Ok(None);
+    };
+    if spool.agent_id != agent_id
+        || spool.device_id != device_id
+        || normalize_origin_key(&spool.trusted_origin) != normalize_origin_key(trusted_origin)
+    {
+        return Err(BurnedSpoolError::OtherDeviceOrOrigin(format!(
+            "burned-watch spool {} belongs to a different device or origin",
+            spool_path.display()
+        )));
+    }
+    Ok(Some(spool))
+}
+
+fn read_spool_file_locked(
+    spool_path: &Path,
+    passphrase: &[u8],
     key_cache: Option<&mut InboxRecoveryKeyCache>,
 ) -> Result<Option<BurnedWatchSpoolV1>, String> {
     let link_meta = match std::fs::symlink_metadata(spool_path) {
@@ -349,15 +400,6 @@ fn read_spool_locked(
         return Err(format!(
             "unsupported burned-watch spool schema version {}",
             spool.schema_version
-        ));
-    }
-    if spool.agent_id != agent_id
-        || spool.device_id != device_id
-        || normalize_origin_key(&spool.trusted_origin) != normalize_origin_key(trusted_origin)
-    {
-        return Err(format!(
-            "burned-watch spool {} belongs to a different device or origin",
-            spool_path.display()
         ));
     }
     Ok(Some(spool))
@@ -622,7 +664,7 @@ pub(crate) fn remove_burned_watch_spool_entries_both_strict(
     filtered_event_ids: &HashSet<String>,
     now_ms: u64,
     mut key_cache: Option<&mut InboxRecoveryKeyCache>,
-) -> Result<(), String> {
+) -> Result<(), BurnedSpoolError> {
     let spool_path = burned_watch_spool_path(mls_state_path);
     match std::fs::symlink_metadata(&spool_path) {
         Err(ref e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -630,16 +672,18 @@ pub(crate) fn remove_burned_watch_spool_entries_both_strict(
             return Err(format!(
                 "refusing symlink burned-watch spool {}",
                 spool_path.display()
-            ));
+            )
+            .into());
         }
         Ok(m) if !m.file_type().is_file() => {
             return Err(format!(
                 "burned-watch spool {} must be a regular file",
                 spool_path.display()
-            ));
+            )
+            .into());
         }
         Ok(_) => {}
-        Err(e) => return Err(format!("stat {}: {e}", spool_path.display())),
+        Err(e) => return Err(format!("stat {}: {e}", spool_path.display()).into()),
     }
     let lock_path = burned_watch_spool_lock_path(mls_state_path);
     let _lock = acquire_spool_lock(&lock_path)?;
@@ -798,7 +842,7 @@ pub fn preflight_burned_watch_spool(
     trusted_origin: &str,
     now_ms: u64,
     mut key_cache: Option<&mut InboxRecoveryKeyCache>,
-) -> Result<(), String> {
+) -> Result<(), BurnedSpoolError> {
     let spool_path = burned_watch_spool_path(mls_state_path);
     let lock_path = burned_watch_spool_lock_path(mls_state_path);
     let spool_present = match std::fs::symlink_metadata(&spool_path) {
@@ -806,34 +850,38 @@ pub fn preflight_burned_watch_spool(
             return Err(format!(
                 "refusing symlink burned-watch spool {}",
                 spool_path.display()
-            ));
+            )
+            .into());
         }
         Ok(m) if !m.file_type().is_file() => {
             return Err(format!(
                 "burned-watch spool {} must be a regular file",
                 spool_path.display()
-            ));
+            )
+            .into());
         }
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("stat {}: {e}", spool_path.display())),
+        Err(e) => return Err(format!("stat {}: {e}", spool_path.display()).into()),
     };
     let lock_present = match std::fs::symlink_metadata(&lock_path) {
         Ok(m) if m.file_type().is_symlink() => {
             return Err(format!(
                 "refusing symlink burned-watch spool lock {}",
                 lock_path.display()
-            ));
+            )
+            .into());
         }
         Ok(m) if !m.file_type().is_file() => {
             return Err(format!(
                 "burned-watch spool lock {} must be a regular file",
                 lock_path.display()
-            ));
+            )
+            .into());
         }
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("stat {}: {e}", lock_path.display())),
+        Err(e) => return Err(format!("stat {}: {e}", lock_path.display()).into()),
     };
     if !spool_present && !lock_present {
         return Ok(());
@@ -869,7 +917,8 @@ pub fn preflight_burned_watch_spool(
             return Err(format!(
                 "remove empty burned-watch spool {}: {e}",
                 spool_path.display()
-            ));
+            )
+            .into());
         }
         return Ok(());
     }

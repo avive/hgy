@@ -157,15 +157,14 @@ pub(crate) fn retire_quarantined_deliveries(
         ctx.now_ms,
         cache.as_deref_mut(),
     ) {
-        let paired_foreign_mls = err.contains("belongs to a different device or origin")
-            && matches!(
-                MlsSession::open_if_exists(opts, ks, ctx.passphrase),
-                Err(ref mls_err)
-                    if mls_err
-                        .body
-                        .message
-                        .contains("belongs to a different device or origin")
-            );
+        let paired_foreign_mls = matches!(
+            err,
+            crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
+        ) && matches!(
+            MlsSession::open_if_exists(opts, ks, ctx.passphrase),
+            Err(ref mls_err)
+                if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
+        );
         if !paired_foreign_mls {
             return Err(crate::CliError::local(
                 ErrorCode::InternalError,
@@ -239,11 +238,7 @@ pub(crate) fn retire_quarantined_deliveries(
             }
         }
         Ok(None) => {}
-        Err(err)
-            if err
-                .body
-                .message
-                .contains("belongs to a different device or origin") => {}
+        Err(err) if crate::mls_state::is_mls_state_of_other_device_or_origin(&err) => {}
         Err(err) => return Err(err),
     }
 

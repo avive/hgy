@@ -3736,15 +3736,14 @@ async fn cmd_watch_inner(
                 // (so live spooling is already skipped via `mls_state_belongs_to_other`). Every
                 // other refusal (insecure `0644`, symlink, corrupt AEAD, or a foreign spool
                 // paired with OUR own `mls-state.enc`) fails closed before connecting to SSE.
-                let paired_foreign_mls = e.contains("belongs to a different device or origin")
-                    && matches!(
-                        crate::mls_sync::MlsSession::open_if_exists(opts, &ks, &pass),
-                        Err(ref mls_err)
-                            if mls_err
-                                .body
-                                .message
-                                .contains("belongs to a different device or origin")
-                    );
+                let paired_foreign_mls = matches!(
+                    e,
+                    crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
+                ) && matches!(
+                    crate::mls_sync::MlsSession::open_if_exists(opts, &ks, &pass),
+                    Err(ref mls_err)
+                        if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
+                );
                 if !paired_foreign_mls {
                     return Err(CliError::local(
                         ErrorCode::InternalError,
@@ -4147,15 +4146,14 @@ async fn cmd_watch_inner(
                 }
                 Ok((Err(e), returned_cache)) => {
                     dlq_copy_cache = returned_cache;
-                    let paired_foreign_mls = e.contains("belongs to a different device or origin")
-                        && matches!(
-                            crate::mls_sync::MlsSession::open_if_exists(opts, &ks, &pass),
-                            Err(ref mls_err)
-                                if mls_err
-                                    .body
-                                    .message
-                                    .contains("belongs to a different device or origin")
-                        );
+                    let paired_foreign_mls = matches!(
+                        e,
+                        crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
+                    ) && matches!(
+                        crate::mls_sync::MlsSession::open_if_exists(opts, &ks, &pass),
+                        Err(ref mls_err)
+                            if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
+                    );
                     if paired_foreign_mls {
                         None
                     } else {
@@ -5280,10 +5278,7 @@ async fn cmd_watch_inner(
                             }
                         }
                         Err(e) => {
-                            if e.body
-                                .message
-                                .contains("belongs to a different device or origin")
-                            {
+                            if crate::mls_state::is_mls_state_of_other_device_or_origin(&e) {
                                 mls_state_belongs_to_other = true;
                             }
                             crate::cli_eprintln!(

@@ -2190,7 +2190,7 @@ pub(crate) fn load_unread_state(
             }
         },
         Err(msg) => {
-            if msg.contains("exceeds max size") {
+            if matches!(msg, crate::hooks_state::PrivateFileReadError::TooLarge(_)) {
                 emit_structured(
                     StderrLevel::Warn,
                     Some("unread_state_corrupt"),
@@ -2264,12 +2264,12 @@ pub(crate) fn save_unread_state_merged(
                     seed_cold_start(&mut fresh, id);
                     fresh
                 }
-                Err(msg) if msg.contains("exceeds max size") => {
+                Err(crate::hooks_state::PrivateFileReadError::TooLarge(_)) => {
                     let mut fresh = UnreadStateFile::new(id, now_ms);
                     seed_cold_start(&mut fresh, id);
                     fresh
                 }
-                Err(msg) => return Err(msg),
+                Err(err) => return Err(err.into()),
             };
         if !mutate(&mut disk_state, now_ms) {
             return Ok(());

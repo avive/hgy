@@ -298,7 +298,7 @@ fn load_group_join_epochs_blocking(
             }
         },
         Err(msg) => {
-            if msg.contains("exceeds max size") {
+            if matches!(msg, crate::hooks_state::PrivateFileReadError::TooLarge(_)) {
                 let formatted = format!(
                     "ignoring oversized group join epochs {}: {msg}",
                     path.display()
@@ -399,8 +399,10 @@ fn record_first_join_epoch_if_absent_blocking(
                 Err(_) => GroupJoinEpochsFile::new(id, now_ms),
             },
             Ok(None) => GroupJoinEpochsFile::new(id, now_ms),
-            Err(msg) if msg.contains("exceeds max size") => GroupJoinEpochsFile::new(id, now_ms),
-            Err(msg) => return Err(msg),
+            Err(crate::hooks_state::PrivateFileReadError::TooLarge(_)) => {
+                GroupJoinEpochsFile::new(id, now_ms)
+            }
+            Err(err) => return Err(err.into()),
         };
         if let Some(&existing) = disk.groups.get(canon_gid) {
             return Ok(Some(existing));

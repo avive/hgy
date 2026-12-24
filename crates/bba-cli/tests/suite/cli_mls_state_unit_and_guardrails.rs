@@ -7,9 +7,9 @@
 //! - bounded cached MLS message pruning (expiry + count/size limits)
 
 use bba_cli::mls_state::{
-    BURNED_INBOX_SIGNING_DOMAIN, BURNED_WATCH_SIGNING_DOMAIN, BurnedWatchSpoolEntry,
-    CachedMlsMessage, DocCacheOverflowReason, LocalFileWipeOutcome, LocalMlsStateV2,
-    MAX_BURNED_WATCH_SPOOL_ENTRIES, MAX_BURNED_WATCH_SPOOL_FILE_BYTES,
+    BURNED_INBOX_SIGNING_DOMAIN, BURNED_WATCH_SIGNING_DOMAIN, BurnedSpoolError,
+    BurnedWatchSpoolEntry, CachedMlsMessage, DocCacheOverflowReason, LocalFileWipeOutcome,
+    LocalMlsStateV2, MAX_BURNED_WATCH_SPOOL_ENTRIES, MAX_BURNED_WATCH_SPOOL_FILE_BYTES,
     MAX_BURNED_WATCH_SPOOL_PLAIN_BYTES, MAX_CACHED_MLS_MESSAGES,
     MAX_FORWARD_DISTANCE_PENDING_PER_CHANNEL, MAX_LOCAL_DOC_DOCS, MAX_LOCAL_DOC_TOTAL_BYTES,
     MAX_LOCAL_SNAPSHOTS_PER_DOC, MAX_PENDING_UNDECRYPTED_PER_CHANNEL,
@@ -1874,13 +1874,42 @@ fn burned_spool_capacity_refusal_perms_expiry_prune_wipe_and_rotation() {
                 "preflight_burned_watch_spool must refuse 0644 spool BEFORE connecting SSE",
             );
         assert!(
-            pf_err.contains("refusing insecure burned-watch spool"),
+            pf_err
+                .to_string()
+                .contains("refusing insecure burned-watch spool"),
             "unexpected preflight 0644 spool error: {pf_err}"
+        );
+        assert!(
+            matches!(pf_err, BurnedSpoolError::Other(_)),
+            "an unsafe spool is not reported as another device's: {pf_err:?}"
         );
         std::fs::set_permissions(&spool_path, std::fs::Permissions::from_mode(0o600))
             .expect("restore spool 0600");
         preflight_burned_watch_spool(&mls_path, pass, &agent, &dev1, origin, t0, None)
             .expect("preflight succeeds on valid 0600 spool");
+        // The same spool, asked about by another device or for another origin, is refused
+        // with the variant a caller matches to tell it from a broken spool.
+        let other_device =
+            preflight_burned_watch_spool(&mls_path, pass, &agent, &dev2, origin, t0, None)
+                .expect_err("another device's spool must be refused");
+        assert!(
+            matches!(other_device, BurnedSpoolError::OtherDeviceOrOrigin(_)),
+            "{other_device:?}"
+        );
+        let other_origin = preflight_burned_watch_spool(
+            &mls_path,
+            pass,
+            &agent,
+            &dev1,
+            "https://other.example",
+            t0,
+            None,
+        )
+        .expect_err("a spool written for another origin must be refused");
+        assert!(
+            matches!(other_origin, BurnedSpoolError::OtherDeviceOrOrigin(_)),
+            "{other_origin:?}"
+        );
     }
 
     // 3. Independent expiry pruning unlinks expired spool even with empty `event_ids`.

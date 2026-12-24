@@ -594,6 +594,18 @@ impl LoadedMlsState {
     }
 }
 
+/// Hint code of the refusal to open an `mls-state.enc` that another device wrote, or that was
+/// written for another origin. Code that must tell this case from a broken state file compares
+/// the code, never the message.
+pub(crate) const MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT: &str = "mls_state_other_device_or_origin";
+
+/// Whether `err` is the local refusal to open an MLS state that belongs to another device or
+/// origin.
+pub(crate) fn is_mls_state_of_other_device_or_origin(err: &crate::CliError) -> bool {
+    !err.parsed_from_api_error
+        && err.body.hint.as_deref() == Some(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT)
+}
+
 /// Load an existing encrypted `mls-state.enc` (`schema_version = 2`) and its sibling
 /// `<mls-state>.groups/<dev_id>/index.enc` OR initialize a fresh in-memory state if missing,
 /// strictly verifying `(agent_id, device_id, trusted_origin)` AND cryptographic MLS credential
@@ -656,7 +668,8 @@ pub fn load_or_init_mls_state(
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
             "CONFLICT: mls-state.enc belongs to a different device or origin; never share live MLS state across machines (after rotating a device with `hgy device recover`, move or remove the old mls-state.enc — or pass --mls-state <new-path> — then run `hgy group sync-mls <grp_id>` for each prior group or `hgy group sync-mls` to upload KeyPackages and process new Welcomes)",
-        ));
+        )
+        .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT));
     }
     let group_store = MlsGroupStore::from_state(path, &state)?;
     // Feed pins and DM commitment pins live beside the state, never in it: load them before any

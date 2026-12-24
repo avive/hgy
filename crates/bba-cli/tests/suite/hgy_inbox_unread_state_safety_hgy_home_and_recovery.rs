@@ -215,6 +215,38 @@ async fn inbox_unread_enforces_hgy_home_permissions_recovers_corrupt_and_guards_
     let repaired: Value = serde_json::from_slice(&fs::read(&corrupt_state)?)?;
     assert_eq!(repaired["schema_version"], 1, "{repaired}");
 
+    // 5b. An `unread-state.json` over the 2 MiB limit, with safe permissions, is not an unsafe
+    //     file: `--unread` warns, starts from a fresh state and writes it back.
+    let oversized_home = dir.join("oversized-home");
+    fs::create_dir_all(&oversized_home)?;
+    #[cfg(unix)]
+    fs::set_permissions(&oversized_home, fs::Permissions::from_mode(0o700))?;
+    let (oversized_ks, oversized_pass) =
+        repin_and_save_keystore(&oversized_home, &mut ks_final, &url, "ss-pass")?;
+    let oversized_state = oversized_home.join("unread-state.json");
+    write_private(&oversized_state, &vec![b' '; 2 * 1024 * 1024 + 1])?;
+    let out_oversized = run_hgy(
+        &dir,
+        &url,
+        &oversized_ks,
+        &oversized_pass,
+        &["--json", "inbox", "--unread"],
+        &[],
+    )
+    .await?;
+    let stderr_oversized = String::from_utf8_lossy(&out_oversized.stderr);
+    assert!(
+        out_oversized.status.success(),
+        "an oversized state should start fresh: {stderr_oversized}"
+    );
+    assert!(
+        stderr_oversized.contains("unread_state_corrupt")
+            && !stderr_oversized.contains("unread_state_unsafe"),
+        "{stderr_oversized}"
+    );
+    let fresh: Value = serde_json::from_slice(&fs::read(&oversized_state)?)?;
+    assert_eq!(fresh["schema_version"], 1, "{fresh}");
+
     // 6. Foreign-identity `unread-state.json` is never overwritten on `--unread` and refuses BOTH
     //    standalone `--ack all` AND inline `--unread --ack` with `CONFLICT` (Item 6).
     let foreign_home = dir.join("foreign-home");

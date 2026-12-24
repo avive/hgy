@@ -281,5 +281,6 @@ mod verified_identity_slice2_cli;
 mod watch_dead_letter_rows_and_pins;
 mod watch_hints_following_groups_and_lane_aliases;
 mod watch_replay_decrypts_only_mls_rows;
+mod watch_starts_beside_another_devices_mls_files;
 mod watch_wake_only_unit_and_cli_tests;
 mod whoami_standing_fetch_failure;

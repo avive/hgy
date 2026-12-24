@@ -34,10 +34,11 @@ mod io;
 mod types;
 
 pub use burned_spool::{
-    BurnedWatchSpoolEntry, MAX_BURNED_WATCH_SPOOL_ENTRIES, MAX_BURNED_WATCH_SPOOL_FILE_BYTES,
-    MAX_BURNED_WATCH_SPOOL_PLAIN_BYTES, append_burned_watch_spool_entry,
-    append_burned_watch_spool_entry_with_caps, append_burned_watch_spool_filtered_entry,
-    burned_watch_spool_lock_path, burned_watch_spool_path, preflight_burned_watch_spool,
+    BurnedSpoolError, BurnedWatchSpoolEntry, MAX_BURNED_WATCH_SPOOL_ENTRIES,
+    MAX_BURNED_WATCH_SPOOL_FILE_BYTES, MAX_BURNED_WATCH_SPOOL_PLAIN_BYTES,
+    append_burned_watch_spool_entry, append_burned_watch_spool_entry_with_caps,
+    append_burned_watch_spool_filtered_entry, burned_watch_spool_lock_path,
+    burned_watch_spool_path, preflight_burned_watch_spool,
     prune_expired_burned_watch_spool_entries, remove_burned_watch_spool_entries,
     remove_burned_watch_spool_filtered_entries,
 };
@@ -70,6 +71,7 @@ pub use group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile, canonical_device_id,
     canonical_group_id, classify_recognized_group_store_file, device_groups_dir, groups_root_dir,
 };
+pub(crate) use io::is_mls_state_of_other_device_or_origin;
 pub use io::{
     LoadedMlsState, MlsStateLock, MlsStateWipeReport, acquire_mls_state_lock,
     bundle_unpack_journal_path, check_bundle_unpack_not_in_progress, load_or_init_mls_state,

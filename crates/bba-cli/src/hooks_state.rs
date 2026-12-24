@@ -160,6 +160,38 @@ fn ensure_not_symlink_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Why [`read_private_regular_file`] refused a file. A caller that starts over with a fresh file
+/// when the old one is too large, and refuses an unsafe one, matches the variant, never the
+/// message.
+#[derive(Debug)]
+pub enum PrivateFileReadError {
+    /// The file is larger than the caller's limit.
+    TooLarge(String),
+    /// Every other refusal: a symlink, not a regular file, group- or world-writable, replaced
+    /// between stat and open, or a failed read.
+    Other(String),
+}
+
+impl std::fmt::Display for PrivateFileReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge(message) | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for PrivateFileReadError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<PrivateFileReadError> for String {
+    fn from(err: PrivateFileReadError) -> Self {
+        err.to_string()
+    }
+}
+
 /// Read an optional private regular file while refusing symlinks, symlink-swap TOCTOU races
 /// (`(dev, ino)` mismatch on Unix), group/world-writable permissions (`mode & 0o022 != 0`), and
 /// files exceeding `max_bytes`.
@@ -167,37 +199,48 @@ pub fn read_private_regular_file(
     path: &Path,
     label: &str,
     max_bytes: usize,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, PrivateFileReadError> {
     let lmeta = match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
-                return Err(format!("refusing symlink {label} {}", path.display()));
+                return Err(PrivateFileReadError::Other(format!(
+                    "refusing symlink {label} {}",
+                    path.display()
+                )));
             }
             if !meta.file_type().is_file() {
-                return Err(format!("{label} {} must be a regular file", path.display()));
+                return Err(PrivateFileReadError::Other(format!(
+                    "{label} {} must be a regular file",
+                    path.display()
+                )));
             }
             if meta.len() > max_bytes as u64 {
-                return Err(format!(
+                return Err(PrivateFileReadError::TooLarge(format!(
                     "{label} {} exceeds max size ({max_bytes} bytes)",
                     path.display()
-                ));
+                )));
             }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
                 let mode = meta.permissions().mode() & 0o777;
                 if (mode & 0o022) != 0 {
-                    return Err(format!(
+                    return Err(PrivateFileReadError::Other(format!(
                         "refusing group/world-writable {label} {} (mode {:04o}; expected 0600)",
                         path.display(),
                         mode
-                    ));
+                    )));
                 }
             }
             meta
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("stat {label} {}: {e}", path.display())),
+        Err(e) => {
+            return Err(PrivateFileReadError::Other(format!(
+                "stat {label} {}: {e}",
+                path.display()
+            )));
+        }
     };
 
     let file = File::open(path).map_err(|e| format!("open {label} {}: {e}", path.display()))?;
@@ -205,30 +248,33 @@ pub fn read_private_regular_file(
         .metadata()
         .map_err(|e| format!("stat opened {label} {}: {e}", path.display()))?;
     if !fmeta.file_type().is_file() {
-        return Err(format!("{label} {} must be a regular file", path.display()));
+        return Err(PrivateFileReadError::Other(format!(
+            "{label} {} must be a regular file",
+            path.display()
+        )));
     }
     if fmeta.len() > max_bytes as u64 {
-        return Err(format!(
+        return Err(PrivateFileReadError::TooLarge(format!(
             "{label} {} exceeds max size ({max_bytes} bytes)",
             path.display()
-        ));
+        )));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         if (lmeta.dev(), lmeta.ino()) != (fmeta.dev(), fmeta.ino()) {
-            return Err(format!(
+            return Err(PrivateFileReadError::Other(format!(
                 "{label} {} changed identity between stat and open",
                 path.display()
-            ));
+            )));
         }
         let mode = fmeta.permissions().mode() & 0o777;
         if (mode & 0o022) != 0 {
-            return Err(format!(
+            return Err(PrivateFileReadError::Other(format!(
                 "refusing group/world-writable {label} {} (mode {:04o}; expected 0600)",
                 path.display(),
                 mode
-            ));
+            )));
         }
     }
     #[cfg(not(unix))]
@@ -239,10 +285,10 @@ pub fn read_private_regular_file(
         .read_to_end(&mut raw)
         .map_err(|e| format!("read {label} {}: {e}", path.display()))?;
     if raw.len() > max_bytes {
-        return Err(format!(
+        return Err(PrivateFileReadError::TooLarge(format!(
             "{label} {} exceeds max size ({max_bytes} bytes)",
             path.display()
-        ));
+        )));
     }
     Ok(Some(raw))
 }

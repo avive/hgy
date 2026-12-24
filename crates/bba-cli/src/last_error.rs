@@ -287,6 +287,7 @@ pub fn load_last_error_for_origin(
             }
         }
         read_private_regular_file(&path, "last-error file", MAX_LAST_ERROR_FILE_BYTES)
+            .map_err(String::from)
     })
     .map_err(|e| bad_input(format!("cannot read last-error file: {e}")))?
     else {
