@@ -6302,7 +6302,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "sync-mls"],
-        "Upload KeyPackages, adopt Welcomes, repair broken groups, re-seal cached Living Docs, and (as group owner or admin) remove the keys of members that left; defers forward commits until read unless --skip-unread.",
+        "Upload KeyPackages, adopt Welcomes, repair groups, re-seal Living Docs, and remove the keys of members that left; --skip-unread doesn't wait for unread.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<grp_id>",
@@ -6338,7 +6338,8 @@ pub const COMMANDS: &[CommandSpec] = &[
             "GET /v1/groups/{id}/mls/commits",
             "GET /v1/groups/{id}/mls/member-keys",
             "GET /v1/groups/{id}/removals",
-            "GET /v1/inbox/unread-meta",
+            // Optional `GET /v1/inbox/unread-meta` (since 0.1.11) is omitted because this list
+            // sets the command's `Since` release, and the route is already covered by `inbox`.
             "POST /v1/groups/{id}/mls/commit",
         ],
     ),

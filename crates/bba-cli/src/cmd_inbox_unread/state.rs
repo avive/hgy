@@ -2841,6 +2841,23 @@ pub(crate) fn wipe_unread_state_if_owned(
     Ok((path, outcome))
 }
 
+/// The DM whose messages travel in the group `channel_id`, when this device's unread state knows it.
+pub(crate) fn dm_id_of_group(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    channel_id: &str,
+) -> Option<String> {
+    let id = UnreadStateIdentity::from_opts_and_keystore(opts, ks)?;
+    let path = resolve_unread_state_path(&opts.keystore_path).ok()?;
+    let loaded = load_unread_state(&path, &id, opts).ok()?;
+    loaded
+        .state
+        .dms
+        .into_iter()
+        .find(|(_, dm)| dm.group_id.as_deref() == Some(channel_id))
+        .map(|(dm_id, _)| dm_id)
+}
+
 /// Read-only lookup of a group's or DM's currently persisted MLS ack markers
 /// (`(contiguous_read_raw, sparse_acked_ids)`) from `unread-state.json` without modifying disk.
 /// Used by interactive readers (`foreground-reads.enc` proof barriers) to avoid letting already

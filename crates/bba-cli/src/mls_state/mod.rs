@@ -65,6 +65,7 @@ pub use commitment_pins::{
     MAX_COMMITMENT_PINS_FILE_BYTES, MAX_COMMITMENT_PINS_PER_SENDER,
     MAX_TRACKED_UNPINNED_COMMITMENTS, UnpinnedCommitmentRecord, eligible_dm_commitment_pin_request,
 };
+pub(crate) use group_store::has_pinned_messages;
 pub use group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile, canonical_device_id,
     canonical_group_id, classify_recognized_group_store_file, device_groups_dir, groups_root_dir,

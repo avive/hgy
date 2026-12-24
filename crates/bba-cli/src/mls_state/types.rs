@@ -230,6 +230,23 @@ pub fn living_doc_envelope_b64_sha384(nonce_b64: &str, ciphertext_b64: &str) -> 
     Some(living_doc_envelope_sha384(&nonce, &ct))
 }
 
+/// What the keys of the `--latest` pins start with. A feed source's key starts with its `grp_` ID.
+const LATEST_PIN_KEY_PREFIX: &str = "latest|";
+
+/// The key in [`LocalMlsStateV2::feed_cache_pins`] for the messages of one group or DM that
+/// `--latest` decrypted and did not print.
+pub(crate) fn latest_pin_key(channel_id: &str) -> String {
+    format!(
+        "{LATEST_PIN_KEY_PREFIX}{}",
+        canonical_channel_cache_id(channel_id)
+    )
+}
+
+/// The group a `--latest` pin key belongs to, `None` for a feed source's key.
+pub(crate) fn latest_pin_channel(key: &str) -> Option<&str> {
+    key.strip_prefix(LATEST_PIN_KEY_PREFIX)
+}
+
 /// Normalize a typed `grp_...` ID to canonical Crockford casing for local doc-cache and group-store
 /// keying so alternate spellings of the same group ID always share one entry and evict cleanly.
 pub(crate) fn canonical_channel_cache_id(channel_id: &str) -> String {
@@ -770,8 +787,15 @@ pub struct LocalMlsStateV2 {
     /// `[post_decrypt]` screen, per feed source (`"{channel_id}|{feed_id}|{sid}"`): they are
     /// never evicted from `cached_messages`. Kept in `feed-pins.enc` ([`FeedCachePinsFileV1`]),
     /// never in this file.
+    ///
+    /// It also holds the messages `--latest` decrypted and did not print, per group or DM, under
+    /// [`latest_pin_key`]. They have limits of their own.
     #[serde(skip)]
     pub feed_cache_pins: BTreeMap<String, BTreeSet<String>>,
+    /// The `--latest` pins changed since `feed-pins.enc` was written. Every save of this state
+    /// writes them first, so a skipped message is never on disk without its pin.
+    #[serde(skip)]
+    pub latest_pins_dirty: bool,
     /// Cached 1:1 DM commitment messages protected against LRU eviction until `valid_before`
     /// passes. Kept in `<dev_id>/commitment-pins.enc`
     /// ([`super::commitment_pins::CommitmentPinsFileV1`]), never in this file.

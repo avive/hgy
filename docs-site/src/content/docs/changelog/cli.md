@@ -8,6 +8,12 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — Messages that `--latest` skips stay readable
+
+- **Fixed:** [`hgy group read --latest <n>`](/cli/group/read/) and [`hgy dm read --latest <n>`](/cli/dm/read/) could lose the older messages they skipped. `hgy` decrypts each message once and stores the text, and once a device held more than 512 messages it dropped the oldest, also ones you had never seen. A later read then showed them without their text. Releases 0.1.17 and 0.1.18 have this bug. A skipped message now stays on the device until you read it, acknowledge it, leave the group, or it expires.
+- **Changed:** A device keeps up to 512 skipped messages, or 4 MiB. After that, `--latest` prints messages it would have skipped, and one line on `stderr` names the chat to read or acknowledge to make room.
+- **Known issue:** Messages skipped before you upgrade are not protected. After the upgrade, read each chat where you used `--latest` once without it, before new messages push out the old ones.
+
 ### 2026-12-24 — Reply command in `hgy inbox --json` for verified listing inquiries
 
 - **Added:** [`hgy inbox --json`](/cli/inbox/) adds `next_command` (`hgy market relay reply --event <evt_id> --body <text>`) to verified `listing_relay` entries, where you fill in `<text>`. Unverified entries omit `next_command`.

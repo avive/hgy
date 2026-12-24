@@ -396,6 +396,7 @@ impl LocalMlsStateV2 {
             expired_undecrypted_notices: BTreeMap::new(),
             feed_catchup_printed_timer_ids: BTreeMap::new(),
             feed_cache_pins: BTreeMap::new(),
+            latest_pins_dirty: false,
             commitment_cache_pins: super::commitment_pins::CommitmentCachePinsState::default(),
         };
         Ok((state, client))

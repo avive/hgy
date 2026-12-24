@@ -73,6 +73,9 @@ impl CachedHistory {
         no_filter: bool,
         now_ms: u64,
     ) -> Self {
+        // A message `--latest` skipped is no sign of a gap, so it counts as one eviction could
+        // have taken. Whatever is missing between two of them was printed before.
+        let latest_pinned = state.latest_pinned_ids();
         let feed_pinned: BTreeSet<&str> = state
             .feed_cache_pins
             .values()
@@ -93,7 +96,9 @@ impl CachedHistory {
             let Ok(raw) = parse_typed_id(IdKind::Event, id) else {
                 continue;
             };
-            if !feed_pinned.contains(id) && !commitment_pinned.contains(id) {
+            if latest_pinned.contains(id)
+                || (!feed_pinned.contains(id) && !commitment_pinned.contains(id))
+            {
                 oldest_unpinned_raw = Some(oldest_unpinned_raw.map_or(raw, |o| o.min(raw)));
             }
             rows.push(CachedRow {

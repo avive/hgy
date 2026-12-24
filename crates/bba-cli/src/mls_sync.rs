@@ -1148,6 +1148,7 @@ impl MlsSession {
         let now = now_unix_ms();
         self.state.prune_cached_messages(now);
         self.state.prune_pending_scheduled_dm_requests(now);
+        self.save_latest_pins()?;
         save_mls_state_locked(&self.path, passphrase, &mut self.state, &self._lock)?;
         if self.state.commitment_cache_pins.dirty {
             self.group_store
@@ -1289,6 +1290,13 @@ impl MlsSession {
     pub fn save_feed_pins(&self) -> Result<(), CliError> {
         self.group_store
             .write_feed_pins(&self.state.feed_cache_pins)?;
+        Ok(())
+    }
+
+    /// Persist the pins of messages that `--latest` skipped, when they changed.
+    pub(crate) fn save_latest_pins(&mut self) -> Result<(), CliError> {
+        self.group_store
+            .write_latest_pins_if_dirty(&mut self.state)?;
         Ok(())
     }
 
@@ -2656,6 +2664,7 @@ impl MlsSession {
         // Step (a): clear `pending_commits[grp]` header in `mls-state.enc` FIRST.
         let canon = Self::canonical_channel_key(channel_id);
         if self.remove_pending_commit_header(&canon) {
+            self.save_latest_pins()?;
             save_mls_state_locked(&self.path, passphrase, &mut self.state, &self._lock)?;
         }
         // Step (b): clear OpenMLS staged commit, rewrite `<grp>.enc` (`state_generation + 1`),
@@ -3702,6 +3711,7 @@ impl MlsSession {
         // commit + rewrite `<grp>.enc` + update `index.enc`/`mls-state.enc` SECOND -> unlink
         // `.pending.enc` THIRD).
         if self.remove_pending_commit_header(&canon) {
+            self.save_latest_pins()?;
             save_mls_state_locked(&self.path, passphrase, &mut self.state, &self._lock)?;
         }
         let _ = self.mls.clear_pending_commit(group);

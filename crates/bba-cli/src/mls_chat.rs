@@ -1640,6 +1640,13 @@ impl MlsReadCommitHandle {
         (out, saved)
     }
 
+    /// Release the `--latest` pins of this group or DM that `done` accepts, in memory.
+    pub(crate) fn release_latest_pins(&mut self, done: impl Fn(&str) -> bool) {
+        self.session
+            .state
+            .release_latest_pins(&self.channel_id, done);
+    }
+
     /// Return the list of disappearing/timer message IDs that must remain in the kept set until
     /// stdout flushes cleanly (Step 4 of doc 05 §4.3).
     pub(crate) fn printed_timer_msg_ids(&self) -> &[String] {
@@ -2434,6 +2441,9 @@ pub struct MlsIngestedPage {
     /// back by a hook, muted, or folded as a reaction. A run of several pages passes them back in
     /// [`MlsReadExecOptions::skip_prepared_ids`].
     pub(crate) prepared_msg_ids: Vec<String>,
+    /// Messages a `--latest` page decrypted and could not pin, because the pins are full: the
+    /// read prints them instead of skipping them.
+    pub(crate) unpinned_msg_ids: BTreeSet<String>,
     pub suppressed_filtered_count: usize,
     /// The messages counted in `suppressed_filtered_count`.
     pub(crate) suppressed_filtered_ids: Vec<String>,
@@ -3431,6 +3441,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         server_wire_rows: Vec::new(),
                         page_limit: limit,
                         prepared_msg_ids: Vec::new(),
+                        unpinned_msg_ids: BTreeSet::new(),
                         suppressed_filtered_count: 0,
                         suppressed_filtered_ids: Vec::new(),
                         deferred_by_scheduled_dm: false,
@@ -4368,6 +4379,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let past_generation_unreadable_idx: std::cell::RefCell<BTreeSet<usize>> =
         std::cell::RefCell::new(retained_past_gen_idx.clone());
 
+    let unpinned_msg_ids: std::cell::RefCell<BTreeSet<String>> =
+        std::cell::RefCell::new(BTreeSet::new());
+
     let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
                        state: &mut crate::mls_state::LocalMlsStateV2,
                        grp: &mut bba_crypto::MlsGroup,
@@ -4482,6 +4496,17 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         );
                     } else {
                         let _ = state.remove_pending_undecrypted_message(channel_id, &msg.msg_id);
+                        // `--latest` may skip this message, and a commit can save the state before
+                        // the page ends, so it is pinned before it is cached.
+                        if mode == MlsIngestMode::InteractiveCatchupPage
+                            && !state.try_pin_for_latest(
+                                channel_id,
+                                &msg.msg_id,
+                                dec.plaintext.len(),
+                            )
+                        {
+                            let _ = unpinned_msg_ids.borrow_mut().insert(msg.msg_id.clone());
+                        }
                     }
                     let _ = cache_decrypted_mls_message_if_eligible(
                         state,
@@ -6253,6 +6278,23 @@ async fn ingest_mls_channel_page_with_unread_inner(
         output_items.push((output_deadline, Value::Object(obj)));
     }
 
+    // A read passes over muted messages and reactions, and keeps or prints everything else that
+    // isn't readable, so none of them holds a `--latest` pin.
+    if matches!(
+        mode,
+        MlsIngestMode::InteractiveRead | MlsIngestMode::InteractiveCatchupPage
+    ) {
+        let passed_over: HashSet<&str> = prepared_msg_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !output_clean_readable_ids.contains(*id))
+            .collect();
+        session
+            .state
+            .release_latest_pins(channel_id, |id| passed_over.contains(id));
+        state_mutated |= session.state.latest_pins_dirty;
+    }
+
     // Step 2 (doc 05 §4.3): Save muted store first, then save `mls-state.enc` core (message cache
     // + updated kept set with timer plaintexts, set-aside ciphertexts, and muted/malformed items
     // removed) strictly BEFORE writing the group's advanced ratchet in Step 3.
@@ -6459,6 +6501,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         server_wire_rows,
         page_limit: limit,
         prepared_msg_ids,
+        unpinned_msg_ids: unpinned_msg_ids.into_inner(),
         suppressed_filtered_count,
         suppressed_filtered_ids,
         deferred_by_scheduled_dm,
@@ -6847,6 +6890,16 @@ pub(crate) async fn emit_and_finish_mls_read(
     handle.set_expired_dropped_ids(expired_dropped_ids);
     handle.set_skip_living_doc_rewrap(input.offline_partial);
     handle.set_foreground_proof_eval(fg_proof_eval);
+    if stdout_ok && !handle.step1_failed {
+        handle.release_latest_pins(|id| surviving_ids.contains(id));
+        if let Err(err) = handle.session.save_latest_pins() {
+            crate::cli_eprintln!(
+                "warning: could not release the printed messages on {} ({}); a later read releases them",
+                input.channel_id,
+                err.body.message
+            );
+        }
+    }
     handle
         .finish(
             opts,

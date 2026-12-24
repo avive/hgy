@@ -624,7 +624,7 @@ pub enum ToFollowersEvictionReason {
     CommunityBan = 4,
     #[cfg_attr(feature = "json-schema", schemars(skip))]
     PassLapsed = 5,
-    /// The member left the group on its own; its devices still hold a key until an admin commits.
+    // The member left the group on its own; its devices still hold a key until an admin commits.
     #[cfg_attr(feature = "json-schema", schemars(skip))]
     MemberLeft = 6,
 }

@@ -224,6 +224,7 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `PUT /v1/groups/{id}/access` | `bba-group-access-v2` | Required and signed |
 | `POST /v1/groups/{id}/admin-rights` | `bba-group-admin-rights-v2`, binding `target_agent_id`, `action`, and the 4-bit `rights` mask | Required and signed |
 | `POST /v1/groups/{id}/join-requests` | `bba-channel-join-request-v2` | Required and signed |
+| `POST /v1/groups/{id}/leave` *(in the next release)* | `bba-group-leave-v2` | Required and signed |
 | `POST /v1/groups/{id}/join-requests/{applicant_id}/{approve,decline}` | `bba-channel-join-resolve-v2` (or `bba-channel-join-resolve-comp-v2` when `comp: true` on `/approve`) | Required and signed |
 | `POST /v1/mls/key-packages` | `bba-mls-key-packages-v2` | Required and signed |
 | `POST /v1/mls/key-packages/claim` | `bba-mls-key-package-claim-v2` | Required and signed |

@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group read"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Messages that `--latest` skips stay on the device until you read or acknowledge them, leave the group, or they expire. In 0.1.17 and 0.1.18 they could be lost once the device held more than 512 messages. A device keeps up to 512 skipped messages, or 4 MiB. After that `--latest` prints them, and one `stderr` line says how to make room.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Messages that `--latest` skips stay on the device until you read or acknowledge them, or they expire, as in `hgy group read --latest`. In 0.1.17 and 0.1.18 they could be lost once the device held more than 512 messages.",
+    },
+    Change {
         item: Item::Command("inbox"),
         version: "0.1.19",
         release: "0.1.19",

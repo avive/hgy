@@ -129,6 +129,12 @@ pub fn device_groups_dir(mls_state_path: &Path, device_id: &str) -> Result<PathB
     Ok(groups_root_dir(mls_state_path).join(canon_dev))
 }
 
+/// Whether this device has pinned any cached message, without opening the state.
+pub(crate) fn has_pinned_messages(mls_state_path: &Path, device_id: &str) -> bool {
+    device_groups_dir(mls_state_path, device_id)
+        .is_ok_and(|dir| dir.join(FEED_PINS_FILE_NAME).exists())
+}
+
 enum ContainerOpenOutcome<T> {
     Ok(T),
     WrongKeyFingerprint,
@@ -1140,6 +1146,20 @@ impl MlsGroupStore {
             "",
         )?;
         atomic_write_secret_file(&self.device_dir, &target, "fpn", &sealed, "mls feed pins")
+    }
+
+    /// Write the pins when `--latest` changed them. Every save calls this before it writes the
+    /// messages: a pin without its message is harmless, a skipped message without its pin is lost
+    /// to the next eviction.
+    pub(crate) fn write_latest_pins_if_dirty(
+        &self,
+        state: &mut LocalMlsStateV2,
+    ) -> Result<(), MlsStateError> {
+        if state.latest_pins_dirty {
+            self.write_feed_pins(&state.feed_cache_pins)?;
+            state.latest_pins_dirty = false;
+        }
+        Ok(())
     }
 
     fn commitment_pins_hkdf_info(&self) -> Vec<u8> {
@@ -3269,6 +3289,7 @@ impl MlsGroupStore {
         lock: &MlsStateLock,
     ) -> Result<(), MlsStateError> {
         self.ensure_not_poisoned()?;
+        self.write_latest_pins_if_dirty(state)?;
 
         enum PlannedGroupWrite {
             SecretsOverlay {

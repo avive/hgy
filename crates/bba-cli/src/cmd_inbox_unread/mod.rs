@@ -240,12 +240,16 @@ pub(crate) async fn run_inbox_unread(
     if writable {
         let plan = report.ack_plan.clone();
         let do_ack = args.ack;
+        let mut acked_messages = Vec::new();
         save_unread_state_merged(
             &state_path,
             &identity,
             (!runtime.group_inventory_truncated).then_some(&runtime.active_group_ids),
             |disk, now_ms| {
                 let _ = apply_unread_scan_persistence(disk, now_ms, &checked_groups, &plan, do_ack);
+                if do_ack {
+                    acked_messages = acked_message_markers(disk);
+                }
                 true
             },
         )?;
@@ -257,6 +261,7 @@ pub(crate) async fn run_inbox_unread(
                 &plan.local_silent_retire_ids,
                 &plan.local_recovered_retire_ids,
             );
+            release_acked_latest_pins(opts, &ks, pass, &acked_messages);
         }
     }
 
@@ -368,6 +373,67 @@ fn retire_silent_kept_after_ack(
             pass,
             retire_recovered_ids,
             Some(&mut rec_key_cache),
+        );
+    }
+}
+
+/// What is acknowledged in the messages of one group or DM.
+struct AckedMessages {
+    group_id: String,
+    read_event_id: Option<String>,
+    acked_event_ids: BTreeSet<String>,
+}
+
+fn acked_message_markers(state: &UnreadStateFile) -> Vec<AckedMessages> {
+    let groups = state.groups.iter().map(|(group_id, grp)| AckedMessages {
+        group_id: group_id.clone(),
+        read_event_id: grp.read_event_id.clone(),
+        acked_event_ids: grp.acked_event_ids.clone(),
+    });
+    let dms = state.dms.values().filter_map(|dm| {
+        Some(AckedMessages {
+            group_id: dm.group_id.clone()?,
+            read_event_id: dm.read_mls_event_id.clone(),
+            acked_event_ids: dm.acked_mls_event_ids.clone(),
+        })
+    });
+    groups.chain(dms).collect()
+}
+
+/// Release the pins of messages that `--latest` skipped and an acknowledgement now covers.
+fn release_acked_latest_pins(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    pass: &[u8],
+    acked: &[AckedMessages],
+) {
+    let has_pins = ks.device_id.as_deref().is_some_and(|device_id| {
+        crate::mls_state::has_pinned_messages(
+            &crate::mls_state::resolve_mls_state_path(
+                opts.mls_state_path.as_deref(),
+                &opts.keystore_path,
+            ),
+            device_id,
+        )
+    });
+    if !has_pins {
+        return;
+    }
+    let released = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass).and_then(|open| {
+        let Some(mut session) = open else {
+            return Ok(());
+        };
+        for m in acked {
+            session.state.release_latest_pins(&m.group_id, |id| {
+                is_event_acked(m.read_event_id.as_deref(), &m.acked_event_ids, id)
+            });
+        }
+        session.save_latest_pins()
+    });
+    if let Err(err) = released {
+        crate::cli_eprintln!(
+            "warning: could not release the acknowledged messages that --latest skipped ({}); reading them releases them too",
+            err.body.message
         );
     }
 }
@@ -685,6 +751,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     let mut missing_frontier = false;
     let mut acked_group_markers: BTreeMap<String, (Option<String>, BTreeSet<String>)> =
         BTreeMap::new();
+    let mut acked_messages = Vec::new();
     save_unread_state_merged(&state_path, &identity, None, |disk, now_ms| {
         match &args.target {
             InboxAckTarget::All => {
@@ -842,6 +909,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 }
             }
         }
+        acked_messages = acked_message_markers(disk);
         dirty || had_unconsumed_scan
     })?;
 
@@ -853,6 +921,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
     }
 
     retire_acked_silent_kept_for_markers(opts, &ks, pass, &acked_group_markers);
+    release_acked_latest_pins(opts, &ks, pass, &acked_messages);
 
     if let Some(ref evt) = args.through
         && updated_count == 0

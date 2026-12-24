@@ -14,6 +14,7 @@ use super::types::{
     MAX_UNFILTERED_READ_WATERMARKS, PENDING_SCHEDULED_DM_TTL_MS, PENDING_UNDECRYPTED_RETRY_TTL_MS,
     PendingScheduledDmRequest, PersistedMlsGroupState, PersistedPendingUndecryptedMessage,
     PersistedTopicReceiveState, UnfilteredReadWatermark, canonical_channel_cache_id,
+    latest_pin_channel, latest_pin_key,
 };
 use bba_proto::EncryptedGroupMessageViewDto;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2002,8 +2003,9 @@ impl LocalMlsStateV2 {
 
     /// Prune expired cached decrypted messages (`expires_at_ms <= now_ms`) and enforce
     /// bounded count (`<= 512`) and total payload bytes (`<= 4 MiB`). Messages pinned by `hgy feed
-    /// read` ([`Self::feed_cache_pins`]) or unexpired 1:1 DM commitment pins
-    /// ([`Self::commitment_cache_pins`]) are never evicted for room.
+    /// read` or by `--latest` ([`Self::feed_cache_pins`]) or unexpired 1:1 DM commitment pins
+    /// ([`Self::commitment_cache_pins`]) are never evicted for room. The ones `--latest`
+    /// pinned have limits of their own and don't count here.
     pub fn prune_cached_messages(&mut self, now_ms: u64) {
         self.cached_messages
             .retain(|_, m| m.expires_at_ms.is_none_or(|exp| exp > now_ms));
@@ -2017,29 +2019,130 @@ impl LocalMlsStateV2 {
             .map(String::as_str)
             .collect();
         let commitment_pinned = self.commitment_cache_pins.active_pinned_event_ids(now_ms);
-        while self.cached_messages.len() > max_cached_mls_messages()
-            || self
-                .cached_messages
-                .values()
-                .map(|m| m.raw_payload_bytes.len())
-                .sum::<usize>()
-                > MAX_CACHED_MLS_MESSAGE_BYTES
-        {
-            let victim = self
+        let latest_pinned = self.latest_pinned_ids();
+        let (mut count, mut bytes) = self
+            .cached_messages
+            .iter()
+            .filter(|(k, _)| !latest_pinned.contains(k.as_str()))
+            .fold((0usize, 0usize), |(n, total), (_, m)| {
+                (n + 1, total.saturating_add(m.raw_payload_bytes.len()))
+            });
+        let mut victims: Vec<String> = Vec::new();
+        if count > max_cached_mls_messages() || bytes > MAX_CACHED_MLS_MESSAGE_BYTES {
+            let mut evictable: Vec<(u64, &String, usize)> = self
                 .cached_messages
                 .iter()
                 .filter(|(k, _)| {
                     !pinned.contains(k.as_str()) && !commitment_pinned.contains(k.as_str())
                 })
-                .min_by_key(|(_, m)| (m.created_at_ms, m.event_id.clone()))
-                .map(|(k, _)| k.clone());
-            match victim {
-                Some(k) => {
-                    let _ = self.cached_messages.remove(&k);
+                .map(|(k, m)| (m.created_at_ms, k, m.raw_payload_bytes.len()))
+                .collect();
+            evictable.sort();
+            for (_, id, len) in evictable {
+                if count <= max_cached_mls_messages() && bytes <= MAX_CACHED_MLS_MESSAGE_BYTES {
+                    break;
                 }
-                None => break,
+                count -= 1;
+                bytes = bytes.saturating_sub(len);
+                victims.push(id.clone());
             }
         }
+        for id in victims {
+            let _ = self.cached_messages.remove(&id);
+        }
+        self.drop_stale_latest_pins();
+    }
+
+    /// The cached messages that `--latest` decrypted and did not print.
+    pub(crate) fn latest_pinned_ids(&self) -> BTreeSet<&str> {
+        self.feed_cache_pins
+            .iter()
+            .filter(|(key, _)| latest_pin_channel(key).is_some())
+            .flat_map(|(_, ids)| ids)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// How many messages the feed sources pinned, and their payload bytes.
+    fn feed_source_pin_usage(&self) -> (usize, usize) {
+        self.feed_cache_pins
+            .iter()
+            .filter(|(key, _)| latest_pin_channel(key).is_none())
+            .flat_map(|(_, ids)| ids)
+            .fold((0, 0), |(count, bytes), id| {
+                let len = self
+                    .cached_messages
+                    .get(id)
+                    .map_or(0, |m| m.raw_payload_bytes.len());
+                (count + 1, bytes.saturating_add(len))
+            })
+    }
+
+    /// Pin the message `id`, which a `--latest` read just decrypted and is about to cache with
+    /// `len` payload bytes: its key is spent, so until it is printed the cache holds the only
+    /// copy. Returns `false` when the pins are full. The read then has to print it.
+    pub(crate) fn try_pin_for_latest(&mut self, channel_id: &str, id: &str, len: usize) -> bool {
+        let pinned = self.latest_pinned_ids();
+        if !pinned.contains(id) {
+            let (count, bytes) = pinned
+                .iter()
+                .filter_map(|p| self.cached_messages.get(*p))
+                .fold((0usize, 0usize), |(n, total), m| {
+                    (n + 1, total.saturating_add(m.raw_payload_bytes.len()))
+                });
+            if count >= max_cached_mls_messages()
+                || bytes.saturating_add(len) > MAX_CACHED_MLS_MESSAGE_BYTES
+            {
+                return false;
+            }
+        }
+        self.latest_pins_dirty |= self
+            .feed_cache_pins
+            .entry(latest_pin_key(channel_id))
+            .or_default()
+            .insert(id.to_string());
+        true
+    }
+
+    /// Release the `--latest` pins of one group or DM that `done` accepts: messages that were
+    /// printed, passed over by a read, or acknowledged.
+    pub(crate) fn release_latest_pins(&mut self, channel_id: &str, done: impl Fn(&str) -> bool) {
+        let key = latest_pin_key(channel_id);
+        let Some(ids) = self.feed_cache_pins.get_mut(&key) else {
+            return;
+        };
+        let before = ids.len();
+        ids.retain(|id| !done(id));
+        self.latest_pins_dirty |= ids.len() != before;
+        if ids.is_empty() {
+            let _ = self.feed_cache_pins.remove(&key);
+        }
+    }
+
+    /// The group or DM with the most `--latest` pins, by its `grp_` ID.
+    pub(crate) fn channel_with_most_latest_pins(&self) -> Option<&str> {
+        self.feed_cache_pins
+            .iter()
+            .filter_map(|(key, ids)| Some((ids.len(), latest_pin_channel(key)?)))
+            .max()
+            .map(|(_, channel_id)| channel_id)
+    }
+
+    /// Drop the `--latest` pins whose message left the cache (it expired, or a save stopped
+    /// between the pin and its message).
+    fn drop_stale_latest_pins(&mut self) {
+        let cached = &self.cached_messages;
+        let mut dropped = false;
+        self.feed_cache_pins.retain(|key, ids| {
+            if latest_pin_channel(key).is_none() {
+                return true;
+            }
+            let before = ids.len();
+            ids.retain(|id| cached.contains_key(id));
+            dropped |= ids.len() != before;
+            !ids.is_empty()
+        });
+        self.latest_pins_dirty |= dropped;
     }
 
     /// Pin, for the feed source `source_key`, the cached messages it is about to show
@@ -2055,14 +2158,7 @@ impl LocalMlsStateV2 {
     ) -> (BTreeSet<String>, Option<String>) {
         self.drop_stale_feed_pins();
         let mut pinned = BTreeSet::new();
-        let mut total: usize = self.feed_cache_pins.values().map(BTreeSet::len).sum();
-        let mut bytes: usize = self
-            .feed_cache_pins
-            .values()
-            .flatten()
-            .filter_map(|id| self.cached_messages.get(id))
-            .map(|m| m.raw_payload_bytes.len())
-            .sum();
+        let (mut total, mut bytes) = self.feed_source_pin_usage();
         for id in candidates {
             let Some(len) = self
                 .cached_messages
@@ -2140,14 +2236,7 @@ impl LocalMlsStateV2 {
         {
             return FeedPinAttempt::AlreadyPinned;
         }
-        let total: usize = self.feed_cache_pins.values().map(BTreeSet::len).sum();
-        let bytes: usize = self
-            .feed_cache_pins
-            .values()
-            .flatten()
-            .filter_map(|pinned| self.cached_messages.get(pinned))
-            .map(|m| m.raw_payload_bytes.len())
-            .sum();
+        let (total, bytes) = self.feed_source_pin_usage();
         if total >= MAX_FEED_CACHE_PINS || bytes.saturating_add(len) > MAX_FEED_CACHE_PINNED_BYTES {
             return FeedPinAttempt::Refused;
         }
@@ -2458,6 +2547,7 @@ impl LocalMlsStateV2 {
         }
         self.cached_messages
             .retain(|_, m| m.channel_id != channel_id && m.channel_id != canon);
+        self.release_latest_pins(&canon, |_| true);
         let _ = self.commitment_cache_pins.remove_channel(channel_id);
         if canon != channel_id {
             let _ = self.commitment_cache_pins.remove_channel(&canon);

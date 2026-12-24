@@ -9,7 +9,7 @@
 //! [`emit_and_finish_mls_read`] prints.
 
 use crate::client::{BbaHttpClient, CliError};
-use crate::cmd_inbox_unread::state::{explicit_ack_raw, resolve_unread_cursor};
+use crate::cmd_inbox_unread::state::{dm_id_of_group, explicit_ack_raw, resolve_unread_cursor};
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::{
@@ -299,6 +299,8 @@ pub(crate) async fn run_mls_read_latest(
 
     let mut page_idx = 0usize;
     let mut prepared_ids: HashSet<String> = HashSet::new();
+    // Messages that could not be kept for a later read, so this one prints them.
+    let mut unpinned_ids: HashSet<String> = HashSet::new();
 
     // What the read proof is built from: the rows of the new part and of every finished window.
     let mut proof_usable = true;
@@ -567,6 +569,7 @@ pub(crate) async fn run_mls_read_latest(
             .collect();
         caught_up.retain(|it| !page_prepared.contains(&it.msg_id));
         prepared_ids.extend(page_prepared.iter().cloned());
+        let page_unpinned = std::mem::take(&mut page.unpinned_msg_ids);
 
         let (cached_keys_after_page, kept_keys_after_page, store_can_be_freed) = {
             let st = page.commit_handle.state();
@@ -636,7 +639,8 @@ pub(crate) async fn run_mls_read_latest(
                 || (!is_explicit_timer
                     && kept_ids_at_start.contains(&mid)
                     && (is_clean_countable || !still_kept || not_saved_this_page))
-                || (is_clean_countable && !still_cached);
+                || (is_clean_countable && !still_cached)
+                || page_unpinned.contains(&mid);
 
             // A notice about a message that an earlier read already reported.
             if is_notice && !must_print {
@@ -690,6 +694,7 @@ pub(crate) async fn run_mls_read_latest(
         {
             last_saved_next_since = Some(ns.clone());
         }
+        unpinned_ids.extend(page_unpinned);
         page_idx += 1;
 
         if any_page_err {
@@ -892,7 +897,12 @@ pub(crate) async fn run_mls_read_latest(
     let mut combined_reactions: BTreeMap<String, (String, String, u64, DecodedMlsPayloadOutcome)> =
         BTreeMap::new();
 
+    let mut most_skipped_in: Option<String> = None;
     if let Some(sess) = MlsSession::open_if_exists(opts, &ks, pass)? {
+        most_skipped_in = sess
+            .state
+            .channel_with_most_latest_pins()
+            .map(str::to_string);
         let final_cached_ids: HashSet<String> =
             sess.state.cached_messages.keys().cloned().collect();
         let final_kept_ids: HashSet<String> = sess
@@ -1097,6 +1107,33 @@ pub(crate) async fn run_mls_read_latest(
         );
     }
 
+    let printed_unasked = count_messages(&caught_up, read_from_raw).saturating_sub(args.latest);
+    let unpinned_printed = caught_up
+        .iter()
+        .filter(|it| it.counts(read_from_raw))
+        .take(printed_unasked)
+        .filter(|it| unpinned_ids.contains(&it.msg_id))
+        .count();
+    if unpinned_printed > 0
+        && let Some(ref holder) = most_skipped_in
+    {
+        let holder_dm = if *holder == channel_id {
+            dm_id.clone()
+        } else {
+            dm_id_of_group(opts, &ks, holder)
+        };
+        let (read_holder, ack_target) = match holder_dm {
+            Some(d) => (format!("hgy dm read {d}"), format!("dm:{d}")),
+            None => (
+                format!("hgy group read {holder}"),
+                format!("group:{holder}"),
+            ),
+        };
+        crate::cli_eprintln!(
+            "hgy mls: also printed {unpinned_printed} older message(s) on {channel_id}: this device keeps no more skipped messages; to free room, read the ones skipped before with `{read_holder}`, or run `hgy inbox --unread` and acknowledge them with `hgy inbox --ack {ack_target}`"
+        );
+    }
+
     let filter_flags = match (args.include_filtered, args.no_filter) {
         (_, true) => " --no-filter",
         (true, false) => " --include-filtered",
@@ -1261,7 +1298,7 @@ pub(crate) async fn run_mls_read_latest(
             }
         });
 
-    let handle = MlsReadCommitHandle::open_for_latest_finish(
+    let mut handle = MlsReadCommitHandle::open_for_latest_finish(
         opts,
         client,
         ks,
@@ -1273,6 +1310,9 @@ pub(crate) async fn run_mls_read_latest(
         now_unix_ms(),
         step1_failed_write_err.is_some(),
     )?;
+
+    // What `--unread` hides was acknowledged, so it needs no pin.
+    handle.release_latest_pins(|id| is_acked(id, unread_raw_bound));
 
     let print_input = MlsReadPrintInput {
         channel_id,
