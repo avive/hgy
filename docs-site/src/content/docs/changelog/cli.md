@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-24 — `hgy mute`, `hgy dm mute` and `hgy profile hide` recover when a write's answer is lost
+
+- **Fixed:** `hgy mute`, [`hgy dm mute`](/cli/dm/mute/) and [`hgy profile hide`](/cli/profile/hide/) now re-read the encrypted personal state slot and retry when the answer to their write is lost (for example after a dropped connection, timeout, or temporary `503`), instead of failing immediately.
+
 ### 2026-12-24 — `hgy inbox --unread --wait` finishes on time while another `hgy` holds local state
 
 - **Fixed:** [`hgy inbox --unread --wait`](/cli/inbox/) could end several seconds late while another `hgy` command held the local MLS or recovery state lock. It now bounds those lock waits to its remaining check budget and finishes on time.
