@@ -10,6 +10,7 @@ use super::types::{
     MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
     canonical_channel_cache_id,
 };
+use crate::private_file::{rename_into_place, sync_dir};
 use bba_crypto::{
     EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup, PersistedMlsClientSnapshot, RootIdentity,
     SealedKeystore, open_mls_state, random_bytes, seal_mls_state,
@@ -17,7 +18,7 @@ use bba_crypto::{
 use bba_proto::{ErrorCode, IdKind, parse_typed_id};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -63,24 +64,7 @@ pub(crate) fn ensure_private_parent_dir(parent: &Path) -> Result<(), MlsStateErr
 }
 
 pub(crate) fn sync_parent_dir(parent: &Path) -> Result<(), MlsStateError> {
-    #[cfg(unix)]
-    {
-        let dir = File::open(parent).map_err(|e| {
-            MlsStateError::new(
-                ErrorCode::InternalError,
-                format!("open directory {} for fsync: {e}", parent.display()),
-            )
-        })?;
-        dir.sync_all().map_err(|e| {
-            MlsStateError::new(
-                ErrorCode::InternalError,
-                format!("fsync directory {}: {e}", parent.display()),
-            )
-        })?;
-    }
-    #[cfg(not(unix))]
-    let _ = parent;
-    Ok(())
+    sync_dir(parent).map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))
 }
 
 /// Path of the durable restore-in-progress journal `<HGY_HOME>/.bba-bundle-unpack.in-progress`
@@ -899,45 +883,9 @@ pub(crate) fn save_mls_state_core_locked(
             }
         };
 
-        let rand_suffix = random_bytes::<8>()
-            .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
-        let mut hex = String::with_capacity(16);
-        for b in rand_suffix {
-            use std::fmt::Write as _;
-            let _ = write!(&mut hex, "{b:02x}");
-        }
-        let tmp_path = parent.join(format!(".bba-mls-state-{hex}.tmp"));
-
-        let mut open_opts = OpenOptions::new();
-        open_opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            open_opts.mode(0o600);
-            apply_safe_secret_open_flags(&mut open_opts);
-        }
-        let mut file = open_opts.open(&tmp_path).map_err(|e| {
-            MlsStateError::new(
-                ErrorCode::InternalError,
-                format!("create temp mls-state {}: {e}", tmp_path.display()),
-            )
-        })?;
-        if let Err(e) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(MlsStateError::new(
-                ErrorCode::InternalError,
-                format!("write temp mls-state {}: {e}", tmp_path.display()),
-            ));
-        }
-        drop(file);
-        if let Err(e) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(MlsStateError::new(
-                ErrorCode::InternalError,
-                format!("rename temp mls-state -> {}: {e}", path.display()),
-            ));
-        }
-        Ok(())
+        rename_into_place(path, ".bba-mls-state-", &encoded).map_err(|e| {
+            MlsStateError::new(ErrorCode::InternalError, format!("save mls-state: {e}"))
+        })
     })();
     if let Err(err) = write_and_rename {
         state.generation = prev_generation;

@@ -40,6 +40,7 @@ use super::types::{
     MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION, MlsStateError,
     PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
 };
+use crate::private_file::replace;
 use bba_crypto::{
     EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup,
     MlsStorageDirtyState, PersistedMlsGroupSnapshot, RootIdentity, aes256_gcm_open,
@@ -52,7 +53,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
@@ -406,7 +407,6 @@ fn random_hex_16() -> Result<String, MlsStateError> {
 }
 
 fn atomic_write_secret_file(
-    dir: &Path,
     target: &Path,
     tmp_prefix: &str,
     bytes: &[u8],
@@ -426,48 +426,8 @@ fn atomic_write_secret_file(
             ));
         }
     }
-    let hex = random_hex_16()?;
-    let tmp_path = dir.join(format!(".bba-{tmp_prefix}-{hex}.tmp"));
-    let mut open_opts = OpenOptions::new();
-    open_opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open_opts.mode(0o600);
-        apply_safe_secret_open_flags(&mut open_opts);
-    }
-    let mut file = open_opts.open(&tmp_path).map_err(|e| {
-        MlsStateError::new(
-            ErrorCode::InternalError,
-            format!("create temp {label} {}: {e}", tmp_path.display()),
-        )
-    })?;
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(MlsStateError::new(
-            ErrorCode::InternalError,
-            format!("write temp {label} {}: {e}", tmp_path.display()),
-        ));
-    }
-    drop(file);
-    if let Ok(meta) = std::fs::symlink_metadata(target)
-        && meta.file_type().is_symlink()
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(MlsStateError::new(
-            ErrorCode::InvalidInput,
-            format!("refusing symlink target {label} {}", target.display()),
-        ));
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(MlsStateError::new(
-            ErrorCode::InternalError,
-            format!("rename temp {label} -> {}: {e}", target.display()),
-        ));
-    }
-    sync_parent_dir(dir)?;
-    Ok(())
+    replace(target, &format!(".bba-{tmp_prefix}-"), bytes)
+        .map_err(|e| MlsStateError::new(ErrorCode::InternalError, format!("save {label}: {e}")))
 }
 
 fn unlink_regular_file_if_exists(
@@ -862,7 +822,6 @@ impl MlsGroupStore {
         )?;
         let target = self.device_dir.join(format!("{canon}.announce.enc"));
         atomic_write_secret_file(
-            &self.device_dir,
             &target,
             &format!("ann-{canon}"),
             &sealed,
@@ -990,13 +949,7 @@ impl MlsGroupStore {
             "",
         )?;
         let target = self.device_dir.join(format!("{canon}.name.enc"));
-        atomic_write_secret_file(
-            &self.device_dir,
-            &target,
-            &format!("gnm-{canon}"),
-            &sealed,
-            "mls group name",
-        )
+        atomic_write_secret_file(&target, &format!("gnm-{canon}"), &sealed, "mls group name")
     }
 
     /// Remove this device's record of one group's private name, if any.
@@ -1139,7 +1092,7 @@ impl MlsGroupStore {
             "mls feed pins",
             "",
         )?;
-        atomic_write_secret_file(&self.device_dir, &target, "fpn", &sealed, "mls feed pins")
+        atomic_write_secret_file(&target, "fpn", &sealed, "mls feed pins")
     }
 
     /// Write the pins when `--latest` changed them. Every save calls this before it writes the
@@ -1286,13 +1239,7 @@ impl MlsGroupStore {
             "mls commitment pins",
             "",
         )?;
-        atomic_write_secret_file(
-            &self.device_dir,
-            &target,
-            "cmp",
-            &sealed,
-            "mls commitment pins",
-        )
+        atomic_write_secret_file(&target, "cmp", &sealed, "mls commitment pins")
     }
 
     fn dm_openings_hkdf_info(&self) -> Vec<u8> {
@@ -1424,7 +1371,7 @@ impl MlsGroupStore {
             "mls dm openings",
             "",
         )?;
-        atomic_write_secret_file(&self.device_dir, &path, "dmo", &sealed, "mls dm openings")
+        atomic_write_secret_file(&path, "dmo", &sealed, "mls dm openings")
     }
 
     fn foreground_reads_hkdf_info(&self) -> Vec<u8> {
@@ -1602,13 +1549,7 @@ impl MlsGroupStore {
             "mls foreground reads",
             "",
         )?;
-        atomic_write_secret_file(
-            &self.device_dir,
-            &path,
-            "fgr",
-            &sealed,
-            "mls foreground reads",
-        )
+        atomic_write_secret_file(&path, "fgr", &sealed, "mls foreground reads")
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/bundle-claim.enc`.
@@ -1803,13 +1744,7 @@ impl MlsGroupStore {
         self.ensure_device_dirs()?;
         let sealed = self.seal_bundle_claim_bytes(claim)?;
         let target = self.bundle_claim_path();
-        atomic_write_secret_file(
-            &self.device_dir,
-            &target,
-            "bcl",
-            &sealed,
-            "mls bundle claim",
-        )
+        atomic_write_secret_file(&target, "bcl", &sealed, "mls bundle claim")
     }
 
     /// Materialize `index.enc` on disk when absent (used by `hgy bundle pack --first` on a
@@ -2151,7 +2086,7 @@ impl MlsGroupStore {
             "; remove unused local group state to free space",
         )?;
         let target = self.index_path();
-        atomic_write_secret_file(&self.device_dir, &target, "gix", &sealed, "mls group index")
+        atomic_write_secret_file(&target, "gix", &sealed, "mls group index")
     }
 
     /// Read-only active-group collection for in-place `hgy device recover` rotation without
@@ -2383,13 +2318,7 @@ impl MlsGroupStore {
             "",
         )?;
         let target = self.core_tx_path();
-        atomic_write_secret_file(
-            &self.device_dir,
-            &target,
-            "cor",
-            &sealed,
-            "mls core transaction",
-        )
+        atomic_write_secret_file(&target, "cor", &sealed, "mls core transaction")
     }
 
     fn read_core_tx_file_raw(
@@ -2710,7 +2639,6 @@ impl MlsGroupStore {
         )?;
         let target = self.device_dir.join(format!("{canon_grp}.enc"));
         atomic_write_secret_file(
-            &self.device_dir,
             &target,
             &format!("grp-{canon_grp}"),
             &sealed,
@@ -2789,7 +2717,6 @@ impl MlsGroupStore {
         )?;
         let target = self.device_dir.join(format!("{canon_grp}.secrets.enc"));
         atomic_write_secret_file(
-            &self.device_dir,
             &target,
             &format!("msc-{canon_grp}"),
             &sealed,
@@ -3744,7 +3671,6 @@ impl MlsGroupStore {
         )?;
         let target = self.device_dir.join(format!("{canon}.pending.enc"));
         atomic_write_secret_file(
-            &self.device_dir,
             &target,
             &format!("pcm-{canon}"),
             &sealed,
