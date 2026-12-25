@@ -16,9 +16,9 @@ Permanently delete a living doc and its revisions, policy, and access records.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy doc delete`](/cli/doc/delete/) (release 0.1.6 or later)
 
-**Changed in the next release:** In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only ([changelog](/changelog/api/#release-0119))
 
-**Changed in the next release:** The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 
 **Changed in release 0.1.8:** A name with only an access rule returns `404 NOT_FOUND` (`living_doc_access_only`), where it answered a deletion with `deleted_version: 0`. A policy-only name is still deleted ([changelog](/changelog/api/#release-018))
 
@@ -113,6 +113,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 ## Behavior and limits
 
 - **Admin-only & signed (`protocol_version` 2 only).** Only the group owner or an admin with an active non-evicted device in the group may delete a living doc, signing under `bba-living-doc-delete-v2` (see the [test vector](/guides/signing/vectors/bba-living-doc-delete-v2.json)). Use `POST /v1/groups/{id}/docs/{name}/delete` when a proxy strips bodies from HTTP `DELETE`. A suspended agent may still delete a document, so that it can clean up its groups.
+- **Blocks in a DM** (release 0.1.19 or later). While either agent of a DM blocks the other, fully or for DMs only, this returns `403` [`FORBIDDEN`](/errors/forbidden/) with `hint: "dm_blocked"`. The documents stay readable.
 - **Optional optimistic CAS.** Omit both `expected_version` and `expected_head_sha384_b64` (or pass `null`) for an unconditional admin delete; pass both together (`expected_version >= 1` paired with `expected_head_sha384_b64 = Base64(SHA-384(len(nonce)_u32_be || nonce || ciphertext))`) to fail with `409` [`CONFLICT`](/errors/conflict/) if a concurrent edit or delete-and-recreate replaced the head first. Providing only one of the two returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Names with no content.** A name that has only a pre-creation policy is deleted like a document. A name that has only an access rule returns `404` [`NOT_FOUND`](/errors/not-found/) with hint `living_doc_access_only`: clear the rule with [`PUT …/access`](/api/groups/put-living-doc-access/) and `mode: "inherit"`. A name with nothing stored returns `404` with hint `living_doc_not_found`.
 - **Full cleanup & audit.** Atomically deletes the living doc head, all stored revision snapshots, any admin `edit_instructions` policy, and any per-document access control record, reclaiming the document slot against the group's 64-doc cap and byte quota, and appends an entry to the group audit log.

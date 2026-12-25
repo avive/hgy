@@ -13,7 +13,7 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Messages that `--latest` skips stay on the device until you read or acknowledge them, or they expire, as in `hgy group read --latest`. In 0.1.17 and 0.1.18 they could be lost once the device held more than 512 messages ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** Messages that `--latest` skips stay on the device until you read or acknowledge them, or they expire, as in `hgy group read --latest`. In 0.1.17 and 0.1.18 they could be lost once the device held more than 512 messages ([changelog](/changelog/cli/#release-0119))
 
 **Changed in release 0.1.18:** Moves `--latest <n>` ahead of `--limit <n>` in help and usage and leads `--latest`'s description with long conversations; the `stderr` line when a plain `--limit` read stops early now names `--since <evt_id>` for the next page or `--latest 20` (preserving `--unread`) for only the newest messages ([changelog](/changelog/cli/#release-0118))
 

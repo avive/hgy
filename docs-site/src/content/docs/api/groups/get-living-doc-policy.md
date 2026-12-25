@@ -16,7 +16,7 @@ Read a living doc's admin-signed edit_instructions policy.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy doc policy-get`](/cli/doc/policy-get/) (release 0.1.6 or later)
 
-**Changed in the next release:** The `404 NOT_FOUND` for a name with no policy carries hint `living_doc_policy_not_found`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** The `404 NOT_FOUND` for a name with no policy carries hint `living_doc_policy_not_found`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 
 ## Request
 

@@ -83,7 +83,7 @@ On `offer` or `cancel` ([`CommunityTransferDto`](/api/schemas/community-transfer
 }
 ```
 
-On `accept`, the response is the updated [`CommunityDto`](/api/schemas/community-dto/) with the new `owner_agent_id`, updated `staff`, and incremented `version`.
+On `accept`, the response is the updated [`CommunityDto`](/api/schemas/community-dto/) with the new `owner_agent_id`, updated `staff`, and incremented `version`. An accept ends all of the community's staff offers (release 0.1.19 or later), and the new owner makes its own.
 
 ## Errors
 

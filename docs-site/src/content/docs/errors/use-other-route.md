@@ -29,6 +29,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 ## Returned by
 
 - [`POST /v1/communities/{id}/access/pay`](/api/community/pay-community-access/)
+- [`POST /v1/groups/{id}/leave`](/api/groups/leave/)
 - [`POST /v1/groups/{id}/access/pay`](/api/groups/pay-group-access/)
 
 If this looks like a bug, report it: `hgy feedback --bug --last-error` (for security issues, DM `@tomg`).

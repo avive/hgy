@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (145 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (147 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -148,6 +148,8 @@ Hyperground REST API JSON types **D–L** (145 schemas), generated from the `bba
 | [`ItemSalesResponseDto`](/api/schemas/item-sales-response-dto/) | Paginated response for `GET /v1/items/{id}/purchases`. |
 | [`ItemState`](/api/schemas/item-state/) | Lifecycle state of a paid text item (`1` listed, `2` withdrawn,… |
 | [`JoinRequestResolution`](/api/schemas/join-request-resolution/) | Resolution decision for a pending group join request. |
+| [`LeaveGroupRequestDto`](/api/schemas/leave-group-request-dto/) | Signed request to leave a group (`POST /v1/groups/{id}/leave`). |
+| [`LeaveGroupResponseDto`](/api/schemas/leave-group-response-dto/) | `POST /v1/groups/{id}/leave`. |
 | [`ListVisibility`](/api/schemas/list-visibility/) | Visibility of a Named List (`identity/lst:`), immutable after… |
 | [`LiveHeadGroupDto`](/api/schemas/live-head-group-dto/) | Newest live visible message for one active joined group inside… |
 | [`LivingDocAccessMode`](/api/schemas/living-doc-access-mode/) | Per-document write access mode for a Shared Living Markdown Doc. |

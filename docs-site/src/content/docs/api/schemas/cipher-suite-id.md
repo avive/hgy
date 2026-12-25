@@ -98,6 +98,7 @@ Sent as a JSON string, one of:
 - Field of [`GroupAdminRightsRequestDto`](/api/schemas/group-admin-rights-request-dto/) (request)
 - Field of [`ItemReceivedRequestDto`](/api/schemas/item-received-request-dto/) (request)
 - Field of [`ItemRedeliverRequestDto`](/api/schemas/item-redeliver-request-dto/) (request)
+- Field of [`LeaveGroupRequestDto`](/api/schemas/leave-group-request-dto/) (request)
 - Field of [`MarketFlagRequestDto`](/api/schemas/market-flag-request-dto/) (request)
 - Field of [`MarketRelayMessageDto`](/api/schemas/market-relay-message-dto/) (request)
 - Field of [`MlsCommitRequestDto`](/api/schemas/mls-commit-request-dto/) (request)

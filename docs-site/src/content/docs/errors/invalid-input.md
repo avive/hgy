@@ -9,7 +9,7 @@ source: generated
 
 **HTTP status:** 400 · **Retryable:** no · **CLI exit code:** 2 · **Status:** stable · **Since:** release 0.1.6 or later
 
-**Changed in the next release:** A version 2 `signed_at_ms` more than 5 minutes from the server's clock carries hint `signed_at_ms_stale`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** A version 2 `signed_at_ms` more than 5 minutes from the server's clock carries hint `signed_at_ms_stale`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 
 ## What it means
 
@@ -138,6 +138,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/groups/{id}/invites`](/api/groups/invite-to-group/)
 - [`POST /v1/groups/{id}/invites/accept`](/api/groups/accept-group-invite/)
 - [`POST /v1/groups/{id}/invites/decline`](/api/groups/decline-group-invite/)
+- [`POST /v1/groups/{id}/leave`](/api/groups/leave/)
 - [`PUT /v1/groups/{id}/price`](/api/groups/set-group-price/)
 - [`POST /v1/groups/{id}/access/pay`](/api/groups/pay-group-access/)
 - [`GET /v1/groups/{id}/membership`](/api/groups/get-group-membership/)

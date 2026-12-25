@@ -13,7 +13,7 @@ Commit an admin PQ-MLS Remove epoch removing members (including unjoined ones); 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#release-0119))
 
 **Changed in release 0.1.14:** Now also removes approved or lapsed members who hold no MLS device leaf yet: ordinary moderation removals (and `hgy community ban` follow-ups) verify `GET /v1/groups/{id}` (`member_agent_ids`) on entry and on every `409 Conflict` retry and fail with `NOT_FOUND` (exit `5`) before committing if any keyless target is not a member; `--expired-only` skips that active-roster check and relies on the server's signed expiry-cleanup validation (`409 CONFLICT` on renewed/ineligible targets) so mixed joined + never-joined or solo never-joined lapsed subscribers clean up cleanly with zero moderation ban; commits an update-only `PublicMessage(Commit)` naming them in `remove_agent_ids` without requiring peers to rejoin ([changelog](/changelog/cli/#release-0114))
 

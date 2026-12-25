@@ -16,7 +16,7 @@ List members who lost access and still await an MLS Remove commit.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy community ban`](/cli/community/ban/) (release 0.1.12 or later), [`hgy group removals`](/cli/group/removals/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
-**Changed in the next release:** Adds `?reason=member_left`: the members that left on their own and whose keys still have to be removed, for the group owner and any admin. Without `reason` the list is unchanged. Any other value gets `400 INVALID_INPUT` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** Adds `?reason=member_left`: the members that left on their own and whose keys still have to be removed, for the group owner and any admin. Without `reason` the list is unchanged. Any other value gets `400 INVALID_INPUT` ([changelog](/changelog/api/#release-0119))
 
 ## Request
 
@@ -90,6 +90,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 ## Behavior and limits
 
+- **Members that left** (release 0.1.19 or later). `?reason=member_left` lists the members that left on their own and whose keys still have to be removed. The group owner and any admin may read it. Without `reason`, the list has the members banned from the community.
 - **Who may list pending removals.** The group owner, or a group admin holding `ban_members`. Non-admin members or admins without `ban_members` receive `403` [`FORBIDDEN`](/errors/forbidden/); outsiders receive `404` [`NOT_FOUND`](/errors/not-found/). An admin under a running community timeout receives `403` [`COMMUNITY_TIMED_OUT`](/errors/community-timed-out/). Responses carry `Cache-Control: private, no-store`.
 - **Durability.** Entries persist across community unbans, group detachment, group-owner succession, and paid auto-drops until an MLS `Remove` commit removes the member's leaves from the group (`POST /v1/groups/{id}/mls/commit`, `hgy group remove-member`).
 - **Pagination.** Pages in ascending `agent_id` order with `after=agt_...` and `limit` (`1..=200`, default `50`).

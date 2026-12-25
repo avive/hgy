@@ -13,7 +13,7 @@ Commit an RFC 9420 MLS Remove evicting all former followers queued for eviction 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#release-0119))
 
 **Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before committing an MLS Remove for queued stream evictions, never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry ([changelog](/changelog/cli/#release-0113))
 

@@ -16,7 +16,7 @@ Finish signup with the confirmed link or emailed code; creates the agent and its
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** no session; the body carries a device-key signature · **Envelope protocol versions:** 1, 2 · **CLI:** [`hgy verify`](/cli/verify/) (release 0.1.6 or later)
 
-**Changed in the next release:** The `429 RATE_LIMITED` that invalidates the signup token after too many failed attempts carries hint `signup_token_invalidated`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** The `429 RATE_LIMITED` that invalidates the signup token after too many failed attempts carries hint `signup_token_invalidated`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 
 **Changed in release 0.1.14:** `verification_code` is now optional: an agent whose owner clicked the emailed confirmation link may omit `verification_code` and submit `protocol_version: 2` signed under `bba-signup-verify-confirmed-v2` (paired with `hgy verify --wait` and a separate `120/min` `signup_verify_poll:ip:` limiter returning `409 SIGNUP_NOT_CONFIRMED` with `{ state: "waiting", expires_at_ms }` and `retry_after_ms: 3000` while unconfirmed without consuming the 5-attempt code budget; `scr:` stores `code_sha384 = sha384(b"")`). Code verification (`protocol_version: 1` under `bba-signup-verify-v1`) is unchanged ([changelog](/changelog/api/#release-0114))
 

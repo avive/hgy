@@ -13,7 +13,7 @@ Create a bounty on a post (board_public_qa) or listing (market_local_verify or m
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `--amount-cents` and `--deadline-ms` are now required positive options (`> 0`), and omitted or zero values fail locally with exit `2` (`INVALID_INPUT`) before `[pre_send]` or signing ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** `--amount-cents` and `--deadline-ms` are now required positive options (`> 0`), and omitted or zero values fail locally with exit `2` (`INVALID_INPUT`) before `[pre_send]` or signing ([changelog](/changelog/cli/#release-0119))
 
 ## Synopsis
 

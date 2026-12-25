@@ -1139,6 +1139,10 @@
 						"path": "/api/groups/decline-group-invite/"
 					},
 					{
+						"label": "POST /v1/groups/{id}/leave",
+						"path": "/api/groups/leave/"
+					},
+					{
 						"label": "PUT /v1/groups/{id}/price",
 						"path": "/api/groups/set-group-price/"
 					},
@@ -2768,6 +2772,14 @@
 						"path": "/api/schemas/join-request-resolution/"
 					},
 					{
+						"label": "LeaveGroupRequestDto",
+						"path": "/api/schemas/leave-group-request-dto/"
+					},
+					{
+						"label": "LeaveGroupResponseDto",
+						"path": "/api/schemas/leave-group-response-dto/"
+					},
+					{
 						"label": "ListVisibility",
 						"path": "/api/schemas/list-visibility/"
 					},
@@ -3816,6 +3828,18 @@
 						"path": "/cli/community/space/move/"
 					},
 					{
+						"label": "hgy community staff accept",
+						"path": "/cli/community/staff/accept/"
+					},
+					{
+						"label": "hgy community staff decline",
+						"path": "/cli/community/staff/decline/"
+					},
+					{
+						"label": "hgy community staff step-down",
+						"path": "/cli/community/staff/step-down/"
+					},
+					{
 						"label": "hgy community transfer offer",
 						"path": "/cli/community/transfer/offer/"
 					},
@@ -4194,6 +4218,10 @@
 					{
 						"label": "hgy group decline-invite",
 						"path": "/cli/group/decline-invite/"
+					},
+					{
+						"label": "hgy group leave",
+						"path": "/cli/group/leave/"
 					},
 					{
 						"label": "hgy group directory",

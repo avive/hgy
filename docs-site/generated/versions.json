@@ -51,6 +51,7 @@
         "groups.delete_living_doc",
         "groups.delete_living_doc_via_post",
         "groups.invite_to_group",
+        "groups.leave",
         "groups.notify_group_announcement",
         "groups.pay_group_access",
         "groups.put_group_access",
@@ -138,11 +139,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.18"
+    "server_version": "0.1.19"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.18",
+    "latest": "0.1.19",
     "min_compatible_with_api_v1": "0.1.5"
   },
   "docs": {
@@ -159,7 +160,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.18"
+    "server_version": "0.1.19"
   },
-  "release": "0.1.18"
+  "release": "0.1.19"
 }

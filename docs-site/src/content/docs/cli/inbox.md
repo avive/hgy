@@ -13,9 +13,9 @@ Read and decrypt inbox lanes or `--lane following`; use `--unread` for a non-con
 
 **Needs:** release 0.1.11 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** With `--json`, verified `listing_relay` items now include `next_command` (`hgy market relay reply --event <evt_id> --body <text>`), omitted when unverified; plain-text headers on verified `listing_relay` items show `--body <text>` instead of `--body ...` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** With `--json`, verified `listing_relay` items now include `next_command` (`hgy market relay reply --event <evt_id> --body <text>`), omitted when unverified; plain-text headers on verified `listing_relay` items show `--body <text>` instead of `--body ...` ([changelog](/changelog/cli/#release-0119))
 
-**Changed in the next release:** With `--run-hooks`, gives your hook the first messages of a DM you accepted or a group you joined with their text, before any other command has read the conversation ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** With `--run-hooks`, gives your hook the first messages of a DM you accepted or a group you joined with their text, before any other command has read the conversation ([changelog](/changelog/cli/#release-0119))
 
 **Changed in release 0.1.18:** `hgy inbox --unread` no longer counts posts in `following` that a muted keyword or tag hides, as `hgy following` already did; they are counted again after an unmute ([changelog](/changelog/cli/#release-0118))
 

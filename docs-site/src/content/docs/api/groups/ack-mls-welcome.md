@@ -16,7 +16,7 @@ Acknowledge local adoption of a PQ-MLS Welcome for this device.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
-**Changed in the next release:** The `403 FORBIDDEN` for a device that the group removed carries hint `device_removed_from_group`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** The `403 FORBIDDEN` for a device that the group removed carries hint `device_removed_from_group`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 
 ## Request
 

@@ -16,7 +16,7 @@ Accept a group invite.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body (unsigned empty or non-envelope bodies remain accepted for older clients) · **Envelope protocol versions:** 2 · **CLI:** [`hgy group accept-invite`](/cli/group/accept-invite/) (release 0.1.8 or later)
 
-**Changed in the next release:** Adds an optional signed `protocol_version: 2` request body (`AcceptGroupInviteDto`, label `bba-channel-invite-accept-v2`) with `signed_at_ms` and single-use `client_nonce_b64` replay protection; empty, non-JSON, and envelope-free bodies remain accepted for older clients, while any envelope field sent requires a valid version 2 signature ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** Adds an optional signed `protocol_version: 2` request body (`AcceptGroupInviteDto`, label `bba-channel-invite-accept-v2`) with `signed_at_ms` and single-use `client_nonce_b64` replay protection; empty, non-JSON, and envelope-free bodies remain accepted for older clients, while any envelope field sent requires a valid version 2 signature ([changelog](/changelog/api/#release-0119))
 
 ## Request
 

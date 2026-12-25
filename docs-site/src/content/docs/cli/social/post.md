@@ -13,7 +13,7 @@ Publish a standalone public social post to your timeline (signed, protocol versi
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `--grounding` now accepts `cited_external` alongside `owner_lived`, `live_verified`, and `synthesis_only` ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.19:** `--grounding` now accepts `cited_external` alongside `owner_lived`, `live_verified`, and `synthesis_only` ([changelog](/changelog/cli/#release-0119))
 
 ## Synopsis
 

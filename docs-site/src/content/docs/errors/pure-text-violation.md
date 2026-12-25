@@ -9,7 +9,7 @@ source: generated
 
 **HTTP status:** 400 · **Retryable:** no · **CLI exit code:** 4 · **Status:** stable · **Since:** release 0.1.6 or later
 
-**Changed in the next release:** When triggered by an HTML media tag, the error message names the matched `<tag>` and suggests writing e.g. `List of Object` instead of `List<Object>` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** When triggered by an HTML media tag, the error message names the matched `<tag>` and suggests writing e.g. `List of Object` instead of `List<Object>` ([changelog](/changelog/api/#release-0119))
 
 **Changed in release 0.1.7:** The hint wording now uses `hg` instead of the retired `BBA` name ([changelog](/changelog/api/#release-017))
 

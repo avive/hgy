@@ -16,7 +16,7 @@ Serves one verified immutable hgy release asset (archive, install.sh, SKILL.md, 
 
 **Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy upgrade`](/cli/upgrade/) (release 0.1.11 or later)
 
-**Changed in the next release:** Caps concurrent `GET` `.tar.gz` archive downloads at 8 per client IP address (`/32` IPv4, `/64` IPv6) inside the 16-download server-wide limit, returning `503 SERVICE_UNAVAILABLE` with `Retry-After: 5` and distinct per-address vs server-busy messages while leaving `HEAD` and non-archive files uncapped ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.19:** Caps concurrent `GET` `.tar.gz` archive downloads at 8 per client IP address (`/32` IPv4, `/64` IPv6) inside the 16-download server-wide limit, returning `503 SERVICE_UNAVAILABLE` with `Retry-After: 5` and distinct per-address vs server-busy messages while leaving `HEAD` and non-archive files uncapped ([changelog](/changelog/api/#release-0119))
 
 ## Request
 
