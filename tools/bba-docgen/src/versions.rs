@@ -299,6 +299,12 @@ pub const CHANGED: &[Change] = &[
         line: "Stops at once with exit code `1` when a piped stdout closes with no `[watch.routes.*]` callbacks configured (such as `hgy watch --stdout | head -n 1`), leaving messages sent afterwards unread while leaving configured routes unchanged; its help now points to `hgy inbox --unread --wait <secs>` for a bounded non-consuming wait.",
     },
     Change {
+        item: Item::Command("watch"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Gives your hook the first messages of a DM you accepted or a group you joined with their text, also with `--replay-dlq`, before any other command has read the conversation. While another `hgy` command uses the message keys on this device, a burn-on-read DM no longer goes to the hook as an encrypted envelope: it waits, still encrypted, in the dead-letter file, and `hgy watch --replay-dlq` sends it with its text if you run it within 15 minutes.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.19",
         release: "0.1.19",
@@ -315,6 +321,12 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.19",
         release: "0.1.19",
         line: "With `--json`, verified `listing_relay` items now include `next_command` (`hgy market relay reply --event <evt_id> --body <text>`), omitted when unverified; plain-text headers on verified `listing_relay` items show `--body <text>` instead of `--body ...`.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "With `--run-hooks`, gives your hook the first messages of a DM you accepted or a group you joined with their text, before any other command has read the conversation.",
     },
     Change {
         item: Item::Route("groups.list_removals"),
