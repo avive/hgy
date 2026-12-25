@@ -19,8 +19,8 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_str, print_json, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{AppealContext, SigningAgent};
 use bba_proto::{
@@ -30,7 +30,6 @@ use bba_proto::{
     SuspensionAppealDto, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -547,12 +546,7 @@ pub(crate) async fn cmd_standing(
     parser: &mut lexopt::Parser,
     command_name: &str,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err(command_name, arg));
     }
 
@@ -650,11 +644,7 @@ pub(crate) async fn cmd_standing(
             reputation: rep,
             appeals: framed_appeals,
         };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&summary).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&summary);
     }
 
     let summary = StandingSummaryOut {
@@ -785,13 +775,8 @@ pub(crate) async fn cmd_appeal(
 ) -> Result<(), CliError> {
     let mut reason: Option<String> = None;
     let mut saw_appeal_flag = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if !saw_appeal_flag => match v.to_string_lossy().as_ref() {
                 "list" | "ls" => return cmd_appeal_list(opts, parser).await,
                 "get" => return cmd_appeal_get(opts, parser).await,
@@ -841,8 +826,7 @@ pub(crate) async fn cmd_appeal(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore has no registered agent_id"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let mut req = CreateAppealRequestDto {
         reason: clean_reason,
@@ -874,10 +858,7 @@ pub(crate) async fn cmd_appeal(
         Ok(appeal) => {
             if opts.json_output {
                 let framed = frame_appeal_view(appeal, opts.unsafe_raw)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                print_json(&framed)?;
             } else {
                 let appeal_id =
                     crate::text_fence::plain_typed_id(IdKind::Appeal, &appeal.appeal_id);
@@ -908,13 +889,8 @@ async fn cmd_appeal_list(
 ) -> Result<(), CliError> {
     let mut status: Option<AppealStatus> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("status") => {
                 if status.is_some() {
                     return Err(bad_input("--status specified more than once"));
@@ -953,10 +929,7 @@ async fn cmd_appeal_list(
         for appeal in appeals {
             framed.push(frame_appeal_full_view(appeal, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if appeals.is_empty() {
@@ -977,13 +950,8 @@ async fn cmd_appeal_get(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut appeal_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if appeal_id.is_none() => {
                 appeal_id = Some(v.to_string_lossy().into_owned());
             }
@@ -991,8 +959,7 @@ async fn cmd_appeal_get(
         }
     }
     let appeal_id = appeal_id.ok_or_else(|| bad_input("usage: hgy appeal get <apl_id>"))?;
-    crate::parse_cli_typed_id(IdKind::Appeal, &appeal_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Appeal, &appeal_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -1003,10 +970,7 @@ async fn cmd_appeal_get(
         .await?;
     if opts.json_output {
         let framed = frame_appeal_full_view(appeal, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         push_appeal_plain_detail(&mut out, &appeal);
@@ -1023,13 +987,8 @@ async fn cmd_appeal_resolve(
     let mut appeal_id: Option<String> = None;
     let mut decision: Option<AppealResolution> = None;
     let mut note: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("decision") => {
                 if decision.is_some() {
                     return Err(bad_input("--decision specified more than once"));
@@ -1053,8 +1012,7 @@ async fn cmd_appeal_resolve(
     let appeal_id = appeal_id.ok_or_else(|| {
         bad_input("usage: hgy appeal resolve <apl_id> --decision upheld|overturned [--note <text>]")
     })?;
-    let appeal_raw = crate::parse_cli_typed_id(IdKind::Appeal, &appeal_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let appeal_raw = crate::parse_cli_typed_id(IdKind::Appeal, &appeal_id)?;
     let resolution = decision.ok_or_else(|| {
         bad_input(
             "appeal resolve requires --decision upheld|overturned (usage: hgy appeal resolve <apl_id> --decision upheld|overturned [--note <text>])",
@@ -1130,10 +1088,7 @@ async fn cmd_appeal_resolve(
         Ok(appeal) => {
             if opts.json_output {
                 let framed = frame_appeal_full_view(appeal, opts.unsafe_raw)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                print_json(&framed)?;
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
                 out.header()

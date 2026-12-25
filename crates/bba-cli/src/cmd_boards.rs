@@ -16,9 +16,8 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{OptionalSessionState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_board_view,
-    is_valid_board_slug, keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
-    sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_board_view, is_valid_board_slug, keystore_err,
+    next_cmd_arg, next_parse, next_str, print_json, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{BoardContext, BoardPinContext, SigningAgent};
 use bba_proto::{
@@ -27,7 +26,6 @@ use bba_proto::{
     MAX_BOARD_SLOW_MODE_SECS, PinPostAction, UpdateBoardRequestDto, format_typed_id,
     parse_board_allowed_kinds_wire, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 fn now_unix_ms() -> u64 {
@@ -62,11 +60,7 @@ pub(crate) fn validate_slug_arg(raw: &str) -> Result<String, CliError> {
 fn print_board_summary(b: &BoardSummaryDto, opts: &GlobalOpts) -> Result<(), CliError> {
     if opts.json_output {
         let framed = frame_board_view(b.clone(), opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&framed);
     }
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     {
@@ -225,21 +219,14 @@ pub(crate) async fn cmd_board(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("board", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("show") => cmd_board_show(opts, parser, None).await,
         Some("create") => cmd_board_create(opts, parser).await,
@@ -278,13 +265,8 @@ async fn cmd_board_show(
     initial_slug: Option<String>,
 ) -> Result<(), CliError> {
     let mut slug: Option<String> = initial_slug;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slug.is_none() => slug = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("board show", other)),
         }
@@ -337,13 +319,8 @@ async fn cmd_board_create(
     let mut min_rep: Option<u8> = None;
     let mut community: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("title") => title = Some(next_str(parser)?),
             Long("charter") => charter = Some(next_str(parser)?),
             Long("admission") => admission = parse_admission(&next_str(parser)?)?,
@@ -387,8 +364,7 @@ async fn cmd_board_create(
     let community_canon = match community.as_deref() {
         Some(raw) => {
             screen_outbound_arg(raw)?;
-            let id = crate::parse_cli_typed_id(IdKind::Community, raw.trim())
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id = crate::parse_cli_typed_id(IdKind::Community, raw.trim())?;
             Some(format_typed_id(IdKind::Community, id))
         }
         None => None,
@@ -417,8 +393,7 @@ async fn cmd_board_create(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let mut req = CreateBoardRequestDto {
         slug,
         title: clean_title,
@@ -454,13 +429,8 @@ async fn cmd_board_update(
     let mut slow_mode_secs: Option<u32> = None;
     let mut min_rep: Option<u8> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("title") => title = Some(next_str(parser)?),
             Long("charter") => charter = Some(next_str(parser)?),
             Long("admission") => admission = Some(parse_admission(&next_str(parser)?)?),
@@ -530,13 +500,11 @@ async fn cmd_board_update(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let client = BbaHttpClient::from_opts(opts);
     let board_path = format!("/v1/boards/{}", percent_encode(&slug));
     let current: BoardSummaryDto = client.get_json(&board_path, None).await?;
-    let board_raw = parse_typed_id(IdKind::Board, &current.board_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let board_raw = parse_typed_id(IdKind::Board, &current.board_id)?;
     let expected_version = current.version;
 
     let mut req = UpdateBoardRequestDto {
@@ -573,13 +541,8 @@ async fn cmd_board_pin(
     };
     let mut slug: Option<String> = None;
     let mut post_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slug.is_none() => slug = Some(v.to_string_lossy().into_owned()),
             Value(v) if post_id.is_none() => post_id = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err(&format!("board {label}"), other)),
@@ -591,8 +554,7 @@ async fn cmd_board_pin(
         post_id.ok_or_else(|| bad_input(format!("usage: hgy board {label} <slug> <pst_id>")))?;
     let slug = validate_slug_arg(&slug_raw)?;
     screen_outbound_arg(&post_raw_str)?;
-    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_raw_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_raw_str)?;
     let post_canon = format_typed_id(IdKind::Post, post_raw);
 
     let pass = require_passphrase(opts)?;
@@ -600,8 +562,7 @@ async fn cmd_board_pin(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let mut req = BoardPinRequestDto {
         post_id: post_canon,
@@ -627,10 +588,7 @@ async fn cmd_board_pin(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else if resp.pinned_post_ids.is_empty() {
         let board_slug = crate::text_fence::plain_slug(&resp.board_slug);
         println!(
@@ -663,13 +621,8 @@ async fn cmd_board_sections(
     let mut clear_sections = false;
     let mut kinds_csv: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slug.is_none() => slug = Some(v.to_string_lossy().into_owned()),
             Long("section") => sections.push(next_str(parser)?),
             Long("clear-sections") => clear_sections = true,
@@ -734,15 +687,13 @@ async fn cmd_board_sections(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let board: BoardSummaryDto = client
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
-    let board_id = parse_typed_id(IdKind::Board, &board.board_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let board_id = parse_typed_id(IdKind::Board, &board.board_id)?;
 
     let final_sections = if clear_sections {
         Vec::new()
@@ -785,11 +736,7 @@ async fn cmd_board_sections(
             }
             resp.section_tags = framed_tags;
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&resp);
     }
     // One answer in one fence: valid section tags and kinds stay on hgy's lines, and each one
     // that fails its validator goes on its own `Label: value` line (design doc 13 §1.2), never

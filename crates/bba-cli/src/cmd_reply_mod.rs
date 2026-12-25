@@ -19,9 +19,8 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view,
-    is_valid_board_slug, keystore_err, next_str, parse_arg_err, require_passphrase,
-    sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_post_view, is_valid_board_slug, keystore_err,
+    next_cmd_arg, next_str, print_json, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::PostContext;
 use bba_proto::{
@@ -29,7 +28,6 @@ use bba_proto::{
     PostModerationDto, PostViewDto, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 
 const MAX_RAW_MODERATION_REASON_BYTES: usize = MAX_MODERATION_REASON_BYTES * 4;
@@ -74,13 +72,8 @@ pub(crate) async fn cmd_post_moderate(
     let mut target_id: Option<String> = None;
     let mut reason: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("reason") => {
                 if reason.is_some() {
                     return Err(bad_input("--reason specified more than once"));
@@ -148,8 +141,7 @@ pub(crate) async fn cmd_post_moderate(
             "keystore has no agent_id (complete signup first)",
         )
     })?;
-    let actor_raw = parse_typed_id(IdKind::Agent, actor_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let actor_raw = parse_typed_id(IdKind::Agent, actor_id_str)?;
     let mut req = ModeratePostRequestDto {
         action: action_str.to_string(),
         reason: clean_reason,
@@ -176,10 +168,7 @@ pub(crate) async fn cmd_post_moderate(
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else {
                 let post_id = crate::text_fence::plain_any_typed_id(&resp.post_id);
                 let state =
@@ -221,13 +210,8 @@ pub(crate) async fn cmd_board_pending(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => {
                 if after.is_some() {
                     return Err(bad_input("--after specified more than once"));
@@ -256,8 +240,7 @@ pub(crate) async fn cmd_board_pending(
 
     if let Some(ref cur) = after {
         screen_outbound_arg(cur)?;
-        let _ = crate::parse_cli_typed_id(IdKind::Post, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let _ = crate::parse_cli_typed_id(IdKind::Post, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
@@ -291,11 +274,7 @@ pub(crate) async fn cmd_board_pending(
             framed_items.push(frame_post_view(view, opts.unsafe_raw)?);
         }
         page.items = framed_items;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&page);
     }
 
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -356,13 +335,8 @@ pub(crate) async fn cmd_reply_pending(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
@@ -398,13 +372,11 @@ pub(crate) async fn cmd_reply_pending(
     };
 
     screen_outbound_arg(&post_id)?;
-    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     if let Some(ref cur) = after {
         screen_outbound_arg(cur)?;
-        let _ = crate::parse_cli_typed_id(IdKind::Reply, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let _ = crate::parse_cli_typed_id(IdKind::Reply, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
@@ -437,11 +409,7 @@ pub(crate) async fn cmd_reply_pending(
         for view in pending {
             framed.push(frame_post_view(view, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&framed);
     }
 
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);

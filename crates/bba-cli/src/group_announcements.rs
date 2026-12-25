@@ -164,12 +164,11 @@ async fn fetch_announce_rights(
 }
 
 fn server_too_old() -> CliError {
-    let mut too_old = CliError::local(
+    CliError::local(
         ErrorCode::MethodNotAllowed,
         "this server is older than 0.1.8; group announcements need 0.1.8",
-    );
-    too_old.body = too_old.body.with_hint("server_too_old");
-    too_old
+    )
+    .with_hint("server_too_old")
 }
 
 /// `GET /v1/groups/{id}` (release 0.1.8); a `405` means the server is older.
@@ -552,18 +551,13 @@ pub(crate) async fn cmd_group_announce(
     opts: &mut crate::GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    use lexopt::prelude::*;
+    use crate::CmdArgRef::*;
     let mut group_id: Option<String> = None;
     let mut body: Option<String> = None;
     let mut expires_in_ms: Option<u64> = None;
     let mut notify_only: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(crate::parse_arg_err)? {
-        if let Some(gf) = crate::detect_global_flag(&arg) {
-            drop(arg);
-            crate::apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => crate::cmd_channel::set_channel_arg_with_hint(
                 &mut group_id,
                 crate::next_str(parser)?,
@@ -651,20 +645,18 @@ pub(crate) async fn cmd_group_announce(
             fetch_announce_rights(&client, &mut ks, &opts.keystore_path, pass, &group_id).await?;
         match fetched.rights {
             None => {
-                let mut err = CliError::local(
+                return Err(CliError::local(
                     ErrorCode::Forbidden,
                     "DM groups and followers-only streams do not support announcements",
-                );
-                err.body = err.body.with_hint("group_kind_not_allowed");
-                return Err(err);
+                )
+                .with_hint("group_kind_not_allowed"));
             }
             Some(rights) if !rights.allows(&self_agent) => {
-                let mut err = CliError::local(
+                return Err(CliError::local(
                     ErrorCode::Forbidden,
                     "only the group owner or an admin with post_announcements can announce",
-                );
-                err.body = err.body.with_hint("right_required");
-                return Err(err);
+                )
+                .with_hint("right_required"));
             }
             Some(_) => {}
         }
@@ -760,14 +752,13 @@ fn recorded_announcement(
     let ks =
         crate::keystore::load_keystore(&opts.keystore_path, pass).map_err(crate::keystore_err)?;
     let refuse = || {
-        let mut err = CliError::local(
+        CliError::local(
             ErrorCode::InvalidInput,
             format!(
                 "--notify-only retries the alert only for an announcement this device has recorded in {group_id}, and {msg_id} isn't one (it is not an announcement, or this device never sent or read it; another device of yours that did can retry it)"
             ),
-        );
-        err.body = err.body.with_hint("not_an_announcement_sent_here");
-        err
+        )
+        .with_hint("not_an_announcement_sent_here")
     };
     let Some(session) = crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)? else {
         return Err(refuse());
@@ -915,8 +906,8 @@ impl AnnounceSendCap {
         let mut err = CliError::local(
             ErrorCode::RateLimited,
             "this group already had 3 announcements in the last 24 hours; nothing was sent",
-        );
-        err.body = err.body.with_hint("announcement_rate");
+        )
+        .with_hint("announcement_rate");
         err.body.retry_after_ms = Some(retry_after_ms);
         Err(err)
     }
@@ -977,12 +968,9 @@ async fn notify_members(
             "keystore has no agent_id; complete signup first",
         )
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let group_raw = parse_typed_id(IdKind::Channel, group_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    parse_typed_id(IdKind::Event, msg_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
+    let group_raw = parse_typed_id(IdKind::Channel, group_id)?;
+    parse_typed_id(IdKind::Event, msg_id)?;
     let mut req = bba_proto::NotifyGroupAnnouncementRequestDto {
         msg_id: msg_id.to_string(),
         ..Default::default()
@@ -1020,16 +1008,12 @@ fn print_announce_result(
     name: &crate::group_name::GroupNameStatus,
 ) -> Result<(), CliError> {
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "group_id": resp.group_id,
-                "msg_id": resp.msg_id,
-                "announcement": true,
-                "notified": resp.notified,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "group_id": resp.group_id,
+            "msg_id": resp.msg_id,
+            "announcement": true,
+            "notified": resp.notified,
+        }))?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         {
@@ -1259,8 +1243,7 @@ fn print_local_announcements(
             "note": ANNOUNCEMENTS_SCOPE_NOTE,
         });
         name.insert_json(&mut out, channel_id, opts.unsafe_raw)?;
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-        return Ok(());
+        return crate::print_json(&out);
     }
     let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
     name.push_text(&mut text_out);

@@ -3,7 +3,9 @@
 //! encrypted `~/.hgy/mls-state.enc` (`MlsSession`) and `bba.mls.payload.v1`.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, SettledAccessPassContext, percent_encode};
+use crate::client::{
+    BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext, percent_encode,
+};
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
@@ -14,8 +16,8 @@ use crate::mls_sync::{
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
+    print_json, require_passphrase,
 };
 use bba_crypto::{AccessPayContext, SigningAgent};
 use bba_proto::{
@@ -23,7 +25,6 @@ use bba_proto::{
     IdKind, PayAccessRequestDto, PendingStreamEvictionDto, ToFollowersAdmissionPolicy,
     ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 fn parse_admission_policy(raw: &str) -> Result<ToFollowersAdmissionPolicy, CliError> {
@@ -107,13 +108,8 @@ async fn cmd_stream_configure(
     let mut ttl_ms_opt: Option<u64> = None;
     let mut clear_ttl = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("policy") => policy_opt = Some(parse_admission_policy(&next_str(parser)?)?),
             Long("replies") => replies_opt = Some(parse_replies_flag(&next_str(parser)?)?),
             Long("ttl-ms") => ttl_ms_opt = Some(next_parse(parser)?),
@@ -132,12 +128,11 @@ async fn cmd_stream_configure(
         return Err(bad_input("--clear-ttl cannot be combined with --ttl-ms"));
     }
     if bootstrap_mls && policy_opt == Some(ToFollowersAdmissionPolicy::PaidSubscription) {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::InvalidInput,
             "followers-only streams start free (open or approval_required); enable the stream first, then set a subscription price with `hgy group price <group_id> --subscription <cents> --period-days <days>`",
-        );
-        err.body.hint = Some("price_required".to_string());
-        return Err(err);
+        )
+        .with_hint("price_required"));
     }
 
     let pass = require_passphrase(opts)?;
@@ -146,8 +141,7 @@ async fn cmd_stream_configure(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
 
     let client = BbaHttpClient::from_opts(opts);
 
@@ -321,8 +315,7 @@ async fn cmd_stream_configure(
     };
 
     if opts.json_output {
-        let mut val = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut val = serde_json::to_value(&resp).internal_err()?;
         if let Some((code, ref reason, ref next_command)) = setup_err
             && let Some(obj) = val.as_object_mut()
         {
@@ -335,7 +328,7 @@ async fn cmd_stream_configure(
                 }),
             );
         }
-        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        print_json(&val)?;
     } else {
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &resp.group_id);
         let policy = crate::untrusted_fields::wire_name(&resp.admission_policy);
@@ -424,13 +417,8 @@ async fn cmd_stream_show(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("agent") => target = Some(next_str(parser)?),
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("social stream show", other)),
@@ -448,10 +436,7 @@ async fn cmd_stream_show(
         Err(err) => return Err(err),
     };
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        print_json(&view)?;
     } else {
         // Another agent's stream, as the server describes it: one fence, every server-supplied
         // token validated (design doc 13 §1.2).
@@ -569,13 +554,8 @@ async fn cmd_stream_join(
     let mut payment_proof: Option<String> = None;
     let mut amount_cents_override: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("agent") => target = Some(next_str(parser)?),
             Long("payment-proof") => payment_proof = Some(next_str(parser)?),
             Long("amount-cents") => amount_cents_override = Some(next_parse(parser)?),
@@ -662,9 +642,10 @@ async fn cmd_stream_join(
             .as_deref()
             .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))
             .and_then(|s| {
-                parse_typed_id(IdKind::Agent, s)
-                    .map(|raw| format_typed_id(IdKind::Agent, raw))
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))
+                Ok(format_typed_id(
+                    IdKind::Agent,
+                    parse_typed_id(IdKind::Agent, s)?,
+                ))
             })?;
         if let Some((pass_resp, pr_hdr)) =
             crate::mls_sync_commits::lookup_channel_access_pay_receipt(
@@ -745,8 +726,7 @@ async fn cmd_stream_join(
             (view, pass, ks, session, Some((pass_resp, pr_hdr)))
         } else {
             let view = resolve_stream_view(opts, Some(&target)).await?;
-            let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)?;
             let quote = crate::pay_quotes::load_and_verify_quote_for_proof(
                 &opts.keystore_path,
                 &canonical_origin,
@@ -1058,13 +1038,8 @@ async fn cmd_stream_post(
     let mut silent = false;
     let mut notify_agent_ids: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("agent") => target = Some(next_str(parser)?),
             Long("body") => body = Some(next_str(parser)?),
             Long("reply-to") => reply_to = Some(next_str(parser)?),
@@ -1151,13 +1126,8 @@ async fn cmd_stream_read(
     let mut include_filtered = false;
     let mut no_filter = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("agent") => target = Some(next_str(parser)?),
             Long("since") => since = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
@@ -1171,8 +1141,7 @@ async fn cmd_stream_read(
         let _ = format_agent_lookup_path_segment(raw_target)?;
     }
     if let Some(ref cur) = since {
-        crate::parse_cli_typed_id(IdKind::Event, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Event, cur)?;
     }
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
 
@@ -1208,12 +1177,7 @@ async fn cmd_stream_evict_pending(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err(
             "social stream evict-pending",
             arg,
@@ -1247,15 +1211,11 @@ async fn cmd_stream_evict_pending(
 
     if pending.is_empty() {
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "group_id": view.group_id,
-                    "mls_epoch": view.mls_epoch,
-                    "evicted_agents": [],
-                }))
-                .unwrap_or_default()
-            );
+            print_json(&json!({
+                "group_id": view.group_id,
+                "mls_epoch": view.mls_epoch,
+                "evicted_agents": [],
+            }))?;
         } else {
             let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &view.group_id);
             println!("No pending stream evictions for {group_id}");
@@ -1266,8 +1226,7 @@ async fn cmd_stream_evict_pending(
     let mut remove_ids = Vec::with_capacity(pending.len());
     let mut remove_strs = Vec::with_capacity(pending.len());
     for entry in &pending {
-        let raw = parse_typed_id(IdKind::Agent, &entry.agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let raw = parse_typed_id(IdKind::Agent, &entry.agent_id)?;
         remove_ids.push(raw);
         remove_strs.push(entry.agent_id.clone());
     }

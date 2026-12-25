@@ -9,15 +9,14 @@ use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::resolve_mls_state_path;
 use crate::mls_sync::MlsSession;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
+    require_passphrase, sign_request_with_device,
 };
 use bba_crypto::GroupActionContext;
 use bba_proto::{
     ErrorCode, GroupMembershipDto, IdKind, LeaveGroupRequestDto, LeaveGroupResponseDto,
     format_typed_id, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// `hgy group leave [<grp_id> | --group <grp_id>] [--yes] [--json]`
@@ -27,13 +26,8 @@ pub(crate) async fn cmd_channel_leave(
 ) -> Result<(), CliError> {
     let mut group: Option<String> = None;
     let mut yes = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 let v = next_str(parser)?;
                 set_channel_arg(&mut group, v)?;
@@ -48,8 +42,7 @@ pub(crate) async fn cmd_channel_leave(
     let group = group.ok_or_else(|| {
         bad_input("usage: hgy group leave <grp_id> [--yes] (or --group <grp_id>)")
     })?;
-    let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)?;
     let group = format_typed_id(IdKind::Channel, group_raw);
 
     enforce_pre_send_hook(opts, "group leave", &group, json!({ "group_id": group })).await?;
@@ -130,8 +123,7 @@ pub(crate) async fn cmd_channel_leave(
             err.body.message
         );
     }
-    print_left(opts, &group, &left);
-    Ok(())
+    print_left(opts, &group, &left)
 }
 
 struct Left {
@@ -176,7 +168,7 @@ fn forget_local_group(
     MlsSession::open(opts, ks, passphrase)?.forget_group(group, passphrase)
 }
 
-fn print_left(opts: &GlobalOpts, group: &str, left: &Left) {
+fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliError> {
     if opts.json_output {
         let mut out = json!({
             "group_id": group,
@@ -188,12 +180,11 @@ fn print_left(opts: &GlobalOpts, group: &str, left: &Left) {
         if let (Some(keys_removed), Some(obj)) = (left.keys_removed, out.as_object_mut()) {
             obj.insert("keys_removed".into(), json!(keys_removed));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-        return;
+        return print_json(&out);
     }
     if left.closed {
         println!("Closed group {group} permanently (messages and Living Documents deleted).");
-        return;
+        return Ok(());
     }
     let verb = if left.already_left {
         "Already left"
@@ -206,4 +197,5 @@ fn print_left(opts: &GlobalOpts, group: &str, left: &Left) {
             "You can read nothing more from it. Your devices' keys are removed when the group owner or an admin next runs `hgy group sync-mls`; until then you can't join again."
         );
     }
+    Ok(())
 }

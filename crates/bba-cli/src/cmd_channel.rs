@@ -1,6 +1,6 @@
 //! Channel creation, discovery directory cards, SysOp/co-admin governance, and join-request queues.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel_invites::{
     cmd_channel_accept_invite, cmd_channel_decline_invite, cmd_channel_invite, cmd_channel_invites,
 };
@@ -15,8 +15,8 @@ use crate::keystore::load_keystore;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, parse_read_mode, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, parse_read_mode, print_json, require_passphrase,
     sign_request_parts_with_device, sign_request_with_device,
 };
 use bba_crypto::{GroupActionContext, GroupTargetContext, SigningAgent};
@@ -32,7 +32,6 @@ use bba_proto::{
     UpdateGroupResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -99,10 +98,7 @@ fn unexpected_extra_channel_arg_err(
 ) -> CliError {
     let preview = format_unexpected_arg_preview(unexpected);
     if let Some(cmd) = command_path {
-        let mut fallback = crate::unexpected_arg_err(
-            cmd,
-            lexopt::Arg::Value(std::ffi::OsString::from(unexpected)),
-        );
+        let mut fallback = crate::unexpected_arg_err(cmd, Value(std::ffi::OsStr::new(unexpected)));
         // Preserve misplaced typed-ID hints (such as `group announce <grp> <evt_id>` ->
         // `--notify-only <evt_id>`) ahead of generic missing-body prose.
         if fallback
@@ -111,20 +107,19 @@ fn unexpected_extra_channel_arg_err(
             .as_deref()
             .is_some_and(|h| h.contains("takes this ID as"))
         {
-            let mut err = bad_input(format!("unexpected argument \"{preview}\""));
-            if let Some(hint) = fallback.body.hint.take() {
-                err.body = err.body.with_hint(hint);
-            }
-            return err;
+            let err = bad_input(format!("unexpected argument \"{preview}\""));
+            return match fallback.body.hint.take() {
+                Some(hint) => err.with_hint(hint),
+                None => err,
+            };
         }
-        let mut err = match missing_arg_reason {
+        let err = match missing_arg_reason {
             Some(reason) => bad_input(format!("unexpected argument \"{preview}\": {reason}")),
             None => bad_input(format!("unexpected argument for {cmd}: \"{preview}\"")),
         };
-        err.body = err.body.with_hint(format!(
+        return err.with_hint(format!(
             "run `hgy {cmd} --help` to see accepted flags and arguments"
         ));
-        return err;
     }
     match missing_arg_reason {
         Some(reason) => bad_input(format!("unexpected argument \"{preview}\": {reason}")),
@@ -476,13 +471,8 @@ async fn cmd_channel_list(
 ) -> Result<(), CliError> {
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("group list", other)),
@@ -556,8 +546,7 @@ async fn cmd_channel_list(
     if opts.json_output {
         let mut groups = Vec::with_capacity(channels.len());
         for ch in &channels {
-            let mut val = serde_json::to_value(ch)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let mut val = serde_json::to_value(ch).internal_err()?;
             name_of(&ch.group_id).insert_json(&mut val, &ch.group_id, opts.unsafe_raw)?;
             groups.push(val);
         }
@@ -567,8 +556,7 @@ async fn cmd_channel_list(
         {
             obj.insert("next_cursor".into(), Value::String(cur.clone()));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-        return Ok(());
+        return print_json(&out);
     }
 
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -615,13 +603,8 @@ async fn cmd_channel_create(
     let mut members: Vec<String> = Vec::new();
     let mut all_members_edit = false;
     let mut name: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("member") | Long("agent") => members.push(next_str(parser)?),
             Long("all-members-edit") => all_members_edit = true,
             Long("name") => {
@@ -663,10 +646,7 @@ async fn cmd_channel_create(
         .agent_id
         .as_deref()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))
-        .and_then(|s| {
-            parse_typed_id(IdKind::Agent, s)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))
-        })?;
+        .and_then(|s| Ok(parse_typed_id(IdKind::Agent, s)?))?;
     let client = BbaHttpClient::from_opts(opts);
     if members.iter().any(|m| m.starts_with('@')) {
         ks.ensure_trusted_origin(&opts.server_url)
@@ -810,8 +790,7 @@ async fn cmd_channel_create(
         (code, reason, next_command)
     });
     if opts.json_output {
-        let mut val = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut val = serde_json::to_value(&resp).internal_err()?;
         name_status.insert_json(&mut val, &resp.group_id, opts.unsafe_raw)?;
         if let Some(obj) = val.as_object_mut() {
             if let Some((code, ref reason, ref next_command)) = setup_err {
@@ -835,7 +814,7 @@ async fn cmd_channel_create(
                 );
             }
         }
-        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        print_json(&val)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         out.header()
@@ -872,13 +851,8 @@ async fn cmd_channel_directory(
 ) -> Result<(), CliError> {
     let mut channel: Option<String> = None;
     let mut mode = "raw";
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("mode") => mode = parse_read_mode(&next_str(parser)?)?,
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
@@ -886,16 +860,14 @@ async fn cmd_channel_directory(
         }
     }
     let channel = channel.ok_or_else(|| {
-        let mut err = bad_input(
+        bad_input(
             "usage: hgy group directory <grp_id> [--mode raw|facts_only] (or --group <grp_id>)",
-        );
-        err.body = err.body.with_hint(
+        )
+        .with_hint(
             "to list discoverable groups, run `hgy directory --kind group` (pass `<grp_id>` to read one group's public card)",
-        );
-        err
+        )
     })?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     let mut path = format!("/v1/groups/{}/directory", percent_encode(&channel));
     if mode == "facts_only" {
@@ -929,10 +901,7 @@ async fn cmd_channel_directory(
     if mode == "facts_only" {
         validate_facts_only_directory_card(&card)?;
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&card).unwrap_or_default()
-            );
+            print_json(&card)?;
         } else {
             let mut out = TextOutputBuilder::new(opts.unsafe_raw);
             push_directory_card_header(&mut out, &card);
@@ -942,10 +911,7 @@ async fn cmd_channel_directory(
     }
     if opts.json_output {
         let framed = frame_directory_card(card, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         push_directory_card_header(&mut out, &card);
@@ -1038,13 +1004,8 @@ async fn cmd_channel_update(
     let mut create_invite_expires_ms: Option<u64> = None;
     let mut revoke_invite_link_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("slow-mode-secs") => slow_mode_secs = Some(next_parse(parser)?),
             Long("doc-edit-policy") => {
@@ -1079,8 +1040,7 @@ async fn cmd_channel_update(
     }
 
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     if clear_co_admins && !co_admins.is_empty() {
         return Err(bad_input("cannot combine --clear-admins with --admin"));
@@ -1247,8 +1207,7 @@ async fn cmd_channel_update(
     }
 
     if let Some(raw) = revoke_invite_link_id.as_deref() {
-        crate::parse_cli_typed_id(IdKind::Event, raw)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Event, raw)?;
     }
 
     if slow_mode_secs.is_none()
@@ -1277,8 +1236,7 @@ async fn cmd_channel_update(
             "keystore has no agent_id; complete signup first",
         )
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let client = BbaHttpClient::from_opts(opts);
     let touches_card = clean_title.is_some()
         || clean_desc.is_some()
@@ -1361,10 +1319,7 @@ async fn cmd_channel_update(
         }
     }
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let canonical_group_id = format_typed_id(IdKind::Channel, channel_raw);
         let confirmed_group_id =
@@ -1439,13 +1394,8 @@ async fn cmd_channel_expired_subscribers(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut channel: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
             other => {
@@ -1459,8 +1409,7 @@ async fn cmd_channel_expired_subscribers(
     let channel = channel.ok_or_else(|| {
         bad_input("usage: hgy group expired-subscribers <grp_id> (or --group <grp_id>)")
     })?;
-    let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -1477,10 +1426,7 @@ async fn cmd_channel_expired_subscribers(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -1535,13 +1481,8 @@ async fn cmd_channel_remove_member(
     let mut new_active_device_leaves: Option<u32> = None;
     let mut remove_if_expired_only = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("agent") | Long("member") => agents.push(next_str(parser)?),
             Long("expected-epoch") => expected_epoch = Some(next_parse(parser)?),
@@ -1565,8 +1506,7 @@ async fn cmd_channel_remove_member(
     }
 
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     if agents.is_empty() {
         return Err(bad_input("at least one --agent <agt_id> is required"));
     }
@@ -1687,10 +1627,7 @@ async fn cmd_channel_remove_member(
         .await?;
     let resp = frame_private_channel_dto(resp, opts.unsafe_raw)?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         println!(
             "Removed member(s) from group {} (members={}, active_device_leaves={})",
@@ -1710,13 +1647,8 @@ async fn cmd_channel_audit(
     let mut since: Option<String> = None;
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("since") => since = Some(next_str(parser)?),
             Long("before") => before = Some(next_str(parser)?),
@@ -1771,10 +1703,7 @@ async fn cmd_channel_audit(
                 e.summary = frame_untrusted_field(&format!("{eid}:summary"), &e.summary)?;
             }
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&entries).unwrap_or_default()
-        );
+        print_json(&entries)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if entries.is_empty() {
@@ -1867,11 +1796,7 @@ fn frame_group_access(
 fn print_group_access(dto: &GroupAccessDto, opts: &GlobalOpts) -> Result<(), CliError> {
     if opts.json_output {
         let framed = frame_group_access(dto.clone(), opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&framed);
     }
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     out.header()
@@ -1944,12 +1869,8 @@ async fn cmd_channel_access(
     let mut clear_key = false;
     let mut admins_only_send: Option<bool> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(flag) = detect_global_flag(&arg) {
-            apply_global_flag(opts, flag, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Long("key") => {
                 key_arg = Some(parse_group_key_arg(&next_str(parser)?)?);
@@ -1969,8 +1890,7 @@ async fn cmd_channel_access(
             "usage: hgy group access <grp_id> [--key member|staff|badge:<name> | --clear-key] [--admins-only-send on|off]",
         )
     })?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     if key_arg.is_some() && clear_key {
         return Err(bad_input("--key and --clear-key are mutually exclusive"));
     }
@@ -1996,8 +1916,7 @@ async fn cmd_channel_access(
             "keystore has no agent_id; complete signup first",
         )
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let key_input = match key_arg {
         None => None,
@@ -2070,18 +1989,12 @@ async fn cmd_channel_access_lapsed(
     let mut channel_id: Option<String> = None;
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("after") => {
                 let raw = next_str(parser)?;
-                let id = crate::parse_cli_typed_id(IdKind::Agent, &raw)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let id = crate::parse_cli_typed_id(IdKind::Agent, &raw)?;
                 after = Some(format_typed_id(IdKind::Agent, id));
             }
             Long("limit") => limit.parse_next(parser)?,
@@ -2092,8 +2005,7 @@ async fn cmd_channel_access_lapsed(
     let channel_raw = channel_id.ok_or_else(|| {
         bad_input("usage: hgy group access-lapsed <grp_id> [--after <agt_id>] [--limit <1..=200>]")
     })?;
-    let grp_num = crate::parse_cli_typed_id(IdKind::Channel, &channel_raw)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let grp_num = crate::parse_cli_typed_id(IdKind::Channel, &channel_raw)?;
     let channel = format_typed_id(IdKind::Channel, grp_num);
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
@@ -2123,10 +2035,7 @@ async fn cmd_channel_access_lapsed(
         .await?;
     if opts.json_output {
         let page = frame_group_access_lapsed_page(page, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        print_json(&page)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {
@@ -2178,8 +2087,7 @@ fn frame_group_access_lapsed_page(
 
 fn print_group_pins(dto: &GroupPinsResponseDto, opts: &GlobalOpts) -> Result<(), CliError> {
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(dto).unwrap_or_default());
-        return Ok(());
+        return print_json(dto);
     }
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     out.header()
@@ -2224,20 +2132,15 @@ async fn cmd_channel_pins(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut channel: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(flag) = detect_global_flag(&arg) {
-            apply_global_flag(opts, flag, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group pins", other)),
         }
     }
     let channel = channel.ok_or_else(|| bad_input("usage: hgy group pins <grp_id>"))?;
-    let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -2261,12 +2164,8 @@ async fn cmd_channel_pin(
     let mut channel: Option<String> = None;
     let mut msg_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(flag) = detect_global_flag(&arg) {
-            apply_global_flag(opts, flag, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel, next_str(parser)?)?,
             Value(v) => {
                 let s = v.to_string_lossy().into_owned();
@@ -2288,10 +2187,8 @@ async fn cmd_channel_pin(
         channel.ok_or_else(|| bad_input(format!("usage: hgy {cmd_name} <grp_id> <evt_id>")))?;
     let msg_id_raw_str =
         msg_id.ok_or_else(|| bad_input(format!("usage: hgy {cmd_name} <grp_id> <evt_id>")))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let target_msg_raw = crate::parse_cli_typed_id(IdKind::Event, &msg_id_raw_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
+    let target_msg_raw = crate::parse_cli_typed_id(IdKind::Event, &msg_id_raw_str)?;
     let target_msg_id = format_typed_id(IdKind::Event, target_msg_raw);
 
     let pass = require_passphrase(opts)?;
@@ -2307,8 +2204,7 @@ async fn cmd_channel_pin(
         next_ids.push(target_msg_id.clone());
     }
     for pin in &current.pins {
-        let raw = parse_typed_id(IdKind::Event, &pin.msg_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let raw = parse_typed_id(IdKind::Event, &pin.msg_id)?;
         if raw != target_msg_raw {
             next_ids.push(pin.msg_id.clone());
         }
@@ -2320,8 +2216,7 @@ async fn cmd_channel_pin(
             "keystore has no agent_id; complete signup first",
         )
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let mut req = PutGroupPinsRequestDto {
         expected_version: current.version,
