@@ -1,10 +1,17 @@
-//! Signup.
+//! Signup and login.
 
 use super::{
-    Envelope, EnvelopeVersions, SignedRequest, SigningInputError, SigningInputProblem, base64_bytes,
+    ChallengeContext, Envelope, EnvelopeVersions, SignedRequest, SigningInputError,
+    SigningInputProblem, base64_bytes, typed_id,
 };
-use crate::canonical_device_bootstrap_bytes;
-use bba_proto::{SignupRequestDto, validate_and_canonicalize_email};
+use crate::{
+    canonical_auth_challenge_bytes, canonical_device_bootstrap_bytes,
+    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+};
+use bba_proto::{
+    AuthSessionRequestDto, IdKind, SignupRequestDto, SignupVerifyDto,
+    validate_and_canonicalize_email,
+};
 
 /// The signup request, `bba-device-bootstrap-v1`. The Root key in the body signs it: the caller
 /// signs with the Root key and the server checks against `root_pubkey_b64`. No agent exists yet,
@@ -54,5 +61,50 @@ impl SignedRequest for SignupRequestDto {
 
     fn set_signature(&mut self, signature_b64: String) {
         self.root_device_cert_signature_b64 = signature_b64;
+    }
+}
+
+/// The end of a signup, signed by the first device's key. With the emailed code it is signed
+/// under `bba-signup-verify-v1`, and without one, after the confirmation link, under
+/// `bba-signup-verify-confirmed-v2`. No agent exists yet, so nothing outside the body is signed.
+///
+/// The body has no `Default`: its version goes with whether it carries a code, so each caller
+/// writes both.
+impl SignedRequest for SignupVerifyDto {
+    type Context = ();
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V1AndV2;
+    envelope_without_time_or_nonce!(device_signature_b64);
+
+    fn signing_bytes(&self, _ctx: &()) -> Result<Vec<u8>, SigningInputError> {
+        Ok(match self.verification_code.as_deref() {
+            Some(code) => canonical_signup_verify_bytes(
+                self.protocol_version,
+                self.signature_suite,
+                &self.signup_token,
+                code,
+            ),
+            None => {
+                canonical_signup_verify_confirmed_v2_bytes(self.signature_suite, &self.signup_token)
+            }
+        })
+    }
+}
+
+/// The exchange of a challenge for a session, `bba-auth-challenge-v1`, signed by the key of the
+/// device that the body names. The one-time challenge takes the place of a time and a nonce.
+impl SignedRequest for AuthSessionRequestDto {
+    type Context = ChallengeContext;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V1;
+    envelope_without_time_or_nonce!(device_signature_b64);
+
+    fn signing_bytes(&self, ctx: &ChallengeContext) -> Result<Vec<u8>, SigningInputError> {
+        Ok(canonical_auth_challenge_bytes(
+            self.protocol_version,
+            self.signature_suite,
+            typed_id("agent_id", IdKind::Agent, &self.agent_id)?,
+            typed_id("device_id", IdKind::Device, &self.device_id)?,
+            &self.challenge_id,
+            &ctx.challenge_bytes,
+        ))
     }
 }

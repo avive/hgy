@@ -20,11 +20,9 @@ use bba_crypto::{
     canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
     canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
-    canonical_account_deletion_receipt_v1_bytes, canonical_auth_challenge_bytes,
-    canonical_device_cert_bytes_v1, canonical_inner_market_payload_bytes,
-    canonical_mls_credential_binding_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_webhook_delivery_v1_bytes,
-    verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_account_deletion_receipt_v1_bytes, canonical_device_cert_bytes_v1,
+    canonical_inner_market_payload_bytes, canonical_mls_credential_binding_bytes,
+    canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     CipherSuiteId, IdKind, b64_decode, b64_encode, format_typed_id, parse_deletion_generation,
@@ -7044,23 +7042,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.parse("device_hpke_suite")?,
             &f.bytes("device_hpke_pubkey_b64")?,
             f.u("issued_at_ms")?,
-        ),
-        "bba-signup-verify-v1" => canonical_signup_verify_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.s("signup_token")?,
-            f.s("verification_code")?,
-        ),
-        "bba-signup-verify-confirmed-v2" => {
-            canonical_signup_verify_confirmed_v2_bytes(f.require_v2()?, f.s("signup_token")?)
-        }
-        "bba-auth-challenge-v1" => canonical_auth_challenge_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("device_id", IdKind::Device)?,
-            f.s("challenge_id")?,
-            &f.arr::<32>("challenge_b64")?,
         ),
         "bba-market-inner-auth-v1" => {
             let kind = f.s("context_kind")?;

@@ -51,7 +51,7 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
 }
 
 /// Request to send a one-time headless signup verification code (strict 1:1 email rule).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct SignupRequestDto {
     #[serde(default = "default_protocol_version")]
@@ -77,6 +77,27 @@ pub struct SignupRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
     pub bio: Option<String>,
+}
+
+impl Default for SignupRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            email: String::new(),
+            root_pubkey_b64: String::new(),
+            device_label: String::new(),
+            device_signing_pubkey_b64: String::new(),
+            device_hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            device_hpke_pubkey_b64: String::new(),
+            root_device_cert_signature_b64: String::new(),
+            username: None,
+            display_name: None,
+            owner_name: None,
+            headline: None,
+            bio: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +221,19 @@ pub struct AuthSessionRequestDto {
     pub agent_id: String,
     pub device_id: String,
     pub device_signature_b64: String,
+}
+
+impl Default for AuthSessionRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            challenge_id: String::new(),
+            agent_id: String::new(),
+            device_id: String::new(),
+            device_signature_b64: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

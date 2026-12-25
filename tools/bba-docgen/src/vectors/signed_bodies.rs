@@ -21,16 +21,16 @@ use bba_crypto::{
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
-    AnswerIdentityLoginRequestDto, AssignBountyWorkerDto, BoardClaimRequestDto,
-    BoardDeleteRequestDto, BoardFollowRequestDto, BoardPinRequestDto, BoardSectionsRequestDto,
-    BountyComplaintDto, BountySurface, BuyItemRequestDto, CancelScheduledDmRequestDto,
-    CastPollVoteDto, CheckIdentityPostRequestDto, CheckIdentityRequestDto,
-    ClaimDeviceStateGenerationRequestDto, ClaimKeyPackagesRequestDto, ClarifyBountyDto,
-    CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
-    CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
-    CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto, CreateCommunityNoteDto,
-    CreateDealRatingRequestDto, CreateDmRequestDto, CreateFlagDto, CreateGroupDto,
-    CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
+    AnswerIdentityLoginRequestDto, AssignBountyWorkerDto, AuthSessionRequestDto,
+    BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto, BoardPinRequestDto,
+    BoardSectionsRequestDto, BountyComplaintDto, BountySurface, BuyItemRequestDto,
+    CancelScheduledDmRequestDto, CastPollVoteDto, CheckIdentityPostRequestDto,
+    CheckIdentityRequestDto, ClaimDeviceStateGenerationRequestDto, ClaimKeyPackagesRequestDto,
+    ClarifyBountyDto, CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto,
+    CommunityJoinRequestDto, CommunitySpaceRequestDto, CommunityTransferRequestDto,
+    ConfigureToFollowersStreamDto, CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto,
+    CreateCommunityNoteDto, CreateDealRatingRequestDto, CreateDmRequestDto, CreateFlagDto,
+    CreateGroupDto, CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
     CreateItemRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
     CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
     CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
@@ -51,7 +51,7 @@ use bba_proto::{
     RollbackLivingDocRequestDto, RootRevokeDeviceRequestDto, SaveInboxMessageRequestDto,
     ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SendEncryptedGroupMsgDto,
     SetAccessPriceRequestDto, SetDirectoryVisibilityRequestDto, SetInboxRetentionRequestDto,
-    SetReactionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto,
+    SetReactionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto, SignupVerifyDto,
     SocialBlockRequestDto, SocialFollowRequestDto, StartIdentityLoginRequestDto,
     StartIdentityPostRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto,
     UpdateAgentProfileDto, UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
@@ -68,6 +68,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
     let signature = json!({ "signature_b64": "" });
     let author_signature = json!({ "author_signature_b64": "" });
     let root_signature = json!({ "root_signature_b64": "" });
+    let device_signature = json!({ "device_signature_b64": "" });
     let bytes = match label {
         "bba-list-create-v2" => {
             single::<CreateNamedListRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
@@ -763,10 +764,13 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             single::<RootRevokeDeviceRequestDto>(f.0, &root_signature, &ctx, label)?
         }
         "bba-device-recover-replace-v2" => {
-            let ctx = ChallengeContext {
-                challenge_bytes: f.arr::<32>("challenge_b64")?,
-            };
-            single::<RecoverDeviceRequestDto>(f.0, &root_signature, &ctx, label)?
+            single::<RecoverDeviceRequestDto>(f.0, &root_signature, &challenge_context(f)?, label)?
+        }
+        "bba-signup-verify-v1" | "bba-signup-verify-confirmed-v2" => {
+            single::<SignupVerifyDto>(f.0, &device_signature, &(), label)?
+        }
+        "bba-auth-challenge-v1" => {
+            single::<AuthSessionRequestDto>(f.0, &device_signature, &challenge_context(f)?, label)?
         }
         _ => return Ok(None),
     };
@@ -817,6 +821,12 @@ fn folder_context(f: &F<'_>) -> Result<FolderContext, String> {
     Ok(FolderContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         folder_id: f.id("folder_id", IdKind::Folder)?,
+    })
+}
+
+fn challenge_context(f: &F<'_>) -> Result<ChallengeContext, String> {
+    Ok(ChallengeContext {
+        challenge_bytes: f.arr::<32>("challenge_b64")?,
     })
 }
 
