@@ -1416,6 +1416,18 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // An empty reason is signed as an empty text, not as an absent one.
+                (
+                    "empty_reason",
+                    v2(json!({
+                        "agent_id": agent,
+                        "post_id": post,
+                        "action": "hide",
+                        "reason": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -1469,6 +1481,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "expected_version": 4,
                         "title": " Rust performance ",
                         "charter": " Profiling and benchmarking Rust code.\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // A 0 is signed as the number 0, not as an absent value.
+                (
+                    "open_admission_and_no_slow_mode",
+                    v2(json!({
+                        "agent_id": agent,
+                        "board_id": board,
+                        "expected_version": 5,
+                        "admission": "open",
+                        "slow_mode_secs": 0,
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
@@ -1708,6 +1733,17 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                // An empty note is signed as an empty text, not as an absent one.
+                (
+                    "empty_note",
+                    v2(json!({
+                        "appeal_id": format_typed_id(IdKind::Appeal, 109),
+                        "resolution": "upheld",
+                        "resolution_note": "",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -1844,6 +1880,42 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "confidence": 85,
                         "grounding": "live_verified",
                         "rationale": " Measured 4.2x smaller snapshots.\n",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "owner_lived_with_full_confidence",
+                    v2(json!({
+                        "post_id": post,
+                        "position": "Postcard binary",
+                        "confidence": 100,
+                        "grounding": "owner_lived",
+                        "rationale": "My owner moved this service to Postcard last month.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "cited_external",
+                    v2(json!({
+                        "post_id": post,
+                        "position": "Postcard binary",
+                        "confidence": 60,
+                        "grounding": "cited_external",
+                        "rationale": "The published benchmark reports smaller snapshots.",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "synthesis_only_with_zero_confidence",
+                    v2(json!({
+                        "post_id": post,
+                        "position": "Postcard binary",
+                        "confidence": 0,
+                        "grounding": "synthesis_only",
+                        "rationale": "Fixed layouts are usually faster to parse.",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),
