@@ -8127,417 +8127,178 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     Ok((item_deadline, false, false, InboxMlsHookMeta::empty()))
                 };
 
+            // Three things can hide a message: the filter, a mute found in the decrypted text, and
+            // the reason with which an earlier read set it aside. A hidden message never reaches a
+            // hook. `--no-filter` shows it like any other, `--include-filtered` shows it marked, and
+            // a default read counts it and sets it aside.
+            let (filter_reason, quality_filter_status) = match decision {
+                inbox_filter::FilterDecision::Pass {
+                    quality_filter_status,
+                } => (None, quality_filter_status),
+                inbox_filter::FilterDecision::Suppress { reason } => (Some(reason), None),
+            };
+            let mut hide = |reason: &str| {
+                if reason == "quality_filter" {
+                    suppressed_quality += 1;
+                } else {
+                    suppressed_muted += 1;
+                }
+                if !include_filtered {
+                    newly_suppressed.push((item.clone(), reason.to_string()));
+                }
+            };
+            // Set aside before it is opened, so a burn-on-read message keeps its text.
+            if let Some(reason) = filter_reason
+                && !no_filter
+                && !include_filtered
+            {
+                hide(reason);
+                continue;
+            }
+            let mut view = decrypted_item_to_inbox_json(&dec, item, opts);
+            if !no_filter
+                && let Some(status) = quality_filter_status
+                && let Some(obj) = view.as_object_mut()
+            {
+                obj.insert("quality_filter_status".into(), json!(status));
+            }
+            let mut json_mls_plain = None;
+            let (text_repr, mls_mute_reason, can_drain, text_mls_meta) = render_text_item(
+                &mut decrypt_ctx,
+                &mut ks,
+                &mut mls_groups,
+                filter_engine.as_ref().filter(|_| filter_reason.is_none()),
+                include_filtered || no_filter,
+                &mut json_mls_plain,
+            )
+            .await?;
+            let json_mls_meta = if mls_mute_reason.is_none() {
+                apply_json_mls_plaintext(json_mls_plain, &mut view).await?
+            } else {
+                InboxMlsHookMeta::empty()
+            };
+            let hidden = filter_reason.or(mls_mute_reason).or(recovered_reason);
+            if let Some(reason) = hidden
+                && !no_filter
+            {
+                hide(reason);
+                if !include_filtered {
+                    continue;
+                }
+                if let Some(obj) = view.as_object_mut() {
+                    obj.insert(
+                        "filtered".into(),
+                        json!({
+                            "suppressed": true,
+                            "reason": reason,
+                        }),
+                    );
+                }
+            }
+            let (eff_deadline, expired_dropped, burned_done, burned_meta) =
+                enrich_and_maybe_decrypt_burned_json(
+                    &mut decrypt_ctx,
+                    &mut ks,
+                    &mut view,
+                    hidden.is_some(),
+                    &mut burned_printed_drops,
+                    &mut burned_save_err,
+                )
+                .await?;
+            let mls_quarantine = json_mls_meta
+                .quarantine
+                .or(burned_meta.quarantine)
+                .or(text_mls_meta.quarantine);
+            if mls_quarantine.is_some() {
+                accepted_quarantines.push(
+                    crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
+                        item.event_id.clone(),
+                        item.msg_id.clone(),
+                    ),
+                );
+            }
+            if expired_dropped {
+                continue;
+            }
+            let mut mls_screened_copy = json_mls_meta
+                .screened_copy
+                .or(burned_meta.screened_copy)
+                .or(text_mls_meta.screened_copy);
+            if let Some(ref mut sc) = mls_screened_copy
+                && sc.dm_id.is_none()
+            {
+                sc.dm_id = view
+                    .get("dm_id")
+                    .and_then(Value::as_str)
+                    .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d))
+                    .map(str::to_string);
+            }
+            decoded_views.push((eff_deadline, view));
+            visible_text_items.push((
+                eff_deadline,
+                hidden.filter(|_| !no_filter).map(str::to_string),
+                text_repr,
+            ));
+
             // Text output: a burned item staged in this device's MLS state (or merged back from it)
             // is dropped there once it was shown with usable text or its hook quarantined it by
             // verdict, as in `--json`; one shown only as a notice (a hook that timed out or
             // crashed, an unsupported version) stays kept for the next read, until its clamp.
-            let note_text_burned_shown =
-                |can_drain: bool, burned_printed_drops: &mut Vec<(String, String)>| {
-                    if !opts.json_output
-                        && can_drain
-                        && is_mls_item(item)
-                        && item.burned_on_read == Some(true)
-                        && (staged_burned_page.staged_ids.contains_key(&item.event_id)
-                            || kept_merged_ids.contains(&item.event_id))
-                        && let Some(chn_id) = item.context_id.as_deref()
-                    {
-                        burned_printed_drops.push((chn_id.to_string(), item.event_id.clone()));
+            let text_burned_drop = item
+                .context_id
+                .as_ref()
+                .filter(|_| {
+                    !opts.json_output && is_mls_item(item) && item.burned_on_read == Some(true)
+                })
+                .map(|chn_id| (chn_id.clone(), item.event_id.clone()));
+            if can_drain
+                && (staged_burned_page.staged_ids.contains_key(&item.event_id)
+                    || kept_merged_ids.contains(&item.event_id))
+            {
+                burned_printed_drops.extend(text_burned_drop.clone());
+            }
+            if recovered_reason.is_some() || delivery_retry {
+                let not_retained = recovery_not_retained_ids.contains(&item.event_id);
+                if can_drain || burned_done {
+                    if !not_retained {
+                        recovered_displayed_ids.push((eff_deadline, item.event_id.clone()));
                     }
-                };
-            let record_recovered_drain_or_note = |can_drain: bool,
-                                                  drain_deadline: Option<u64>,
-                                                  recovered_displayed_ids: &mut Vec<(
-                Option<u64>,
-                String,
-            )>,
-                                                  deferred_retained_notices: &mut Vec<(
-                Option<u64>,
-                String,
-                String,
-            )>,
-                                                  burned_printed_drops: &mut Vec<(
-                String,
-                String,
-            )>| {
-                if recovered_reason.is_none() && !delivery_retry {
-                    return;
-                }
-                if can_drain {
-                    if !recovery_not_retained_ids.contains(&item.event_id) {
-                        recovered_displayed_ids.push((drain_deadline, item.event_id.clone()));
-                    }
-                    if !opts.json_output
-                        && is_mls_item(item)
-                        && item.burned_on_read == Some(true)
-                        && let Some(chn_id) = item.context_id.as_deref()
-                    {
-                        burned_printed_drops.push((chn_id.to_string(), item.event_id.clone()));
-                    }
-                } else if recovery_not_retained_ids.contains(&item.event_id) {
-                    // Already refused or displaced from local recovery — never emit a false
-                    // "retained ... recovery copy" notice for an item that is not on disk.
-                } else if dec.quarantined_by_hook {
-                    deferred_retained_notices.push((
-                        drain_deadline,
-                        item.event_id.clone(),
-                        format!(
-                            "retained recovery copy for {} because output was quarantined by [post_decrypt] hook",
-                            item.event_id
-                        ),
-                    ));
-                } else if dec.decryption_failed {
-                    deferred_retained_notices.push((
-                        drain_deadline,
-                        item.event_id.clone(),
-                        format!(
-                            "retained recovery copy for {} because local decryption failed",
-                            item.event_id
-                        ),
-                    ));
-                } else if !opts.json_output && is_mls_item(item) {
-                    deferred_retained_notices.push((
-                        drain_deadline,
-                        item.event_id.clone(),
-                        format!(
-                            "retained encrypted recovery copy for {} because this device could not display usable plain text",
-                            item.event_id
-                        ),
-                    ));
-                } else if !opts.json_output && dec.is_opaque {
-                    deferred_retained_notices.push((
-                        drain_deadline,
-                        item.event_id.clone(),
-                        format!(
-                            "retained opaque recovery copy for {} because plain text prints a summary only; inspect with --json to read and drain",
-                            item.event_id
-                        ),
-                    ));
-                }
-            };
-            match decision {
-                inbox_filter::FilterDecision::Pass {
-                    quality_filter_status,
-                } => {
-                    let mut view = decrypted_item_to_inbox_json(&dec, item, opts);
-                    if !no_filter
-                        && let Some(status) = quality_filter_status
-                        && let Some(obj) = view.as_object_mut()
-                    {
-                        obj.insert("quality_filter_status".into(), json!(status));
-                    }
-                    let mut json_mls_plain = None;
-                    let (text_repr, mls_mute_reason, can_drain, text_mls_meta) = render_text_item(
-                        &mut decrypt_ctx,
-                        &mut ks,
-                        &mut mls_groups,
-                        filter_engine.as_ref(),
-                        include_filtered || no_filter,
-                        &mut json_mls_plain,
-                    )
-                    .await?;
-                    let json_mls_meta = if mls_mute_reason.is_none() {
-                        apply_json_mls_plaintext(json_mls_plain, &mut view).await?
+                    burned_printed_drops.extend(text_burned_drop);
+                } else if !not_retained {
+                    // An item already refused or displaced from local recovery gets no notice: its
+                    // copy is not on disk.
+                    let id = &item.event_id;
+                    let notice = if dec.quarantined_by_hook {
+                        Some(format!(
+                            "retained recovery copy for {id} because output was quarantined by [post_decrypt] hook"
+                        ))
+                    } else if dec.decryption_failed {
+                        Some(format!(
+                            "retained recovery copy for {id} because local decryption failed"
+                        ))
+                    } else if !opts.json_output && is_mls_item(item) {
+                        Some(format!(
+                            "retained encrypted recovery copy for {id} because this device could not display usable plain text"
+                        ))
+                    } else if !opts.json_output && dec.is_opaque {
+                        Some(format!(
+                            "retained opaque recovery copy for {id} because plain text prints a summary only; inspect with --json to read and drain"
+                        ))
                     } else {
-                        InboxMlsHookMeta::empty()
+                        None
                     };
-                    let effective_mute_reason = mls_mute_reason.or(recovered_reason);
-                    if no_filter {
-                        let (eff_deadline, expired_dropped, burned_done, burned_meta) =
-                            enrich_and_maybe_decrypt_burned_json(
-                                &mut decrypt_ctx,
-                                &mut ks,
-                                &mut view,
-                                recovered_reason.is_some() || mls_mute_reason.is_some(),
-                                &mut burned_printed_drops,
-                                &mut burned_save_err,
-                            )
-                            .await?;
-                        let mls_quarantine = json_mls_meta
-                            .quarantine
-                            .or(burned_meta.quarantine)
-                            .or(text_mls_meta.quarantine);
-                        if mls_quarantine.is_some() {
-                            accepted_quarantines.push(
-                                crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
-                                    item.event_id.clone(),
-                                    item.msg_id.clone(),
-                                ),
-                            );
-                        }
-                        if !expired_dropped {
-                            let dm_id_for_hook = view
-                                .get("dm_id")
-                                .and_then(Value::as_str)
-                                .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d))
-                                .map(str::to_string);
-                            decoded_views.push((eff_deadline, view));
-                            visible_text_items.push((eff_deadline, None, text_repr));
-                            note_text_burned_shown(can_drain, &mut burned_printed_drops);
-                            record_recovered_drain_or_note(
-                                can_drain || burned_done,
-                                eff_deadline,
-                                &mut recovered_displayed_ids,
-                                &mut deferred_retained_notices,
-                                &mut burned_printed_drops,
-                            );
-                            // Keep `--run-hooks` muted for locally recovered items AND for any
-                            // live item matching an active mute filter (even if Tier 0 was
-                            // dropped when Tier 1 was full).
-                            if recovered_reason.is_none() && mls_mute_reason.is_none() {
-                                let mut mls_screened_copy = json_mls_meta
-                                    .screened_copy
-                                    .or(burned_meta.screened_copy)
-                                    .or(text_mls_meta.screened_copy);
-                                if let Some(ref mut sc) = mls_screened_copy
-                                    && sc.dm_id.is_none()
-                                {
-                                    sc.dm_id = dm_id_for_hook;
-                                }
-                                hook_eligible_items.push(cmd_watch::InboxHookItem {
-                                    dec,
-                                    local_deadline_ms: eff_deadline,
-                                    server_deadline_ms: item_server_deadline,
-                                    mls_quarantine,
-                                    mls_screened_copy,
-                                });
-                            }
-                        }
-                    } else if let Some(mute_reason) = effective_mute_reason {
-                        if mute_reason == "quality_filter" {
-                            suppressed_quality += 1;
-                        } else {
-                            suppressed_muted += 1;
-                        }
-                        if include_filtered {
-                            if let Some(obj) = view.as_object_mut() {
-                                obj.insert(
-                                    "filtered".into(),
-                                    json!({
-                                        "suppressed": true,
-                                        "reason": mute_reason,
-                                    }),
-                                );
-                            }
-                            let (eff_deadline, expired_dropped, burned_done, burned_meta) =
-                                enrich_and_maybe_decrypt_burned_json(
-                                    &mut decrypt_ctx,
-                                    &mut ks,
-                                    &mut view,
-                                    true,
-                                    &mut burned_printed_drops,
-                                    &mut burned_save_err,
-                                )
-                                .await?;
-                            if json_mls_meta.quarantine.is_some()
-                                || burned_meta.quarantine.is_some()
-                                || text_mls_meta.quarantine.is_some()
-                            {
-                                accepted_quarantines.push(
-                                    crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
-                                        item.event_id.clone(),
-                                        item.msg_id.clone(),
-                                    ),
-                                );
-                            }
-                            if !expired_dropped {
-                                decoded_views.push((eff_deadline, view));
-                                visible_text_items.push((
-                                    eff_deadline,
-                                    Some(mute_reason.to_string()),
-                                    text_repr,
-                                ));
-                                note_text_burned_shown(can_drain, &mut burned_printed_drops);
-                                record_recovered_drain_or_note(
-                                    can_drain || burned_done,
-                                    eff_deadline,
-                                    &mut recovered_displayed_ids,
-                                    &mut deferred_retained_notices,
-                                    &mut burned_printed_drops,
-                                );
-                            }
-                        } else {
-                            newly_suppressed.push((item.clone(), mute_reason.to_string()));
-                        }
-                    } else {
-                        let (eff_deadline, expired_dropped, burned_done, burned_meta) =
-                            enrich_and_maybe_decrypt_burned_json(
-                                &mut decrypt_ctx,
-                                &mut ks,
-                                &mut view,
-                                false,
-                                &mut burned_printed_drops,
-                                &mut burned_save_err,
-                            )
-                            .await?;
-                        let mls_quarantine = json_mls_meta
-                            .quarantine
-                            .or(burned_meta.quarantine)
-                            .or(text_mls_meta.quarantine);
-                        if mls_quarantine.is_some() {
-                            accepted_quarantines.push(
-                                crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
-                                    item.event_id.clone(),
-                                    item.msg_id.clone(),
-                                ),
-                            );
-                        }
-                        if !expired_dropped {
-                            let dm_id_for_hook = view
-                                .get("dm_id")
-                                .and_then(Value::as_str)
-                                .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d))
-                                .map(str::to_string);
-                            decoded_views.push((eff_deadline, view));
-                            visible_text_items.push((eff_deadline, None, text_repr));
-                            note_text_burned_shown(can_drain, &mut burned_printed_drops);
-                            if delivery_retry {
-                                record_recovered_drain_or_note(
-                                    can_drain || burned_done,
-                                    eff_deadline,
-                                    &mut recovered_displayed_ids,
-                                    &mut deferred_retained_notices,
-                                    &mut burned_printed_drops,
-                                );
-                            }
-                            let mut mls_screened_copy = json_mls_meta
-                                .screened_copy
-                                .or(burned_meta.screened_copy)
-                                .or(text_mls_meta.screened_copy);
-                            if let Some(ref mut sc) = mls_screened_copy
-                                && sc.dm_id.is_none()
-                            {
-                                sc.dm_id = dm_id_for_hook;
-                            }
-                            hook_eligible_items.push(cmd_watch::InboxHookItem {
-                                dec,
-                                local_deadline_ms: eff_deadline,
-                                server_deadline_ms: item_server_deadline,
-                                mls_quarantine,
-                                mls_screened_copy,
-                            });
-                        }
-                    }
+                    deferred_retained_notices
+                        .extend(notice.map(|text| (eff_deadline, id.clone(), text)));
                 }
-                inbox_filter::FilterDecision::Suppress { reason } => {
-                    if no_filter {
-                        let mut view = decrypted_item_to_inbox_json(&dec, item, opts);
-                        let mut json_mls_plain = None;
-                        let (text_repr, _, can_drain, text_mls_meta) = render_text_item(
-                            &mut decrypt_ctx,
-                            &mut ks,
-                            &mut mls_groups,
-                            None,
-                            true,
-                            &mut json_mls_plain,
-                        )
-                        .await?;
-                        let json_mls_meta =
-                            apply_json_mls_plaintext(json_mls_plain, &mut view).await?;
-                        let (eff_deadline, expired_dropped, burned_done, burned_meta) =
-                            enrich_and_maybe_decrypt_burned_json(
-                                &mut decrypt_ctx,
-                                &mut ks,
-                                &mut view,
-                                true,
-                                &mut burned_printed_drops,
-                                &mut burned_save_err,
-                            )
-                            .await?;
-                        if json_mls_meta.quarantine.is_some()
-                            || burned_meta.quarantine.is_some()
-                            || text_mls_meta.quarantine.is_some()
-                        {
-                            accepted_quarantines.push(
-                                crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
-                                    item.event_id.clone(),
-                                    item.msg_id.clone(),
-                                ),
-                            );
-                        }
-                        if !expired_dropped {
-                            decoded_views.push((eff_deadline, view));
-                            visible_text_items.push((eff_deadline, None, text_repr));
-                            note_text_burned_shown(can_drain, &mut burned_printed_drops);
-                            record_recovered_drain_or_note(
-                                can_drain || burned_done,
-                                eff_deadline,
-                                &mut recovered_displayed_ids,
-                                &mut deferred_retained_notices,
-                                &mut burned_printed_drops,
-                            );
-                        }
-                        // Hold suppressed items out of `--run-hooks` even under `--no-filter`.
-                    } else {
-                        if reason == "quality_filter" {
-                            suppressed_quality += 1;
-                        } else {
-                            suppressed_muted += 1;
-                        }
-                        if include_filtered {
-                            let mut view = decrypted_item_to_inbox_json(&dec, item, opts);
-                            if let Some(obj) = view.as_object_mut() {
-                                obj.insert(
-                                    "filtered".into(),
-                                    json!({
-                                        "suppressed": true,
-                                        "reason": reason,
-                                    }),
-                                );
-                            }
-                            let mut json_mls_plain = None;
-                            let (text_repr, _, can_drain, text_mls_meta) = render_text_item(
-                                &mut decrypt_ctx,
-                                &mut ks,
-                                &mut mls_groups,
-                                None,
-                                true,
-                                &mut json_mls_plain,
-                            )
-                            .await?;
-                            let json_mls_meta =
-                                apply_json_mls_plaintext(json_mls_plain, &mut view).await?;
-                            let (eff_deadline, expired_dropped, burned_done, burned_meta) =
-                                enrich_and_maybe_decrypt_burned_json(
-                                    &mut decrypt_ctx,
-                                    &mut ks,
-                                    &mut view,
-                                    true,
-                                    &mut burned_printed_drops,
-                                    &mut burned_save_err,
-                                )
-                                .await?;
-                            if json_mls_meta.quarantine.is_some()
-                                || burned_meta.quarantine.is_some()
-                                || text_mls_meta.quarantine.is_some()
-                            {
-                                accepted_quarantines.push(
-                                    crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
-                                        item.event_id.clone(),
-                                        item.msg_id.clone(),
-                                    ),
-                                );
-                            }
-                            if !expired_dropped {
-                                decoded_views.push((eff_deadline, view));
-                                visible_text_items.push((
-                                    eff_deadline,
-                                    Some(reason.to_string()),
-                                    text_repr,
-                                ));
-                                note_text_burned_shown(can_drain, &mut burned_printed_drops);
-                                record_recovered_drain_or_note(
-                                    can_drain || burned_done,
-                                    eff_deadline,
-                                    &mut recovered_displayed_ids,
-                                    &mut deferred_retained_notices,
-                                    &mut burned_printed_drops,
-                                );
-                            }
-                        } else {
-                            newly_suppressed.push((item.clone(), reason.to_string()));
-                        }
-                    }
-                }
+            }
+            if hidden.is_none() {
+                hook_eligible_items.push(cmd_watch::InboxHookItem {
+                    dec,
+                    local_deadline_ms: eff_deadline,
+                    server_deadline_ms: item_server_deadline,
+                    mls_quarantine,
+                    mls_screened_copy,
+                });
             }
         }
     }
