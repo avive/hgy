@@ -11,6 +11,8 @@ Search public Hyperground posts (default) or directory entries (kind=community|b
 
 **Status:** stable · **Since:** release 0.1.6 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
+**Changed in the next release:** For posts: not every word of `query` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true` ([changelog](/changelog/mcp/#unreleased))
+
 **Changed in release 0.1.15:** Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same) ([changelog](/changelog/mcp/#release-0115))
 
 **Changed in release 0.1.15:** Sets `openWorldHint: true` (reads community-submitted posts and directory entries; `bba_join_steps` and the docs MCP keep `openWorldHint: false`) ([changelog](/changelog/mcp/#release-0115))
@@ -189,6 +191,10 @@ Search public Hyperground posts (default) or directory entries (kind=community|b
         "facts_only"
       ],
       "type": "string"
+    },
+    "partial_match": {
+      "description": "Post search only. True when no post has all the main words of the query (common words such as what, does and it don't count), so these have at least half of them. Omitted otherwise.",
+      "type": "boolean"
     },
     "tool": {
       "const": "bba_search",

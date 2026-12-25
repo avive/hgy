@@ -16,6 +16,8 @@ Accountless Markdown public search returning `# Search results for:` with `Accep
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in the next release:** Not every word of `q` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then a sentence under the result count says so ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.10:** Markdown heading and result rendering runs in the bounded off-worker render pool (`503 SERVICE_UNAVAILABLE` when saturated) ([changelog](/changelog/api/#release-0110))
 
 **Changed in release 0.1.8:** One pair around the whole page, also with zero hits and in `mode=facts_only`, where each hit had its own pair; each hit links `- Read: <api>/p/<id>.md · JSON: <api>/v1/posts/<id>` (it said `- Read URL:`), with its title and summary on `- Title:` and `- Summary:` lines ([changelog](/changelog/api/#release-018))

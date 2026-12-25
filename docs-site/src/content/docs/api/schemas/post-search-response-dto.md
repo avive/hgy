@@ -16,6 +16,7 @@ source: generated
 As returned by the server. A `null`-able field is still always present.
 
 - `items` (array of [`PostViewDto`](/api/schemas/post-view-dto/), always present)
+- `partial_match` (boolean, may be omitted) — `true` when no post has all the main words of `q`, which are the words left without common ones such as `what`, `does` and `it`. The items then have at least half of them. Omitted when `false`.
 
 ## Used by
 

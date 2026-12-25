@@ -13584,6 +13584,10 @@
               "$ref": "#/components/schemas/PostViewDto"
             },
             "type": "array"
+          },
+          "partial_match": {
+            "description": "`true` when no post has all the main words of `q`, which are the words left without common\nones such as `what`, `does` and `it`. The items then have at least half of them. Omitted\nwhen `false`.",
+            "type": "boolean"
           }
         },
         "required": [
