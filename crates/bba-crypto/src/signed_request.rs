@@ -94,6 +94,7 @@ macro_rules! envelope_without_time_or_nonce {
 }
 
 mod access_pay;
+mod account_deletion;
 mod boards;
 mod bounties;
 mod decoded_parts;
@@ -118,6 +119,7 @@ mod social;
 mod verified_identities;
 
 pub use access_pay::{AccessPayContext, AccessPriceContext};
+pub use account_deletion::DeletionRequestContext;
 pub use boards::BoardPostContext;
 pub use bounties::BountyContext;
 pub use decoded_parts::{
