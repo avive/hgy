@@ -20,16 +20,12 @@ use crate::{
     is_valid_board_slug, keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
     sign_request_with_device,
 };
-use bba_crypto::{
-    BoardContext, BoardPinV2SignInput, BoardUpdateV3SignInput, SigningAgent,
-    canonical_board_pin_v2_bytes, canonical_board_update_v3_bytes, random_bytes,
-};
+use bba_crypto::{BoardContext, BoardPinContext, SigningAgent};
 use bba_proto::{
     BoardAdmissionPolicy, BoardPinRequestDto, BoardPinsResponseDto, BoardSectionsDto,
-    BoardSectionsRequestDto, BoardSummaryDto, CipherSuiteId, CreateBoardRequestDto, ErrorCode,
-    IdKind, MAX_BOARD_SLOW_MODE_SECS, PinPostAction, UpdateBoardRequestDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_board_allowed_kinds_wire,
-    parse_typed_id,
+    BoardSectionsRequestDto, BoardSummaryDto, CreateBoardRequestDto, ErrorCode, IdKind,
+    MAX_BOARD_SLOW_MODE_SECS, PinPostAction, UpdateBoardRequestDto, format_typed_id,
+    parse_board_allowed_kinds_wire, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -39,10 +35,6 @@ fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 fn parse_admission(raw: &str) -> Result<BoardAdmissionPolicy, CliError> {
@@ -547,40 +539,23 @@ async fn cmd_board_update(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let expected_version = current.version;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_board_update_v3_bytes(&BoardUpdateV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        board_id: board_raw,
-        expected_version,
-        title: clean_title.as_deref(),
-        charter: clean_charter.as_deref(),
-        slow_mode_secs,
-        admission,
-        min_reputation_to_post: min_rep,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateBoardRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = UpdateBoardRequestDto {
         expected_version,
         title: clean_title,
         charter: clean_charter,
         slow_mode_secs,
         admission,
         min_reputation_to_post: min_rep,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &BoardContext {
+            agent_id: agent_raw,
+            board_id: board_raw,
+        },
+    )?;
     let updated: BoardSummaryDto = client
         .authed_patch_json(&board_path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;
@@ -628,32 +603,19 @@ async fn cmd_board_pin(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_board_pin_v2_bytes(&BoardPinV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        board_slug_lower: &slug,
-        post_id: post_raw,
-        action,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = BoardPinRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = BoardPinRequestDto {
         post_id: post_canon,
         action,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &BoardPinContext {
+            agent_id: agent_raw,
+            board_slug_lower: slug.clone(),
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: BoardPinsResponseDto = client
         .authed_post_json(

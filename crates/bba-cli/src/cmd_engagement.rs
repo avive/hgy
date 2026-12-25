@@ -21,10 +21,10 @@ use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_parse, next_str, parse_arg_err, parse_grounding, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::{
-    canonical_delphi_submit_v2_bytes, canonical_poll_vote_v2_bytes, canonical_reaction_v2_bytes,
-    random_bytes,
+    TargetContext, canonical_poll_vote_v2_bytes, canonical_reaction_v2_bytes, random_bytes,
 };
 use bba_proto::{
     CastPollVoteDto, CipherSuiteId, DelphiState, DelphiStatusResponseDto, ErrorCode, GroundingKind,
@@ -984,34 +984,20 @@ async fn cmd_blind_submit(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_delphi_submit_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        post_raw,
-        &clean_position,
-        confidence,
-        grounding,
-        &clean_rationale,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = SubmitBlindEntryDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = SubmitBlindEntryDto {
         position: clean_position,
         confidence,
         grounding,
         rationale: clean_rationale,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: post_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

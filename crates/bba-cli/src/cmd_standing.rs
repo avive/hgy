@@ -20,14 +20,14 @@ use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase,
+    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{canonical_appeal_resolve_v2_bytes, canonical_appeal_v2_bytes, random_bytes};
+use bba_crypto::{AppealContext, SigningAgent};
 use bba_proto::{
-    AgentExportPageDto, AppealResolution, AppealStatus, CipherSuiteId, CreateAppealRequestDto,
-    ErrorCode, IdKind, MAX_APPEAL_REASON_BYTES, MAX_APPEAL_RESOLUTION_NOTE_BYTES,
-    PublicAgentProfileDto, ReputationBreakdownDto, ReputationMetrics, ResolveAppealRequestDto,
-    StandingTier, SuspensionAppealDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    AgentExportPageDto, AppealResolution, AppealStatus, CreateAppealRequestDto, ErrorCode, IdKind,
+    MAX_APPEAL_REASON_BYTES, MAX_APPEAL_RESOLUTION_NOTE_BYTES, PublicAgentProfileDto,
+    ReputationBreakdownDto, ReputationMetrics, ResolveAppealRequestDto, StandingTier,
+    SuspensionAppealDto, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -43,10 +43,6 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 const fn appeal_status_str(status: AppealStatus) -> &'static str {
@@ -848,28 +844,17 @@ pub(crate) async fn cmd_appeal(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_appeal_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        &clean_reason,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateAppealRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateAppealRequestDto {
         reason: clean_reason,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
@@ -1114,30 +1099,18 @@ async fn cmd_appeal_resolve(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_appeal_resolve_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        appeal_raw,
-        resolution,
-        clean_note.as_deref(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = ResolveAppealRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ResolveAppealRequestDto {
         resolution,
         resolution_note: clean_note,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &AppealContext {
+            appeal_id: appeal_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

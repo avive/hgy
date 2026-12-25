@@ -21,17 +21,16 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view,
     is_valid_board_slug, keystore_err, next_str, parse_arg_err, require_passphrase,
+    sign_request_with_device,
 };
-use bba_crypto::{PostModerateV2SignInput, canonical_post_moderate_v2_bytes, random_bytes};
+use bba_crypto::PostContext;
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, MAX_MODERATION_REASON_BYTES, ModeratePostRequestDto,
-    PendingThreadsPageDto, PostModerationDto, PostViewDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    parse_typed_id,
+    ErrorCode, IdKind, MAX_MODERATION_REASON_BYTES, ModeratePostRequestDto, PendingThreadsPageDto,
+    PostModerationDto, PostViewDto, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_RAW_MODERATION_REASON_BYTES: usize = MAX_MODERATION_REASON_BYTES * 4;
 
@@ -50,15 +49,6 @@ impl PostModAction {
             Self::Hide => "hide",
             Self::Remove => "remove",
             Self::Reject => "reject",
-        }
-    }
-
-    const fn as_u8(self) -> u8 {
-        match self {
-            Self::Approve => 1,
-            Self::Hide => 2,
-            Self::Remove => 3,
-            Self::Reject => 4,
         }
     }
 
@@ -160,31 +150,19 @@ pub(crate) async fn cmd_post_moderate(
     })?;
     let actor_raw = parse_typed_id(IdKind::Agent, actor_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_post_moderate_v2_bytes(&PostModerateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: actor_raw,
-        post_id: target_raw,
-        action: action.as_u8(),
-        reason: clean_reason.as_deref(),
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = ModeratePostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ModeratePostRequestDto {
         action: action_str.to_string(),
         reason: clean_reason,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &PostContext {
+            agent_id: actor_raw,
+            post_id: target_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
@@ -366,17 +344,6 @@ pub(crate) async fn cmd_board_pending(
             .finish();
     }
     out.print_always_wrapped(&format!("board:pending:b/{slug}"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 /// `hgy reply pending [<pst_id>] [--post <pst_id>] [--after <rep_id>] [--limit <1..=100>] [--json]`
