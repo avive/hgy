@@ -12,6 +12,7 @@
 //! - Propagated directory `fsync` durability barriers and read-only missing-index reconstruction
 //!   (and fail-closed invalid/rolled-back index refusal) during device-recovery rotation.
 
+use crate::common::signed_rows::stored_commit;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     GroupAnnouncementVerdict, LocalFileWipeOutcome, MlsStateRotationOutcome,
@@ -20,19 +21,17 @@ use bba_cli::mls_state::{
     rotate_mls_state_for_device_recovery, save_mls_state_locked, wipe_mls_state_if_owned,
 };
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, ExpectedMlsDeviceIdentity, MlsAgentClient,
-    MlsCommitExtV2SignInput, RootIdentity, WelcomeJoinOutcome, WelcomeSignItem,
-    canonical_account_deletion_receipt_v1_bytes, canonical_mls_commit_ext_v2_bytes,
-    mls_welcomes_digest_sha384, random_bytes, sha384,
+    AccountDeletionReceiptV1SignInput, ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity,
+    WelcomeJoinOutcome, canonical_account_deletion_receipt_v1_bytes, random_bytes, sha384,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPassDto, AccessPlaceKind, AccountDeletionReceiptDto,
     AccountDeletionReceiptState, CipherSuiteId, EncryptedGroupMessageViewDto, ErrorCode, GroupDto,
     GroupPayConfigDto, GroupPayMode, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
-    MlsCommitRequestDto, MlsCommitViewDto, TerminalReceiptReason, ToFollowersAdmissionPolicy,
-    ToFollowersStreamDto, WebhookPublicKeyDto, WebhookSigningKeysResponseDto,
-    WipeLocalAccountResultDto, b64_decode, b64_encode, encode_mls_app_payload_v2, format_typed_id,
-    parse_typed_id,
+    MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeUploadDto, TerminalReceiptReason,
+    ToFollowersAdmissionPolicy, ToFollowersStreamDto, WebhookPublicKeyDto,
+    WebhookSigningKeysResponseDto, WipeLocalAccountResultDto, b64_decode, b64_encode,
+    encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -3363,55 +3362,32 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         let carol_id = format_typed_id(IdKind::Agent, carol_raw);
         let carol_dev = format_typed_id(IdKind::Device, carol_dev_raw);
         let make_signed_commit = |chn_raw: u64,
-                                  chn_str: &str,
                                   commit_bytes: &[u8],
                                   group_info_bytes: &[u8],
                                   welcome_bytes: &[u8],
                                   ts: u64|
          -> Result<MlsCommitViewDto, Box<dyn std::error::Error>> {
-            let gi_sha = sha384(group_info_bytes);
-            let w_items = [WelcomeSignItem {
-                device_id: carol_dev_raw,
-                welcome_bytes,
-            }];
-            let w_sha = mls_welcomes_digest_sha384(&w_items);
             let nonce = random_bytes::<16>()?;
-            let sign_bytes = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_raw,
-                expected_epoch: 1,
-                add_agent_ids: &[carol_raw],
-                remove_agent_ids: &[],
-                remove_device_id: None,
-                commit_ciphertext: commit_bytes,
-                new_group_info_sha384: Some(&gi_sha),
-                welcomes_digest_sha384: Some(&w_sha),
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-            });
-            let sig = bob_signer.sign_bytes(&sign_bytes)?;
-            let _ = &carol_dev;
-            Ok(MlsCommitViewDto {
-                group_id: chn_str.to_string(),
-                epoch: 2,
-                committer_agent_id: bob_id.clone(),
-                committer_device_id: bob_dev.clone(),
-                created_at_ms: ts,
-                commit_ciphertext_b64: b64_encode(commit_bytes),
-                signature_suite: CipherSuiteId::MlDsa87,
-                signing_domain: "bba-mls-commit-ext-v2".to_string(),
-                author_signature_b64: b64_encode(&sig),
-                protocol_version: 2,
-                new_active_device_leaves: 3,
-                add_agent_ids: vec![carol_id.clone()],
-                remove_agent_ids: Vec::new(),
-                remove_device_id: None,
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                new_group_info_sha384_b64: Some(b64_encode(&gi_sha)),
-                welcomes_digest_sha384_b64: Some(b64_encode(&w_sha)),
-                remove_if_expired_only: false,
-            })
+            stored_commit(
+                &bob_signer,
+                chn_raw,
+                &bob_id,
+                &bob_dev,
+                MlsCommitRequestDto {
+                    expected_epoch: 1,
+                    new_active_device_leaves: 3,
+                    add_agent_ids: vec![carol_id.clone()],
+                    commit_ciphertext_b64: b64_encode(commit_bytes),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    new_group_info_b64: Some(b64_encode(group_info_bytes)),
+                    welcomes: vec![MlsWelcomeUploadDto {
+                        device_id: carol_dev.clone(),
+                        welcome_b64: b64_encode(welcome_bytes),
+                    }],
+                    ..Default::default()
+                },
+            )
         };
 
         let carol_kp_a = carol_client.create_key_package_bytes(false)?;
@@ -3422,7 +3398,6 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         bob_client.merge_pending_commit(&mut bob_grp_a)?;
         commit_a_ep2 = make_signed_commit(
             chn_a_raw,
-            &chn_a,
             &staged_a2.commit_bytes,
             &staged_a2.group_info_bytes,
             &staged_a2.welcome_bytes,
@@ -3437,7 +3412,6 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         bob_client.merge_pending_commit(&mut bob_grp_b)?;
         commit_b_ep2 = make_signed_commit(
             chn_b_raw,
-            &chn_b,
             &staged_b2.commit_bytes,
             &staged_b2.group_info_bytes,
             &staged_b2.welcome_bytes,

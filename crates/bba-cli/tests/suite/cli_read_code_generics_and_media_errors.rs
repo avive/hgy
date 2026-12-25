@@ -78,6 +78,8 @@ fn sign_living_doc_view(
     let aad = living_doc_aead_aad(fix.chn_raw, doc_name, version, 1);
     let (nonce, ct) = aes256_gcm_seal(&key, &aad, plaintext.as_bytes())?;
     let expected_version = version - 1;
+    // Signed by hand on purpose: the only stored document in these suites whose bytes do not come
+    // from the shared mapping.
     let sign_bytes = canonical_living_doc_put_bytes(
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,

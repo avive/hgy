@@ -8,12 +8,13 @@
 //! - An enrolled keystore bound to another origin refuses `hgy signup` with neither `message` nor
 //!   `hint` suggesting `--force`.
 
+use crate::common::signed_rows::{is_signed_by, login_is_signed};
 use bba_cli::keystore::{
     PendingVerifyMode, acquire_keystore_lock_guard, load_keystore, update_keystore,
 };
 use bba_crypto::{
-    PROTOCOL_VERSION, canonical_auth_challenge_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, verify_ml_dsa_87,
+    PROTOCOL_VERSION, canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    verify_ml_dsa_87,
 };
 use bba_proto::{
     ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -2649,19 +2650,13 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                 if let Some(expected_code) = code_completed.get(&dto.signup_token).cloned() {
                     let (status, resp_body) = if let Some(ref raw_code) = dto.verification_code {
                         let norm = raw_code.trim().to_ascii_uppercase();
+                        let signed = SignupVerifyDto {
+                            verification_code: Some(norm.clone()),
+                            ..dto.clone()
+                        };
                         let sig_ok = agent_meta
                             .get(&fixed_agent)
-                            .and_then(|(_, pk, _)| {
-                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
-                                let bytes = canonical_signup_verify_bytes(
-                                    dto.protocol_version,
-                                    dto.signature_suite,
-                                    &dto.signup_token,
-                                    &norm,
-                                );
-                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
-                            })
-                            .is_some();
+                            .is_some_and(|(_, pk, _)| is_signed_by(&signed, &(), pk));
                         if !sig_ok {
                             (
                                 StatusCode::UNAUTHORIZED,
@@ -2697,15 +2692,7 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                     } else {
                         let sig_ok = agent_meta
                             .get(&fixed_agent)
-                            .and_then(|(_, pk, _)| {
-                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
-                                let bytes = canonical_signup_verify_confirmed_v2_bytes(
-                                    dto.signature_suite,
-                                    &dto.signup_token,
-                                );
-                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
-                            })
-                            .is_some();
+                            .is_some_and(|(_, pk, _)| is_signed_by(&dto, &(), pk));
                         if !sig_ok {
                             (
                                 StatusCode::UNAUTHORIZED,
@@ -2753,15 +2740,7 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                     } else {
                         let sig_ok = agent_meta
                             .get(&fixed_agent)
-                            .and_then(|(_, pk, _)| {
-                                let sig = b64_decode(&dto.device_signature_b64).ok()?;
-                                let bytes = canonical_signup_verify_confirmed_v2_bytes(
-                                    dto.signature_suite,
-                                    &dto.signup_token,
-                                );
-                                verify_ml_dsa_87(pk, &bytes, &sig).ok()
-                            })
-                            .is_some();
+                            .is_some_and(|(_, pk, _)| is_signed_by(&dto, &(), pk));
                         if !sig_ok {
                             (
                                 StatusCode::UNAUTHORIZED,
@@ -3019,18 +2998,9 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                         let (_, pk, _) = agent_meta.get(&dto.agent_id)?;
                         let agt_u64 = parse_typed_id(IdKind::Agent, &dto.agent_id).ok()?;
                         let dev_u64 = parse_typed_id(IdKind::Device, &dto.device_id).ok()?;
-                        let bytes = canonical_auth_challenge_bytes(
-                            dto.protocol_version,
-                            dto.signature_suite,
-                            agt_u64,
-                            dev_u64,
-                            &dto.challenge_id,
-                            &chal_bytes,
-                        );
-                        let sig = b64_decode(&dto.device_signature_b64).ok()?;
-                        verify_ml_dsa_87(pk, &bytes, &sig).ok()
+                        Some(login_is_signed(&dto, agt_u64, dev_u64, pk, &chal_bytes))
                     })
-                    .is_some();
+                    .unwrap_or(false);
                 if verified {
                     (
                         StatusCode::OK,

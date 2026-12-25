@@ -9,14 +9,15 @@
 //! - `hgy rfq list --before <rfq_id>` (cursor validation, query forwarding, NonceFence framing, and
 //!   `X-BBA-Has-More` / `X-BBA-Next-Cursor` stderr reporting)
 
+use crate::common::signed_rows::login_is_signed;
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
     acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
 };
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, LivingDocDeleteV2SignInput, MlsAgentClient, RootIdentity,
-    aes256_gcm_seal, canonical_auth_challenge_bytes, canonical_living_doc_delete_v2_bytes,
-    living_doc_aead_aad, living_doc_head_digest_sha384, verify_ml_dsa_87,
+    aes256_gcm_seal, canonical_living_doc_delete_v2_bytes, living_doc_aead_aad,
+    living_doc_head_digest_sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeResponseDto, AuthChallengeRequestDto, AuthChallengeResponseDto,
@@ -207,16 +208,13 @@ fn handle_mock_request(
                     "missing challenge",
                 );
             };
-            let canonical = canonical_auth_challenge_bytes(
-                dto.protocol_version,
-                dto.signature_suite,
+            if !login_is_signed(
+                &dto,
                 st.agent_id,
                 st.device_id,
-                &dto.challenge_id,
+                &st.device_signing_pubkey,
                 &chal_bytes,
-            );
-            let sig = b64_decode(&dto.device_signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&st.device_signing_pubkey, &canonical, &sig).is_err() {
+            ) {
                 return err_resp(
                     StatusCode::UNAUTHORIZED,
                     "INVALID_SIGNATURE",
@@ -1645,16 +1643,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                     } else {
                         &st.bob_pk
                     };
-                    let sb = canonical_auth_challenge_bytes(
-                        req.protocol_version,
-                        req.signature_suite,
-                        aid,
-                        did,
-                        &req.challenge_id,
-                        &nonce,
-                    );
-                    let sig = b64_decode(&req.device_signature_b64).unwrap();
-                    verify_ml_dsa_87(pk, &sb, &sig).unwrap();
+                    assert!(login_is_signed(&req, aid, did, pk, &nonce));
                     let tok = format!("sess_{aid}_{did}");
                     st.sessions.insert(tok.clone(), (aid, did));
                     json_r(

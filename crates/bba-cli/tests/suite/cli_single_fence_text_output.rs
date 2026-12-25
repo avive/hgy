@@ -19,6 +19,7 @@
 use crate::common::files::{now_unix_ms, temp_dir};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::signed_rows::{signed_by, stored_living_doc};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -2617,50 +2618,36 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         |doc_name: &str| -> Result<bba_proto::LivingDocViewDto, Box<dyn std::error::Error>> {
             let aad = bba_crypto::living_doc_aead_aad(group_raw, doc_name, 1, 0);
             let (nonce, ct) = bba_crypto::aes256_gcm_seal(&doc_key, &aad, b"")?;
-            let sig_bytes = bba_crypto::canonical_living_doc_put_bytes(
-                bba_crypto::PROTOCOL_VERSION,
-                bba_proto::CipherSuiteId::MlDsa87,
+            stored_living_doc(
+                &ks.device_signer()?,
                 group_raw,
                 doc_name,
-                0,
-                0,
-                0,
-                &nonce,
-                &ct,
-            );
-            let sig = ks.device_signer()?.sign_bytes(&sig_bytes)?;
-            Ok(bba_proto::LivingDocViewDto {
-                group_id: group_id.clone(),
-                doc_name: doc_name.to_string(),
-                version: 1,
-                policy_version: 0,
-                mls_epoch: 0,
-                author_agent_id: agent_id.clone(),
-                is_rollback_to: None,
-                created_at_ms: 1_765_065_600_000,
-                nonce_b64: bba_proto::b64_encode(&nonce),
-                ciphertext_b64: bba_proto::b64_encode(&ct),
-                author_signature_b64: bba_proto::b64_encode(&sig),
-                policy: None,
-                access: None,
-            })
+                &agent_id,
+                1_765_065_600_000,
+                bba_proto::PutLivingDocRequestDto {
+                    nonce_b64: bba_proto::b64_encode(&nonce),
+                    ciphertext_b64: bba_proto::b64_encode(&ct),
+                    ..Default::default()
+                },
+            )
         };
 
     let seal_empty_policy =
         |doc_name: &str| -> Result<bba_proto::LivingDocPolicyViewDto, Box<dyn std::error::Error>> {
             let aad = bba_crypto::living_doc_policy_aead_aad(group_raw, doc_name, 1, 0);
             let (nonce, ct) = bba_crypto::aes256_gcm_seal(&doc_key, &aad, b"")?;
-            let sig_bytes = bba_crypto::canonical_living_doc_policy_bytes(
-                bba_crypto::PROTOCOL_VERSION,
-                bba_proto::CipherSuiteId::MlDsa87,
-                group_raw,
-                doc_name,
-                0,
-                0,
-                &nonce,
-                &ct,
-            );
-            let sig = ks.device_signer()?.sign_bytes(&sig_bytes)?;
+            let sent = signed_by(
+                &ks.device_signer()?,
+                bba_proto::PutLivingDocPolicyRequestDto {
+                    nonce_b64: bba_proto::b64_encode(&nonce),
+                    ciphertext_b64: bba_proto::b64_encode(&ct),
+                    ..Default::default()
+                },
+                &bba_crypto::LivingDocContext {
+                    group_id: group_raw,
+                    doc_name: doc_name.to_string(),
+                },
+            )?;
             Ok(bba_proto::LivingDocPolicyViewDto {
                 group_id: group_id.clone(),
                 doc_name: doc_name.to_string(),
@@ -2670,9 +2657,9 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
                 admin_device_id: device_id.clone(),
                 signature_suite: bba_proto::CipherSuiteId::MlDsa87,
                 created_at_ms: 1_765_065_600_000,
-                nonce_b64: bba_proto::b64_encode(&nonce),
-                ciphertext_b64: bba_proto::b64_encode(&ct),
-                admin_signature_b64: bba_proto::b64_encode(&sig),
+                nonce_b64: sent.nonce_b64,
+                ciphertext_b64: sent.ciphertext_b64,
+                admin_signature_b64: sent.admin_signature_b64,
             })
         };
 

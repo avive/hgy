@@ -14,9 +14,9 @@
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::{parse_err_body, read_http_request};
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
+use crate::common::signed_rows::login_is_signed;
 use bba_crypto::{
-    MarketCreateV2SignInput, canonical_auth_challenge_bytes, canonical_market_create_v2_bytes,
-    geo_deg_to_e6, verify_ml_dsa_87,
+    MarketCreateV2SignInput, canonical_market_create_v2_bytes, geo_deg_to_e6, verify_ml_dsa_87,
 };
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -164,16 +164,13 @@ fn handle_mock_request(
                     "missing challenge",
                 );
             };
-            let canonical = canonical_auth_challenge_bytes(
-                dto.protocol_version,
-                dto.signature_suite,
+            if !login_is_signed(
+                &dto,
                 st.agent_id,
                 st.device_id,
-                &dto.challenge_id,
+                &st.device_signing_pubkey,
                 &chal_bytes,
-            );
-            let sig = b64_decode(&dto.device_signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&st.device_signing_pubkey, &canonical, &sig).is_err() {
+            ) {
                 return err_resp(
                     StatusCode::UNAUTHORIZED,
                     "INVALID_SIGNATURE",

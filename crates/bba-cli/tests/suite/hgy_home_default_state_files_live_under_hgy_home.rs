@@ -16,19 +16,17 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
-use bba_crypto::{
-    HpkePublicKey, MlsAgentClient, MlsCommitExtV2SignInput, PqHpkeBox, RootIdentity,
-    canonical_mls_commit_ext_v2_bytes, mls_group_info_bundle_digest_sha384, random_bytes, sha384,
-};
+use crate::common::signed_rows::stored_commit;
+use bba_crypto::{HpkePublicKey, MlsAgentClient, PqHpkeBox, RootIdentity, random_bytes, sha384};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceSummaryDto, DocKind,
     EncryptedGroupMessageViewDto, ErrorCode, ExportGroupMembershipDto, ExportSection,
     GroundingKind, GroupDto, GroupHintEntryDto, GroupInfoViewDto, GroupMemberKeyEntryDto,
     GroupMemberKeysPageDto, GroupsHintEventDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
-    MlsCommitViewDto, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
-    PublicDeviceKeyDto, PublicRefDto, PutEncryptedPersonalStateDto, PutGroupInfoRequestDto,
-    PutPersonalStateResponseDto, ReadTier, ReplyPolicy, SealedInboxItemDto,
+    MlsCommitRequestDto, MlsCommitViewDto, PersonalStateViewDto, PostPageDto, PostPageItemDto,
+    PostViewDto, PublicDeviceKeyDto, PublicRefDto, PutEncryptedPersonalStateDto,
+    PutGroupInfoRequestDto, PutPersonalStateResponseDto, ReadTier, ReplyPolicy, SealedInboxItemDto,
     SignupRequestResponseDto, SignupVerifyResponseDto, StandingTier, UploadKeyPackagesResponseDto,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
@@ -462,49 +460,25 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             tree_bytes.as_deref(),
                             resolve_pk,
                         ) {
-                            let gi_sha = mls_group_info_bundle_digest_sha384(
-                                &ec.group_info_bytes,
-                                Some(&ec.ratchet_tree_bytes),
-                            );
                             let commit_nonce = random_bytes::<16>().unwrap_or([0x11; 16]);
-                            let commit_ts = now_ms;
-                            let add_ids = [alice_raw];
-                            let sign_bytes =
-                                canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-                                    suite: CipherSuiteId::MlDsa87,
-                                    channel_id: channel_raw,
-                                    expected_epoch: 0,
-                                    add_agent_ids: &add_ids,
-                                    remove_agent_ids: &[],
-                                    remove_device_id: None,
-                                    commit_ciphertext: &ec.commit_bytes,
-                                    new_group_info_sha384: Some(&gi_sha),
-                                    welcomes_digest_sha384: None,
-                                    signed_at_ms: commit_ts,
-                                    client_nonce: &commit_nonce,
-                                });
-                            if let Ok(commit_sig) = alice_signer.sign_bytes(&sign_bytes) {
-                                stored_commits.push(MlsCommitViewDto {
-                                    group_id: grp_srv.clone(),
-                                    epoch: 1,
-                                    committer_agent_id: alice_aid_srv.clone(),
-                                    committer_device_id: alice_did_srv.clone(),
-                                    created_at_ms: commit_ts,
-                                    commit_ciphertext_b64: b64_encode(&ec.commit_bytes),
-                                    signature_suite: CipherSuiteId::MlDsa87,
-                                    signing_domain: "bba-mls-commit-ext-v2".to_string(),
-                                    author_signature_b64: b64_encode(&commit_sig),
-                                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
+                            let commit = stored_commit(
+                                &alice_signer,
+                                channel_raw,
+                                &alice_aid_srv,
+                                &alice_did_srv,
+                                MlsCommitRequestDto {
                                     new_active_device_leaves: 2,
                                     add_agent_ids: vec![alice_aid_srv.clone()],
-                                    remove_agent_ids: Vec::new(),
-                                    remove_device_id: None,
-                                    signed_at_ms: Some(commit_ts),
+                                    commit_ciphertext_b64: b64_encode(&ec.commit_bytes),
+                                    signed_at_ms: Some(now_ms),
                                     client_nonce_b64: Some(b64_encode(&commit_nonce)),
-                                    new_group_info_sha384_b64: Some(b64_encode(&gi_sha)),
-                                    welcomes_digest_sha384_b64: None,
-                                    remove_if_expired_only: false,
-                                });
+                                    new_group_info_b64: Some(b64_encode(&ec.group_info_bytes)),
+                                    new_ratchet_tree_b64: Some(b64_encode(&ec.ratchet_tree_bytes)),
+                                    ..Default::default()
+                                },
+                            );
+                            if let Ok(commit) = commit {
+                                stored_commits.push(commit);
                             }
                             if let Ok(ct) = alice_mls.encrypt_mls_app_payload_v2(
                                 &mut ec.group,

@@ -5,7 +5,7 @@
 use super::common::files::{temp_dir, write_mode};
 use super::common::http1::parse_err_body;
 use super::common::run::{HgyRun, OFFLINE_SERVER};
-use bba_crypto::{canonical_auth_challenge_bytes, verify_ml_dsa_87};
+use crate::common::signed_rows::login_is_signed;
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, BoardAdmissionPolicy, BoardSummaryDto, DocKind, EditPostRequestDto,
@@ -208,16 +208,13 @@ fn handle_mock_request(
                     None,
                 );
             };
-            let canonical = canonical_auth_challenge_bytes(
-                dto.protocol_version,
-                dto.signature_suite,
+            if !login_is_signed(
+                &dto,
                 st.agent_id,
                 st.device_id,
-                &dto.challenge_id,
+                &st.device_signing_pubkey,
                 &chal_bytes,
-            );
-            let sig = b64_decode(&dto.device_signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&st.device_signing_pubkey, &canonical, &sig).is_err() {
+            ) {
                 return err_resp(
                     StatusCode::UNAUTHORIZED,
                     "INVALID_SIGNATURE",

@@ -16,17 +16,18 @@
 //! - `hgy dm list` strips unfenced peer Base64 ciphertext fields unless `--unsafe-raw` is passed.
 //! - `hgy export` automatically backs off and retries `429 RateLimited` responses.
 
+use crate::common::signed_rows::{login_is_signed, stored_commit, stored_group_info};
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
     acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
 };
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput, MlsAgentClient, MlsCommitExtV2SignInput,
-    RootIdentity, aes256_gcm_seal, canonical_auth_challenge_bytes,
-    canonical_bounty_contest_v2_bytes, canonical_mls_commit_ext_v2_bytes,
-    canonical_mls_external_commit_v2_bytes, canonical_mls_group_info_v2_bytes,
-    canonical_v2_envelope_bytes, inspect_mls_group_info_with_tree, living_doc_aead_aad,
-    mls_group_info_bundle_digest_sha384, seal_dm_request, verify_ml_dsa_87,
+    RootIdentity, aes256_gcm_seal, canonical_bounty_contest_v2_bytes,
+    canonical_mls_commit_ext_v2_bytes, canonical_mls_external_commit_v2_bytes,
+    canonical_mls_group_info_v2_bytes, canonical_v2_envelope_bytes,
+    inspect_mls_group_info_with_tree, living_doc_aead_aad, mls_group_info_bundle_digest_sha384,
+    seal_dm_request, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeResponseDto, AgentDeviceKeysDto, AgentExportPageDto, AuthChallengeRequestDto,
@@ -36,10 +37,10 @@ use bba_proto::{
     DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto, ExportSection,
     ExternalCommitRequestDto, GroupDto, GroupInfoViewDto, GroupMemberKeyEntryDto,
     GroupMemberKeysPageDto, HEADER_EPOCH_PRUNED, IdKind, LivingDocEditPolicy, LivingDocSummaryDto,
-    LivingDocViewDto, MarketListingStatus, MarketListingViewDto, MarketSection, MlsCommitViewDto,
-    MlsWelcomeViewDto, PublicAgentDeviceKeyDto, PublicDeviceKeyDto, ResolveFlagDto,
-    ResolveFlagResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    LivingDocViewDto, MarketListingStatus, MarketListingViewDto, MarketSection,
+    MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeViewDto, PublicAgentDeviceKeyDto,
+    PublicDeviceKeyDto, PutGroupInfoRequestDto, ResolveFlagDto, ResolveFlagResponseDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -106,31 +107,20 @@ fn sign_group_info_view(
 ) -> Result<GroupInfoViewDto, Box<dyn std::error::Error>> {
     let ts = 1_770_000_000_000u64;
     let nonce = [0x5Au8; 16];
-    let sign_bytes = canonical_mls_group_info_v2_bytes(
-        CipherSuiteId::MlDsa87,
+    stored_group_info(
+        pub_signer,
         channel_raw,
-        epoch,
-        CipherSuiteId::MlsPqCnsa2Level5,
-        gi_bytes,
-        Some(tree_bytes),
-        ts,
-        &nonce,
-    );
-    let sig = pub_signer.sign_bytes(&sign_bytes)?;
-    Ok(GroupInfoViewDto {
-        group_id: format_typed_id(IdKind::Channel, channel_raw),
-        epoch,
-        publisher_agent_id: format_typed_id(IdKind::Agent, pub_agent_raw),
-        publisher_device_id: format_typed_id(IdKind::Device, pub_dev_raw),
-        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-        group_info_b64: b64_encode(gi_bytes),
-        ratchet_tree_b64: Some(b64_encode(tree_bytes)),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        updated_at_ms: ts,
-        publisher_signature_b64: b64_encode(&sig),
-    })
+        &format_typed_id(IdKind::Agent, pub_agent_raw),
+        &format_typed_id(IdKind::Device, pub_dev_raw),
+        PutGroupInfoRequestDto {
+            expected_epoch: epoch,
+            group_info_b64: b64_encode(gi_bytes),
+            ratchet_tree_b64: Some(b64_encode(tree_bytes)),
+            signed_at_ms: ts,
+            client_nonce_b64: b64_encode(&nonce),
+            ..Default::default()
+        },
+    )
 }
 
 struct MockSecState {
@@ -268,16 +258,13 @@ fn handle_mock(
                     "missing challenge",
                 );
             };
-            let canonical = canonical_auth_challenge_bytes(
-                dto.protocol_version,
-                dto.signature_suite,
+            if !login_is_signed(
+                &dto,
                 st.alice_agent_id,
                 st.alice_device_id,
-                &dto.challenge_id,
+                &st.alice_sig_pk,
                 &chal_bytes,
-            );
-            let sig = b64_decode(&dto.device_signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&st.alice_sig_pk, &canonical, &sig).is_err() {
+            ) {
                 return err_resp(
                     StatusCode::UNAUTHORIZED,
                     "INVALID_SIGNATURE",
@@ -1450,42 +1437,22 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         .unwrap_or_default()
         .as_millis() as u64;
     let commit_nonce = [0x6Bu8; 16];
-    let gi_acl2_sha = mls_group_info_bundle_digest_sha384(&gi_acl2, Some(&tree_acl2));
-    let commit_sign_bytes = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        channel_id: acl_chn,
-        expected_epoch: 1,
-        add_agent_ids: &[],
-        remove_agent_ids: &[],
-        remove_device_id: None,
-        commit_ciphertext: &add_carol.commit_bytes,
-        new_group_info_sha384: Some(&gi_acl2_sha),
-        welcomes_digest_sha384: None,
-        signed_at_ms: commit_ts,
-        client_nonce: &commit_nonce,
-    });
-    let commit_sig = bob_signer.sign_bytes(&commit_sign_bytes)?;
-    let bad_acl_commit = MlsCommitViewDto {
-        group_id: acl_chn_str.clone(),
-        epoch: 2,
-        committer_agent_id: bob_agent_str.clone(),
-        committer_device_id: bob_dev_str.clone(),
-        created_at_ms: commit_ts,
-        commit_ciphertext_b64: b64_encode(&add_carol.commit_bytes),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signing_domain: "bba-mls-commit-ext-v2".into(),
-        author_signature_b64: b64_encode(&commit_sig),
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        new_active_device_leaves: 3,
-        add_agent_ids: Vec::new(),
-        remove_agent_ids: Vec::new(),
-        remove_device_id: None,
-        signed_at_ms: Some(commit_ts),
-        client_nonce_b64: Some(b64_encode(&commit_nonce)),
-        new_group_info_sha384_b64: Some(b64_encode(&gi_acl2_sha)),
-        welcomes_digest_sha384_b64: None,
-        remove_if_expired_only: false,
-    };
+    let bad_acl_commit = stored_commit(
+        &bob_signer,
+        acl_chn,
+        &bob_agent_str,
+        &bob_dev_str,
+        MlsCommitRequestDto {
+            expected_epoch: 1,
+            new_active_device_leaves: 3,
+            commit_ciphertext_b64: b64_encode(&add_carol.commit_bytes),
+            signed_at_ms: Some(commit_ts),
+            client_nonce_b64: Some(b64_encode(&commit_nonce)),
+            new_group_info_b64: Some(b64_encode(&gi_acl2)),
+            new_ratchet_tree_b64: Some(b64_encode(&tree_acl2)),
+            ..Default::default()
+        },
+    )?;
 
     // Channel 3 (`rate_chn`): Bob creates epoch 0, adds Alice (epoch 1), then validly adds Dave (epoch 2).
     let mut bob_rate_grp = bob_mls.create_group_for_ds()?;
@@ -1531,7 +1498,6 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         &gi_rate2,
         &tree_rate2,
     )?;
-    let gi_rate2_sha = mls_group_info_bundle_digest_sha384(&gi_rate2, Some(&tree_rate2));
     let rate_commit_nonce = [0x7Cu8; 16];
     // Include 130 extra non-added `add_agent_ids` (including `bogus_agent_id`) in the outer signed
     // metadata while the MLS commit itself adds only Dave: catch-up MUST inspect referenced leaves
@@ -1542,41 +1508,23 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         .iter()
         .map(|&id| format_typed_id(IdKind::Agent, id))
         .collect();
-    let rate_commit_sign = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        channel_id: rate_chn,
-        expected_epoch: 1,
-        add_agent_ids: &rate_add_raws,
-        remove_agent_ids: &[],
-        remove_device_id: None,
-        commit_ciphertext: &add_dave.commit_bytes,
-        new_group_info_sha384: Some(&gi_rate2_sha),
-        welcomes_digest_sha384: None,
-        signed_at_ms: commit_ts,
-        client_nonce: &rate_commit_nonce,
-    });
-    let rate_commit_sig = bob_signer.sign_bytes(&rate_commit_sign)?;
-    let valid_rate_commit = MlsCommitViewDto {
-        group_id: rate_chn_str.clone(),
-        epoch: 2,
-        committer_agent_id: bob_agent_str.clone(),
-        committer_device_id: bob_dev_str.clone(),
-        created_at_ms: commit_ts,
-        commit_ciphertext_b64: b64_encode(&add_dave.commit_bytes),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signing_domain: "bba-mls-commit-ext-v2".into(),
-        author_signature_b64: b64_encode(&rate_commit_sig),
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        new_active_device_leaves: 3,
-        add_agent_ids: rate_add_strs,
-        remove_agent_ids: Vec::new(),
-        remove_device_id: None,
-        signed_at_ms: Some(commit_ts),
-        client_nonce_b64: Some(b64_encode(&rate_commit_nonce)),
-        new_group_info_sha384_b64: Some(b64_encode(&gi_rate2_sha)),
-        welcomes_digest_sha384_b64: None,
-        remove_if_expired_only: false,
-    };
+    let valid_rate_commit = stored_commit(
+        &bob_signer,
+        rate_chn,
+        &bob_agent_str,
+        &bob_dev_str,
+        MlsCommitRequestDto {
+            expected_epoch: 1,
+            new_active_device_leaves: 3,
+            add_agent_ids: rate_add_strs,
+            commit_ciphertext_b64: b64_encode(&add_dave.commit_bytes),
+            signed_at_ms: Some(commit_ts),
+            client_nonce_b64: Some(b64_encode(&rate_commit_nonce)),
+            new_group_info_b64: Some(b64_encode(&gi_rate2)),
+            new_ratchet_tree_b64: Some(b64_encode(&tree_rate2)),
+            ..Default::default()
+        },
+    )?;
 
     // Real encrypted `shadow.md` (v1, epoch 2) on `rate_chn` to prove recreated v1 evicts stale v21..=v30,
     // plus an invalid-UTF-8 doc (`bad-utf8.md`) proving quarantined placeholders are NEVER cached.
@@ -1683,46 +1631,27 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         bob_mls.stage_add_members_from_key_package_bytes(&mut bob_fake_add_grp, &phantom_refs)?;
     bob_mls.merge_pending_commit(&mut bob_fake_add_grp)?;
     let (gi_fa2, tree_fa2) = bob_mls.export_group_info_and_tree_bytes(&bob_fake_add_grp)?;
-    let gi_fa2_sha = mls_group_info_bundle_digest_sha384(&gi_fa2, Some(&tree_fa2));
     let fa_nonce = [0x8Du8; 16];
-    let fa_sign = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        channel_id: fake_add_chn,
-        expected_epoch: 1,
-        add_agent_ids: &phantom_agent_ids,
-        remove_agent_ids: &[],
-        remove_device_id: None,
-        commit_ciphertext: &add_phantoms.commit_bytes,
-        new_group_info_sha384: Some(&gi_fa2_sha),
-        welcomes_digest_sha384: None,
-        signed_at_ms: commit_ts,
-        client_nonce: &fa_nonce,
-    });
-    let fa_sig = bob_signer.sign_bytes(&fa_sign)?;
-    let phantom_add_commit = MlsCommitViewDto {
-        group_id: fake_add_chn_str.clone(),
-        epoch: 2,
-        committer_agent_id: bob_agent_str.clone(),
-        committer_device_id: bob_dev_str.clone(),
-        created_at_ms: commit_ts,
-        commit_ciphertext_b64: b64_encode(&add_phantoms.commit_bytes),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signing_domain: "bba-mls-commit-ext-v2".into(),
-        author_signature_b64: b64_encode(&fa_sig),
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        new_active_device_leaves: 6,
-        add_agent_ids: phantom_agent_ids
-            .iter()
-            .map(|&id| format_typed_id(IdKind::Agent, id))
-            .collect(),
-        remove_agent_ids: Vec::new(),
-        remove_device_id: None,
-        signed_at_ms: Some(commit_ts),
-        client_nonce_b64: Some(b64_encode(&fa_nonce)),
-        new_group_info_sha384_b64: Some(b64_encode(&gi_fa2_sha)),
-        welcomes_digest_sha384_b64: None,
-        remove_if_expired_only: false,
-    };
+    let phantom_add_commit = stored_commit(
+        &bob_signer,
+        fake_add_chn,
+        &bob_agent_str,
+        &bob_dev_str,
+        MlsCommitRequestDto {
+            expected_epoch: 1,
+            new_active_device_leaves: 6,
+            add_agent_ids: phantom_agent_ids
+                .iter()
+                .map(|&id| format_typed_id(IdKind::Agent, id))
+                .collect(),
+            commit_ciphertext_b64: b64_encode(&add_phantoms.commit_bytes),
+            signed_at_ms: Some(commit_ts),
+            client_nonce_b64: Some(b64_encode(&fa_nonce)),
+            new_group_info_b64: Some(b64_encode(&gi_fa2)),
+            new_ratchet_tree_b64: Some(b64_encode(&tree_fa2)),
+            ..Default::default()
+        },
+    )?;
     // Remove all 4 phantom devices so epoch-3 GroupInfo contains only Bob + Alice (valid for resync).
     let _rem_phantoms =
         bob_mls.stage_remove_device_leaves_bytes(&mut bob_fake_add_grp, &phantom_device_leaves)?;
@@ -1784,43 +1713,23 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     )?;
     bob_mls.merge_pending_commit(&mut bob_unauth_grp)?;
     let (gi_ua2, tree_ua2) = bob_mls.export_group_info_and_tree_bytes(&bob_unauth_grp)?;
-    let gi_ua2_sha = mls_group_info_bundle_digest_sha384(&gi_ua2, Some(&tree_ua2));
     let ua_nonce = [0x9Eu8; 16];
-    let ua_sign = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        channel_id: unauth_add_chn,
-        expected_epoch: 1,
-        add_agent_ids: &[],
-        remove_agent_ids: &[],
-        remove_device_id: None,
-        commit_ciphertext: &add_unauth_phantom.commit_bytes,
-        new_group_info_sha384: Some(&gi_ua2_sha),
-        welcomes_digest_sha384: None,
-        signed_at_ms: commit_ts,
-        client_nonce: &ua_nonce,
-    });
-    let ua_sig = bob_signer.sign_bytes(&ua_sign)?;
-    let unauth_add_commit = MlsCommitViewDto {
-        group_id: unauth_add_chn_str.clone(),
-        epoch: 2,
-        committer_agent_id: bob_agent_str.clone(),
-        committer_device_id: bob_dev_str.clone(),
-        created_at_ms: commit_ts,
-        commit_ciphertext_b64: b64_encode(&add_unauth_phantom.commit_bytes),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signing_domain: "bba-mls-commit-ext-v2".into(),
-        author_signature_b64: b64_encode(&ua_sig),
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        new_active_device_leaves: 3,
-        add_agent_ids: Vec::new(),
-        remove_agent_ids: Vec::new(),
-        remove_device_id: None,
-        signed_at_ms: Some(commit_ts),
-        client_nonce_b64: Some(b64_encode(&ua_nonce)),
-        new_group_info_sha384_b64: Some(b64_encode(&gi_ua2_sha)),
-        welcomes_digest_sha384_b64: None,
-        remove_if_expired_only: false,
-    };
+    let unauth_add_commit = stored_commit(
+        &bob_signer,
+        unauth_add_chn,
+        &bob_agent_str,
+        &bob_dev_str,
+        MlsCommitRequestDto {
+            expected_epoch: 1,
+            new_active_device_leaves: 3,
+            commit_ciphertext_b64: b64_encode(&add_unauth_phantom.commit_bytes),
+            signed_at_ms: Some(commit_ts),
+            client_nonce_b64: Some(b64_encode(&ua_nonce)),
+            new_group_info_b64: Some(b64_encode(&gi_ua2)),
+            new_ratchet_tree_b64: Some(b64_encode(&tree_ua2)),
+            ..Default::default()
+        },
+    )?;
     let _rem_unauth = bob_mls.stage_remove_device_leaves_bytes(
         &mut bob_unauth_grp,
         &[(unauth_phantom_aid, unauth_phantom_did)],

@@ -23,15 +23,15 @@
 //!    Welcome before staging with ZERO `PUT`s and ZERO External Commit POSTs, and decrypts
 //!    Alice's epoch-1 message.
 
+use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, canonical_channel_msg_v2_bytes,
-    canonical_mls_group_info_v2_bytes,
 };
 use bba_proto::{
     AckMlsWelcomeResponseDto, AgentDeviceKeysDto, CipherSuiteId, DmListResponseDto, DmStatus,
     DmViewDto, EncryptedGroupMessageViewDto, GroupInfoViewDto, IdKind, MlsAppPayloadV2,
-    MlsWelcomeViewDto, PublicDeviceKeyDto, UploadKeyPackagesRequestDto,
+    MlsWelcomeViewDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, UploadKeyPackagesRequestDto,
     UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
     format_typed_id,
 };
@@ -106,31 +106,20 @@ fn sign_group_info_view(
 ) -> Result<GroupInfoViewDto, Box<dyn std::error::Error>> {
     let ts = now_ms();
     let nonce = [0x11u8.wrapping_add(epoch as u8); 16];
-    let sign_bytes = canonical_mls_group_info_v2_bytes(
-        CipherSuiteId::MlDsa87,
+    stored_group_info(
+        pub_signer,
         channel_raw,
-        epoch,
-        CipherSuiteId::MlsPqCnsa2Level5,
-        gi_bytes,
-        Some(tree_bytes),
-        ts,
-        &nonce,
-    );
-    let sig = pub_signer.sign_bytes(&sign_bytes)?;
-    Ok(GroupInfoViewDto {
-        group_id: format_typed_id(IdKind::Channel, channel_raw),
-        epoch,
-        publisher_agent_id: format_typed_id(IdKind::Agent, pub_agent_raw),
-        publisher_device_id: format_typed_id(IdKind::Device, pub_dev_raw),
-        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-        group_info_b64: b64_encode(gi_bytes),
-        ratchet_tree_b64: Some(b64_encode(tree_bytes)),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        updated_at_ms: ts,
-        publisher_signature_b64: b64_encode(&sig),
-    })
+        &format_typed_id(IdKind::Agent, pub_agent_raw),
+        &format_typed_id(IdKind::Device, pub_dev_raw),
+        PutGroupInfoRequestDto {
+            expected_epoch: epoch,
+            group_info_b64: b64_encode(gi_bytes),
+            ratchet_tree_b64: Some(b64_encode(tree_bytes)),
+            signed_at_ms: ts,
+            client_nonce_b64: b64_encode(&nonce),
+            ..Default::default()
+        },
+    )
 }
 
 #[derive(Default, Clone, Debug)]
@@ -253,6 +242,8 @@ fn publish_alice_epoch1_add_and_message(
         if let Ok(ct) = alice_mls.encrypt_application_bytes(alice_group, &payload_bytes) {
             let msg_ts = now;
             let msg_nonce = [0x33u8; 16];
+            // Signed by hand on purpose: the only stored message in these suites whose bytes do not
+            // come from the shared mapping.
             let sign_bytes = canonical_channel_msg_v2_bytes(
                 CipherSuiteId::MlDsa87,
                 setup.chn_raw,

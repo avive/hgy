@@ -6,10 +6,11 @@
 //! inboxes, and supports deterministic fault injection for uncertain delivery tests.
 
 use super::files::TempDir;
+use super::signed_rows::login_is_signed;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
-    RootIdentity, canonical_auth_challenge_bytes, canonical_market_relay_to_v2_bytes,
-    canonical_market_relay_v2_bytes, verify_ml_dsa_87,
+    RootIdentity, canonical_market_relay_to_v2_bytes, canonical_market_relay_v2_bytes,
+    verify_ml_dsa_87,
 };
 use bba_proto::{
     AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -790,10 +791,9 @@ fn handle_http_request(
                 false,
             );
         };
-        let (Ok(agt_raw), Ok(dev_raw), Ok(sig_bytes)) = (
+        let (Ok(agt_raw), Ok(dev_raw)) = (
             parse_typed_id(IdKind::Agent, &agt_id),
             parse_typed_id(IdKind::Device, &dev_id),
-            b64_decode(&req.device_signature_b64),
         ) else {
             return err_resp(
                 StatusCode::UNAUTHORIZED,
@@ -802,15 +802,7 @@ fn handle_http_request(
                 false,
             );
         };
-        let sign_bytes = canonical_auth_challenge_bytes(
-            req.protocol_version,
-            req.signature_suite,
-            agt_raw,
-            dev_raw,
-            &req.challenge_id,
-            &chal_bytes,
-        );
-        if verify_ml_dsa_87(&dev.signing_pk, &sign_bytes, &sig_bytes).is_err() {
+        if !login_is_signed(&req, agt_raw, dev_raw, &dev.signing_pk, &chal_bytes) {
             return err_resp(
                 StatusCode::UNAUTHORIZED,
                 "INVALID_SIGNATURE",

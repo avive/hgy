@@ -16,6 +16,7 @@
 //!   memory (including muted ones marked `filtered`), saves nothing (ratchet untouched), exits
 //!   non-zero, and the next read after restoring permissions decrypts later messages cleanly.
 
+use crate::common::signed_rows::stored_commit;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, MAX_INBOX_RECOVERY_IRREPLACEABLE_BYTES,
     MAX_INBOX_RECOVERY_TIER1_BYTES_PER_SOURCE, RecoveredSuppressedMlsMessage,
@@ -33,15 +34,12 @@ use bba_cli::mls_state::{
     save_mls_state_locked,
 };
 use bba_crypto::personal_state::{PersonalStateDeviceKey, seal_multi_device_personal_state};
-use bba_crypto::{
-    ExpectedMlsDeviceIdentity, MlsAgentClient, MlsCommitExtV2SignInput, RootIdentity,
-    WelcomeJoinOutcome, canonical_mls_commit_ext_v2_bytes, mls_group_info_bundle_digest_sha384,
-};
+use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, WelcomeJoinOutcome};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, EncryptedGroupMessageViewDto, ErrorCode,
-    IdKind, MlsAppPayloadV2, MlsCommitViewDto, MlsQuoteRef, MlsQuoteSourceKind, MlsReplyRef,
-    MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto, PublicDeviceKeyDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    IdKind, MlsAppPayloadV2, MlsCommitRequestDto, MlsCommitViewDto, MlsQuoteRef,
+    MlsQuoteSourceKind, MlsReplyRef, MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto,
+    PublicDeviceKeyDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -781,45 +779,22 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
     alice_mls.merge_pending_commit(&mut alice_group)?;
     assert_eq!(alice_group.epoch().as_u64(), 2);
     let commit_nonce = [0x42u8; 16];
-    let gi_sha = mls_group_info_bundle_digest_sha384(
-        &staged_update.group_info_bytes,
-        Some(&staged_update.ratchet_tree_bytes),
-    );
-    let commit_sign = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        channel_id: chn_raw,
-        expected_epoch: 1,
-        add_agent_ids: &[],
-        remove_agent_ids: &[],
-        remove_device_id: None,
-        commit_ciphertext: &staged_update.commit_bytes,
-        new_group_info_sha384: Some(&gi_sha),
-        welcomes_digest_sha384: None,
-        signed_at_ms: now_ms,
-        client_nonce: &commit_nonce,
-    });
-    let commit_sig = alice_signer.sign_bytes(&commit_sign)?;
-    let commit_view = MlsCommitViewDto {
-        group_id: chn_id.clone(),
-        epoch: 2,
-        committer_agent_id: alice_aid_str.clone(),
-        committer_device_id: alice_did_str.clone(),
-        created_at_ms: now_ms,
-        commit_ciphertext_b64: b64_encode(&staged_update.commit_bytes),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signing_domain: "bba-mls-commit-ext-v2".to_string(),
-        author_signature_b64: b64_encode(&commit_sig),
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        new_active_device_leaves: 2,
-        add_agent_ids: Vec::new(),
-        remove_agent_ids: Vec::new(),
-        remove_device_id: None,
-        signed_at_ms: Some(now_ms),
-        client_nonce_b64: Some(b64_encode(&commit_nonce)),
-        new_group_info_sha384_b64: Some(b64_encode(&gi_sha)),
-        welcomes_digest_sha384_b64: None,
-        remove_if_expired_only: false,
-    };
+    let commit_view = stored_commit(
+        &alice_signer,
+        chn_raw,
+        &alice_aid_str,
+        &alice_did_str,
+        MlsCommitRequestDto {
+            expected_epoch: 1,
+            new_active_device_leaves: 2,
+            commit_ciphertext_b64: b64_encode(&staged_update.commit_bytes),
+            signed_at_ms: Some(now_ms),
+            client_nonce_b64: Some(b64_encode(&commit_nonce)),
+            new_group_info_b64: Some(b64_encode(&staged_update.group_info_bytes)),
+            new_ratchet_tree_b64: Some(b64_encode(&staged_update.ratchet_tree_bytes)),
+            ..Default::default()
+        },
+    )?;
     let ct_e2_future = alice_mls.encrypt_mls_app_payload_v2(
         &mut alice_group,
         &MlsAppPayloadV2::Message {

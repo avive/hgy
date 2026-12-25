@@ -11,17 +11,15 @@
 //!    `<agt_id>` — sending encrypted MLS thread messages into active DMs and opening new DMs via
 //!    PQ-HPKE (`open_dm_request`) without misinterpreting `@...` message text as a target.
 
+use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
-use bba_crypto::{
-    ExpectedMlsDeviceIdentity, MlsAgentClient, WelcomeJoinOutcome,
-    canonical_mls_group_info_v2_bytes, open_dm_request,
-};
+use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, WelcomeJoinOutcome, open_dm_request};
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, CreateDmRequestDto, DecodedMlsAppPayload,
-    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, ExternalCommitRequestDto, GroupDto,
-    GroupInfoViewDto, GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy,
-    MlsAppPayloadV2, PublicAgentProfileDto, PublicDeviceKeyDto, ReputationMetrics,
+    AgentDeviceKeysDto, ApiErrorBody, CreateDmRequestDto, DecodedMlsAppPayload, DmListResponseDto,
+    DmStatus, DmViewDto, ErrorCode, ExternalCommitRequestDto, GroupDto, GroupInfoViewDto,
+    GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
+    PublicAgentProfileDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, ReputationMetrics,
     SendDmMessageRequestDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
     SendGroupMessageResponseDto, UploadKeyPackagesResponseDto, b64_decode, b64_encode,
     format_typed_id,
@@ -340,32 +338,21 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             let (gi_bytes, tree_bytes) = bob_mls.export_group_info_and_tree_bytes(&g0)?;
             let ts = now_unix_ms();
             let nonce = [0x42u8; 16];
-            let sign_bytes = canonical_mls_group_info_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                chn_raw,
-                0,
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &gi_bytes,
-                Some(&tree_bytes),
-                ts,
-                &nonce,
-            );
-            let sig = bob_signer.sign_bytes(&sign_bytes)?;
             let chn_id = format_typed_id(IdKind::Channel, chn_raw);
-            let gi = GroupInfoViewDto {
-                group_id: chn_id.clone(),
-                epoch: 0,
-                publisher_agent_id: bob_id.clone(),
-                publisher_device_id: bob_dev_id.clone(),
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                group_info_b64: b64_encode(&gi_bytes),
-                ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
-                signature_suite: CipherSuiteId::MlDsa87,
-                signed_at_ms: ts,
-                client_nonce_b64: b64_encode(&nonce),
-                updated_at_ms: ts,
-                publisher_signature_b64: b64_encode(&sig),
-            };
+            let gi = stored_group_info(
+                &bob_signer,
+                chn_raw,
+                &bob_id,
+                &bob_dev_id,
+                PutGroupInfoRequestDto {
+                    expected_epoch: 0,
+                    group_info_b64: b64_encode(&gi_bytes),
+                    ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
+                    signed_at_ms: ts,
+                    client_nonce_b64: b64_encode(&nonce),
+                    ..Default::default()
+                },
+            )?;
             let keys_page = GroupMemberKeysPageDto {
                 group_id: chn_id,
                 keys: vec![GroupMemberKeyEntryDto {

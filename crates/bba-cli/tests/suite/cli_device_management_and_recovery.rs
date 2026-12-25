@@ -9,6 +9,9 @@
 //!   lifecycle, subset `[devices]` floors, in-place keystore overwrite protection, `--out-keystore`
 //!   + auto-revoke / `--keep-old-device`, crash-safe `--overwrite-keystore`, and `--keep-device-key`.
 
+use crate::common::signed_rows::login_is_signed;
+#[cfg(feature = "test-doubles")]
+use crate::common::signed_rows::stored_group_info;
 #[cfg(feature = "test-doubles")]
 use bba_cli::client::CliError;
 #[cfg(feature = "test-doubles")]
@@ -17,21 +20,19 @@ use bba_cli::hooks_config::FloorPaths;
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore};
 #[cfg(feature = "test-doubles")]
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput, HpkePrivateKey, MlsAgentClient,
-    PqHpkeBox, RootIdentity, canonical_mls_external_commit_v2_bytes,
-    canonical_mls_group_info_v2_bytes,
+    ExpectedMlsDeviceIdentity, ExternalCommitContext, HpkePrivateKey, MlsAgentClient, PqHpkeBox,
+    RootIdentity, signed_parts,
 };
 use bba_crypto::{
-    ML_DSA_87_PUBLIC_KEY_BYTES, PROTOCOL_VERSION, canonical_auth_challenge_bytes,
-    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes, sha384,
-    verify_device_auth_cert, verify_ml_dsa_87,
+    ML_DSA_87_PUBLIC_KEY_BYTES, PROTOCOL_VERSION, canonical_device_recover_replace_v2_bytes,
+    canonical_device_revoke_bytes, sha384, verify_device_auth_cert, verify_ml_dsa_87,
 };
 #[cfg(feature = "test-doubles")]
 use bba_proto::ErrorCode;
 #[cfg(feature = "test-doubles")]
 use bba_proto::{
     AgentDeviceKeysDto, ExternalCommitRequestDto, GroupDto, GroupInfoViewDto, MlsWelcomeViewDto,
-    PublicDeviceKeyDto, UploadKeyPackagesResponseDto,
+    PublicDeviceKeyDto, PutGroupInfoRequestDto, UploadKeyPackagesResponseDto,
 };
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -303,16 +304,7 @@ fn handle_mock_request(
             let Some(dev) = st.devices.get(&did) else {
                 return err_resp(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "missing device");
             };
-            let canonical = canonical_auth_challenge_bytes(
-                dto.protocol_version,
-                dto.signature_suite,
-                aid,
-                did,
-                &dto.challenge_id,
-                &chal_bytes,
-            );
-            let sig = b64_decode(&dto.device_signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&dev.signing_pubkey, &canonical, &sig).is_err() {
+            if !login_is_signed(&dto, aid, did, &dev.signing_pubkey, &chal_bytes) {
                 return err_resp(
                     StatusCode::UNAUTHORIZED,
                     "INVALID_SIGNATURE",
@@ -736,27 +728,19 @@ fn handle_mock_request(
             else {
                 return err_resp(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "missing device");
             };
-            let ext_bytes = b64_decode(&req.external_commit_b64).unwrap_or_default();
-            let gi_bytes = b64_decode(&req.new_group_info_b64).unwrap_or_default();
-            let tree_bytes = req
-                .new_ratchet_tree_b64
-                .as_deref()
-                .and_then(|s| b64_decode(s).ok());
-            let nonce_bytes = b64_decode(&req.client_nonce_b64).unwrap_or_default();
-            let outer_sign = canonical_mls_external_commit_v2_bytes(&ExternalCommitV2SignInput {
-                suite: req.signature_suite,
+            let ctx = ExternalCommitContext {
                 channel_id: chn_raw,
-                expected_epoch: req.expected_epoch,
-                mls_suite: req.cipher_suite,
-                external_commit_bytes: &ext_bytes,
-                new_group_info_bytes: &gi_bytes,
-                new_ratchet_tree_bytes: tree_bytes.as_deref(),
-                invite_token: req.invite_token.as_deref(),
-                signed_at_ms: req.signed_at_ms,
-                client_nonce: &nonce_bytes,
+                agent_id: st.agent_id,
+                header_invite_token: None,
+                header_payment_proof: None,
+            };
+            let signed = signed_parts(&req, &ctx).is_ok_and(|parts| {
+                parts.iter().all(|part| {
+                    b64_decode(part.signature_b64)
+                        .is_ok_and(|sig| verify_ml_dsa_87(&caller_pk, &part.bytes, &sig).is_ok())
+                })
             });
-            let sig = b64_decode(&req.signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&caller_pk, &outer_sign, &sig).is_err() {
+            if !signed {
                 return err_resp(
                     StatusCode::UNAUTHORIZED,
                     "INVALID_SIGNATURE",
@@ -2007,54 +1991,34 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             // Publish Bob's signed epoch-1 GroupInfo on the mock server (with ZERO pending Welcomes!).
             let gi_ts = 1_770_000_000_000u64;
             let gi_nonce = [0x61u8; 16];
-            let gi_sign = canonical_mls_group_info_v2_bytes(
-                CipherSuiteId::MlDsa87,
+            let bob_row = stored_group_info(
+                &bob_signer,
                 rejoin_chn_raw,
-                1,
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &gi_rejoin1,
-                Some(&tree_rejoin1),
-                gi_ts,
-                &gi_nonce,
-            );
-            let gi_sig = bob_signer.sign_bytes(&gi_sign)?;
+                &format_typed_id(IdKind::Agent, bob_agent_raw),
+                &format_typed_id(IdKind::Device, bob_dev_raw),
+                PutGroupInfoRequestDto {
+                    expected_epoch: 1,
+                    group_info_b64: b64_encode(&gi_rejoin1),
+                    ratchet_tree_b64: Some(b64_encode(&tree_rejoin1)),
+                    signed_at_ms: gi_ts,
+                    client_nonce_b64: b64_encode(&gi_nonce),
+                    ..Default::default()
+                },
+            )?;
             group_info_tx
-                .send((
-                    rejoin_chn_raw,
-                    GroupInfoViewDto {
-                        group_id: rejoin_chn_str,
-                        epoch: 1,
-                        publisher_agent_id: format_typed_id(IdKind::Agent, bob_agent_raw),
-                        publisher_device_id: format_typed_id(IdKind::Device, bob_dev_raw),
-                        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                        group_info_b64: b64_encode(&gi_rejoin1),
-                        ratchet_tree_b64: Some(b64_encode(&tree_rejoin1)),
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        signed_at_ms: gi_ts,
-                        client_nonce_b64: b64_encode(&gi_nonce),
-                        updated_at_ms: gi_ts,
-                        publisher_signature_b64: b64_encode(&gi_sig),
-                    },
-                ))
+                .send((rejoin_chn_raw, bob_row.clone()))
                 .await
                 .map_err(|e| format!("send mock group info: {e}"))?;
             // Publish `leaf_404_chn`'s GroupInfo with an unindexed publisher device (700_888/800_888 -> 404).
+            // The rest is Bob's row on purpose: his signature does not cover this group.
             group_info_tx
                 .send((
                     leaf_404_chn_raw,
                     GroupInfoViewDto {
                         group_id: leaf_404_chn_str,
-                        epoch: 1,
                         publisher_agent_id: format_typed_id(IdKind::Agent, 700_888),
                         publisher_device_id: format_typed_id(IdKind::Device, 800_888),
-                        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                        group_info_b64: b64_encode(&gi_rejoin1),
-                        ratchet_tree_b64: Some(b64_encode(&tree_rejoin1)),
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        signed_at_ms: gi_ts,
-                        client_nonce_b64: b64_encode(&gi_nonce),
-                        updated_at_ms: gi_ts,
-                        publisher_signature_b64: b64_encode(&gi_sig),
+                        ..bob_row
                     },
                 ))
                 .await

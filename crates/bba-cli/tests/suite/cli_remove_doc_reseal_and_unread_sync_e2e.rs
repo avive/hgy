@@ -10,6 +10,7 @@
 //! - `retry_pending_living_doc_rewraps` surfacing non-404 live GET errors and refusing to settle
 //!   on non-JSON proxy `403` responses
 
+use crate::common::signed_rows::{login_is_signed, signed_by, stored_living_doc, stored_message};
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
     LoadedMlsState, acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
@@ -31,10 +32,9 @@ fn load_mls_state_for_test(
     )?)
 }
 use bba_crypto::{
-    ChannelMsgTopicV2SignInput, DmScheduleV2SignInput, RootIdentity, ScheduledDmCryptoContext,
-    aes256_gcm_seal, canonical_auth_challenge_bytes, canonical_channel_msg_topic_v2_bytes,
-    canonical_channel_msg_v2_bytes, canonical_dm_schedule_v2_bytes,
-    canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes, living_doc_aead_aad,
+    ChannelMsgTopicV2SignInput, DmScheduleV2SignInput, RootIdentity, ScheduleDmContext,
+    ScheduledDmCryptoContext, aes256_gcm_seal, canonical_channel_msg_topic_v2_bytes,
+    canonical_dm_schedule_v2_bytes, canonical_living_doc_policy_bytes, living_doc_aead_aad,
     living_doc_policy_aead_aad, mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384,
 };
 use bba_proto::{
@@ -46,10 +46,11 @@ use bba_proto::{
     LivingDocEditPolicy, LivingDocPolicyViewDto, LivingDocSummaryDto, LivingDocViewDto,
     MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeViewDto, PendingStreamEvictionDto,
     PublicDeviceKeyDto, PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto,
-    PutLivingDocRequestDto, RollbackLivingDocRequestDto, SendEncryptedGroupMsgDto,
-    SendGroupMessageResponseDto, ToFollowersAdmissionPolicy, ToFollowersEvictionReason,
-    ToFollowersStreamDto, UnreadMetaItemDto, UnreadMetaPageDto, UploadKeyPackagesRequestDto,
-    UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    PutLivingDocRequestDto, RollbackLivingDocRequestDto, ScheduleDmMessageRequestDto,
+    SendEncryptedGroupMsgDto, SendGroupMessageResponseDto, ToFollowersAdmissionPolicy,
+    ToFollowersEvictionReason, ToFollowersStreamDto, UnreadMetaItemDto, UnreadMetaPageDto,
+    UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -337,14 +338,6 @@ fn handle_mock_http_inner(
                 .agents
                 .get(&aid)
                 .ok_or_else(|| "missing agent".to_string())?;
-            let sign_bytes = canonical_auth_challenge_bytes(
-                req.protocol_version,
-                req.signature_suite,
-                aid,
-                did,
-                &req.challenge_id,
-                &nonce,
-            );
             let (dev_pk, tok) = if did == rec.device_id {
                 (&rec.device_signing_pubkey, rec.token.clone())
             } else if let Some((pk, _, t)) = rec.extra_devices.get(&did) {
@@ -352,8 +345,9 @@ fn handle_mock_http_inner(
             } else {
                 return Err("missing device".to_string());
             };
-            let sig = b64_decode(&req.device_signature_b64).map_err(|e| e.to_string())?;
-            bba_crypto::verify_ml_dsa_87(dev_pk, &sign_bytes, &sig).map_err(|e| e.to_string())?;
+            if !login_is_signed(&req, aid, did, dev_pk, &nonce) {
+                return Err("the login is not signed by this device".to_string());
+            }
             json_r(
                 StatusCode::OK,
                 &AuthSessionResponseDto {
@@ -2101,33 +2095,20 @@ async fn remove_member_captures_and_reseals_unread_living_doc_and_preserves_roll
             let key = bob_mls.derive_living_doc_key(&grp, chn_raw, doc_name)?;
             let aad = living_doc_aead_aad(chn_raw, doc_name, 2, 1);
             let (nonce, ct) = aes256_gcm_seal(&key, &aad, raw_bytes)?;
-            let sign_bytes = canonical_living_doc_put_bytes(
-                bba_crypto::PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
+            stored_living_doc(
+                &bob_dev_signer,
                 chn_raw,
                 doc_name,
-                1,
-                0,
-                1,
-                &nonce,
-                &ct,
-            );
-            let sig = bob_dev_signer.sign_bytes(&sign_bytes)?;
-            Ok(LivingDocViewDto {
-                group_id: chn_str.clone(),
-                doc_name: doc_name.to_string(),
-                version: 2,
-                policy_version: 0,
-                mls_epoch: 1,
-                nonce_b64: b64_encode(&nonce),
-                ciphertext_b64: b64_encode(&ct),
-                author_agent_id: bob.aid_str.clone(),
-                author_signature_b64: b64_encode(&sig),
-                is_rollback_to: None,
-                created_at_ms: 1_770_000_000_000,
-                policy: None,
-                access: None,
-            })
+                &bob.aid_str,
+                1_770_000_000_000,
+                PutLivingDocRequestDto {
+                    expected_version: 1,
+                    mls_epoch: 1,
+                    nonce_b64: b64_encode(&nonce),
+                    ciphertext_b64: b64_encode(&ct),
+                    ..Default::default()
+                },
+            )
         };
         let bad_utf8_doc = make_signed_doc("poison.md", b"\xff\xfe\xfd invalid utf8")?;
         let dlp_secret_doc = make_signed_doc(
@@ -2145,6 +2126,8 @@ async fn remove_member_captures_and_reseals_unread_living_doc_and_preserves_roll
         let bad_pol_aad = living_doc_policy_aead_aad(chn_raw, "poison.md", 1, 1);
         let (bad_pol_nonce, bad_pol_ct) =
             aes256_gcm_seal(&bad_pol_key, &bad_pol_aad, b"\xff\xfe bad policy utf8")?;
+        // Signed by hand on purpose: the only stored document policy in these suites whose bytes do
+        // not come from the shared mapping.
         let bad_pol_sign = canonical_living_doc_policy_bytes(
             bba_crypto::PROTOCOL_VERSION,
             CipherSuiteId::MlDsa87,
@@ -3977,6 +3960,8 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
             &alice_signer,
             payload_json.as_bytes(),
         )?;
+        // Signed by hand on purpose: the only stored scheduled DM in these suites whose bytes do
+        // not come from the shared mapping.
         let sign_bytes = canonical_dm_schedule_v2_bytes(&DmScheduleV2SignInput {
             suite: CipherSuiteId::MlDsa87,
             agent_id: alice_aid,
@@ -6549,36 +6534,38 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
             &alice_signer,
             payload_json.as_bytes(),
         )?;
-        let sign_bytes = canonical_dm_schedule_v2_bytes(&DmScheduleV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: alice_aid,
-            dm_id: dm_raw,
-            mls_epoch: 1,
-            msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-            ciphertext: &ct,
-            silent: false,
-            expires_in_ms: Some(86_400_000),
-            delete_after_read_ms: Some(0),
-            deliver_at_ms,
-            signed_at_ms,
-            client_nonce: &nonce,
-        });
-        let outer_sig = alice_signer.sign_bytes(&sign_bytes)?;
+        let sent = signed_by(
+            &alice_signer,
+            ScheduleDmMessageRequestDto {
+                mls_epoch: 1,
+                ciphertext_b64: b64_encode(&ct),
+                expires_in_ms: Some(86_400_000),
+                delete_after_read_ms: Some(0),
+                deliver_at_ms,
+                signed_at_ms,
+                client_nonce_b64: b64_encode(&nonce),
+                ..Default::default()
+            },
+            &ScheduleDmContext {
+                agent_id: alice_aid,
+                dm_id: dm_raw,
+            },
+        )?;
         let sched_msg = EncryptedGroupMessageViewDto {
             msg_id: format_typed_id(IdKind::Event, 960_001),
             mls_epoch: 1,
             sender_agent_id: alice.aid_str.clone(),
             silent: false,
             cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-            ciphertext_b64: b64_encode(&ct),
-            author_signature_b64: b64_encode(&outer_sig),
+            ciphertext_b64: sent.ciphertext_b64,
+            author_signature_b64: sent.signature_b64,
             created_at_ms: deliver_at_ms,
             expires_at_ms: deliver_at_ms + 86_400_000,
             expires_in_ms: Some(86_400_000),
             delete_after_read_ms: Some(0),
             protocol_version: Some(2),
             signed_at_ms: Some(signed_at_ms),
-            client_nonce_b64: Some(b64_encode(&nonce)),
+            client_nonce_b64: Some(sent.client_nonce_b64),
             topic: None,
             signing_domain: Some("bba-dm-schedule-v2".into()),
             scheduled_id: Some(format_typed_id(IdKind::Event, 960_000)),
@@ -6635,39 +6622,20 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
             let ts = now_ms + i;
             let mut nonce = [0u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_v2_bytes(
-                CipherSuiteId::MlDsa87,
+            ep2_msgs.push(stored_message(
+                &a2_signer,
                 chn_dm,
-                2,
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &ct,
-                false,
-                Some(86_400_000),
-                None,
-                ts,
-                &nonce,
-            );
-            let sig = a2_signer.sign_bytes(&sign_bytes)?;
-            ep2_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 960_100 + i),
-                mls_epoch: 2,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: None,
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: None,
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+                format_typed_id(IdKind::Event, 960_100 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 2,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    ..Default::default()
+                },
+            )?);
         }
         let (dtx, drx) = oneshot::channel();
         cmd_tx
@@ -7275,6 +7243,8 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
             let ts = now_ms + i;
             let mut nonce = [0x11u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
+            // Signed by hand on purpose: the only stored topic message in these suites whose bytes
+            // do not come from the shared mapping.
             let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
                 suite: CipherSuiteId::MlDsa87,
                 channel_id: chn_topic,
@@ -7525,40 +7495,22 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
             let ts = now_ms + 1_000 + i;
             let mut nonce = [0x22u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_topic,
-                mls_epoch: 3,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(0),
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic: Some("big"),
-            });
-            let sig = c_signer.sign_bytes(&sign_bytes)?;
-            big_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 971_000 + i),
-                mls_epoch: 3,
-                sender_agent_id: carol.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(0),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: Some("big".into()),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            big_msgs.push(stored_message(
+                &c_signer,
+                chn_topic,
+                format_typed_id(IdKind::Event, 971_000 + i),
+                &carol.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 3,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(0),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: Some("big".into()),
+                    ..Default::default()
+                },
+            )?);
         }
         last_big_msg_id = big_msgs.last().ok_or("missing big msg")?.msg_id.clone();
         let (dtx, drx) = oneshot::channel();
@@ -7696,39 +7648,21 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
             let ts = now_ms + 2_000 + i;
             let mut nonce = [0x33u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_v2_bytes(
-                CipherSuiteId::MlDsa87,
+            garbage_msgs.push(stored_message(
+                &a_signer,
                 chn_topic,
-                3,
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &garbage_ct,
-                false,
-                Some(86_400_000),
-                Some(60_000),
-                ts,
-                &nonce,
-            );
-            let sig = a_signer.sign_bytes(&sign_bytes)?;
-            garbage_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 972_000 + i),
-                mls_epoch: 3,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&garbage_ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(60_000),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: None,
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+                format_typed_id(IdKind::Event, 972_000 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 3,
+                    ciphertext_b64: b64_encode(&garbage_ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(60_000),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    ..Default::default()
+                },
+            )?);
         }
         let (dtx, drx) = oneshot::channel();
         cmd_tx
@@ -7885,39 +7819,21 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
             let ts = now_ms + 3_000 + i;
             let mut nonce = [0x44u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_v2_bytes(
-                CipherSuiteId::MlDsa87,
+            let dto = stored_message(
+                &a2_signer,
                 chn_drain,
-                2,
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &ct,
-                false,
-                Some(86_400_000),
-                Some(0),
-                ts,
-                &nonce,
-            );
-            let sig = a2_signer.sign_bytes(&sign_bytes)?;
-            let dto = EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 973_000 + i),
-                mls_epoch: 2,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(0),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: None,
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            };
+                format_typed_id(IdKind::Event, 973_000 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 2,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(0),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    ..Default::default()
+                },
+            )?;
             bob_st.record_pending_undecrypted_message(&chn_drain_s, &dto, now_ms);
         }
         bob_st.record_unfiltered_read_watermark(&chn_drain_s, 2, 973_255);
@@ -8425,40 +8341,22 @@ async fn paginated_same_epoch_ratchet_and_drain_only_epoch_watermark_e2e()
             let ts = now_ms + i;
             let mut nonce = [0x51u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_ratchet,
-                mls_epoch: 2,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: dar,
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic: Some(topic),
-            });
-            let sig = a2_signer.sign_bytes(&sign_bytes)?;
-            msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 980_000 + i),
-                mls_epoch: 2,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: dar,
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: Some(topic.into()),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            msgs.push(stored_message(
+                &a2_signer,
+                chn_ratchet,
+                format_typed_id(IdKind::Event, 980_000 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 2,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: dar,
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: Some(topic.into()),
+                    ..Default::default()
+                },
+            )?);
         }
         let (dtx, drx) = oneshot::channel();
         cmd_tx
@@ -8643,40 +8541,22 @@ async fn paginated_same_epoch_ratchet_and_drain_only_epoch_watermark_e2e()
             let ts = now_ms + 100 + i;
             let mut nonce = [0x61u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_wm,
-                mls_epoch: 2,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: dar,
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic: Some("beta"),
-            });
-            let sig = a2_signer.sign_bytes(&sign_bytes)?;
-            e2_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 981_000 + i),
-                mls_epoch: 2,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: dar,
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: Some("beta".into()),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            e2_msgs.push(stored_message(
+                &a2_signer,
+                chn_wm,
+                format_typed_id(IdKind::Event, 981_000 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 2,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: dar,
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: Some("beta".into()),
+                    ..Default::default()
+                },
+            )?);
         }
     }
     // Carol joins via External Commit (`2 -> 3`) and sends 156 zero-delay `alpha` messages at E3.
@@ -8719,40 +8599,22 @@ async fn paginated_same_epoch_ratchet_and_drain_only_epoch_watermark_e2e()
             let ts = now_ms + 500 + i;
             let mut nonce = [0x62u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_wm,
-                mls_epoch: 3,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(0),
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic: Some("alpha"),
-            });
-            let sig = c_signer.sign_bytes(&sign_bytes)?;
-            e3_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 982_000 + i),
-                mls_epoch: 3,
-                sender_agent_id: carol.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(0),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: Some("alpha".into()),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            e3_msgs.push(stored_message(
+                &c_signer,
+                chn_wm,
+                format_typed_id(IdKind::Event, 982_000 + i),
+                &carol.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 3,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(0),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: Some("alpha".into()),
+                    ..Default::default()
+                },
+            )?);
         }
     }
     {
@@ -9317,79 +9179,43 @@ async fn sparse_topic_distance_legacy_upgrade_and_doc_budget_e2e()
             let ts = now_ms + i;
             let mut nonce = [0x71u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_gap,
-                mls_epoch: 1,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: dar,
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic: Some(topic),
-            });
-            let sig = a_signer.sign_bytes(&sign_bytes)?;
-            gap_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 990_000 + i),
-                mls_epoch: 1,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: dar,
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: Some(topic.into()),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            gap_msgs.push(stored_message(
+                &a_signer,
+                chn_gap,
+                format_typed_id(IdKind::Event, 990_000 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 1,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: dar,
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: Some(topic.into()),
+                    ..Default::default()
+                },
+            )?);
         }
         // Append one corrupted garbage `alpha` row (`dar = 0`) at E1: must NOT be retained.
         let garbage_ct = vec![0xEEu8; 1024];
         let ts_bad = now_ms + 2_000;
         let nonce_bad = [0x72u8; 16];
-        let bad_sign = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            channel_id: chn_gap,
-            mls_epoch: 1,
-            msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-            ciphertext: &garbage_ct,
-            silent: false,
-            expires_in_ms: Some(86_400_000),
-            delete_after_read_ms: Some(0),
-            signed_at_ms: ts_bad,
-            client_nonce: &nonce_bad,
-            topic: Some("alpha"),
-        });
-        let bad_sig = a_signer.sign_bytes(&bad_sign)?;
-        gap_msgs.push(EncryptedGroupMessageViewDto {
-            msg_id: format_typed_id(IdKind::Event, 991_999),
-            mls_epoch: 1,
-            sender_agent_id: alice.aid_str.clone(),
-            silent: false,
-            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-            ciphertext_b64: b64_encode(&garbage_ct),
-            author_signature_b64: b64_encode(&bad_sig),
-            created_at_ms: ts_bad,
-            expires_at_ms: ts_bad + 86_400_000,
-            expires_in_ms: Some(86_400_000),
-            delete_after_read_ms: Some(0),
-            protocol_version: Some(2),
-            signed_at_ms: Some(ts_bad),
-            client_nonce_b64: Some(b64_encode(&nonce_bad)),
-            topic: Some("alpha".into()),
-            signing_domain: None,
-            scheduled_id: None,
-            deliver_at_ms: None,
-        });
+        gap_msgs.push(stored_message(
+            &a_signer,
+            chn_gap,
+            format_typed_id(IdKind::Event, 991_999),
+            &alice.aid_str,
+            SendEncryptedGroupMsgDto {
+                mls_epoch: 1,
+                ciphertext_b64: b64_encode(&garbage_ct),
+                expires_in_ms: Some(86_400_000),
+                delete_after_read_ms: Some(0),
+                signed_at_ms: Some(ts_bad),
+                client_nonce_b64: Some(b64_encode(&nonce_bad)),
+                topic: Some("alpha".into()),
+                ..Default::default()
+            },
+        )?);
         let (dtx, drx) = oneshot::channel();
         cmd_tx
             .send(ServerCmd::Mutate {
@@ -9537,40 +9363,22 @@ async fn sparse_topic_distance_legacy_upgrade_and_doc_budget_e2e()
             let mut nonce = [0x79u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
             let topic = (i == 0).then_some("forged");
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_gap,
-                mls_epoch: 1,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(86_400_000),
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic,
-            });
-            let sig = a_signer.sign_bytes(&sign_bytes)?;
-            forged_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 991_100 + i),
-                mls_epoch: 1,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(86_400_000),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: topic.map(str::to_string),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            forged_msgs.push(stored_message(
+                &a_signer,
+                chn_gap,
+                format_typed_id(IdKind::Event, 991_100 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 1,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(86_400_000),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: topic.map(str::to_string),
+                    ..Default::default()
+                },
+            )?);
         }
         // Prove the forged ciphertext genuinely triggers `MlsGenerationTooDistantInFuture` on Bob.
         {
@@ -9751,39 +9559,21 @@ async fn sparse_topic_distance_legacy_upgrade_and_doc_budget_e2e()
             let ts = now_ms + 6_000 + i;
             let mut nonce = [0x78u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_v2_bytes(
-                CipherSuiteId::MlDsa87,
+            let dto = stored_message(
+                &a_signer,
                 chn_back,
-                1,
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &ct,
-                false,
-                Some(86_400_000),
-                Some(0),
-                ts,
-                &nonce,
-            );
-            let sig = a_signer.sign_bytes(&sign_bytes)?;
-            let dto = EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 995_000 + i),
-                mls_epoch: 1,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(0),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: None,
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            };
+                format_typed_id(IdKind::Event, 995_000 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: 1,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(0),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    ..Default::default()
+                },
+            )?;
             bob_st.record_pending_undecrypted_message(&chn_back_s, &dto, now_ms);
         }
         // Watermark sits strictly ahead (`995_500 > 995_255`).
@@ -9966,36 +9756,21 @@ async fn sparse_topic_distance_legacy_upgrade_and_doc_budget_e2e()
             let key = a_mls.derive_living_doc_key(&grp, chn_doccap, &name)?;
             let aad = living_doc_aead_aad(chn_doccap, &name, 1, 1);
             let (nonce, ct) = aes256_gcm_seal(&key, &aad, doc_body.as_bytes())?;
-            let sign_bytes = canonical_living_doc_put_bytes(
-                bba_crypto::PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
+            let doc = stored_living_doc(
+                &a_signer,
                 chn_doccap,
                 &name,
-                0,
-                0,
-                1,
-                &nonce,
-                &ct,
-            );
-            let sig = a_signer.sign_bytes(&sign_bytes)?;
-            docs_map.insert(
-                name.clone(),
-                LivingDocViewDto {
-                    group_id: chn_doccap_s.clone(),
-                    doc_name: name,
-                    version: 1,
+                &alice.aid_str,
+                now_ms + i,
+                PutLivingDocRequestDto {
+                    expected_version: 0,
                     mls_epoch: 1,
-                    policy_version: 0,
-                    author_agent_id: alice.aid_str.clone(),
                     nonce_b64: b64_encode(&nonce),
                     ciphertext_b64: b64_encode(&ct),
-                    author_signature_b64: b64_encode(&sig),
-                    created_at_ms: now_ms + i,
-                    is_rollback_to: None,
-                    policy: None,
-                    access: None,
+                    ..Default::default()
                 },
-            );
+            )?;
+            docs_map.insert(name, doc);
         }
         let (dtx, drx) = oneshot::channel();
         cmd_tx
@@ -10610,33 +10385,20 @@ async fn cf1_cf2_cf3_doc_pin_settlement_failed_commit_and_topic_forged_gen_e2e()
         let doc_key = a_mls.derive_living_doc_key(&grp_a, chn_a, "poison.md")?;
         let aad = living_doc_aead_aad(chn_a, "poison.md", 1, ep_a);
         let (nonce, ct) = aes256_gcm_seal(&doc_key, &aad, poisoned_body.as_bytes())?;
-        let sig_bytes = canonical_living_doc_put_bytes(
-            bba_crypto::PROTOCOL_VERSION,
-            CipherSuiteId::MlDsa87,
+        let poisoned_view = stored_living_doc(
+            &alice_signer,
             chn_a,
             "poison.md",
-            0,
-            0,
-            ep_a,
-            &nonce,
-            &ct,
-        );
-        let sig = alice_signer.sign_bytes(&sig_bytes)?;
-        let poisoned_view = LivingDocViewDto {
-            group_id: chn_a_s.clone(),
-            doc_name: "poison.md".into(),
-            version: 1,
-            policy_version: 0,
-            mls_epoch: ep_a,
-            nonce_b64: b64_encode(&nonce),
-            ciphertext_b64: b64_encode(&ct),
-            author_agent_id: alice.aid_str.clone(),
-            author_signature_b64: b64_encode(&sig),
-            is_rollback_to: None,
-            created_at_ms: now_ms,
-            policy: None,
-            access: None,
-        };
+            &alice.aid_str,
+            now_ms,
+            PutLivingDocRequestDto {
+                expected_version: 0,
+                mls_epoch: ep_a,
+                nonce_b64: b64_encode(&nonce),
+                ciphertext_b64: b64_encode(&ct),
+                ..Default::default()
+            },
+        )?;
         let (dtx, drx) = oneshot::channel();
         cmd_tx
             .send(ServerCmd::Mutate {
@@ -11067,40 +10829,22 @@ async fn cf1_cf2_cf3_doc_pin_settlement_failed_commit_and_topic_forged_gen_e2e()
             let ts = now_ms + 5_100 + i;
             let mut nonce = [0x51u8; 16];
             nonce[..8].copy_from_slice(&i.to_be_bytes());
-            let sign_bytes = canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_t,
-                mls_epoch: ep_t,
-                msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext: &ct,
-                silent: false,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(86_400_000),
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-                topic: Some("forged"),
-            });
-            let sig = alice_signer.sign_bytes(&sign_bytes)?;
-            forged_topic_msgs.push(EncryptedGroupMessageViewDto {
-                msg_id: format_typed_id(IdKind::Event, 971_900 + i),
-                mls_epoch: ep_t,
-                sender_agent_id: alice.aid_str.clone(),
-                silent: false,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
-                created_at_ms: ts,
-                expires_at_ms: ts + 86_400_000,
-                expires_in_ms: Some(86_400_000),
-                delete_after_read_ms: Some(86_400_000),
-                protocol_version: Some(2),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                topic: Some("forged".into()),
-                signing_domain: None,
-                scheduled_id: None,
-                deliver_at_ms: None,
-            });
+            forged_topic_msgs.push(stored_message(
+                &alice_signer,
+                chn_t,
+                format_typed_id(IdKind::Event, 971_900 + i),
+                &alice.aid_str,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: ep_t,
+                    ciphertext_b64: b64_encode(&ct),
+                    expires_in_ms: Some(86_400_000),
+                    delete_after_read_ms: Some(86_400_000),
+                    signed_at_ms: Some(ts),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic: Some("forged".into()),
+                    ..Default::default()
+                },
+            )?);
         }
         let (dtx, drx) = oneshot::channel();
         cmd_tx

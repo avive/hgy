@@ -6,5 +6,6 @@ pub mod https_test_server;
 pub mod intercepting_proxy_double;
 pub mod market_relay_mock;
 pub mod run;
+pub mod signed_rows;
 pub mod unread_mock_server;
 pub mod upgrade_release_server;

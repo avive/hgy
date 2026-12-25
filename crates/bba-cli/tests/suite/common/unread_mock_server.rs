@@ -12,6 +12,7 @@
 )]
 
 use super::files::TempDir;
+use super::signed_rows::{stored_group_info, stored_message};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     UnfilteredReadWatermark, acquire_mls_state_lock, load_or_init_mls_state,
@@ -19,8 +20,8 @@ use bba_cli::mls_state::{
 };
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, PersonalStateDeviceKey, PqHpkeBox,
-    PqTlsProfile, RootIdentity, build_pq_tls_server_config, canonical_channel_msg_v2_bytes,
-    canonical_mls_group_info_v2_bytes, seal_dm_request, seal_multi_device_personal_state,
+    PqTlsProfile, RootIdentity, build_pq_tls_server_config, seal_dm_request,
+    seal_multi_device_personal_state,
 };
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto,
@@ -30,11 +31,11 @@ use bba_proto::{
     GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto,
     PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1,
     PersonalMutesStateV1, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
-    PublicDeviceKeyDto, PublicRefDto, ReadTier, ReplyPolicy, ReputationBreakdownDto,
-    ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto, SendGroupMessageResponseDto,
-    StandingTier, UnreadMetaItemDto, UnreadMetaPageDto, UploadKeyPackagesResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2, format_typed_id,
-    parse_typed_id,
+    PublicDeviceKeyDto, PublicRefDto, PutGroupInfoRequestDto, ReadTier, ReplyPolicy,
+    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto,
+    SendEncryptedGroupMsgDto, SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto,
+    UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
@@ -1383,31 +1384,20 @@ pub fn make_signed_group_info(
     let (gi_bytes, tree_bytes) = pub_mls.export_group_info_and_tree_bytes(&grp)?;
     let ts = now_unix_ms();
     let nonce = [0x33u8; 16];
-    let sign_bytes = canonical_mls_group_info_v2_bytes(
-        CipherSuiteId::MlDsa87,
+    let gi_view = stored_group_info(
+        &pub_root,
         chn_raw,
-        epoch,
-        CipherSuiteId::MlsPqCnsa2Level5,
-        &gi_bytes,
-        Some(&tree_bytes),
-        ts,
-        &nonce,
-    );
-    let sig = pub_root.sign_bytes(&sign_bytes)?;
-    let gi_view = GroupInfoViewDto {
-        group_id: channel_id.to_string(),
-        epoch,
-        publisher_agent_id: publisher_agent_id.to_string(),
-        publisher_device_id: publisher_device_id.to_string(),
-        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-        group_info_b64: b64_encode(&gi_bytes),
-        ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        updated_at_ms: ts,
-        publisher_signature_b64: b64_encode(&sig),
-    };
+        publisher_agent_id,
+        publisher_device_id,
+        PutGroupInfoRequestDto {
+            expected_epoch: epoch,
+            group_info_b64: b64_encode(&gi_bytes),
+            ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
+            signed_at_ms: ts,
+            client_nonce_b64: b64_encode(&nonce),
+            ..Default::default()
+        },
+    )?;
     let keys_dto = AgentDeviceKeysDto {
         agent_id: publisher_agent_id.to_string(),
         root_pubkey_b64: b64_encode(pub_root.public_key_bytes()),
@@ -1697,38 +1687,22 @@ pub fn prepare_two_party_mls_group_fixture(
         })?;
         let ct = peer_mls.encrypt_application_bytes(&mut peer_grp, &plain)?;
         let nonce = [0x55u8; 16];
-        let sign_bytes = canonical_channel_msg_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            chn_raw,
-            ep,
-            CipherSuiteId::MlsPqCnsa2Level5,
-            &ct,
-            silent,
-            None,
-            None,
-            now,
-            &nonce,
-        );
-        let sig = peer_signer.sign_bytes(&sign_bytes)?;
         encrypted.push(EncryptedGroupMessageViewDto {
-            msg_id: msg_id.to_string(),
-            mls_epoch: ep,
-            sender_agent_id: peer_agent_id.to_string(),
-            silent,
-            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-            ciphertext_b64: b64_encode(&ct),
-            author_signature_b64: b64_encode(&sig),
-            created_at_ms: now,
-            expires_at_ms: now.saturating_add(86_400_000),
-            expires_in_ms: None,
-            delete_after_read_ms: None,
-            protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
-            signed_at_ms: Some(now),
-            client_nonce_b64: Some(b64_encode(&nonce)),
-            deliver_at_ms: None,
             signing_domain: Some("bba-channel-msg-v2".to_string()),
-            scheduled_id: None,
-            topic: None,
+            ..stored_message(
+                &peer_signer,
+                chn_raw,
+                msg_id.to_string(),
+                peer_agent_id,
+                SendEncryptedGroupMsgDto {
+                    mls_epoch: ep,
+                    ciphertext_b64: b64_encode(&ct),
+                    silent,
+                    signed_at_ms: Some(now),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    ..Default::default()
+                },
+            )?
         });
     }
     let peer_keys = AgentDeviceKeysDto {

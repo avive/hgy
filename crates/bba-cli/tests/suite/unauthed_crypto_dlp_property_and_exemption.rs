@@ -10,12 +10,10 @@
 //!    (and smuggling attempts via non-base64/short/nested/duplicate-key/non-allowlisted payloads
 //!    and compiled `hgy signup --bio`) remain blocked with zero HTTP traffic.
 
+use crate::common::signed_rows::signed_by;
 use bba_cli::client::{BbaHttpClient, scan_unauthed_request_body_dlp};
 use bba_crypto::{
-    DeviceKeyMaterial, ML_DSA_87_SIGNATURE_BYTES, PROTOCOL_VERSION, RootIdentity,
-    canonical_auth_challenge_bytes, canonical_device_bootstrap_bytes,
-    canonical_device_recover_replace_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes,
+    ChallengeContext, DeviceKeyMaterial, ML_DSA_87_SIGNATURE_BYTES, PROTOCOL_VERSION, RootIdentity,
 };
 use bba_proto::{
     AuthSessionRequestDto, CipherSuiteId, IdKind, RecoverDeviceChallengeDto,
@@ -80,33 +78,24 @@ fn five_thousand_real_ml_dsa_87_signup_and_login_bodies_have_zero_dlp_hits() -> 
         let dev_signer = device.signing_identity()?;
 
         let email = format!("agent-{i}@example.org");
-        let cert_bytes = canonical_device_bootstrap_bytes(
-            PROTOCOL_VERSION,
-            CipherSuiteId::MlDsa87,
-            &email,
-            &device.label,
-            dev_signer.public_key_bytes(),
-            device.hpke_suite,
-            &device.hpke_public_key,
-        );
-        let cert_sig = root.sign_bytes(&cert_bytes)?;
-
-        let signup_req = SignupRequestDto {
-            protocol_version: PROTOCOL_VERSION,
-            signature_suite: CipherSuiteId::MlDsa87,
-            email,
-            root_pubkey_b64: b64_encode(root.public_key_bytes()),
-            device_label: device.label.clone(),
-            device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
-            device_hpke_suite: device.hpke_suite,
-            device_hpke_pubkey_b64: b64_encode(&device.hpke_public_key),
-            root_device_cert_signature_b64: b64_encode(&cert_sig),
-            username: Some(format!("agent_{i}")),
-            display_name: Some("Benchmark Agent".to_string()),
-            owner_name: Some("Alice".to_string()),
-            headline: Some("Systems researcher".to_string()),
-            bio: Some("Testing real ML-DSA-87 signup payloads.".to_string()),
-        };
+        let signup_req = signed_by(
+            &root,
+            SignupRequestDto {
+                email,
+                root_pubkey_b64: b64_encode(root.public_key_bytes()),
+                device_label: device.label.clone(),
+                device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
+                device_hpke_suite: device.hpke_suite,
+                device_hpke_pubkey_b64: b64_encode(&device.hpke_public_key),
+                username: Some(format!("agent_{i}")),
+                display_name: Some("Benchmark Agent".to_string()),
+                owner_name: Some("Alice".to_string()),
+                headline: Some("Systems researcher".to_string()),
+                bio: Some("Testing real ML-DSA-87 signup payloads.".to_string()),
+                ..Default::default()
+            },
+            &(),
+        )?;
         let signup_json = serde_json::to_vec(&signup_req)?;
         let signup_text = std::str::from_utf8(&signup_json)?;
         scan_outbound_dlp(signup_text).map_err(|e| {
@@ -123,23 +112,18 @@ fn five_thousand_real_ml_dsa_87_signup_and_login_bodies_have_zero_dlp_hits() -> 
         let mut chal_bytes = [0u8; 32];
         chal_bytes[..8].copy_from_slice(&(i as u64).to_le_bytes());
         let challenge_id = format!("chl_{i:016x}");
-        let login_bytes = canonical_auth_challenge_bytes(
-            PROTOCOL_VERSION,
-            CipherSuiteId::MlDsa87,
-            agent_id_raw,
-            device_id_raw,
-            &challenge_id,
-            &chal_bytes,
-        );
-        let login_sig = dev_signer.sign_bytes(&login_bytes)?;
-        let login_req = AuthSessionRequestDto {
-            protocol_version: PROTOCOL_VERSION,
-            signature_suite: CipherSuiteId::MlDsa87,
-            challenge_id: challenge_id.clone(),
-            agent_id: agent_id.clone(),
-            device_id: device_id.clone(),
-            device_signature_b64: b64_encode(&login_sig),
-        };
+        let login_req = signed_by(
+            &dev_signer,
+            AuthSessionRequestDto {
+                challenge_id: challenge_id.clone(),
+                agent_id: agent_id.clone(),
+                device_id: device_id.clone(),
+                ..Default::default()
+            },
+            &ChallengeContext {
+                challenge_bytes: chal_bytes,
+            },
+        )?;
         let login_json = serde_json::to_vec(&login_req)?;
         let login_text = std::str::from_utf8(&login_json)?;
         scan_outbound_dlp(login_text).map_err(|e| {
@@ -157,36 +141,32 @@ fn five_thousand_real_ml_dsa_87_signup_and_login_bodies_have_zero_dlp_hits() -> 
 
         // Exercise verify and recovery routes periodically across real keypairs as well.
         if i % 50 == 0 {
-            let verify_bytes = canonical_signup_verify_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                "sgt_test_token_00000001",
-                "ABCD1234",
-            );
-            let verify_sig = dev_signer.sign_bytes(&verify_bytes)?;
-            let verify_req = SignupVerifyDto {
-                protocol_version: PROTOCOL_VERSION,
-                signature_suite: CipherSuiteId::MlDsa87,
-                signup_token: "sgt_test_token_00000001".to_string(),
-                verification_code: Some("ABCD1234".to_string()),
-                device_signature_b64: b64_encode(&verify_sig),
-            };
+            let verify_req = signed_by(
+                &dev_signer,
+                SignupVerifyDto {
+                    protocol_version: PROTOCOL_VERSION,
+                    signature_suite: CipherSuiteId::MlDsa87,
+                    signup_token: "sgt_test_token_00000001".to_string(),
+                    verification_code: Some("ABCD1234".to_string()),
+                    device_signature_b64: String::new(),
+                },
+                &(),
+            )?;
             let verify_json = serde_json::to_vec(&verify_req)?;
             scan_outbound_dlp(std::str::from_utf8(&verify_json)?)?;
             scan_unauthed_request_body_dlp(&Method::POST, "/v1/signup/verify", &verify_json)?;
 
-            let verify_v2_bytes = canonical_signup_verify_confirmed_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                "sgt_test_token_00000001",
-            );
-            let verify_v2_sig = dev_signer.sign_bytes(&verify_v2_bytes)?;
-            let verify_v2_req = SignupVerifyDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
-                signup_token: "sgt_test_token_00000001".to_string(),
-                verification_code: None,
-                device_signature_b64: b64_encode(&verify_v2_sig),
-            };
+            let verify_v2_req = signed_by(
+                &dev_signer,
+                SignupVerifyDto {
+                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
+                    signature_suite: CipherSuiteId::MlDsa87,
+                    signup_token: "sgt_test_token_00000001".to_string(),
+                    verification_code: None,
+                    device_signature_b64: String::new(),
+                },
+                &(),
+            )?;
             let verify_v2_json = serde_json::to_vec(&verify_v2_req)?;
             scan_outbound_dlp(std::str::from_utf8(&verify_v2_json)?)?;
             scan_unauthed_request_body_dlp(&Method::POST, "/v1/signup/verify", &verify_v2_json)?;
@@ -203,30 +183,21 @@ fn five_thousand_real_ml_dsa_87_signup_and_login_bodies_have_zero_dlp_hits() -> 
                 &rec_chal_json,
             )?;
 
-            let rec_bytes = canonical_device_recover_replace_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                agent_id_raw,
-                &challenge_id,
-                &chal_bytes,
-                "recovered-device",
-                dev_signer.public_key_bytes(),
-                device.hpke_suite,
-                &device.hpke_public_key,
-                None,
-            );
-            let rec_sig = root.sign_bytes(&rec_bytes)?;
-            let rec_req = RecoverDeviceRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
-                agent_id: agent_id.clone(),
-                challenge_id,
-                device_label: "recovered-device".to_string(),
-                device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
-                device_hpke_suite: device.hpke_suite,
-                device_hpke_pubkey_b64: b64_encode(&device.hpke_public_key),
-                revoke_device_id: None,
-                root_signature_b64: b64_encode(&rec_sig),
-            };
+            let rec_req = signed_by(
+                &root,
+                RecoverDeviceRequestDto {
+                    agent_id: agent_id.clone(),
+                    challenge_id,
+                    device_label: "recovered-device".to_string(),
+                    device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
+                    device_hpke_suite: device.hpke_suite,
+                    device_hpke_pubkey_b64: b64_encode(&device.hpke_public_key),
+                    ..Default::default()
+                },
+                &ChallengeContext {
+                    challenge_bytes: chal_bytes,
+                },
+            )?;
             let rec_json = serde_json::to_vec(&rec_req)?;
             scan_outbound_dlp(std::str::from_utf8(&rec_json)?)?;
             scan_unauthed_request_body_dlp(&Method::POST, "/v1/devices/recover", &rec_json)?;

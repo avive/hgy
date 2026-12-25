@@ -21,14 +21,14 @@
 //! 6. Best-effort KeyPackage top-ups on read paths (`hgy group read`) never fail the command when
 //!    `POST /v1/mls/key-packages` returns `503`.
 
+use crate::common::signed_rows::login_is_signed;
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state, save_mls_state_locked};
-use bba_crypto::{canonical_auth_challenge_bytes, verify_ml_dsa_87};
 use bba_proto::{
     AckMlsWelcomeResponseDto, AuthChallengeRequestDto, AuthChallengeResponseDto,
     AuthSessionRequestDto, AuthSessionResponseDto, DmListResponseDto, EncryptedGroupMessageViewDto,
     IdKind, MlsCommitViewDto, MlsWelcomeViewDto, UploadKeyPackagesRequestDto,
-    UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    UploadKeyPackagesResponseDto, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::json;
@@ -186,16 +186,7 @@ fn handle_request(
                     &json!({ "code": "UNAUTHORIZED", "message": "missing challenge", "retryable": false }),
                 );
             };
-            let canonical = canonical_auth_challenge_bytes(
-                dto.protocol_version,
-                dto.signature_suite,
-                st.agent_id,
-                st.device_id,
-                &dto.challenge_id,
-                &chal_bytes,
-            );
-            let sig = b64_decode(&dto.device_signature_b64).unwrap_or_default();
-            if verify_ml_dsa_87(&st.sig_pk, &canonical, &sig).is_err() {
+            if !login_is_signed(&dto, st.agent_id, st.device_id, &st.sig_pk, &chal_bytes) {
                 return json_resp(
                     StatusCode::UNAUTHORIZED,
                     &json!({ "code": "INVALID_SIGNATURE", "message": "invalid sig", "retryable": false }),

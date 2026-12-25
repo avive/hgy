@@ -3,10 +3,9 @@
 //! advancement, read-only `hgy doc get`/`policy-get` behavior, joiner wait-naming `CONFLICT`
 //! guidance, steady-state zero-HTTP short-circuiting, and multi-member unread-message safety.
 
+use crate::common::signed_rows::login_is_signed;
 use bba_cli::keystore::load_keystore;
-use bba_crypto::{
-    canonical_auth_challenge_bytes, mls_group_info_bundle_digest_sha384, verify_ml_dsa_87,
-};
+use bba_crypto::mls_group_info_bundle_digest_sha384;
 use bba_proto::{
     AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, CipherSuiteId, EncryptedGroupMessageViewDto, ExternalCommitRequestDto,
@@ -340,16 +339,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                     let req: AuthSessionRequestDto = serde_json::from_slice(body).unwrap();
                     let (aid, did, nonce) = st.challenges.remove(&req.challenge_id).unwrap();
                     let (_, pk) = st.agents.get(&aid).unwrap();
-                    let sb = canonical_auth_challenge_bytes(
-                        req.protocol_version,
-                        req.signature_suite,
-                        aid,
-                        did,
-                        &req.challenge_id,
-                        &nonce,
-                    );
-                    let sig = b64_decode(&req.device_signature_b64).unwrap();
-                    verify_ml_dsa_87(pk, &sb, &sig).unwrap();
+                    assert!(login_is_signed(&req, aid, did, pk, &nonce));
                     let tok = format!("sess_{aid}_{did}");
                     st.sessions.insert(tok.clone(), (aid, did));
                     json_r(

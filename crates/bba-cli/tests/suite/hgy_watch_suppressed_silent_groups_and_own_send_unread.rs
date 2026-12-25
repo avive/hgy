@@ -33,6 +33,7 @@
 //!   itself from `HGSTBN01` bundle packs while clearing stale proof on `bundle unpack`.
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::signed_rows::{stored_group_info, stored_message};
 use crate::common::unread_mock_server::{
     TestResult, make_mls_commit_view, make_sealed_mutes_slot_json, now_unix_ms,
     repin_and_save_keystore, run_hgy, seed_enrolled_agent, unread_temp_dir, write_private,
@@ -43,21 +44,17 @@ use bba_cli::mls_state::{
     classify_recognized_group_store_file, load_or_init_mls_state, resolve_mls_state_path,
     save_mls_state_locked,
 };
-use bba_crypto::{
-    ChannelMsgTopicV2SignInput, ExpectedMlsDeviceIdentity, MlsAgentClient, MlsGroup, RootIdentity,
-    canonical_channel_msg_topic_v2_bytes, canonical_channel_msg_v2_bytes,
-    canonical_mls_group_info_v2_bytes,
-};
+use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, MlsGroup, RootIdentity};
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DirectoryJoinMode,
     DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto, ErrorCode,
     ExportGroupMembershipDto, ExportSection, GroupAccessDto, GroupAdminRightsResponseDto, GroupDto,
     GroupInfoViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
     LivingDocEditPolicy, MlsAppPayloadV2, MutedKeywordEntry, PersonalMutesStateV1,
-    PersonalStateViewDto, PublicDeviceKeyDto, PutEncryptedPersonalStateDto,
-    PutPersonalStateResponseDto, ReactionKind, SendDmMessageResponseDto,
-    SendGroupMessageResponseDto, UnreadMetaItemDto, UnreadMetaPageDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
+    PersonalStateViewDto, PublicDeviceKeyDto, PutEncryptedPersonalStateDto, PutGroupInfoRequestDto,
+    PutPersonalStateResponseDto, ReactionKind, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
+    SendGroupMessageResponseDto, UnreadMetaItemDto, UnreadMetaPageDto, b64_encode,
+    encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -172,61 +169,31 @@ impl PeerGroupSender {
         self.nonce_seq = self.nonce_seq.wrapping_add(1);
         let mut nonce = [0x55u8; 16];
         nonce[0] = self.nonce_seq;
-        let (topic_opt, signing_domain, sign_bytes) = match spec.payload {
-            GroupPayloadSpec::TopicMessage { topic, .. } => (
-                Some(topic.to_string()),
-                "bba-channel-msg-topic-v2".to_string(),
-                canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                    suite: CipherSuiteId::MlDsa87,
-                    channel_id: self.chn_raw,
+        let (topic, signing_domain) = match spec.payload {
+            GroupPayloadSpec::TopicMessage { topic, .. } => {
+                (Some(topic.to_string()), "bba-channel-msg-topic-v2")
+            }
+            _ => (None, "bba-channel-msg-v2"),
+        };
+        Ok(EncryptedGroupMessageViewDto {
+            signing_domain: Some(signing_domain.to_string()),
+            ..stored_message(
+                &self.peer_signer,
+                self.chn_raw,
+                spec.msg_id.to_string(),
+                &self.peer_agent_id,
+                SendEncryptedGroupMsgDto {
                     mls_epoch: ep,
-                    msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                    ciphertext: &ct,
+                    ciphertext_b64: b64_encode(&ct),
                     silent: spec.silent,
                     expires_in_ms: spec.expires_in_ms,
                     delete_after_read_ms: spec.delete_after_read_ms,
-                    signed_at_ms: now,
-                    client_nonce: &nonce,
-                    topic: Some(topic),
-                }),
-            ),
-            _ => (
-                None,
-                "bba-channel-msg-v2".to_string(),
-                canonical_channel_msg_v2_bytes(
-                    CipherSuiteId::MlDsa87,
-                    self.chn_raw,
-                    ep,
-                    CipherSuiteId::MlsPqCnsa2Level5,
-                    &ct,
-                    spec.silent,
-                    spec.expires_in_ms,
-                    spec.delete_after_read_ms,
-                    now,
-                    &nonce,
-                ),
-            ),
-        };
-        let sig = self.peer_signer.sign_bytes(&sign_bytes)?;
-        Ok(EncryptedGroupMessageViewDto {
-            msg_id: spec.msg_id.to_string(),
-            mls_epoch: ep,
-            sender_agent_id: self.peer_agent_id.clone(),
-            silent: spec.silent,
-            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-            ciphertext_b64: b64_encode(&ct),
-            author_signature_b64: b64_encode(&sig),
-            created_at_ms: now,
-            expires_at_ms: now.saturating_add(spec.expires_in_ms.unwrap_or(86_400_000)),
-            expires_in_ms: spec.expires_in_ms,
-            delete_after_read_ms: spec.delete_after_read_ms,
-            protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
-            signed_at_ms: Some(now),
-            client_nonce_b64: Some(b64_encode(&nonce)),
-            deliver_at_ms: None,
-            signing_domain: Some(signing_domain),
-            scheduled_id: None,
-            topic: topic_opt,
+                    signed_at_ms: Some(now),
+                    client_nonce_b64: Some(b64_encode(&nonce)),
+                    topic,
+                    ..Default::default()
+                },
+            )?
         })
     }
 }
@@ -300,31 +267,20 @@ fn build_two_party_group_fixture(
     let (gi_bytes, tree_bytes) = peer_mls.export_group_info_and_tree_bytes(&peer_grp)?;
     let now = now_unix_ms();
     let gi_nonce = [0x21u8; 16];
-    let gi_sign_bytes = canonical_mls_group_info_v2_bytes(
-        CipherSuiteId::MlDsa87,
+    let group_info = stored_group_info(
+        &peer_signer,
         chn_raw,
-        ep,
-        CipherSuiteId::MlsPqCnsa2Level5,
-        &gi_bytes,
-        Some(&tree_bytes),
-        now,
-        &gi_nonce,
-    );
-    let gi_sig = peer_signer.sign_bytes(&gi_sign_bytes)?;
-    let group_info = GroupInfoViewDto {
-        group_id: channel_id.to_string(),
-        epoch: ep,
-        publisher_agent_id: peer_agent_id.to_string(),
-        publisher_device_id: peer_device_id.to_string(),
-        cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-        group_info_b64: b64_encode(&gi_bytes),
-        ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: now,
-        client_nonce_b64: b64_encode(&gi_nonce),
-        updated_at_ms: now,
-        publisher_signature_b64: b64_encode(&gi_sig),
-    };
+        peer_agent_id,
+        peer_device_id,
+        PutGroupInfoRequestDto {
+            expected_epoch: ep,
+            group_info_b64: b64_encode(&gi_bytes),
+            ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
+            signed_at_ms: now,
+            client_nonce_b64: b64_encode(&gi_nonce),
+            ..Default::default()
+        },
+    )?;
 
     let peer_keys = AgentDeviceKeysDto {
         agent_id: peer_agent_id.to_string(),

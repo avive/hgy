@@ -12,11 +12,11 @@
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
-use bba_crypto::{canonical_auth_challenge_bytes, verify_ml_dsa_87};
+use crate::common::signed_rows::login_is_signed;
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, ErrorCode, IdKind, LivingDocSummaryDto, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -119,30 +119,7 @@ async fn spawn_doc_ls_mock(
                     write_json_response(&mut stream, 401, "Unauthorized", "{}").await;
                     continue;
                 };
-                let Ok(a_raw) = parse_typed_id(IdKind::Agent, &req.agent_id) else {
-                    write_json_response(&mut stream, 400, "Bad Request", "{}").await;
-                    continue;
-                };
-                let Ok(d_raw) = parse_typed_id(IdKind::Device, &req.device_id) else {
-                    write_json_response(&mut stream, 400, "Bad Request", "{}").await;
-                    continue;
-                };
-                let Ok(sig) = b64_decode(&req.device_signature_b64) else {
-                    write_json_response(&mut stream, 401, "Unauthorized", "{}").await;
-                    continue;
-                };
-                let sign_bytes = canonical_auth_challenge_bytes(
-                    bba_crypto::PROTOCOL_VERSION,
-                    req.signature_suite,
-                    a_raw,
-                    d_raw,
-                    &req.challenge_id,
-                    &nonce,
-                );
-                if a_raw != agent_raw
-                    || d_raw != device_raw
-                    || verify_ml_dsa_87(&dev_sig_pk, &sign_bytes, &sig).is_err()
-                {
+                if !login_is_signed(&req, agent_raw, device_raw, &dev_sig_pk, &nonce) {
                     write_json_response(&mut stream, 401, "Unauthorized", "{}").await;
                     continue;
                 }

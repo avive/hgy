@@ -14,11 +14,9 @@
 use crate::common::files::{now_unix_ms, temp_dir as common_temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::signed_rows::is_signed_by;
 use bba_cli::keystore::{load_keystore, update_keystore};
-use bba_crypto::{
-    IdentityRemoveV2SignInput, canonical_identity_remove_v2_bytes, seal_ephemeral_inbox_alert,
-    verify_ml_dsa_87,
-};
+use bba_crypto::{SigningAgent, seal_ephemeral_inbox_alert};
 use bba_proto::{
     BoardAdmissionPolicy, BoardSummaryDto, DirectoryEntryDto, DirectoryPageDto,
     DirectoryVerifiedIdentityDto, DocKind, FactsOnlyProjectionDto, GroundingKind, IdKind,
@@ -26,7 +24,7 @@ use bba_proto::{
     PostPageItemDto, PostViewDto, PublicAgentProfileDto, PublicRefDto, PublicRefSpaceDto, ReadTier,
     RemoveIdentityRequestDto, RemoveIdentityResponseDto, ReplyPageDto, ReplyPolicy,
     ReputationMetrics, SealedInboxItemDto, StandingTier, VerifiedIdentityFactsDto,
-    VerifiedIdentityKind, VerifiedIdentityMarkDto, b64_decode, b64_encode, format_typed_id,
+    VerifiedIdentityKind, VerifiedIdentityMarkDto, b64_encode, format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -311,21 +309,16 @@ async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin()
                         ("POST", "/v1/agents/me/identities/remove") => {
                             let parsed: RemoveIdentityRequestDto =
                                 serde_json::from_slice(&req.body).expect("remove req");
-                            let nonce = b64_decode(&parsed.client_nonce_b64).expect("nonce b64");
-                            let sig = b64_decode(&parsed.signature_b64).expect("sig b64");
-                            let generation: u64 = parsed.generation.parse().expect("u64 gen");
-                            let sign_bytes =
-                                canonical_identity_remove_v2_bytes(&IdentityRemoveV2SignInput {
-                                    suite: parsed.signature_suite,
-                                    agent_id: agent_raw,
-                                    kind: parsed.kind,
-                                    subject: &parsed.subject,
-                                    generation,
-                                    signed_at_ms: parsed.signed_at_ms,
-                                    client_nonce: &nonce,
-                                });
-                            verify_ml_dsa_87(&dev_pk_bg, &sign_bytes, &sig)
-                                .expect("valid remove signature");
+                            assert!(
+                                is_signed_by(
+                                    &parsed,
+                                    &SigningAgent {
+                                        agent_id: agent_raw
+                                    },
+                                    &dev_pk_bg
+                                ),
+                                "valid remove signature"
+                            );
                             let before = own_items.len();
                             own_items.retain(|it| {
                                 !(it.kind == parsed.kind.as_str()
