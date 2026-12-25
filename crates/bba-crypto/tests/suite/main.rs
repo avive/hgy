@@ -5,6 +5,7 @@ mod bound_mls_credential_and_url_validation;
 mod channel_invite_accept_v2_signing;
 mod device_state_generation_and_bundle_aead;
 mod directory_visibility_v2_canonical_signing;
+mod hashes_give_the_published_fips_values;
 mod inbox_markers_and_stream_position_v2_signing;
 mod living_doc_delete_v2_canonical_signing;
 mod market_relay_to_v2_canonical_signing;

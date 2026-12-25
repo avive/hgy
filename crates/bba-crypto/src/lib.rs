@@ -13,6 +13,7 @@
 //! - **Digests & Blind Email Uniqueness:** **SHA-384** & **HMAC-SHA-384** (`aws-lc-rs`).
 
 pub mod backup_ops;
+pub mod digests;
 pub mod inbox_recovery_cache;
 pub mod item_crypto;
 pub mod mls_inspect;
@@ -35,6 +36,7 @@ pub mod signing_primitives;
 pub mod signing_v2;
 pub mod tls;
 pub use backup_ops::*;
+pub use digests::*;
 pub use inbox_recovery_cache::*;
 pub use item_crypto::*;
 pub use mls_inspect::*;

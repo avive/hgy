@@ -4,7 +4,7 @@
 //! a domain-separated ML-DSA-87 signature so release tarballs and `SKILL.md` can be verified
 //! completely offline with zero network calls and zero home-brew cryptography.
 
-use crate::backup_ops::Sha384Hasher;
+use crate::digests::Sha384Hasher;
 use crate::signing_primitives::{push_hdr, push_lp};
 use crate::{
     CryptoError, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES, PROTOCOL_VERSION,

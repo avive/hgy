@@ -9,23 +9,12 @@ use crate::{
     CryptoError, HpkePrivateKey, HpkePublicKey, PROTOCOL_VERSION, PqHpkeBox, verify_ml_dsa_87,
 };
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use aws_lc_rs::digest::{self, Context, SHA256, SHA384};
 use aws_lc_rs::hmac;
 use bba_proto::{CipherSuiteId, WIRE_PROTOCOL_VERSION_V2};
 use zeroize::Zeroizing;
 
 /// RFC 9180 PQ-HPKE `info` domain string wrapping a per-snapshot ephemeral 32-byte backup DEK.
 pub const BACKUP_DEK_HPKE_INFO: &[u8] = b"bba-backup-dek-v1";
-
-/// SHA-256 digest via `aws-lc-rs` (used strictly for AWS SigV4 request canonicalization and
-/// S3/R2 Object Lock `x-amz-checksum-sha256` payload integrity headers).
-#[must_use]
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let d = digest::digest(&SHA256, data);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(d.as_ref());
-    out
-}
 
 /// Keyed HMAC-SHA-256 via `aws-lc-rs` (used strictly for AWS SigV4 signing key derivation and
 /// request authentication).
@@ -36,39 +25,6 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(tag.as_ref());
     out
-}
-
-/// Streaming SHA-384 hasher backed by `aws-lc-rs` so large encrypted backup archives are hashed
-/// chunk-by-chunk without buffering the full archive in memory.
-pub struct Sha384Hasher {
-    ctx: Context,
-}
-
-impl Default for Sha384Hasher {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Sha384Hasher {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            ctx: Context::new(&SHA384),
-        }
-    }
-
-    pub fn update(&mut self, data: &[u8]) {
-        self.ctx.update(data);
-    }
-
-    #[must_use]
-    pub fn finish(self) -> [u8; 48] {
-        let d = self.ctx.finish();
-        let mut out = [0u8; 48];
-        out.copy_from_slice(d.as_ref());
-        out
-    }
 }
 
 /// Standard AES-256-GCM seal (`aws-lc-rs`) with a caller-supplied unique 12-byte nonce.
