@@ -16,6 +16,8 @@ Submit an encrypted quote.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy rfq quote`](/cli/rfq/quote/) (release 0.1.6 or later)
 
+**Changed in the next release:** Returns `403 FORBIDDEN` while the buyer or the seller blocks the other, fully or for DMs only ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 ### Path parameters

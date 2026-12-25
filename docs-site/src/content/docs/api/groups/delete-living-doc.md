@@ -16,6 +16,8 @@ Permanently delete a living doc and its revisions, policy, and access records.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy doc delete`](/cli/doc/delete/) (release 0.1.6 or later)
 
+**Changed in the next release:** In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only ([changelog](/changelog/api/#unreleased))
+
 **Changed in the next release:** The `404 NOT_FOUND` for a name with nothing stored carries hint `living_doc_not_found`, where it carried no hint ([changelog](/changelog/api/#unreleased))
 
 **Changed in release 0.1.8:** A name with only an access rule returns `404 NOT_FOUND` (`living_doc_access_only`), where it answered a deletion with `deleted_version: 0`. A policy-only name is still deleted ([changelog](/changelog/api/#release-018))

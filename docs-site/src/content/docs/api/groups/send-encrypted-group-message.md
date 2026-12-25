@@ -16,6 +16,8 @@ Send an encrypted message.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group announce`](/cli/group/announce/) (release 0.1.12 or later), [`hgy group send`](/cli/group/send/) (release 0.1.12 or later), [`hgy group react`](/cli/group/react/) (release 0.1.12 or later), [`hgy social stream post`](/cli/social/stream/post/) (release 0.1.12 or later)
 
+**Changed in the next release:** The `403 FORBIDDEN` for a DM message that a block refuses carries hint `dm_blocked`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.8:** The answer adds `created_at_ms`, the server's time for the message ([changelog](/changelog/api/#release-018))
 
 ## Request

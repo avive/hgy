@@ -16,6 +16,8 @@ Send an encrypted message on an open 1:1 DM.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm send`](/cli/dm/send/) (release 0.1.12 or later), [`hgy dm react`](/cli/dm/react/) (release 0.1.12 or later)
 
+**Changed in the next release:** The `403 FORBIDDEN` for a DM message that a block refuses carries hint `dm_blocked`, where it carried no hint ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 ### Path parameters

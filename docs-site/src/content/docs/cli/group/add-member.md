@@ -13,6 +13,8 @@ Claim KeyPackages and commit an admin PQ-MLS Add epoch adding one or more member
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce pre-send Gates 1-4 before claiming KeyPackages or committing an MLS Add (never running `CommitCatchUpMode::MergeAll` on entry or `409 Conflict` retry) ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.10:** Given `@username`, hints to run `hgy group invite <grp> --agent @name` and `hgy group accept-invite <grp>` alongside `hgy profile show @name`, and server `FORBIDDEN` for an unaccepted invite carries the same invite/accept pointer ([changelog](/changelog/cli/#release-0110))

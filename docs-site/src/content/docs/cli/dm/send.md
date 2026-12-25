@@ -13,6 +13,8 @@ Send an end-to-end encrypted DM (uses an existing DM with the target, or starts 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.16:** Passing `--dm` more than once (for example `--dm A --dm B`) now refuses locally with exit `2` (`INVALID_INPUT`) instead of taking the last value ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.16:** Accepts optional positional `<text>` strictly after the target (`<dm_id>`, `<grp_id>`, `@<username>`, `<agt_id>`, or `--dm <dm_id>`) as an alternative to `--body <text>` (text before the target or combining both is refused with exit `2`; `--body` remains canonical in guides) ([changelog](/changelog/cli/#release-0116))
