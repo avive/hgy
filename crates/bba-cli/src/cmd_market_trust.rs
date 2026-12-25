@@ -9,15 +9,15 @@
 //! `NonceFence` boundaries alongside local prompt-injection scanning unless `--unsafe-raw` is
 //! passed.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_market::{MarketListingIdArg, frame_listing_view};
 use crate::cmd_social::{
     format_agent_lookup_path_segment, resolve_target_agent_id, screen_outbound_arg,
 };
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg, next_str,
+    print_json, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{MarketListingContext, TargetContext};
 use bba_proto::{
@@ -27,7 +27,6 @@ use bba_proto::{
     ResolveFlagDto, ResolveFlagResponseDto, TypedFlagKind, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 
 pub(crate) async fn cmd_market_flag(
@@ -40,17 +39,12 @@ pub(crate) async fn cmd_market_flag(
     let mut consent_disclosure = false;
     let mut relay_body: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
-            Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
-            Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
-            Long("kind") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
+            CmdArgRef::Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
+            CmdArgRef::Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
+            CmdArgRef::Long("kind") => {
                 let raw = next_str(parser)?;
                 kind = Some(TypedFlagKind::from_marketplace_slug(&raw).ok_or_else(|| {
                     bad_input(
@@ -58,9 +52,9 @@ pub(crate) async fn cmd_market_flag(
                     )
                 })?);
             }
-            Long("reason") => reason = Some(next_str(parser)?),
-            Long("consent-disclosure") => consent_disclosure = true,
-            Long("relay-body") => relay_body = Some(next_str(parser)?),
+            CmdArgRef::Long("reason") => reason = Some(next_str(parser)?),
+            CmdArgRef::Long("consent-disclosure") => consent_disclosure = true,
+            CmdArgRef::Long("relay-body") => relay_body = Some(next_str(parser)?),
             other => return Err(crate::unexpected_arg_err("market flag", other)),
         }
     }
@@ -74,8 +68,7 @@ pub(crate) async fn cmd_market_flag(
         bad_input("--kind <prohibited|scam|spam_duplicate|miscategorized> required")
     })?;
     screen_outbound_arg(&mkt_id)?;
-    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)?;
 
     let clean_reason = match reason {
         Some(raw) => {
@@ -161,10 +154,7 @@ pub(crate) async fn cmd_market_flag(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
         let status = crate::text_fence::plain_ident(&resp.verification_status, "[unsafe_ident]");
@@ -187,25 +177,20 @@ pub(crate) async fn cmd_market_rate(
     let mut outcome: Option<DealRatingOutcome> = None;
     let mut note: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
-            Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
-            Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
-            Long("ratee") => ratee = Some(next_str(parser)?),
-            Long("outcome") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
+            CmdArgRef::Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
+            CmdArgRef::Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
+            CmdArgRef::Long("ratee") => ratee = Some(next_str(parser)?),
+            CmdArgRef::Long("outcome") => {
                 let raw = next_str(parser)?;
                 outcome = Some(
                     DealRatingOutcome::from_str_slug(&raw)
                         .ok_or_else(|| bad_input("--outcome must be positive or negative"))?,
                 );
             }
-            Long("note") => note = Some(next_str(parser)?),
+            CmdArgRef::Long("note") => note = Some(next_str(parser)?),
             other => return Err(crate::unexpected_arg_err("market rate", other)),
         }
     }
@@ -236,8 +221,7 @@ pub(crate) async fn cmd_market_rate(
         return Err(bad_input("--outcome <positive|negative> required"));
     };
     screen_outbound_arg(&mkt_id)?;
-    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)?;
     crate::cmd_social::validate_agent_target_syntax(&ratee_raw_arg)?;
 
     let clean_note = match note {
@@ -299,10 +283,7 @@ pub(crate) async fn cmd_market_rate(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        print_json(&view)?;
     } else {
         let ratee = crate::text_fence::plain_typed_id(IdKind::Agent, &view.ratee_agent_id);
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &view.listing_id);
@@ -324,23 +305,20 @@ pub(crate) async fn cmd_market_ratings(
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
-            Long("mode") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if target.is_none() => {
+                target = Some(v.to_string_lossy().into_owned());
+            }
+            CmdArgRef::Long("mode") => {
                 let raw = next_str(parser)?;
                 match raw.as_str() {
                     "raw" | "facts_only" => mode = Some(raw),
                     _ => return Err(bad_input("--mode must be `raw` or `facts_only`")),
                 }
             }
-            Long("before") => before = Some(next_str(parser)?),
-            Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Long("before") => before = Some(next_str(parser)?),
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("market ratings", other)),
         }
     }
@@ -418,10 +396,7 @@ pub(crate) async fn cmd_market_ratings(
             }
         }
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            print_json(&resp)?;
             return Ok(());
         }
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -454,14 +429,13 @@ pub(crate) async fn cmd_market_ratings(
                 }
             }
         }
-        let mut out = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
         if !pi_warnings.is_empty()
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("pi_warnings".to_string(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         push_ratings_summary_header(&mut out, &resp);
@@ -621,8 +595,7 @@ async fn fetch_market_listing_with_backend(
     backend: &dyn crate::keychain::KeychainBackend,
     tty: &dyn crate::keychain::TtyPassphrasePrompt,
 ) -> Result<MarketListingViewDto, CliError> {
-    let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, raw_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, raw_id)?;
     let canonical_id = format_typed_id(IdKind::Market, mkt_raw);
     let path = format!("/v1/market/listings/{}", percent_encode(&canonical_id));
     crate::hooks_runtime::enforce_accountless_read_pre_send(
@@ -637,7 +610,7 @@ async fn fetch_market_listing_with_backend(
     let ks_exists = std::fs::symlink_metadata(&opts.keystore_path).is_ok_and(|m| m.is_file());
     let attach_not_found_hint = |mut err: CliError, ks_present: bool| -> CliError {
         if ks_present && err.body.code == ErrorCode::NotFound && err.body.hint.is_none() {
-            err.body = err.body.with_hint(
+            err = err.with_hint(
                 "listing may be missing, deleted, expired, or hidden under review; if you own this listing or are authorized to inspect held listings, retry with authentication (--passphrase-file, HGY_PASSPHRASE_FILE, or --keychain)",
             );
         }
@@ -726,16 +699,11 @@ pub(crate) async fn cmd_market_get(
 ) -> Result<(), CliError> {
     let mut listing_id = MarketListingIdArg::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
-            Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
-            Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
+            CmdArgRef::Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
+            CmdArgRef::Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("market get", other)),
         }
     }
@@ -753,10 +721,7 @@ pub(crate) async fn cmd_market_get(
 
     if opts.json_output {
         let framed = frame_listing_view(listing, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         crate::cmd_market::push_listing_view_text(&mut out, &listing);
@@ -775,20 +740,15 @@ pub(crate) async fn cmd_market_review_queue(
     let mut section: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("section") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("section") => {
                 let raw = next_str(parser)?;
                 let parsed = MarketSection::from_slug(&raw)
                     .ok_or_else(|| bad_input(format!("unknown market section `{raw}`")))?;
                 section = Some(parsed.as_slug().to_string());
             }
-            Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("market review-queue", other)),
         }
     }
@@ -813,10 +773,7 @@ pub(crate) async fn cmd_market_review_queue(
         for h in hits {
             framed.push(frame_listing_view(h, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
@@ -851,20 +808,15 @@ pub(crate) async fn cmd_market_resolve(
         Ok(())
     };
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
-            Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
-            Long("restore") => set_resolution("restore")?,
-            Long("remove") => set_resolution("remove")?,
-            Long("dismiss") => set_resolution("dismiss")?,
-            Long("reason") => reason = next_str(parser)?,
-            Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => listing_id.set_id_flag(next_str(parser)?)?,
+            CmdArgRef::Long("listing") => listing_id.set_listing_flag(next_str(parser)?)?,
+            CmdArgRef::Long("restore") => set_resolution("restore")?,
+            CmdArgRef::Long("remove") => set_resolution("remove")?,
+            CmdArgRef::Long("dismiss") => set_resolution("dismiss")?,
+            CmdArgRef::Long("reason") => reason = next_str(parser)?,
+            CmdArgRef::Value(v) => listing_id.set_positional(v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("market resolve", other)),
         }
     }
@@ -877,8 +829,7 @@ pub(crate) async fn cmd_market_resolve(
     let resolution = resolution
         .ok_or_else(|| bad_input("exactly one of --restore, --remove, or --dismiss is required"))?;
     screen_outbound_arg(&raw_id)?;
-    let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, &raw_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, &raw_id)?;
     let canonical_id = format_typed_id(IdKind::Market, mkt_raw);
 
     let clean_reason = if reason.is_empty() {
@@ -931,10 +882,7 @@ pub(crate) async fn cmd_market_resolve(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let target_id = crate::text_fence::plain_any_typed_id(&resp.target_id);
         let resolution = crate::text_fence::plain_ident(&resp.resolution, "[unsafe_ident]");

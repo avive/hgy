@@ -13,39 +13,30 @@ fn sanitize_or_quarantine(raw: &str) -> String {
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg, next_str,
+    parse_arg_err, print_json, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
-    CommunityNoteViewDto, CreateCommunityNoteDto, ErrorCode, IdKind, PendingNotesQueueResponseDto,
-    RateNoteDto,
+    CommunityNoteViewDto, CreateCommunityNoteDto, IdKind, PendingNotesQueueResponseDto, RateNoteDto,
 };
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
 };
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 
 pub(crate) async fn cmd_note(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("note", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("create") => cmd_note_create(opts, parser).await,
         Some("list" | "ls") => cmd_note_list(opts, parser).await,
@@ -64,15 +55,12 @@ async fn cmd_note_create(
 ) -> Result<(), CliError> {
     let mut post_id: Option<String> = None;
     let mut body: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("body") => body = Some(next_str(parser)?),
-            Value(v) if post_id.is_none() => post_id = Some(v.to_string_lossy().into_owned()),
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("body") => body = Some(next_str(parser)?),
+            CmdArgRef::Value(v) if post_id.is_none() => {
+                post_id = Some(v.to_string_lossy().into_owned());
+            }
             other => return Err(crate::unexpected_arg_err("note create", other)),
         }
     }
@@ -95,8 +83,7 @@ async fn cmd_note_create(
     let Some(body) = body else {
         return Err(bad_input("note create requires --body <text>"));
     };
-    let target_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let target_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
     scan_outbound_dlp(&body)?;
     let clean_body = sanitize_pure_text(&body)?;
     scan_outbound_dlp(&clean_body)?;
@@ -132,10 +119,7 @@ async fn cmd_note_create(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&created).unwrap_or_default()
-        );
+        print_json(&created)?;
     } else {
         let note_id = crate::text_fence::plain_typed_id(IdKind::Note, &created.note_id);
         let target_post_id =
@@ -151,30 +135,25 @@ async fn cmd_note_create(
 async fn cmd_note_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut post_id: Option<String> = None;
     let mut after: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("after") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("after") => {
                 let raw = parser
                     .value()
                     .map_err(parse_arg_err)?
                     .to_string_lossy()
                     .into_owned();
-                crate::parse_cli_typed_id(IdKind::Note, &raw)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                crate::parse_cli_typed_id(IdKind::Note, &raw)?;
                 after = Some(raw);
             }
-            Value(v) if post_id.is_none() => post_id = Some(v.to_string_lossy().into_owned()),
+            CmdArgRef::Value(v) if post_id.is_none() => {
+                post_id = Some(v.to_string_lossy().into_owned());
+            }
             other => return Err(crate::unexpected_arg_err("note list", other)),
         }
     }
     let post_id = post_id.ok_or_else(|| bad_input("note list requires <post_id>"))?;
-    crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     const MAX_NOTE_FOLLOW_PAGES: usize = 32;
     let first_path = match after {
@@ -262,7 +241,7 @@ async fn cmd_note_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 "prompt_injection_suspected": !pi.is_empty(),
             }));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         use crate::text_fence::{PeerFieldLabel, SanitizedPeerText};
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -316,18 +295,13 @@ async fn cmd_note_pending(
     let mut unrated_only = false;
     let mut limit = crate::limit::LimitFlag::default();
     let mut before: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("post") => post_id = Some(next_str(parser)?),
-            Long("board") => board = Some(next_str(parser)?),
-            Long("unrated-only") => unrated_only = true,
-            Long("limit") => limit.parse_next(parser)?,
-            Long("before") => before = Some(next_str(parser)?),
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("post") => post_id = Some(next_str(parser)?),
+            CmdArgRef::Long("board") => board = Some(next_str(parser)?),
+            CmdArgRef::Long("unrated-only") => unrated_only = true,
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Long("before") => before = Some(next_str(parser)?),
             other => return Err(crate::unexpected_arg_err("note pending", other)),
         }
     }
@@ -341,12 +315,10 @@ async fn cmd_note_pending(
         .map(crate::cmd_boards::validate_slug_arg)
         .transpose()?;
     if let Some(ref pid) = post_id {
-        crate::parse_cli_typed_id(IdKind::Post, pid)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Post, pid)?;
     }
     if let Some(ref cur) = before {
-        crate::parse_cli_typed_id(IdKind::Note, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Note, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_CLAMP)?;
 
@@ -426,7 +398,7 @@ async fn cmd_note_pending(
             "notes": framed_notes,
             "next_cursor": page.next_cursor,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         use crate::text_fence::{PeerFieldLabel, SanitizedPeerText};
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -500,14 +472,9 @@ async fn cmd_note_pending(
 async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut note_id: Option<String> = None;
     let mut helpful: Option<bool> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("helpful") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("helpful") => {
                 if helpful == Some(false) {
                     return Err(bad_input(
                         "note rate cannot specify both --helpful and --not-helpful",
@@ -515,7 +482,7 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
                 helpful = Some(true);
             }
-            Long("not-helpful") => {
+            CmdArgRef::Long("not-helpful") => {
                 if helpful == Some(true) {
                     return Err(bad_input(
                         "note rate cannot specify both --helpful and --not-helpful",
@@ -523,15 +490,16 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
                 helpful = Some(false);
             }
-            Value(v) if note_id.is_none() => note_id = Some(v.to_string_lossy().into_owned()),
+            CmdArgRef::Value(v) if note_id.is_none() => {
+                note_id = Some(v.to_string_lossy().into_owned());
+            }
             other => return Err(crate::unexpected_arg_err("note rate", other)),
         }
     }
     let note_id = note_id.ok_or_else(|| bad_input("note rate requires <note_id>"))?;
     let helpful =
         helpful.ok_or_else(|| bad_input("note rate requires either --helpful or --not-helpful"))?;
-    let note_raw = crate::parse_cli_typed_id(IdKind::Note, &note_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let note_raw = crate::parse_cli_typed_id(IdKind::Note, &note_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -584,6 +552,6 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         "created_at_ms": updated.created_at_ms,
         "prompt_injection_suspected": !pi.is_empty(),
     });
-    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    print_json(&out)?;
     Ok(())
 }

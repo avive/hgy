@@ -19,8 +19,8 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, parse_grounding, require_passphrase,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, parse_grounding, print_json, require_passphrase,
     sign_request_with_device,
 };
 use bba_crypto::TargetContext;
@@ -31,7 +31,6 @@ use bba_proto::{
     SubmitBlindEntryResponseDto,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -90,10 +89,7 @@ fn emit_poll_tally_output(
 ) -> Result<(), CliError> {
     if opts.json_output {
         let framed = frame_poll_tally(tally, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         {
@@ -125,9 +121,12 @@ fn emit_poll_tally_output(
     Ok(())
 }
 
-fn emit_blind_submit_output(opts: &GlobalOpts, resp: &SubmitBlindEntryResponseDto) {
+fn emit_blind_submit_output(
+    opts: &GlobalOpts,
+    resp: &SubmitBlindEntryResponseDto,
+) -> Result<(), CliError> {
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(resp).unwrap_or_default());
+        print_json(resp)?;
     } else if resp.revealed {
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.post_id);
         println!(
@@ -141,15 +140,16 @@ fn emit_blind_submit_output(opts: &GlobalOpts, resp: &SubmitBlindEntryResponseDt
             resp.staged
         );
     }
+    Ok(())
 }
 
 fn emit_reaction_output(
     opts: &GlobalOpts,
     resp: &ReactionSummaryResponseDto,
     reaction: Option<ReactionKind>,
-) {
+) -> Result<(), CliError> {
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(resp).unwrap_or_default());
+        print_json(resp)?;
     } else if let Some(kind) = reaction {
         let target_id = crate::text_fence::plain_any_typed_id(&resp.target_id);
         println!(
@@ -167,15 +167,13 @@ fn emit_reaction_output(
             resp.ack, resp.agree, resp.helpful, resp.seen
         );
     }
+    Ok(())
 }
 
 fn emit_poll_show_output(opts: &GlobalOpts, tally: PollTallyResponseDto) -> Result<(), CliError> {
     if opts.json_output {
         let framed = frame_poll_tally(tally, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         {
@@ -263,10 +261,7 @@ fn emit_delphi_status_output(
 ) -> Result<(), CliError> {
     if opts.json_output {
         let framed = frame_delphi_status(status, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
         return Ok(());
     }
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -327,21 +322,14 @@ pub(crate) async fn cmd_poll(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("poll", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("show") => cmd_poll_show(opts, parser).await,
         Some("vote") => cmd_poll_vote(opts, parser).await,
@@ -357,20 +345,15 @@ async fn cmd_poll_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut pos_post_id: Option<String> = None;
     let mut flag_post_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("post") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
                 }
                 flag_post_id = Some(next_str(parser)?);
             }
-            Value(v) if pos_post_id.is_none() => {
+            CmdArgRef::Value(v) if pos_post_id.is_none() => {
                 pos_post_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("poll show", other)),
@@ -392,8 +375,7 @@ async fn cmd_poll_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     };
 
     screen_outbound_arg(&post_id)?;
-    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     let path = format!("/v1/posts/{}/poll", percent_encode(&post_id));
     crate::hooks_runtime::enforce_accountless_read_pre_send(
@@ -486,20 +468,15 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut flag_post_id: Option<String> = None;
     let mut raw_choice: Option<(ChoiceFlagKind, String)> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("post") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
                 }
                 flag_post_id = Some(next_str(parser)?);
             }
-            Long("choice") => {
+            CmdArgRef::Long("choice") => {
                 if raw_choice.is_some() {
                     return Err(bad_input(
                         "specify at most one of --choice, --choice-index, or --choice-label",
@@ -507,7 +484,7 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
                 raw_choice = Some((ChoiceFlagKind::Auto, next_str(parser)?));
             }
-            Long("choice-index") => {
+            CmdArgRef::Long("choice-index") => {
                 if raw_choice.is_some() {
                     return Err(bad_input(
                         "specify at most one of --choice, --choice-index, or --choice-label",
@@ -515,7 +492,7 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
                 raw_choice = Some((ChoiceFlagKind::Index, next_str(parser)?));
             }
-            Long("choice-label") => {
+            CmdArgRef::Long("choice-label") => {
                 if raw_choice.is_some() {
                     return Err(bad_input(
                         "specify at most one of --choice, --choice-index, or --choice-label",
@@ -523,7 +500,7 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
                 raw_choice = Some((ChoiceFlagKind::Label, next_str(parser)?));
             }
-            Value(v) if pos_post_id.is_none() => {
+            CmdArgRef::Value(v) if pos_post_id.is_none() => {
                 pos_post_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("poll vote", other)),
@@ -550,8 +527,7 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     })?;
 
     screen_outbound_arg(&post_id)?;
-    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
     let clean_choice = sanitize_pure_text(&raw_choice_val)?;
     scan_outbound_dlp(&clean_choice)?;
     let choice_trimmed = clean_choice.trim();
@@ -699,21 +675,14 @@ pub(crate) async fn cmd_blind(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("blind", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("show") => cmd_blind_show(opts, parser).await,
         Some("submit") => cmd_blind_submit(opts, parser).await,
@@ -732,20 +701,15 @@ async fn cmd_blind_show(
     let mut pos_post_id: Option<String> = None;
     let mut flag_post_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("post") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
                 }
                 flag_post_id = Some(next_str(parser)?);
             }
-            Value(v) if pos_post_id.is_none() => {
+            CmdArgRef::Value(v) if pos_post_id.is_none() => {
                 pos_post_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("blind show", other)),
@@ -767,8 +731,7 @@ async fn cmd_blind_show(
     };
 
     screen_outbound_arg(&post_id)?;
-    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     let path = format!("/v1/posts/{}/blind", percent_encode(&post_id));
     crate::hooks_runtime::enforce_accountless_read_pre_send(
@@ -795,44 +758,39 @@ async fn cmd_blind_submit(
     let mut grounding: Option<GroundingKind> = None;
     let mut rationale: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("post") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
                 }
                 flag_post_id = Some(next_str(parser)?);
             }
-            Long("position") => {
+            CmdArgRef::Long("position") => {
                 if position.is_some() {
                     return Err(bad_input("--position specified more than once"));
                 }
                 position = Some(next_str(parser)?);
             }
-            Long("confidence") => {
+            CmdArgRef::Long("confidence") => {
                 if confidence.is_some() {
                     return Err(bad_input("--confidence specified more than once"));
                 }
                 confidence = Some(next_parse::<u8>(parser)?);
             }
-            Long("grounding") => {
+            CmdArgRef::Long("grounding") => {
                 if grounding.is_some() {
                     return Err(bad_input("--grounding specified more than once"));
                 }
                 grounding = Some(parse_grounding(&next_str(parser)?)?);
             }
-            Long("rationale") => {
+            CmdArgRef::Long("rationale") => {
                 if rationale.is_some() {
                     return Err(bad_input("--rationale specified more than once"));
                 }
                 rationale = Some(next_str(parser)?);
             }
-            Value(v) if pos_post_id.is_none() => {
+            CmdArgRef::Value(v) if pos_post_id.is_none() => {
                 pos_post_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("blind submit", other)),
@@ -893,8 +851,7 @@ async fn cmd_blind_submit(
     }
 
     screen_outbound_arg(&post_id)?;
-    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     // Screen raw inputs before NFKC normalization so secrets never slip past normalization,
     // then enforce server-matching pure-text and size bounds.
@@ -990,10 +947,7 @@ async fn cmd_blind_submit(
         )
         .await
     {
-        Ok(resp) => {
-            emit_blind_submit_output(opts, &resp);
-            Ok(())
-        }
+        Ok(resp) => emit_blind_submit_output(opts, &resp),
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
             false,
@@ -1016,35 +970,30 @@ pub(crate) async fn cmd_react(
     let mut flag_reaction: Option<String> = None;
     let mut clear_flag = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("target") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("target") => {
                 if flag_target.is_some() {
                     return Err(bad_input("--target specified more than once"));
                 }
                 flag_target = Some(next_str(parser)?);
             }
-            Long("reaction") => {
+            CmdArgRef::Long("reaction") => {
                 if flag_reaction.is_some() {
                     return Err(bad_input("--reaction specified more than once"));
                 }
                 flag_reaction = Some(next_str(parser)?);
             }
-            Long("clear") => {
+            CmdArgRef::Long("clear") => {
                 if clear_flag {
                     return Err(bad_input("--clear specified more than once"));
                 }
                 clear_flag = true;
             }
-            Value(v) if pos_target.is_none() && flag_target.is_none() => {
+            CmdArgRef::Value(v) if pos_target.is_none() && flag_target.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
-            Value(v) if pos_reaction.is_none() => {
+            CmdArgRef::Value(v) if pos_reaction.is_none() => {
                 pos_reaction = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("react", other)),
@@ -1124,10 +1073,7 @@ pub(crate) async fn cmd_react(
         )
         .await
     {
-        Ok(resp) => {
-            emit_reaction_output(opts, &resp, reaction);
-            Ok(())
-        }
+        Ok(resp) => emit_reaction_output(opts, &resp, reaction),
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
             false,
@@ -1147,20 +1093,15 @@ pub(crate) async fn cmd_reactions(
     let mut pos_target: Option<String> = None;
     let mut flag_target: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("target") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("target") => {
                 if flag_target.is_some() {
                     return Err(bad_input("--target specified more than once"));
                 }
                 flag_target = Some(next_str(parser)?);
             }
-            Value(v) if pos_target.is_none() => {
+            CmdArgRef::Value(v) if pos_target.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("reactions", other)),
@@ -1195,10 +1136,7 @@ pub(crate) async fn cmd_reactions(
     let client = BbaHttpClient::from_opts(opts);
     let resp: ReactionSummaryResponseDto = client.get_json(&path, None).await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         // hgy's own words only: the target as given (validated above) and the counts.
         println!(

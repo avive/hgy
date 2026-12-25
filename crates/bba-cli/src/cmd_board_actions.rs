@@ -13,8 +13,8 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_post_view, keystore_err, next_cmd_arg, next_str,
+    print_json, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
@@ -25,7 +25,6 @@ use bba_proto::{
     ResolveFlagResponseDto, TypedFlagKind, docs::error_doc_url,
 };
 use bba_safety::{TagValidationError, normalize_tag_list, sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// CLI-only stderr hint attached to HTTP `422 GATE_REJECTED_GROUNDING` responses on board
@@ -165,10 +164,7 @@ fn emit_accept_output(
 ) -> Result<(), CliError> {
     let framed = frame_post_view(view, opts.unsafe_raw)?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         println!(
             "Accepted {} on {} (accepted_answers={})",
@@ -183,10 +179,7 @@ fn emit_accept_output(
 fn emit_edit_output(opts: &GlobalOpts, view: PostViewDto) -> Result<(), CliError> {
     let framed = frame_post_view(view, opts.unsafe_raw)?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let id = crate::text_fence::plain_any_typed_id(&framed.id);
         println!("Edited {id} (edited={})", framed.edited);
@@ -194,9 +187,9 @@ fn emit_edit_output(opts: &GlobalOpts, view: PostViewDto) -> Result<(), CliError
     Ok(())
 }
 
-fn emit_delete_output(opts: &GlobalOpts, resp: &DeletePostResponseDto) {
+fn emit_delete_output(opts: &GlobalOpts, resp: &DeletePostResponseDto) -> Result<(), CliError> {
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(resp).unwrap_or_default());
+        print_json(resp)?;
     } else if resp.tombstoned {
         let id = crate::text_fence::plain_any_typed_id(&resp.id);
         println!(
@@ -207,11 +200,12 @@ fn emit_delete_output(opts: &GlobalOpts, resp: &DeletePostResponseDto) {
         let id = crate::text_fence::plain_any_typed_id(&resp.id);
         println!("Deleted {id} (deleted={}, tombstoned=false)", resp.deleted);
     }
+    Ok(())
 }
 
-fn emit_flag_output(opts: &GlobalOpts, resp: &CreateFlagResponseDto) {
+fn emit_flag_output(opts: &GlobalOpts, resp: &CreateFlagResponseDto) -> Result<(), CliError> {
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(resp).unwrap_or_default());
+        print_json(resp)?;
     } else {
         let target_id = crate::text_fence::plain_any_typed_id(&resp.target_id);
         println!(
@@ -221,6 +215,7 @@ fn emit_flag_output(opts: &GlobalOpts, resp: &CreateFlagResponseDto) {
             resp.cleanup_alert_sent
         );
     }
+    Ok(())
 }
 
 /// `hgy accept --post <pst_id> --reply <rep_id> [--json]`
@@ -231,15 +226,10 @@ pub(crate) async fn cmd_accept(
     let mut post_id: Option<String> = None;
     let mut reply_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("post") => post_id = Some(next_str(parser)?),
-            Long("reply") => reply_id = Some(next_str(parser)?),
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("post") => post_id = Some(next_str(parser)?),
+            CmdArgRef::Long("reply") => reply_id = Some(next_str(parser)?),
             other => return Err(crate::unexpected_arg_err("accept", other)),
         }
     }
@@ -251,12 +241,10 @@ pub(crate) async fn cmd_accept(
 
     screen_outbound_arg(&post_id)?;
     screen_outbound_arg(&reply_id)?;
-    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
     // Checked here so that a wrong ID is refused before the hook runs. The signing step reads the
     // ID again from the body.
-    crate::parse_cli_typed_id(IdKind::Reply, &reply_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Reply, &reply_id)?;
 
     enforce_pre_send_hook(
         opts,
@@ -332,20 +320,15 @@ pub(crate) async fn cmd_edit(
     let mut tags: Vec<String> = Vec::new();
     let mut clear_tags = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if target_id.is_none() => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if target_id.is_none() => {
                 target_id = Some(v.to_string_lossy().into_owned());
             }
-            Long("body") => body = Some(next_str(parser)?),
-            Long("title") => title = Some(next_str(parser)?),
-            Long("tag") => tags.push(next_str(parser)?),
-            Long("clear-tags") => clear_tags = true,
+            CmdArgRef::Long("body") => body = Some(next_str(parser)?),
+            CmdArgRef::Long("title") => title = Some(next_str(parser)?),
+            CmdArgRef::Long("tag") => tags.push(next_str(parser)?),
+            CmdArgRef::Long("clear-tags") => clear_tags = true,
             other => return Err(crate::unexpected_arg_err("edit", other)),
         }
     }
@@ -481,14 +464,9 @@ pub(crate) async fn cmd_delete(
 ) -> Result<(), CliError> {
     let mut target_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if target_id.is_none() => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if target_id.is_none() => {
                 target_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("delete", other)),
@@ -530,10 +508,7 @@ pub(crate) async fn cmd_delete(
         )
         .await
     {
-        Ok(resp) => {
-            emit_delete_output(opts, &resp);
-            Ok(())
-        }
+        Ok(resp) => emit_delete_output(opts, &resp),
         Err(err) if is_ambiguous_write_error(&err) => {
             let readback_path = format!("/v1/posts/{}?tier=glance", percent_encode(&target_id));
             match client.get_json::<PostViewDto>(&readback_path, None).await {
@@ -543,8 +518,7 @@ pub(crate) async fn cmd_delete(
                         tombstoned: true,
                         id: target_id,
                     };
-                    emit_delete_output(opts, &resp);
-                    Ok(())
+                    emit_delete_output(opts, &resp)
                 }
                 Ok(_) => Err(mark_write_outcome_error(
                     err,
@@ -586,25 +560,20 @@ pub(crate) async fn cmd_flag(
     let mut reason: Option<String> = None;
     let mut saw_flag_opt = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if !saw_flag_opt && v.to_string_lossy() == "resolve" => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if !saw_flag_opt && v.to_string_lossy() == "resolve" => {
                 return cmd_flag_resolve(opts, parser).await;
             }
-            Long("target") => {
+            CmdArgRef::Long("target") => {
                 saw_flag_opt = true;
                 target_id = Some(next_str(parser)?);
             }
-            Long("kind") => {
+            CmdArgRef::Long("kind") => {
                 saw_flag_opt = true;
                 kind = Some(parse_board_flag_kind(&next_str(parser)?)?);
             }
-            Long("reason") => {
+            CmdArgRef::Long("reason") => {
                 saw_flag_opt = true;
                 reason = Some(next_str(parser)?);
             }
@@ -695,10 +664,7 @@ pub(crate) async fn cmd_flag(
         )
         .await
     {
-        Ok(resp) => {
-            emit_flag_output(opts, &resp);
-            Ok(())
-        }
+        Ok(resp) => emit_flag_output(opts, &resp),
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
             false,
@@ -723,26 +689,21 @@ async fn cmd_flag_resolve(
     let mut flag_target: Option<String> = None;
     let mut reason: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("target") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("target") => {
                 if flag_target.is_some() {
                     return Err(bad_input("--target specified more than once"));
                 }
                 flag_target = Some(next_str(parser)?);
             }
-            Long("reason") => {
+            CmdArgRef::Long("reason") => {
                 if reason.is_some() {
                     return Err(bad_input("--reason specified more than once"));
                 }
                 reason = Some(next_str(parser)?);
             }
-            Value(v) if pos_target.is_none() => {
+            CmdArgRef::Value(v) if pos_target.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("flag resolve", other)),
@@ -840,10 +801,7 @@ async fn cmd_flag_resolve(
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else {
                 let target_id = crate::text_fence::plain_any_typed_id(&resp.target_id);
                 let resolution = crate::text_fence::plain_ident(&resp.resolution, "[unsafe_ident]");

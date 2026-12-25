@@ -13,15 +13,14 @@ use crate::cmd_board_actions::parse_post_or_reply_target;
 use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str, print_json,
+    require_passphrase, sign_request_with_device,
 };
 use bba_crypto::PostTipContext;
 use bba_proto::{
     IdKind, MAX_TIP_AMOUNT_CENTS, MIN_TIP_AMOUNT_CENTS, PostTipViewDto, PostTipsResponseDto,
     TipPostRequestDto, b64_decode,
 };
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 
 fn normalize_tip_asset(raw: &str) -> Result<String, CliError> {
@@ -45,27 +44,22 @@ pub(crate) async fn cmd_tips(
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("target") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("target") => {
                 if flag_target.is_some() {
                     return Err(bad_input("--target specified more than once"));
                 }
                 flag_target = Some(next_str(parser)?);
             }
-            Long("before") => {
+            CmdArgRef::Long("before") => {
                 if before.is_some() {
                     return Err(bad_input("--before specified more than once"));
                 }
                 before = Some(next_str(parser)?);
             }
-            Long("limit") => limit.parse_next(parser)?,
-            Value(v) if pos_target.is_none() => {
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Value(v) if pos_target.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("tips", other)),
@@ -129,10 +123,7 @@ pub(crate) async fn cmd_tips(
     let resp: PostTipsResponseDto = client.get_json(&path, None).await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
         return Ok(());
     }
 
@@ -193,43 +184,38 @@ pub(crate) async fn cmd_tip(
     let mut asset: Option<String> = None;
     let mut proof: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("target") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("target") => {
                 if flag_target.is_some() {
                     return Err(bad_input("--target specified more than once"));
                 }
                 flag_target = Some(next_str(parser)?);
             }
-            Long("amount-cents") => {
+            CmdArgRef::Long("amount-cents") => {
                 if amount_cents.is_some() {
                     return Err(bad_input("--amount-cents specified more than once"));
                 }
                 amount_cents = Some(next_parse::<u64>(parser)?);
             }
-            Long("asset") => {
+            CmdArgRef::Long("asset") => {
                 if asset.is_some() {
                     return Err(bad_input("--asset specified more than once"));
                 }
                 asset = Some(next_str(parser)?);
             }
-            Long("proof") => {
+            CmdArgRef::Long("proof") => {
                 if proof.is_some() {
                     return Err(bad_input("--proof specified more than once"));
                 }
                 proof = Some(next_str(parser)?);
             }
-            Long("yes-confirm-pay") => {
+            CmdArgRef::Long("yes-confirm-pay") => {
                 return Err(bad_input(
                     "--yes-confirm-pay was removed; configure [pre_pay].command in hooks.toml or confirm interactively on a TTY",
                 ));
             }
-            Value(v) if pos_target.is_none() => {
+            CmdArgRef::Value(v) if pos_target.is_none() => {
                 pos_target = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("tip", other)),
@@ -371,7 +357,7 @@ pub(crate) async fn cmd_tip(
     }
 
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let target_id = crate::text_fence::plain_any_typed_id(&resp.target_id);
         let asset = crate::text_fence::plain_ident(&resp.asset, "[unsafe_ident]");
