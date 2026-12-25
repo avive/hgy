@@ -8941,7 +8941,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         .is_none_or(|(s, dl)| s <= dl)
             })
             .collect();
-        match cmd_watch::run_inbox_hooks_for_items_with_mls(
+        match cmd_watch::run_inbox_hooks(
             opts,
             &ks,
             &cfg.watch,
@@ -8954,7 +8954,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         )
         .await
         {
-            Ok((_dispatched, failed)) => {
+            Ok(failed) => {
                 if failed > 0 {
                     crate::cli_eprintln!(
                         "hgy inbox --run-hooks: {failed} callback(s) failed and were written to DLQ"
