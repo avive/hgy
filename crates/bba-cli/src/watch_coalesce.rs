@@ -840,7 +840,11 @@ pub(crate) fn spawn_watch_coalescer(
             }
         }
 
-        while let Ok(cmd) = rx.try_recv() {
+        // A command that was accepted before the channel closed still gets its answer: its sender
+        // waits for it without a limit. After `close`, `recv` returns `None` only when no accepted
+        // command is still on its way. `try_recv` can miss one.
+        rx.close();
+        while let Some(cmd) = rx.recv().await {
             match cmd {
                 CoalescerCmd::Submit { reply, .. } => {
                     let _ = reply.send(CoalesceDispatchOutcome::ShutdownCancelled);

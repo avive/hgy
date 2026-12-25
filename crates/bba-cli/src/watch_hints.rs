@@ -290,6 +290,12 @@ pub(crate) fn spawn_watch_rate_gate(
                 }
             }
         }
+        // A request that was accepted before the channel closed still gets its answer: its sender
+        // waits for it without a limit.
+        rx.close();
+        while let Some(req) = rx.recv().await {
+            let _ = req.reply.send(None);
+        }
     });
     WatchRateGateHandle { tx }
 }

@@ -42,9 +42,9 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::TcpListener;
-use tokio::process::Command;
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -1074,6 +1074,28 @@ async fn spawn_interactive_sse_server(
         while conn_tasks.join_next().await.is_some() {}
     });
     Ok((format!("http://{addr}"), stop_tx))
+}
+
+fn stdout_lines(child: &mut Child) -> Result<Lines<BufReader<ChildStdout>>, &'static str> {
+    let stdout = child.stdout.take().ok_or("expected piped stdout")?;
+    Ok(BufReader::new(stdout).lines())
+}
+
+/// Read the stdout of `hgy watch` until it has printed the event, and return what was read.
+async fn read_stdout_until(
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    event_id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut read = String::new();
+    while !read.contains(event_id) {
+        let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .map_err(|_| format!("{event_id} did not appear on stdout"))??
+            .ok_or_else(|| format!("stdout ended before {event_id}"))?;
+        read.push_str(&line);
+        read.push('\n');
+    }
+    Ok(read)
 }
 
 async fn sleep_with_sse_keepalives(sock: &mut tokio::net::TcpStream, total: Duration) {
@@ -2928,13 +2950,17 @@ http_url = "{sink_url}"
 "#
         ),
     )?;
-    let child = env.spawn_cli(&srv_url, &["watch"])?;
+    let mut child = env.spawn_cli(&srv_url, &["watch", "--stdout"])?;
+    let mut lines = stdout_lines(&mut child)?;
     let cb1 = tokio::time::timeout(Duration::from_secs(5), sink_rx.recv())
         .await
         .map_err(|_| "timed out waiting for Burst 1")?
         .ok_or("missing Burst 1")?;
     assert_eq!(cb1["event_id"].as_str(), Some(evt1_id.as_str()));
     let _ = b1_tx.send(true);
+    // `--stdout` prints an event after its callback is queued. The pause lets evt2 pass the 50ms
+    // coalesce window, so that it waits for the debounce.
+    read_stdout_until(&mut lines, &evt2_id).await?;
     tokio::time::sleep(Duration::from_millis(250)).await;
 
     let term_started = Instant::now();
@@ -3101,7 +3127,8 @@ http_url = "{sink_b_url}"
 "#
         ),
     )?;
-    let child_b = env_b.spawn_cli(&srv_b, &["watch"])?;
+    let mut child_b = env_b.spawn_cli(&srv_b, &["watch", "--stdout"])?;
+    let mut lines_b = stdout_lines(&mut child_b)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !*b_second_rx.borrow_and_update() {
             if b_second_rx.changed().await.is_err() {
@@ -3111,6 +3138,7 @@ http_url = "{sink_b_url}"
     })
     .await
     .map_err(|_| "timed out waiting for Burst 2 dispatch")?;
+    read_stdout_until(&mut lines_b, &b_e2).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     b_handoff_done.store(true, Ordering::SeqCst);
 
@@ -3639,6 +3667,7 @@ async fn watch_coalesce_rate_limit_dlq_failure_preserves_expired_stdout_and_live
     write_private(&dlq_a_path, b"")?;
 
     let (a_go2_tx, a_go2_rx) = tokio::sync::watch::channel(false);
+    let (a_go3_tx, a_go3_rx) = tokio::sync::watch::channel(false);
     let a_ks = env_a.ks.clone();
     let a_agt = env_a.agent_id.clone();
     let a_e2_srv = a_e2.clone();
@@ -3650,6 +3679,7 @@ async fn watch_coalesce_rate_limit_dlq_failure_preserves_expired_stdout_and_live
         Arc::new(move |mut sock| {
             let sse1 = a_sse1.clone();
             let mut go2 = a_go2_rx.clone();
+            let mut go3 = a_go3_rx.clone();
             let ks = a_ks.clone();
             let agt = a_agt.clone();
             let e2 = a_e2_srv.clone();
@@ -3657,14 +3687,14 @@ async fn watch_coalesce_rate_limit_dlq_failure_preserves_expired_stdout_and_live
             Box::pin(async move {
                 let _ = sock.write_all(sse1.as_bytes()).await;
                 let _ = sock.flush().await;
-                wait_for_with_sse_keepalives(&mut sock, &mut go2, Duration::from_secs(5)).await;
+                wait_for_with_sse_keepalives(&mut sock, &mut go2, Duration::from_secs(10)).await;
                 // Seal evt2 dynamically so it is unexpired on SSE parse and expires during the
-                // 350ms coalesce window while the 1,000ms rate window is still saturated by evt1.
+                // 350ms coalesce window while the 3,000ms rate window is still saturated by evt1.
                 let t2 = now_unix_ms();
                 let frame2_opt = seal_dm_alert(&e2, "F1A_EXPIRED_DM_2", &agt, &ks, t2)
                     .ok()
                     .and_then(|mut dm2| {
-                        dm2.expires_at_ms = t2 + 180;
+                        dm2.expires_at_ms = t2 + 300;
                         dm2.disappearing = Some(true);
                         format_sse_item(&dm2).ok()
                     });
@@ -3672,7 +3702,7 @@ async fn watch_coalesce_rate_limit_dlq_failure_preserves_expired_stdout_and_live
                     let _ = sock.write_all(frame2.as_bytes()).await;
                     let _ = sock.flush().await;
                 }
-                sleep_with_sse_keepalives(&mut sock, Duration::from_millis(1_300)).await;
+                wait_for_with_sse_keepalives(&mut sock, &mut go3, Duration::from_secs(20)).await;
                 let t3 = now_unix_ms();
                 let frame3_opt = seal_dm_alert(&e3, "F1A_LATER_GOOD_3", &agt, &ks, t3)
                     .ok()
@@ -3703,13 +3733,13 @@ http_url = "{sink_a_url}"
 "#
         ),
     )?;
-    let child_a = Command::new(env!("CARGO_BIN_EXE_hgy"))
+    let mut child_a = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", &env_a.home)
         .env("HGY_HOME", &env_a.hgy_home)
         .env("HGY_PASSPHRASE_FILE", &env_a.pass_file)
-        .env("HGY_TEST_RATE_WINDOW_MS", "1000")
+        .env("HGY_TEST_RATE_WINDOW_MS", "3000")
         .args([
             "--server",
             &srv_a,
@@ -3724,11 +3754,14 @@ http_url = "{sink_a_url}"
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    let mut lines_a = stdout_lines(&mut child_a)?;
 
-    let cb_a1 = tokio::time::timeout(Duration::from_secs(5), sink_a_rx.recv())
+    let cb_a1 = tokio::time::timeout(Duration::from_secs(10), sink_a_rx.recv())
         .await
         .map_err(|_| "timed out waiting for F1A evt1")?
         .ok_or("missing F1A evt1")?;
+    // `hgy` counted evt1 before it called the sink, so the rate window reopens before this moment.
+    let rate_window_reopened = tokio::time::Instant::now() + Duration::from_secs(3);
     assert_eq!(cb_a1["event_id"].as_str(), Some(a_e1.as_str()));
 
     // Break both the DLQ file and its companion lock AFTER connect & first burst.
@@ -3738,12 +3771,24 @@ http_url = "{sink_a_url}"
     fs::set_permissions(&dlq_a_lock, fs::Permissions::from_mode(0o666))?;
     let _ = a_go2_tx.send(true);
 
-    let cb_a3 = tokio::time::timeout(Duration::from_secs(6), sink_a_rx.recv())
+    // evt3 goes out only after evt2 has ended on stdout and the rate window has reopened.
+    let mut stdout_a = read_stdout_until(&mut lines_a, &a_e2).await?;
+    tokio::time::sleep_until(rate_window_reopened).await;
+    let _ = a_go3_tx.send(true);
+
+    let cb_a3 = tokio::time::timeout(Duration::from_secs(10), sink_a_rx.recv())
         .await
         .map_err(|_| "timed out waiting for later good event evt3 in Sub-case A")?
         .ok_or("missing F1A evt3")?;
     assert_eq!(cb_a3["event_id"].as_str(), Some(a_e3.as_str()));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let cur_a_path = env_a.hgy_home.join("watch-cursor.json");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fs::read_to_string(&cur_a_path).is_ok_and(|cur| cur.contains(&a_e3)) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "cursor must advance past later good evt3")?;
 
     let pid_a = child_a.id().expect("child_a pid");
     let _ = Command::new("/bin/kill")
@@ -3758,13 +3803,16 @@ http_url = "{sink_a_url}"
         String::from_utf8_lossy(&out_a.stderr)
     );
     assert_eq!(sink_a_hits.load(Ordering::SeqCst), 2);
-    let stdout_a = String::from_utf8_lossy(&out_a.stdout);
+    while let Some(line) = lines_a.next_line().await? {
+        stdout_a.push_str(&line);
+        stdout_a.push('\n');
+    }
     assert!(
         stdout_a.contains(&a_e2) && stdout_a.contains("F1A_EXPIRED_DM_2"),
         "expired burst 2 must deliver once on stdout despite unusable DLQ:\n{stdout_a}"
     );
     assert!(!stdout_a.contains(&a_e1) && !stdout_a.contains(&a_e3));
-    let cur_a = fs::read_to_string(env_a.hgy_home.join("watch-cursor.json"))?;
+    let cur_a = fs::read_to_string(&cur_a_path)?;
     assert!(
         cur_a.contains(&a_e3),
         "cursor must advance past later good evt3:\n{cur_a}"
