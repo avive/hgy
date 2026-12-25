@@ -3,6 +3,7 @@
 //! outbound secret refusal, optional `--last-error` attachment, `--dry-run`, `[pre_send]` hook
 //! enforcement, and exact preview-before-send.
 
+use crate::CmdArgRef::*;
 use crate::cli_app::next_guarded_option_value;
 use crate::client::{BbaHttpClient, CliError, percent_encode, validate_server_origin_url};
 use crate::hooks_runtime::enforce_pre_send_hook;
@@ -13,15 +14,13 @@ use crate::keystore::load_keystore;
 use crate::last_error::{LoadedLastError, load_last_error_for_origin};
 use crate::stderr_out::{StderrLevel, emit_json_object_with_fields, write_raw_line};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    parse_arg_err, require_passphrase, sanitize_pure_text, scan_outbound_dlp,
-    sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, frame_post_view, keystore_err, require_passphrase, sanitize_pure_text,
+    scan_outbound_dlp, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::BoardPostContext;
 use bba_proto::{
     CreatePostRequestDto, DocKind, ErrorCode, GroundingKind, IdKind, PostViewDto, ReplyPolicy,
 };
-use lexopt::prelude::*;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
@@ -742,13 +741,8 @@ pub(crate) async fn cmd_feedback(
     let mut attach_last_error = false;
     let mut dry_run = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("bug") => bug = true,
             Long("idea") => idea = true,
             Long("title") => {
@@ -878,10 +872,7 @@ pub(crate) async fn cmd_feedback(
                 "title": clean_title,
                 "body": rendered_body,
             });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&preview_json).unwrap_or_default()
-            );
+            crate::print_json(&preview_json)?;
         } else {
             println!(
                 "{}",
@@ -968,12 +959,11 @@ pub(crate) async fn cmd_feedback(
             pass,
         )
         .await
-        .map_err(|mut err| {
+        .map_err(|err| {
             if err.is_confirmed_api_not_found() {
-                err.body.hint = Some(format!(
+                err.with_hint(format!(
                     "board {board_label} does not exist on this server (for security issues, DM @tomg)"
-                ));
-                err
+                ))
             } else {
                 crate::cmd_board_actions::enrich_grounding_rejection_hint(err)
             }
@@ -981,10 +971,7 @@ pub(crate) async fn cmd_feedback(
 
     if opts.json_output {
         let framed = frame_post_view(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        crate::print_json(&framed)?;
     } else if view.moderation_status.is_some() {
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &view.id);
         println!("Held for approval {post_id} on {board_label}");

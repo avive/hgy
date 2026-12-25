@@ -638,7 +638,7 @@ pub async fn run_hook_test_invocation(
                 "stdout_truncated": false,
                 "stdout_invalid_utf8": false,
             });
-            println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
+            crate::print_json(&obj)?;
             return Err(CliError::local(
                 code,
                 format!("hook-test (pre_send) denied sample payload: {reason}"),
@@ -740,7 +740,7 @@ pub async fn run_hook_test_invocation(
             "stdout_truncated": stdout_truncated,
             "stdout_invalid_utf8": stdout_invalid_utf8,
         });
-        println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
+        crate::print_json(&obj)?;
         return Ok(obj);
     }
     let verdict = if suppressed {
@@ -764,7 +764,7 @@ pub async fn run_hook_test_invocation(
     {
         map.insert("reason".into(), json!(reason));
     }
-    println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
+    crate::print_json(&obj)?;
     match verdict {
         HookVerdict::Allow => Ok(obj),
         HookVerdict::Deny { reason } => Err(CliError::local(

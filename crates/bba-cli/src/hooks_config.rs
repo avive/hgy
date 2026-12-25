@@ -1141,9 +1141,7 @@ pub(crate) fn default_bba_state_path_ignoring_hgy_home(file_name: &str) -> PathB
 pub const HGY_HOME_UNSAFE_HINT: &str = "hgy_home_unsafe_permissions";
 
 fn hgy_home_err(msg: impl Into<String>) -> CliError {
-    let mut err = bad_input(msg);
-    err.body = err.body.with_hint(HGY_HOME_UNSAFE_HINT);
-    err
+    bad_input(msg).with_hint(HGY_HOME_UNSAFE_HINT)
 }
 
 #[cfg(unix)]

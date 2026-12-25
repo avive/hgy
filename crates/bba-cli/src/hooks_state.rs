@@ -6,6 +6,7 @@
 //! `mode & 0o022 == 0` verification on Unix, and atomic temp-file + `sync_all` + `rename` writes
 //! with zero external crate dependencies.
 
+use crate::CliResultExt as _;
 use crate::client::CliError;
 use crate::private_file::{PrivateFileError, dir_of, rename_into_place, sync_dir};
 use bba_crypto::random_bytes;
@@ -666,8 +667,7 @@ fn ensure_private_parent_dir_shared_inner(
                 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
                 let euid = match expected_euid_override {
                     Some(uid) => uid,
-                    None => crate::hooks_config::current_effective_uid()
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?,
+                    None => crate::hooks_config::current_effective_uid().internal_err()?,
                 };
                 if verify_default_hgy_state_roots_owned(
                     target_path,
@@ -818,8 +818,7 @@ fn ensure_private_subdir_strict(dir: &Path, label: &str) -> Result<(), CliError>
             #[cfg(unix)]
             {
                 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-                let euid = crate::hooks_config::current_effective_uid()
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+                let euid = crate::hooks_config::current_effective_uid().internal_err()?;
                 let mode = meta.permissions().mode() & 0o777;
                 if meta.uid() != euid || (mode & 0o077) != 0 {
                     return Err(crate::bad_input(
@@ -1444,7 +1443,7 @@ impl PrePayLedgerReceipt {
             }
             save_spend_ledger_unlocked(&self.ledger_path, &ledger)
         })
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))
+        .internal_err()
     }
 
     /// Release THIS attempt's hold because a local error occurred strictly BEFORE transmitting any

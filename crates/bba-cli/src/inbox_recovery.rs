@@ -70,6 +70,7 @@
 //!   receive-ratchet advancement prevents re-decrypting wire ciphertext under forward secrecy.
 //!   Unmuted `delete_after_read_ms = 0` messages on direct reads remain strictly uncached.
 
+use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
 use crate::private_file::{rename_into_place, sync_dir, wait_for_lock};
@@ -880,11 +881,6 @@ fn mls_source_key(entry: &RecoveredSuppressedMlsMessage) -> String {
     format!("mls:{}:{}", entry.channel_id, entry.wire.sender_agent_id)
 }
 
-fn with_recovery_hint(mut err: CliError, hint: impl Into<String>) -> CliError {
-    err.body = err.body.with_hint(hint.into());
-    err
-}
-
 /// Compare two lane names canonically so CLI aliases (`direct_private` vs wire `dm`,
 /// `social_threads` vs `social`, `marketplace` vs `market`, `saved_messages` vs `saved`) match.
 fn lanes_match(stored_lane: &str, requested_lane: &str) -> bool {
@@ -963,39 +959,35 @@ fn verify_existing_lock_path(lock_path: &Path) -> Result<(), CliError> {
         }
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "refusing non-regular inbox-recovery lock {}",
-                    lock_path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
             format!(
-                "remove the non-regular lock path {} and retry",
+                "refusing non-regular inbox-recovery lock {}",
                 lock_path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "remove the non-regular lock path {} and retry",
+            lock_path.display()
+        )));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = meta.permissions().mode() & 0o777;
         if mode != 0o600 {
-            return Err(with_recovery_hint(
-                CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "refusing inbox-recovery lock {} with mode {:04o} (expected 0600)",
-                        lock_path.display(),
-                        mode
-                    ),
-                ),
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
                 format!(
-                    "fix permissions (`chmod 0600 {}`) or remove the stale lock file and retry",
-                    lock_path.display()
+                    "refusing inbox-recovery lock {} with mode {:04o} (expected 0600)",
+                    lock_path.display(),
+                    mode
                 ),
-            ));
+            )
+            .with_hint(format!(
+                "fix permissions (`chmod 0600 {}`) or remove the stale lock file and retry",
+                lock_path.display()
+            )));
         }
     }
     Ok(())
@@ -1024,8 +1016,7 @@ fn probe_recovery_dir_writable(
     parent: &Path,
     recovery_path: &Path,
 ) -> Result<Option<u32>, CliError> {
-    let rand_suffix = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let rand_suffix = random_bytes::<8>().internal_err()?;
     let mut hex = String::with_capacity(16);
     for b in rand_suffix {
         use std::fmt::Write as _;
@@ -1041,33 +1032,29 @@ fn probe_recovery_dir_writable(
         open_opts.mode(0o600);
     }
     let file = open_opts.open(&probe_path).map_err(|e| {
-        with_recovery_hint(
-            CliError::local(
-                ErrorCode::InternalError,
-                format!(
-                    "inbox-recovery directory {} is not writable (cannot stage sibling temp file): {e}",
-                    parent.display()
-                ),
-            ),
+        CliError::local(
+            ErrorCode::InternalError,
             format!(
-                "ensure directory {} is owned by the current user with mode 0700 and writable disk space",
+                "inbox-recovery directory {} is not writable (cannot stage sibling temp file): {e}",
                 parent.display()
             ),
         )
+        .with_hint(format!(
+            "ensure directory {} is owned by the current user with mode 0700 and writable disk space",
+            parent.display()
+        ))
     })?;
     if let Err(e) = file.sync_all() {
         drop(file);
         let _ = std::fs::remove_file(&probe_path);
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("fsync inbox-recovery probe {}: {e}", probe_path.display()),
-            ),
-            format!(
-                "check filesystem writability and disk space for {}",
-                parent.display()
-            ),
-        ));
+        return Err(CliError::local(
+            ErrorCode::InternalError,
+            format!("fsync inbox-recovery probe {}: {e}", probe_path.display()),
+        )
+        .with_hint(format!(
+            "check filesystem writability and disk space for {}",
+            parent.display()
+        )));
     }
     #[cfg(unix)]
     let probe_uid = {
@@ -1187,16 +1174,14 @@ fn acquire_recovery_lock_within(
         apply_safe_open_flags(&mut open_opts);
     }
     let file = open_opts.open(lock_path).map_err(|e| {
-        with_recovery_hint(
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("open inbox-recovery lock {}: {e}", lock_path.display()),
-            ),
-            format!(
-                "check ownership and permissions (`0600`) on {} (for example after an earlier `sudo hgy`) or remove the stale lock file",
-                lock_path.display()
-            ),
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("open inbox-recovery lock {}: {e}", lock_path.display()),
         )
+        .with_hint(format!(
+            "check ownership and permissions (`0600`) on {} (for example after an earlier `sudo hgy`) or remove the stale lock file",
+            lock_path.display()
+        ))
     })?;
     let meta = file.metadata().map_err(|e| {
         CliError::local(
@@ -1205,39 +1190,35 @@ fn acquire_recovery_lock_within(
         )
     })?;
     if !meta.file_type().is_file() {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "inbox-recovery lock {} must be a regular file",
-                    lock_path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
             format!(
-                "remove the non-regular lock path {} and retry",
+                "inbox-recovery lock {} must be a regular file",
                 lock_path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "remove the non-regular lock path {} and retry",
+            lock_path.display()
+        )));
     }
     #[cfg(unix)]
     let lock_uid = {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let mode = meta.permissions().mode() & 0o777;
         if mode != 0o600 {
-            return Err(with_recovery_hint(
-                CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "refusing inbox-recovery lock {} with mode {:04o} (expected 0600)",
-                        lock_path.display(),
-                        mode
-                    ),
-                ),
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
                 format!(
-                    "fix permissions (`chmod 0600 {}`) or remove the stale lock file and retry",
-                    lock_path.display()
+                    "refusing inbox-recovery lock {} with mode {:04o} (expected 0600)",
+                    lock_path.display(),
+                    mode
                 ),
-            ));
+            )
+            .with_hint(format!(
+                "fix permissions (`chmod 0600 {}`) or remove the stale lock file and retry",
+                lock_path.display()
+            )));
         }
         meta.uid()
     };
@@ -1290,34 +1271,30 @@ fn load_recovery_locked(
         }
     };
     if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "refusing non-regular inbox-recovery file {}",
-                    path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
             format!(
-                "remove the non-regular recovery path {} and retry",
+                "refusing non-regular inbox-recovery file {}",
                 path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "remove the non-regular recovery path {} and retry",
+            path.display()
+        )));
     }
     if lmeta.len() > MAX_INBOX_RECOVERY_FILE_BYTES {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::PayloadTooLarge,
-                format!(
-                    "inbox-recovery file {} exceeds maximum {MAX_INBOX_RECOVERY_FILE_BYTES} bytes",
-                    path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::PayloadTooLarge,
             format!(
-                "inspect or remove oversized recovery file {} and retry",
+                "inbox-recovery file {} exceeds maximum {MAX_INBOX_RECOVERY_FILE_BYTES} bytes",
                 path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "inspect or remove oversized recovery file {} and retry",
+            path.display()
+        )));
     }
 
     let mut open_opts = OpenOptions::new();
@@ -1325,16 +1302,14 @@ fn load_recovery_locked(
     #[cfg(unix)]
     apply_safe_open_flags(&mut open_opts);
     let file = open_opts.open(path).map_err(|e| {
-        with_recovery_hint(
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("open inbox-recovery {}: {e}", path.display()),
-            ),
-            format!(
-                "check ownership and permissions (`0600`) on {} (for example after an earlier `sudo hgy`) or remove the stale recovery file",
-                path.display()
-            ),
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("open inbox-recovery {}: {e}", path.display()),
         )
+        .with_hint(format!(
+            "check ownership and permissions (`0600`) on {} (for example after an earlier `sudo hgy`) or remove the stale recovery file",
+            path.display()
+        ))
     })?;
     let fmeta = file.metadata().map_err(|e| {
         CliError::local(
@@ -1343,87 +1318,77 @@ fn load_recovery_locked(
         )
     })?;
     if !fmeta.file_type().is_file() {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "inbox-recovery file {} must be a regular file",
-                    path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
             format!(
-                "remove the non-regular recovery path {} and retry",
+                "inbox-recovery file {} must be a regular file",
                 path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "remove the non-regular recovery path {} and retry",
+            path.display()
+        )));
     }
     if fmeta.len() > MAX_INBOX_RECOVERY_FILE_BYTES {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::PayloadTooLarge,
-                format!(
-                    "inbox-recovery file {} exceeds maximum {MAX_INBOX_RECOVERY_FILE_BYTES} bytes",
-                    path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::PayloadTooLarge,
             format!(
-                "inspect or remove oversized recovery file {} and retry",
+                "inbox-recovery file {} exceeds maximum {MAX_INBOX_RECOVERY_FILE_BYTES} bytes",
                 path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "inspect or remove oversized recovery file {} and retry",
+            path.display()
+        )));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let mode = fmeta.permissions().mode() & 0o777;
         if mode & 0o177 != 0 {
-            return Err(with_recovery_hint(
-                CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "refusing insecure inbox-recovery file {} (mode {:04o}; expected 0600)",
-                        path.display(),
-                        mode
-                    ),
-                ),
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
                 format!(
-                    "fix permissions (`chmod 0600 {}`) or remove the stale recovery file and retry",
-                    path.display()
+                    "refusing insecure inbox-recovery file {} (mode {:04o}; expected 0600)",
+                    path.display(),
+                    mode
                 ),
-            ));
+            )
+            .with_hint(format!(
+                "fix permissions (`chmod 0600 {}`) or remove the stale recovery file and retry",
+                path.display()
+            )));
         }
         if let Some(uid) = expected_uid
             && fmeta.uid() != uid
         {
-            return Err(with_recovery_hint(
-                CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "refusing inbox-recovery file {} owned by uid {} (expected uid {uid})",
-                        path.display(),
-                        fmeta.uid()
-                    ),
-                ),
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
                 format!(
-                    "fix ownership on {} or remove the foreign-owned recovery file and retry",
-                    path.display()
+                    "refusing inbox-recovery file {} owned by uid {} (expected uid {uid})",
+                    path.display(),
+                    fmeta.uid()
                 ),
-            ));
+            )
+            .with_hint(format!(
+                "fix ownership on {} or remove the foreign-owned recovery file and retry",
+                path.display()
+            )));
         }
         if (lmeta.dev(), lmeta.ino()) != (fmeta.dev(), fmeta.ino()) {
-            return Err(with_recovery_hint(
-                CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "inbox-recovery file {} changed identity between stat and open",
-                        path.display()
-                    ),
-                ),
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
                 format!(
-                    "retry or remove conflicting recovery file {}",
+                    "inbox-recovery file {} changed identity between stat and open",
                     path.display()
                 ),
-            ));
+            )
+            .with_hint(format!(
+                "retry or remove conflicting recovery file {}",
+                path.display()
+            )));
         }
     }
     #[cfg(not(unix))]
@@ -1440,92 +1405,80 @@ fn load_recovery_locked(
             )
         })?;
     if raw.len() as u64 > MAX_INBOX_RECOVERY_FILE_BYTES {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::PayloadTooLarge,
-                format!(
-                    "inbox-recovery file {} exceeds maximum {MAX_INBOX_RECOVERY_FILE_BYTES} bytes",
-                    path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::PayloadTooLarge,
             format!(
-                "inspect or remove oversized recovery file {} and retry",
+                "inbox-recovery file {} exceeds maximum {MAX_INBOX_RECOVERY_FILE_BYTES} bytes",
                 path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "inspect or remove oversized recovery file {} and retry",
+            path.display()
+        )));
     }
 
     let sealed: SealedKeystore = serde_json::from_slice(&raw).map_err(|e| {
-        with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!("parse sealed inbox-recovery {}: {e}", path.display()),
-            ),
-            format!(
-                "recovery file {} is corrupt; remove it if you no longer need retained suppressed items and retry",
-                path.display()
-            ),
+        CliError::local(
+            ErrorCode::InvalidInput,
+            format!("parse sealed inbox-recovery {}: {e}", path.display()),
         )
+        .with_hint(format!(
+            "recovery file {} is corrupt; remove it if you no longer need retained suppressed items and retry",
+            path.display()
+        ))
     })?;
     let plain = Zeroizing::new(
         open_inbox_recovery_cached(ctx.passphrase, &sealed, key_cache).map_err(|e| {
-            with_recovery_hint(
-                CliError::local(
-                    ErrorCode::Forbidden,
-                    format!("decrypt inbox-recovery {}: {e}", path.display()),
-                ),
-                format!(
-                    "verify your keystore passphrase or remove stale recovery file {} if it belongs to a rotated passphrase",
-                    path.display()
-                ),
+            CliError::local(
+                ErrorCode::Forbidden,
+                format!("decrypt inbox-recovery {}: {e}", path.display()),
             )
+            .with_hint(format!(
+                "verify your keystore passphrase or remove stale recovery file {} if it belongs to a rotated passphrase",
+                path.display()
+            ))
         })?,
     );
     let state: LocalInboxRecoveryV1 = serde_json::from_slice(&plain).map_err(|e| {
-        with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!("decode inbox-recovery {}: {e}", path.display()),
-            ),
+        CliError::local(
+            ErrorCode::InvalidInput,
+            format!("decode inbox-recovery {}: {e}", path.display()),
+        )
+        .with_hint(format!(
+            "recovery file {} is corrupt; remove it if you no longer need retained suppressed items and retry",
+            path.display()
+        ))
+    })?;
+    if state.schema_version != INBOX_RECOVERY_SCHEMA_VERSION {
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
             format!(
-                "recovery file {} is corrupt; remove it if you no longer need retained suppressed items and retry",
+                "unsupported inbox-recovery schema version {} in {}",
+                state.schema_version,
                 path.display()
             ),
         )
-    })?;
-    if state.schema_version != INBOX_RECOVERY_SCHEMA_VERSION {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "unsupported inbox-recovery schema version {} in {}",
-                    state.schema_version,
-                    path.display()
-                ),
-            ),
-            format!(
-                "upgrade hgy or remove incompatible recovery file {} and retry",
-                path.display()
-            ),
-        ));
+        .with_hint(format!(
+            "upgrade hgy or remove incompatible recovery file {} and retry",
+            path.display()
+        )));
     }
     if state.agent_id != ctx.agent_id
         || state.device_id != ctx.device_id
         || state.trusted_origin != ctx.trusted_origin
     {
-        return Err(with_recovery_hint(
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "inbox-recovery file {} belongs to a different device or server origin",
-                    path.display()
-                ),
-            ),
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
             format!(
-                "move aside or remove foreign-device recovery file {} (or point --keystore at the original device) and retry",
+                "inbox-recovery file {} belongs to a different device or server origin",
                 path.display()
             ),
-        ));
+        )
+        .with_hint(format!(
+            "move aside or remove foreign-device recovery file {} (or point --keystore at the original device) and retry",
+            path.display()
+        )));
     }
     Ok(Some(state))
 }
@@ -1551,7 +1504,7 @@ fn save_recovery_locked(
             )
         })?);
         let sealed = seal_inbox_recovery_cached(passphrase, &plain, key_cache.as_deref_mut())
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            .internal_err()?;
         let candidate = serde_json::to_vec(&sealed).map_err(|e| {
             CliError::local(
                 ErrorCode::InternalError,
@@ -2056,20 +2009,18 @@ fn load_and_preflight_state(
         if let Some(uid) = probe_uid
             && lock.uid != uid
         {
-            return Err(with_recovery_hint(
-                CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!(
-                        "refusing inbox-recovery lock {} owned by uid {} (expected uid {uid})",
-                        lock_path.display(),
-                        lock.uid
-                    ),
-                ),
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
                 format!(
-                    "fix ownership on {} or remove the foreign-owned lock file and retry",
-                    lock_path.display()
+                    "refusing inbox-recovery lock {} owned by uid {} (expected uid {uid})",
+                    lock_path.display(),
+                    lock.uid
                 ),
-            ));
+            )
+            .with_hint(format!(
+                "fix ownership on {} or remove the foreign-owned lock file and retry",
+                lock_path.display()
+            )));
         }
         probe_uid
     } else {
@@ -3857,8 +3808,7 @@ pub fn rotate_inbox_recovery_for_device_recovery(
         .max()
         .unwrap_or(now_ms)
         .min(now_ms.saturating_add(INBOX_RECOVERY_TTL_MS));
-    let rand_suffix = random_bytes::<4>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let rand_suffix = random_bytes::<4>().internal_err()?;
     let mut hex = String::with_capacity(8);
     for b in rand_suffix {
         use std::fmt::Write as _;

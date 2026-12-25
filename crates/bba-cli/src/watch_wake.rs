@@ -8,6 +8,7 @@
 //! and `X-Hub-Signature-256` headers under `max_callbacks_per_min`, and commits `<cursor_path>.wake`
 //! strictly after callback acceptance (`2xx` or exit `0`).
 
+use crate::CliResultExt as _;
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_watch::{
@@ -136,8 +137,7 @@ impl FrozenWake {
         payload_format: WatchPayloadFormat,
         hmac_secret: Option<&str>,
     ) -> Result<Self, CliError> {
-        let wake_id =
-            generate_wake_id().map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+        let wake_id = generate_wake_id().internal_err()?;
         let sent_at_ms = now_unix_ms();
         let categories: Vec<WakeCategory> = pending.categories.into_iter().collect();
         let payload_value =

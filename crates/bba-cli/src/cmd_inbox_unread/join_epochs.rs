@@ -147,9 +147,7 @@ pub(crate) fn resolve_group_join_epochs_path(keystore_path: &Path) -> Result<Pat
 }
 
 fn unsafe_join_epochs_err(msg: impl Into<String>) -> CliError {
-    let mut err = CliError::local(ErrorCode::InvalidInput, msg.into());
-    err.body = err.body.with_hint("group_join_epochs_unsafe");
-    err
+    CliError::local(ErrorCode::InvalidInput, msg.into()).with_hint("group_join_epochs_unsafe")
 }
 
 /// Fail closed on symlinks, non-regular files, group/world-writable modes, or wrong owner UID.
@@ -715,9 +713,7 @@ fn with_join_epochs_lock<T>(
 fn map_join_epochs_io_error(msg: String) -> CliError {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("no space left") || lower.contains("enospc") || lower.contains("disk full") {
-        let mut err = CliError::local(ErrorCode::InternalError, msg);
-        err.body = err.body.with_hint("disk_full");
-        return err;
+        return CliError::local(ErrorCode::InternalError, msg).with_hint("disk_full");
     }
     if lower.contains("symlink")
         || lower.contains("group/world-writable")

@@ -10,6 +10,8 @@
 //! `bba-listing-relay-v1`), resolves the bounty poster even after the listing is closed or
 //! deleted when `--bounty <bty_id>` is passed, and applies §9.1 uncertain-delivery handling.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_bounty_lifecycle::read_regular_utf8_deliverable_file;
 use crate::cmd_market::MarketListingIdArg;
@@ -20,8 +22,8 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::{MarketRelayContext, canonical_milestone_commitment, random_bytes};
 use bba_proto::{
@@ -29,7 +31,6 @@ use bba_proto::{
     MarketRelayMessageDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 
 enum CommitmentInput {
@@ -53,13 +54,8 @@ pub(crate) async fn cmd_market_relay_milestone(
     let mut device_arg: Option<String> = None;
     let mut silent = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("listing") => listing_arg.set_listing_flag(next_str(parser)?)?,
             Long("id") => listing_arg.set_id_flag(next_str(parser)?)?,
             Value(v) => listing_arg.set_positional(v.to_string_lossy().into_owned())?,
@@ -114,15 +110,13 @@ pub(crate) async fn cmd_market_relay_milestone(
         .into_option()
         .ok_or_else(|| bad_input("--listing <mkt_id> (or <mkt_id> / --id <mkt_id>) required"))?;
     screen_outbound_arg(&raw_listing)?;
-    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &raw_listing)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &raw_listing)?;
     let canonical_mkt_id = format_typed_id(IdKind::Market, listing_raw);
 
     let canonical_bty_id = match bounty_arg {
         Some(raw_bty) => {
             screen_outbound_arg(&raw_bty)?;
-            let bty_raw = crate::parse_cli_typed_id(IdKind::Bounty, &raw_bty)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let bty_raw = crate::parse_cli_typed_id(IdKind::Bounty, &raw_bty)?;
             Some(format_typed_id(IdKind::Bounty, bty_raw))
         }
         None => None,
@@ -139,8 +133,7 @@ pub(crate) async fn cmd_market_relay_milestone(
     let requested_device_id = match device_arg {
         Some(raw_dev) => {
             screen_outbound_arg(&raw_dev)?;
-            let dev_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_dev)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let dev_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_dev)?;
             Some(format_typed_id(IdKind::Device, dev_raw))
         }
         None => None,
@@ -219,10 +212,8 @@ pub(crate) async fn cmd_market_relay_milestone(
     let sender_device_id = ks.device_id.clone().ok_or_else(|| {
         keystore_err("missing device_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
+    let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
     let client = BbaHttpClient::from_opts(opts);
     // Resolve the poster's agent_id. Unlike ordinary inquiries, milestones remain valid even
@@ -261,11 +252,10 @@ pub(crate) async fn cmd_market_relay_milestone(
             .await
         {
             Ok(listing) => listing.author_agent_id,
-            Err(mut err) if err.body.code == ErrorCode::NotFound => {
-                err.body.hint = Some(format!(
+            Err(err) if err.body.code == ErrorCode::NotFound => {
+                return Err(err.with_hint(format!(
                     "listing `{canonical_mkt_id}` is expired or deleted; pass --bounty <bty_id> to resolve the bounty poster directly for a milestone delivery"
-                ));
-                return Err(err);
+                )));
             }
             Err(err) => return Err(err),
         }
@@ -300,8 +290,7 @@ pub(crate) async fn cmd_market_relay_milestone(
             (commit, Some(b64_encode(&salt)))
         }
         CommitmentInput::GenerateSalt => {
-            let salt = random_bytes::<32>()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let salt = random_bytes::<32>().internal_err()?;
             let commit =
                 canonical_milestone_commitment(listing_raw, sender_agent_raw, &salt, &clean_body);
             (commit, Some(b64_encode(&salt)))
@@ -387,7 +376,7 @@ pub(crate) async fn cmd_market_relay_milestone(
         {
             obj.insert("disclosure_salt_b64".into(), Value::String(salt.clone()));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         println!(
             "Submitted milestone {} on {} (bounty_locked={}, expected_share_cents={})",

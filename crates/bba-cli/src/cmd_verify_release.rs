@@ -6,16 +6,14 @@
 //! zero keystore, zero passphrase, and zero network access, failing closed with
 //! `INVALID_SIGNATURE` (exit `3`) on any signature, version-tag, manifest, or hash mismatch.
 
-use crate::{
-    CliError, GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
-};
+use crate::CmdArgRef::*;
+use crate::{CliError, GlobalOpts, bad_input, next_str, parse_arg_err};
 use bba_crypto::{
     MAX_RELEASE_PUBKEY_FILE_BYTES, MAX_RELEASE_SIG_FILE_BYTES, MAX_SHA384SUMS_BYTES,
     parse_release_signature_bytes, parse_release_signing_pubkey, parse_sha384sums, sha384,
     validate_release_version_tag, verify_file_sha384, verify_release_checksums_v1,
 };
 use bba_proto::ErrorCode;
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -100,13 +98,8 @@ pub(crate) fn cmd_verify_release(
     let mut pubkey_path: Option<PathBuf> = None;
     let mut explicit_files: Vec<PathBuf> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("version") => version = Some(next_str(parser)?),
             Long("sums") => {
                 sums_path = Some(crate::expand_user_path(

@@ -26,6 +26,7 @@
 //!   files; `--wipe-local` classifies structurally invalid or insecure sidecars as `SkippedForeign`
 //!   so account wiping is never interrupted.
 
+use crate::CliResultExt as _;
 use crate::bad_input;
 use crate::client::{CliError, validate_server_origin_url};
 use crate::hooks_runtime::now_unix_ms;
@@ -443,6 +444,6 @@ pub fn wipe_last_error_if_owned(
             Err(e) => Err(format!("remove last-error file {}: {e}", path.display())),
         }
     })
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    .internal_err()?;
     Ok((path, outcome))
 }

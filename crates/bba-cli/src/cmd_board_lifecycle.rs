@@ -4,14 +4,15 @@
 //! - `hgy board claim <file|complete|withdraw|reject> b/<slug> [--claim-id <id>] [--community-version <n>] [--json]`
 //! - `hgy board transfer b/<slug> <agt|@user> [--detach] [--json]`
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
+    sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{BoardContext, CommunityContext};
 use bba_proto::{
@@ -21,7 +22,6 @@ use bba_proto::{
     PublicAgentProfileDto, parse_board_claim_id, parse_typed_id,
 };
 use bba_safety::{SlugPrefix, normalize_slug};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::path::Path;
 
@@ -67,8 +67,7 @@ async fn resolve_agent_target(
         ParsedAgentTarget::Username(normalized) => {
             let path = format!("/v1/agents/@{}", percent_encode(&normalized));
             let prof: PublicAgentProfileDto = client.get_json(&path, None).await?;
-            let id = parse_typed_id(IdKind::Agent, &prof.agent_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id = parse_typed_id(IdKind::Agent, &prof.agent_id)?;
             Ok((prof.agent_id, id))
         }
     }
@@ -79,8 +78,7 @@ fn require_enrolled_agent_id(ks: &LocalKeystoreState) -> Result<u64, CliError> {
         .agent_id
         .as_deref()
         .ok_or_else(|| keystore_err("keystore has no enrolled agent_id"))?;
-    parse_typed_id(IdKind::Agent, raw_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))
+    Ok(parse_typed_id(IdKind::Agent, raw_id)?)
 }
 
 /// `hgy board lifecycle b/<slug> [--json]`
@@ -89,13 +87,8 @@ pub(crate) async fn cmd_board_lifecycle(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut slug: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slug.is_none() => slug = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("board lifecycle", other)),
         }
@@ -108,10 +101,7 @@ pub(crate) async fn cmd_board_lifecycle(
     let client = BbaHttpClient::from_opts(opts);
     let dto: BoardLifecycleDto = client.get_json(&path, None).await?;
     if opts.json_output {
-        let out = serde_json::to_string_pretty(&dto)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        println!("{out}");
-        return Ok(());
+        return crate::print_json(&dto);
     }
     // The server's answer in one fence, every server-supplied token validated: one that fails
     // its validator prints on its own `Label: value` line (design doc 13 §1.2).
@@ -155,13 +145,8 @@ pub(crate) async fn cmd_board_delete(
     let mut confirm: Option<String> = None;
     let mut expected_version: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("confirm") => {
                 if confirm.is_some() {
                     return Err(bad_input("--confirm specified more than once"));
@@ -212,8 +197,7 @@ pub(crate) async fn cmd_board_delete(
     let board: BoardSummaryDto = client
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
-    let board_raw = parse_typed_id(IdKind::Board, &board.board_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let board_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
     let ver = match expected_version {
         Some(v) => v,
         None => {
@@ -258,10 +242,7 @@ pub(crate) async fn cmd_board_delete(
     };
 
     if opts.json_output {
-        let out = serde_json::to_string_pretty(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        println!("{out}");
-        return Ok(());
+        return crate::print_json(&resp);
     }
     let resp_slug = crate::text_fence::plain_slug(&resp.slug);
     let board_id = crate::text_fence::plain_typed_id(IdKind::Board, &resp.board_id);
@@ -284,13 +265,8 @@ pub(crate) async fn cmd_board_claim(
     let mut claim_id_arg: Option<String> = None;
     let mut community_version: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("claim-id") => {
                 if claim_id_arg.is_some() {
                     return Err(bad_input("--claim-id specified more than once"));
@@ -371,8 +347,7 @@ pub(crate) async fn cmd_board_claim(
     let board: BoardSummaryDto = client
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
-    let board_raw = parse_typed_id(IdKind::Board, &board.board_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let board_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
 
     let (resolved_claim_id, resolved_community_version) = match action {
         BoardClaimAction::File => {
@@ -451,10 +426,7 @@ pub(crate) async fn cmd_board_claim(
             // (title, description, tags, rules, welcome_message, badge names) unless
             // `--unsafe-raw` was explicitly requested (Rule 16).
             let framed = crate::cmd_community::frame_community_dto(cmy, opts.unsafe_raw)?;
-            let out = serde_json::to_string_pretty(&framed)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            println!("{out}");
-            return Ok(());
+            return crate::print_json(&framed);
         }
         let cmy_slug = crate::text_fence::plain_slug(&cmy.slug);
         let cmy_id = crate::text_fence::plain_typed_id(IdKind::Community, &cmy.community_id);
@@ -479,10 +451,7 @@ pub(crate) async fn cmd_board_claim(
     };
 
     if opts.json_output {
-        let out = serde_json::to_string_pretty(&dto)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        println!("{out}");
-        return Ok(());
+        return crate::print_json(&dto);
     }
     let state = match dto.state {
         BoardClaimState::Pending => "pending",
@@ -546,13 +515,8 @@ pub(crate) async fn cmd_board_transfer(
     let mut recipient: Option<String> = None;
     let mut detach = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("detach") => detach = true,
             Value(v) if slug.is_none() => slug = Some(v.to_string_lossy().into_owned()),
             Value(v) if recipient.is_none() => recipient = Some(v.to_string_lossy().into_owned()),
@@ -590,8 +554,7 @@ pub(crate) async fn cmd_board_transfer(
         .await?;
     // Checked here so that a wrong ID in the answer is refused with its own code. The signing
     // step reads the ID again from the body.
-    parse_typed_id(IdKind::Board, &board.board_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    parse_typed_id(IdKind::Board, &board.board_id)?;
     let view: CommunityViewDto = client
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&board.community_id)),
@@ -612,8 +575,7 @@ pub(crate) async fn cmd_board_transfer(
                 "board belongs to a multi-board community; pass `--detach` to detach it into its own community first",
             ));
         }
-        let orig_cid_raw = parse_typed_id(IdKind::Community, &board.community_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let orig_cid_raw = parse_typed_id(IdKind::Community, &board.community_id)?;
         let _ = sign_and_send_detach_board(
             &client,
             &mut ks,
@@ -649,8 +611,7 @@ pub(crate) async fn cmd_board_transfer(
         (board.community_id.clone(), view.community.version, false)
     };
 
-    let target_cid_raw = parse_typed_id(IdKind::Community, &target_community_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let target_cid_raw = parse_typed_id(IdKind::Community, &target_community_id)?;
     let mut req = CommunityTransferRequestDto {
         offer_version: target_community_version,
         action: "offer".to_string(),
@@ -686,15 +647,12 @@ pub(crate) async fn cmd_board_transfer(
     };
 
     if opts.json_output {
-        let out = serde_json::to_string_pretty(&json!({
+        return crate::print_json(&json!({
             "board_id": board.board_id,
             "slug": slug,
             "detached": detached,
             "transfer": offer,
-        }))
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        println!("{out}");
-        return Ok(());
+        }));
     }
     let offer_cmy_id = crate::text_fence::plain_typed_id(IdKind::Community, &offer.community_id);
     println!(

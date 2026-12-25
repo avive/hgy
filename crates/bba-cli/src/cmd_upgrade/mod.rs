@@ -4,11 +4,10 @@
 mod archive;
 mod fs_replace;
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_verify_release::EMBEDDED_RELEASE_SIGNING_PUBKEY;
-use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
-};
+use crate::{GlobalOpts, bad_input, next_str};
 use archive::{MAX_ARCHIVE_DOWNLOAD_BYTES, verify_and_extract_release_archive};
 use bba_crypto::{
     MAX_RELEASE_SIG_FILE_BYTES, MAX_SHA384SUMS_BYTES, ct_eq, parse_release_signature_bytes,
@@ -18,7 +17,6 @@ use bba_crypto::{
 use bba_proto::ErrorCode;
 use bba_proto::versions::{compare_semver, parse_semver};
 use fs_replace::{QuiescenceLockPaths, execute_atomic_upgrade, preflight_upgrade_target};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::cmp::Ordering;
 use std::time::Duration;
@@ -30,12 +28,6 @@ const ARCHIVE_LOW_SPEED_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn invalid_sig(msg: impl Into<String>) -> CliError {
     CliError::local(ErrorCode::InvalidSignature, msg)
-}
-
-fn bad_input_hint(hint: &str, msg: impl Into<String>) -> CliError {
-    let mut err = bad_input(msg);
-    err.body.hint = Some(hint.to_string());
-    err
 }
 
 const fn compile_target_triple() -> Option<&'static str> {
@@ -166,13 +158,8 @@ pub(crate) async fn cmd_upgrade(
     let mut allow_downgrade = false;
     let mut dry_run = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("version") => explicit_version = Some(next_str(parser)?),
             Long("allow-downgrade") => allow_downgrade = true,
             Long("dry-run") => dry_run = true,
@@ -181,10 +168,10 @@ pub(crate) async fn cmd_upgrade(
     }
 
     let Some(target_triple) = compile_target_triple() else {
-        return Err(bad_input_hint(
-            "no_release_for_target",
+        return Err(bad_input(
             "no official `hgy` release binary is published for this OS/architecture target; build from source with `cargo install --locked --git https://github.com/avive/hgy hgy`",
-        ));
+        )
+        .with_hint("no_release_for_target"));
     };
 
     let explicit_parsed = explicit_version
@@ -248,23 +235,19 @@ pub(crate) async fn cmd_upgrade(
         }
         Ordering::Less => {
             if !allow_downgrade {
-                return Err(bad_input_hint(
-                    "downgrade_needs_flag",
-                    format!(
-                        "refusing to downgrade `hgy` from `{CLI_VERSION}` to `{target_semver}` without `--allow-downgrade`"
-                    ),
-                ));
+                return Err(bad_input(format!(
+                    "refusing to downgrade `hgy` from `{CLI_VERSION}` to `{target_semver}` without `--allow-downgrade`"
+                ))
+                .with_hint("downgrade_needs_flag"));
             }
             if let Some(sv) = parse_semver(&target_semver)
                 && (sv.major, sv.minor, sv.patch) < (0, 1, 11)
                 && is_hgy_home_env_set()
             {
-                return Err(bad_input_hint(
-                    "downgrade_incompatible_state",
-                    format!(
-                        "cannot downgrade to `{target_semver}` while `HGY_HOME` is set (`0.1.10` has no `HGY_HOME` support); unset `HGY_HOME` and use explicit `--keystore` / `--mls-state` or `~/.hgy` paths before downgrading"
-                    ),
-                ));
+                return Err(bad_input(format!(
+                    "cannot downgrade to `{target_semver}` while `HGY_HOME` is set (`0.1.10` has no `HGY_HOME` support); unset `HGY_HOME` and use explicit `--keystore` / `--mls-state` or `~/.hgy` paths before downgrading"
+                ))
+                .with_hint("downgrade_incompatible_state"));
             }
         }
         Ordering::Greater => {}

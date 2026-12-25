@@ -1032,10 +1032,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 "markers_updated": 0,
                 "message": msg,
             });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
-            );
+            crate::print_json(&out)?;
         } else {
             println!("{msg}");
         }
@@ -1062,10 +1059,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
                 "markers_updated": 0,
                 "message": msg,
             });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
-            );
+            crate::print_json(&out)?;
         } else {
             println!("{msg}");
         }
@@ -1079,10 +1073,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             "through": args.through,
             "markers_updated": updated_count,
         });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
-        );
+        crate::print_json(&out)?;
     } else {
         println!(
             "Acknowledged {} ({} marker(s) updated).",

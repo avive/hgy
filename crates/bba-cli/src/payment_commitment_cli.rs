@@ -400,11 +400,11 @@ fn parse_commitment_from_typed_data(
         return Err(bad_input(format!(
             "unsupported EIP-712 chainId `{chain_id}` in payment commitment"
         ))
-        .with_hint_opt("commitment_unsupported_network"));
+        .with_hint("commitment_unsupported_network"));
     };
     let Some(expected_domain) = eip712_domain_for_payment_network(network) else {
         return Err(bad_input("unsupported network in payment commitment")
-            .with_hint_opt("commitment_unsupported_network"));
+            .with_hint("commitment_unsupported_network"));
     };
     if let Some(name) = domain.get("name").and_then(Value::as_str)
         && name != expected_domain.name
@@ -431,7 +431,7 @@ fn parse_commitment_from_typed_data(
     if !asset.eq_ignore_ascii_case(expected_domain.asset) {
         return Err(
             bad_input("payment commitment verifyingContract is not Base USDC")
-                .with_hint_opt("commitment_unsupported_asset"),
+                .with_hint("commitment_unsupported_asset"),
         );
     }
 
@@ -528,7 +528,7 @@ fn parse_commitment_from_x402(root: &Map<String, Value>) -> Result<PaymentCommit
         return Err(bad_input(format!(
             "unsupported network `{network}` in x402 accepted.network"
         ))
-        .with_hint_opt("commitment_unsupported_network"));
+        .with_hint("commitment_unsupported_network"));
     };
     let asset = accepted_obj
         .get("asset")
@@ -537,7 +537,7 @@ fn parse_commitment_from_x402(root: &Map<String, Value>) -> Result<PaymentCommit
     if !asset.eq_ignore_ascii_case(domain.asset) {
         return Err(
             bad_input("x402 accepted.asset disagrees with USDC asset for network")
-                .with_hint_opt("commitment_unsupported_asset"),
+                .with_hint("commitment_unsupported_asset"),
         );
     }
 
@@ -622,63 +622,62 @@ fn parse_commitment_direct(root: &Map<String, Value>) -> Result<PaymentCommitmen
         .and_then(value_as_exact_str)
         .ok_or_else(|| {
             bad_input("payment commitment object missing `type`")
-                .with_hint_opt("commitment_unsupported_type")
+                .with_hint("commitment_unsupported_type")
         })?;
     if commitment_type != PAYMENT_COMMITMENT_TYPE {
         return Err(bad_input(format!(
             "unsupported payment commitment type `{commitment_type}`"
         ))
-        .with_hint_opt("commitment_unsupported_type"));
+        .with_hint("commitment_unsupported_type"));
     }
     let network = root
         .get("network")
         .and_then(value_as_exact_str)
         .ok_or_else(|| {
             bad_input("payment commitment missing `network`")
-                .with_hint_opt("commitment_unsupported_network")
+                .with_hint("commitment_unsupported_network")
         })?;
     let asset = root
         .get("asset")
         .and_then(value_as_exact_str)
         .ok_or_else(|| {
             bad_input("payment commitment missing `asset`")
-                .with_hint_opt("commitment_unsupported_asset")
+                .with_hint("commitment_unsupported_asset")
         })?;
     let from = root
         .get("from")
         .and_then(value_as_exact_str)
         .ok_or_else(|| {
-            bad_input("payment commitment missing `from`").with_hint_opt("commitment_bad_address")
+            bad_input("payment commitment missing `from`").with_hint("commitment_bad_address")
         })?;
     let to = root.get("to").and_then(value_as_exact_str).ok_or_else(|| {
-        bad_input("payment commitment missing `to`").with_hint_opt("commitment_bad_address")
+        bad_input("payment commitment missing `to`").with_hint("commitment_bad_address")
     })?;
     let value = root
         .get("value")
         .and_then(value_as_exact_str)
         .ok_or_else(|| {
-            bad_input("payment commitment missing string `value`")
-                .with_hint_opt("commitment_bad_value")
+            bad_input("payment commitment missing string `value`").with_hint("commitment_bad_value")
         })?;
     let valid_after = root
         .get("valid_after")
         .and_then(Value::as_u64)
         .ok_or_else(|| {
             bad_input("payment commitment missing integer `valid_after`")
-                .with_hint_opt("commitment_bad_validity")
+                .with_hint("commitment_bad_validity")
         })?;
     let valid_before = root
         .get("valid_before")
         .and_then(Value::as_u64)
         .ok_or_else(|| {
             bad_input("payment commitment missing integer `valid_before`")
-                .with_hint_opt("commitment_bad_validity")
+                .with_hint("commitment_bad_validity")
         })?;
     let nonce = root
         .get("nonce")
         .and_then(value_as_exact_str)
         .ok_or_else(|| {
-            bad_input("payment commitment missing `nonce`").with_hint_opt("commitment_bad_nonce")
+            bad_input("payment commitment missing `nonce`").with_hint("commitment_bad_nonce")
         })?;
     let signature = root
         .get("signature")
@@ -686,7 +685,7 @@ fn parse_commitment_direct(root: &Map<String, Value>) -> Result<PaymentCommitmen
         .map(str::trim)
         .ok_or_else(|| {
             bad_input("payment commitment missing `signature`")
-                .with_hint_opt("commitment_bad_signature_format")
+                .with_hint("commitment_bad_signature_format")
         })?;
 
     Ok(PaymentCommitment {
@@ -701,17 +700,6 @@ fn parse_commitment_direct(root: &Map<String, Value>) -> Result<PaymentCommitmen
         nonce: nonce.to_string(),
         signature: signature.to_string(),
     })
-}
-
-trait CliErrorHintExt {
-    fn with_hint_opt(self, hint: &str) -> Self;
-}
-
-impl CliErrorHintExt for CliError {
-    fn with_hint_opt(mut self, hint: &str) -> Self {
-        self.body = self.body.with_hint(hint);
-        self
-    }
 }
 
 /// Load and structurally validate `--payment-commitment <file|->` across all 3 supported JSON
@@ -753,7 +741,7 @@ pub fn load_payment_commitment_arg(
     };
     let validated = raw_pc.validate().map_err(|reason| {
         bad_input(format!("invalid payment commitment: {}", reason.as_str()))
-            .with_hint_opt(&format!("commitment_{}", reason.as_str()))
+            .with_hint(format!("commitment_{}", reason.as_str()))
     })?;
     zeroize::Zeroize::zeroize(&mut raw_pc);
     Ok(validated)
@@ -809,14 +797,14 @@ pub fn validate_commitment_against_carrier(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             bad_input("payee has not published a `payable_x402_address` to receive payments")
-                .with_hint_opt("commitment_payee_unset")
+                .with_hint("commitment_payee_unset")
         })?;
     if !pc.to.eq_ignore_ascii_case(payee) {
         return Err(bad_input(format!(
             "payment commitment `to` ({}) does not match payee's published `payable_x402_address` ({payee})",
             pc.to
         ))
-        .with_hint_opt("commitment_payee_mismatch"));
+        .with_hint("commitment_payee_mismatch"));
     }
 
     if pc.valid_after > now_secs {
@@ -824,13 +812,13 @@ pub fn validate_commitment_against_carrier(
             "payment commitment `valid_after` ({}) is in the future (now={now_secs})",
             pc.valid_after
         ))
-        .with_hint_opt("commitment_not_yet_valid"));
+        .with_hint("commitment_not_yet_valid"));
     }
     if pc.valid_before < now_secs.saturating_add(MIN_COMMITMENT_VALID_AHEAD_SECS) {
         return Err(bad_input(
             "payment commitment `valid_before` must be at least 10 minutes in the future",
         )
-        .with_hint_opt("commitment_expires_too_soon"));
+        .with_hint("commitment_expires_too_soon"));
     }
 
     let max_valid_before = match *carrier {
@@ -849,7 +837,7 @@ pub fn validate_commitment_against_carrier(
             "payment commitment `valid_before` ({}) exceeds the message's maximum lifetime ({max_valid_before})",
             pc.valid_before
         ))
-        .with_hint_opt("commitment_exceeds_message_lifetime"));
+        .with_hint("commitment_exceeds_message_lifetime"));
     }
 
     if let CommitmentSendCarrier::GroupJoinRequest {
@@ -865,7 +853,7 @@ pub fn validate_commitment_against_carrier(
                 "payment commitment value ({} USDC base units) does not match group price ({required_atomic} base units = {cents}c)",
                 pc.value
             ))
-            .with_hint_opt("commitment_price_mismatch"));
+            .with_hint("commitment_price_mismatch"));
         }
     }
     Ok(())

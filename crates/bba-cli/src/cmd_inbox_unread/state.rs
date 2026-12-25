@@ -2033,9 +2033,7 @@ pub(crate) fn resolve_unread_state_path(keystore_path: &Path) -> Result<PathBuf,
 }
 
 fn unsafe_state_err(msg: impl Into<String>, hint: &'static str) -> CliError {
-    let mut err = CliError::local(ErrorCode::InvalidInput, msg.into());
-    err.body = err.body.with_hint(hint);
-    err
+    CliError::local(ErrorCode::InvalidInput, msg.into()).with_hint(hint)
 }
 
 /// Fail closed on symlinks, non-regular files, group/world-writable modes, or wrong owner UID.
@@ -2317,9 +2315,7 @@ where
 fn map_state_io_error(msg: String) -> CliError {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("no space left") || lower.contains("enospc") || lower.contains("disk full") {
-        let mut err = CliError::local(ErrorCode::InternalError, msg);
-        err.body = err.body.with_hint("disk_full");
-        return err;
+        return CliError::local(ErrorCode::InternalError, msg).with_hint("disk_full");
     }
     if lower.contains("symlink")
         || lower.contains("group/world-writable")

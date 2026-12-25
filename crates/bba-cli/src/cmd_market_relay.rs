@@ -9,6 +9,8 @@
 //! AAD `mkt:<mkt_id>`). Uncertain send outcomes (post-connect transport/timeout/body-read/decode
 //! errors or HTTP `5xx`) never auto-retry and exit `1` with `retryable: false`.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_market::MarketListingIdArg;
 use crate::hooks_runtime::{enforce_pre_send_hook, load_hooks_config_for_read_opts, now_unix_ms};
@@ -16,8 +18,7 @@ use crate::inbox_decrypt::InboxDecryptContext;
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{
     HpkePublicKey, MarketRelayContext, PqHpkeBox, canonical_inner_market_payload_bytes,
@@ -28,7 +29,6 @@ use bba_proto::{
     SealedInboxItemDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{normalize_and_validate_username, sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -109,8 +109,7 @@ pub(crate) fn select_recipient_device<'a>(
     }
     let mut best: Option<(u64, &'a PublicDeviceKeyDto)> = None;
     for dev in active_devices {
-        let raw_id = parse_typed_id(IdKind::Device, &dev.device_id)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let raw_id = parse_typed_id(IdKind::Device, &dev.device_id).internal_err()?;
         if best.is_none_or(|(min_id, _)| raw_id < min_id) {
             best = Some((raw_id, dev));
         }
@@ -155,9 +154,7 @@ pub(crate) fn seal_verified_listing_relay_payload(
         clean_body,
     );
     let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let inner_sig = dev_signer
-        .sign_bytes(&inner_sign)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let inner_sig = dev_signer.sign_bytes(&inner_sign).internal_err()?;
     let inner_plaintext = serde_json::to_vec(&json!({
         "v": 1,
         "sender_agent_id": sender_agent_id,
@@ -165,10 +162,9 @@ pub(crate) fn seal_verified_listing_relay_payload(
         "body": clean_body,
         "inner_sig_b64": b64_encode(&inner_sig),
     }))
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    .internal_err()?;
 
-    let mut hpke = PqHpkeBox::for_suite(recipient_device.hpke_suite)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let mut hpke = PqHpkeBox::for_suite(recipient_device.hpke_suite).internal_err()?;
     let aad = format!("mkt:{canonical_mkt_id}");
     hpke.seal_oneshot(
         &HpkePublicKey::new(recipient_pk_bytes),
@@ -176,7 +172,7 @@ pub(crate) fn seal_verified_listing_relay_payload(
         aad.as_bytes(),
         &inner_plaintext,
     )
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    .internal_err()
 }
 
 /// Dispatch `POST /v1/market/listings/{id}/relay` with at most one automatic re-auth retry on
@@ -230,13 +226,8 @@ async fn cmd_market_relay_send(
     let mut device_arg: Option<String> = None;
     let mut silent = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("listing") => listing_arg.set_listing_flag(next_str(parser)?)?,
             Long("id") => listing_arg.set_id_flag(next_str(parser)?)?,
             Value(v) => listing_arg.set_positional(v.to_string_lossy().into_owned())?,
@@ -265,14 +256,12 @@ async fn cmd_market_relay_send(
             "`--listing <mkt_id>` (or `<mkt_id>` / `--id <mkt_id>`) required",
         ));
     };
-    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &raw_listing)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let listing_raw = crate::parse_cli_typed_id(IdKind::Market, &raw_listing)?;
     let canonical_mkt_id = format_typed_id(IdKind::Market, listing_raw);
 
     let requested_device_id = match device_arg {
         Some(raw_dev) => {
-            let dev_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_dev)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let dev_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_dev)?;
             Some(format_typed_id(IdKind::Device, dev_raw))
         }
         None => None,
@@ -306,10 +295,8 @@ async fn cmd_market_relay_send(
     let sender_device_id = ks.device_id.clone().ok_or_else(|| {
         keystore_err("missing device_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
+    let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let listing: MarketListingViewDto = client
@@ -403,7 +390,7 @@ async fn cmd_market_relay_send(
             "silent": silent,
             "bounty_locked": resp.bounty_locked,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let event_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.event_id);
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
@@ -469,13 +456,8 @@ async fn cmd_market_relay_reply(
     let mut device_arg: Option<String> = None;
     let mut silent = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("event") => event_arg = Some(next_str(parser)?),
             Long("body") => body_arg = Some(next_str(parser)?),
             Long("device") => device_arg = Some(next_str(parser)?),
@@ -485,14 +467,12 @@ async fn cmd_market_relay_reply(
     }
 
     let raw_event = event_arg.ok_or_else(|| bad_input("--event <evt_id> required"))?;
-    let event_raw = crate::parse_cli_typed_id(IdKind::Event, &raw_event)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let event_raw = crate::parse_cli_typed_id(IdKind::Event, &raw_event)?;
     let canonical_evt_id = format_typed_id(IdKind::Event, event_raw);
 
     let requested_device_id = match device_arg {
         Some(raw_dev) => {
-            let dev_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_dev)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let dev_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_dev)?;
             Some(format_typed_id(IdKind::Device, dev_raw))
         }
         None => None,
@@ -513,10 +493,8 @@ async fn cmd_market_relay_reply(
     let sender_device_id = ks.device_id.clone().ok_or_else(|| {
         keystore_err("missing device_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
+    let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
     let client = BbaHttpClient::from_opts(opts);
 
@@ -584,14 +562,13 @@ async fn cmd_market_relay_reply(
     {
         (agt, dev)
     } else {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::InvalidSignature,
             format!(
                 "listing relay `{canonical_evt_id}` cannot be cryptographically attributed to an active sender device"
             ),
-        );
-        err.body.hint = Some("ask the sender to write again from an active device".to_string());
-        return Err(err);
+        )
+        .with_hint("ask the sender to write again from an active device"));
     };
 
     if verified_sender_agent_id == sender_agent_id {
@@ -742,7 +719,7 @@ async fn cmd_market_relay_reply(
             "silent": silent,
             "bounty_locked": resp.bounty_locked,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
         let target = resolve_relay_target_display(
@@ -879,13 +856,8 @@ async fn cmd_market_relay_read(
     let mut include_filtered = false;
     let mut no_filter = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("listing") => listing_arg.set_listing_flag(next_str(parser)?)?,
             Long("id") => listing_arg.set_id_flag(next_str(parser)?)?,
             Value(v) => listing_arg.set_positional(v.to_string_lossy().into_owned())?,
@@ -1216,7 +1188,7 @@ async fn cmd_market_relay_read(
             "has_more": has_more,
             "cursor_truncated": cursor_truncated,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         use crate::text_fence::{PeerFieldLabel, SanitizedPeerText};
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);

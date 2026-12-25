@@ -5,12 +5,13 @@
 //! user-supplied fields before signing or touching the network, and signs mandatory v2 ML-DSA-87
 //! envelopes (`bba-rfq-watch-create-v2`, `bba-rfq-watch-delete-v2`).
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::RfqWatchContext;
 use bba_crypto::SigningAgent;
@@ -20,7 +21,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, unicode_casefold};
-use lexopt::prelude::*;
 use serde_json::{Value as JsonValue, json};
 use std::collections::HashSet;
 
@@ -473,13 +473,8 @@ async fn cmd_rfq_watch_add(
     let mut lon: Option<f64> = None;
     let mut radius_km: Option<u32> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("section") => {
                 let raw = next_str(parser)?;
                 section = Some(
@@ -586,7 +581,7 @@ async fn cmd_rfq_watch_add(
     let open_matches = check_open_rfq_matches(&client, &body, view.lat, view.lon, agent_raw).await;
     if opts.json_output {
         let out = merge_open_matches_json(&view, &open_matches, "rfq_ids");
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let watch_id = crate::text_fence::plain_typed_id(IdKind::SellerRfqWatch, &view.watch_id);
         let section = crate::untrusted_fields::wire_name(&view.section);
@@ -607,13 +602,8 @@ async fn cmd_rfq_watch_list(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("rfq-watch list", other)),
@@ -652,10 +642,7 @@ async fn cmd_rfq_watch_list(
         .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         use crate::text_fence::PeerFieldLabel;
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -711,13 +698,8 @@ async fn cmd_rfq_watch_remove(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut watch_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if watch_id.is_none() => watch_id = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("rfq-watch remove", other)),
         }
@@ -756,10 +738,7 @@ async fn cmd_rfq_watch_remove(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let removed_id = crate::text_fence::plain_typed_id(IdKind::SellerRfqWatch, &resp.watch_id);
         println!("Removed RFQ watch {removed_id} (deleted={})", resp.deleted);

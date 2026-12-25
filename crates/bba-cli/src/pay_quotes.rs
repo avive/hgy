@@ -14,6 +14,7 @@
 //!   `2` before any network request if the quote is missing, expired, or disagrees with the
 //!   proof's resolved payee or amount.
 
+use crate::CliResultExt as _;
 use crate::bad_input;
 use crate::cli_app::sign_request_with_device;
 use crate::client::CliError;
@@ -265,7 +266,7 @@ pub fn save_pay_quote(
         purge_expired_and_cap(&mut file.quotes, now_ms);
         save_pay_quotes_unlocked(&path, &file)
     })
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))
+    .internal_err()
 }
 
 fn matches_target(q: &SavedPayQuote, place_kind: AccessPlaceKind, target_lookup: &str) -> bool {
@@ -384,7 +385,7 @@ pub fn remove_pay_quote(
         }
         Ok(())
     })
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))
+    .internal_err()
 }
 
 /// Return `true` when an error from `POST /v1/{groups,communities}/{id}/access/pay` is retryable
@@ -453,7 +454,7 @@ pub fn wipe_pay_quotes_if_owned(
             Ok(LocalFileWipeOutcome::SkippedForeign)
         }
     })
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    .internal_err()?;
     Ok((path, outcome))
 }
 

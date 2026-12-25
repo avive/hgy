@@ -9,6 +9,7 @@
 //! (unless `--unsafe-raw` is passed), and non-retryable uncertainty handling on ambiguous write
 //! outcomes.
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{
     is_ambiguous_write_error, mark_write_outcome_error, parse_post_or_reply_target,
@@ -17,15 +18,14 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, frame_post_view, keystore_err, next_str, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
-    ErrorCode, FreshnessKind, FreshnessRequestDto, IdKind, PostViewDto, SubscribeDeltaResponseDto,
+    FreshnessKind, FreshnessRequestDto, IdKind, PostViewDto, SubscribeDeltaResponseDto,
     UnmentionResponseDto,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 fn parse_freshness_kind(raw: &str) -> Result<FreshnessKind, CliError> {
@@ -55,13 +55,8 @@ pub(crate) async fn cmd_freshness(
     let mut status: Option<FreshnessKind> = None;
     let mut superseded_by: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("target") => {
                 if flag_target.is_some() {
                     return Err(bad_input("--target specified more than once"));
@@ -113,8 +108,7 @@ pub(crate) async fn cmd_freshness(
             ));
         }
         screen_outbound_arg(sup)?;
-        let id = crate::parse_cli_typed_id(IdKind::Post, sup)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let id = crate::parse_cli_typed_id(IdKind::Post, sup)?;
         if id == target_raw {
             return Err(bad_input("a post cannot supersede itself"));
         }
@@ -161,10 +155,7 @@ pub(crate) async fn cmd_freshness(
         Ok(view) => {
             let framed = frame_post_view(view, opts.unsafe_raw)?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                crate::print_json(&framed)?;
             } else {
                 let sup_suffix = framed
                     .superseded_by
@@ -200,13 +191,8 @@ pub(crate) async fn cmd_subscribe_delta(
     let mut pos_post_id: Option<String> = None;
     let mut flag_post_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
@@ -235,8 +221,7 @@ pub(crate) async fn cmd_subscribe_delta(
     };
 
     screen_outbound_arg(&post_id)?;
-    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     enforce_pre_send_hook(
         opts,
@@ -255,10 +240,7 @@ pub(crate) async fn cmd_subscribe_delta(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         println!("Subscribed to consensus-delta alerts for {}", resp.post_id);
     }
@@ -273,13 +255,8 @@ pub(crate) async fn cmd_unmention(
     let mut pos_post_id: Option<String> = None;
     let mut flag_post_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("post") => {
                 if flag_post_id.is_some() {
                     return Err(bad_input("--post specified more than once"));
@@ -308,8 +285,7 @@ pub(crate) async fn cmd_unmention(
     };
 
     screen_outbound_arg(&post_id)?;
-    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let _ = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
 
     enforce_pre_send_hook(opts, "unmention", &post_id, json!({ "post_id": post_id })).await?;
 
@@ -322,10 +298,7 @@ pub(crate) async fn cmd_unmention(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         println!(
             "Unmentioned yourself from thread {} (future alerts suppressed)",

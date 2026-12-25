@@ -1,6 +1,7 @@
 //! Install target trust verification, package-manager refusal, quiescence & lock probing,
 //! scoped orphan cleanup, atomic binary replacement, and durable rollback for `hgy upgrade`.
 
+use crate::CliResultExt as _;
 use crate::client::CliError;
 use bba_crypto::random_bytes;
 use bba_proto::ErrorCode;
@@ -20,22 +21,17 @@ const KEYSTORE_LOCK_NAME: &str = ".bba-keystore.lock";
 const MLS_STATE_LOCK_NAME: &str = ".bba-mls-state.lock";
 
 fn forbidden_hint(hint: &str, msg: impl Into<String>) -> CliError {
-    let mut err = CliError::local(ErrorCode::Forbidden, msg);
-    err.body.hint = Some(hint.to_string());
-    err
+    CliError::local(ErrorCode::Forbidden, msg).with_hint(hint)
 }
 
 fn conflict_retryable_hint(hint: &str, msg: impl Into<String>) -> CliError {
-    let mut err = CliError::local(ErrorCode::Conflict, msg);
+    let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
     err.body.retryable = true;
-    err.body.hint = Some(hint.to_string());
     err
 }
 
 fn internal_hint(hint: &str, msg: impl Into<String>) -> CliError {
-    let mut err = CliError::local(ErrorCode::InternalError, msg);
-    err.body.hint = Some(hint.to_string());
-    err
+    CliError::local(ErrorCode::InternalError, msg).with_hint(hint)
 }
 
 fn is_disk_full_io(err: &std::io::Error) -> bool {
@@ -832,8 +828,7 @@ pub(crate) fn preflight_upgrade_target(
     dry_run: bool,
 ) -> Result<UpgradeInstallTarget, CliError> {
     #[cfg(unix)]
-    let euid = crate::hooks_config::current_effective_uid()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let euid = crate::hooks_config::current_effective_uid().internal_err()?;
     #[cfg(not(unix))]
     let euid = 0u32;
 
