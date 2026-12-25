@@ -22,6 +22,7 @@
 //! - Foreign non-`hg.feeds` JSON in the `feeds` slot is never overwritten (`CONFLICT`, hint
 //!   `feeds_slot_foreign`).
 
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_feed_resolve::{
     FEED_LOCKED_NETWORK_DEADLINE, FEEDS_SLOT, HGY_DM_GROUP_ID_EXTRA_KEY, ResolvedFeedSource,
@@ -37,14 +38,12 @@ use crate::mls_state::LocalMlsStateV2;
 use crate::mls_sync::MlsSession;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, unexpected_arg_err,
 };
 use bba_proto::{
     DmListResponseDto, ErrorCode, FeedMutationOp, FeedSourceKind, FeedSourceV1, IdKind,
     NamedFeedV1, NamedFeedsDocV1, NamedFeedsError, PostPageDto, format_typed_id, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::{Value as JsonValue, json};
 use std::collections::BTreeSet;
 
@@ -140,21 +139,14 @@ pub(crate) async fn cmd_feed(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("feed", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("ls" | "list") => cmd_feed_ls(opts, parser).await,
         Some("show") => cmd_feed_show(opts, parser).await,
@@ -176,12 +168,7 @@ pub(crate) async fn cmd_feed(
 
 /// `hgy feed ls [--json]` — reads only the `feeds` slot.
 async fn cmd_feed_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("feed ls", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -198,7 +185,7 @@ async fn cmd_feed_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             "read_only": doc.is_future_version(),
             "feeds": doc.feeds,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if doc.feeds.is_empty() {
         println!("No named feeds configured.");
     } else {
@@ -214,13 +201,8 @@ async fn cmd_feed_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
 /// `hgy feed show <name> [--json]` — reads only the `feeds` slot.
 async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut name: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if name.is_none() => name = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("feed show", other)),
         }
@@ -245,7 +227,7 @@ async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             "read_only": doc.is_future_version(),
             "feed": feed,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mls_session = if feed.sources.iter().any(|s| s.kind == FeedSourceKind::Group) {
             MlsSession::open_if_exists(opts, &ks, pass).ok().flatten()
@@ -265,13 +247,8 @@ async fn cmd_feed_create(
     let mut name: Option<String> = None;
     let mut raw_sources: Vec<String> = Vec::new();
     let mut from_folder: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("from-folder") => {
                 if from_folder.is_some() {
                     return Err(bad_input("--from-folder specified more than once"));
@@ -367,7 +344,7 @@ async fn cmd_feed_create(
             "skipped_folder_tags": skipped_folder_tags,
             "feed": created_feed,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if let Some(feed) = created_feed {
         let n = feed.sources.len();
         let noun = if n == 1 { "source" } else { "sources" };
@@ -390,13 +367,8 @@ async fn cmd_feed_create(
 async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut name: Option<String> = None;
     let mut raw_sources: Vec<String> = Vec::new();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 let s = v.to_string_lossy().into_owned();
                 if name.is_none() {
@@ -468,7 +440,7 @@ async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
                 "version": version,
                 "feed": feed,
             });
-            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            crate::print_json(&out)?;
         } else {
             println!("No changes: all specified source(s) are already in feed `{name}`.");
         }
@@ -508,7 +480,7 @@ async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
             "version": final_version,
             "feed": updated_feed,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if changed {
         println!(
             "Added {} source(s) to feed `{name}` (version={final_version}).",
@@ -533,13 +505,8 @@ async fn cmd_feed_remove(
 ) -> Result<(), CliError> {
     let mut name: Option<String> = None;
     let mut raw_sources: Vec<String> = Vec::new();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 let s = v.to_string_lossy().into_owned();
                 if name.is_none() {
@@ -620,7 +587,7 @@ async fn cmd_feed_remove(
             "version": final_version,
             "feed": updated_feed,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if changed {
         println!(
             "Removed {} source(s) from feed `{name}` (version={final_version}).",
@@ -639,13 +606,8 @@ async fn cmd_feed_rename(
 ) -> Result<(), CliError> {
     let mut name: Option<String> = None;
     let mut new_name: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if name.is_none() => name = Some(v.to_string_lossy().into_owned()),
             Value(v) if new_name.is_none() => new_name = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("feed rename", other)),
@@ -703,7 +665,7 @@ async fn cmd_feed_rename(
             "version": final_version,
             "feed": updated_feed,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if changed {
         println!("Renamed feed `{name}` to `{new_name}` (version={final_version}).");
     } else {
@@ -718,13 +680,8 @@ async fn cmd_feed_delete(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut name: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if name.is_none() => name = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("feed delete", other)),
         }
@@ -779,7 +736,7 @@ async fn cmd_feed_delete(
             "name": name,
             "version": final_version,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if changed {
         println!("Deleted feed `{name}`.");
     } else {
@@ -818,13 +775,8 @@ async fn cmd_feed_mark_read(
 ) -> Result<(), CliError> {
     let mut name: Option<String> = None;
     let mut raw_sources: Vec<String> = Vec::new();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 let s = v.to_string_lossy().into_owned();
                 if name.is_none() {
@@ -1029,7 +981,7 @@ async fn cmd_feed_mark_read(
                 "version": version,
                 "feed": feed,
             });
-            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            crate::print_json(&out)?;
         } else {
             println!("No positions advanced for feed `{name}` (version={version}).");
         }
@@ -1068,7 +1020,7 @@ async fn cmd_feed_mark_read(
             "version": final_version,
             "feed": updated_feed,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else if changed {
         println!(
             "Marked {updated_count} source(s) read in feed `{name}` (version={final_version})."

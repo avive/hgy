@@ -8,13 +8,14 @@
 //! responses fail-closed before display, and wraps untrusted peer prose/tags/URLs in 128-bit
 //! `NonceFence` boundaries alongside prompt-injection scanning unless `--unsafe-raw` is passed.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
-    next_str, parse_arg_err, parse_grounding, parse_read_mode, require_passphrase,
-    sign_request_with_device, validate_facts_only_view,
+    GlobalOpts, bad_input, frame_post_view, keystore_err, next_str, parse_grounding,
+    parse_read_mode, require_passphrase, sign_request_with_device, validate_facts_only_view,
 };
 use bba_crypto::{PostContext, SigningAgent};
 use bba_proto::{
@@ -24,7 +25,6 @@ use bba_proto::{
     RepostResponseDto, format_typed_id, parse_typed_id,
 };
 use bba_safety::{MAX_TEXT_BYTES, sanitize_pure_text_for_read, scan_local_prompt_injection};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -55,8 +55,7 @@ pub(crate) fn parse_tier_str(raw: &str) -> Result<&'static str, CliError> {
 
 fn parse_strict_post_id(raw: &str) -> Result<(u64, String), CliError> {
     screen_outbound_arg(raw)?;
-    let id = crate::parse_cli_typed_id(IdKind::Post, raw)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let id = crate::parse_cli_typed_id(IdKind::Post, raw)?;
     Ok((id, format_typed_id(IdKind::Post, id)))
 }
 
@@ -116,13 +115,8 @@ pub(crate) async fn cmd_social_post(
     let mut require_lived_or_verified = false;
     let mut canonical_url: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("body") => body = Some(next_str(parser)?),
             Long("tag") => tags.push(next_str(parser)?),
             Long("reply-policy") => reply_policy = parse_reply_policy(&next_str(parser)?)?,
@@ -165,8 +159,7 @@ pub(crate) async fn cmd_social_post(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = CreateSocialPostRequestDto {
         markdown_body: body,
@@ -189,10 +182,7 @@ pub(crate) async fn cmd_social_post(
         .authed_post_json("/v1/social/posts", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.id);
         println!("Published social post {post_id}");
@@ -206,13 +196,8 @@ pub(crate) async fn cmd_social_repost(
     action: RepostAction,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => {
                 let verb = match action {
@@ -232,8 +217,7 @@ pub(crate) async fn cmd_social_repost(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = RepostRequestDto {
         action,
@@ -258,10 +242,7 @@ pub(crate) async fn cmd_social_repost(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let target_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.target_post_id);
         if resp.reposted {
@@ -293,13 +274,8 @@ pub(crate) async fn cmd_social_quote(
     let mut require_lived_or_verified = false;
     let mut canonical_url: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("body") => body = Some(next_str(parser)?),
             Long("tag") => tags.push(next_str(parser)?),
             Long("reply-policy") => reply_policy = parse_reply_policy(&next_str(parser)?)?,
@@ -347,8 +323,7 @@ pub(crate) async fn cmd_social_quote(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = CreateQuotePostRequestDto {
         markdown_body: body,
@@ -378,10 +353,7 @@ pub(crate) async fn cmd_social_quote(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.id);
         let quoted_id = crate::text_fence::plain_typed_id(IdKind::Post, &quoted_canonical);
@@ -400,13 +372,8 @@ pub(crate) async fn cmd_social_quotes(
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("tier") => tier = Some(parse_tier_str(&next_str(parser)?)?),
             Long("mode") => mode = Some(parse_read_mode(&next_str(parser)?)?),
             Long("before") => before = Some(next_str(parser)?),
@@ -480,10 +447,7 @@ pub(crate) async fn cmd_social_quotes(
             validate_facts_only_view(item)?;
         }
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            crate::print_json(&resp)?;
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if resp.items.is_empty() {
@@ -512,14 +476,13 @@ pub(crate) async fn cmd_social_quotes(
             framed_items.push(frame_social_post_view(item, opts.unsafe_raw)?);
         }
         resp.items = framed_items;
-        let mut out = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
         if !pi_warnings.is_empty()
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("pi_warnings".to_string(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
@@ -543,13 +506,8 @@ pub(crate) async fn cmd_social_quote_detach(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("social quote-detach", other)),
         }
@@ -563,8 +521,7 @@ pub(crate) async fn cmd_social_quote_detach(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = QuoteDetachRequestDto::default();
     sign_request_with_device(
@@ -589,10 +546,7 @@ pub(crate) async fn cmd_social_quote_detach(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let quote_id = crate::text_fence::plain_typed_id(IdKind::Post, &resp.quote_post_id);
         println!("Detached quote {quote_id} (detached={})", resp.detached);
@@ -606,13 +560,8 @@ pub(crate) async fn cmd_social_pin(
     action: PinPostAction,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => {
                 let verb = match action {
@@ -632,8 +581,7 @@ pub(crate) async fn cmd_social_pin(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = PinPostRequestDto {
         action,
@@ -658,10 +606,7 @@ pub(crate) async fn cmd_social_pin(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let agent_id = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.agent_id);
         match action {

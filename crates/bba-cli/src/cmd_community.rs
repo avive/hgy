@@ -13,15 +13,16 @@
 //!   titles, pinned posts, and announcements in fresh 128-bit `NonceFence` boundaries unless
 //!   `--unsafe-raw` is passed.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
 use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view,
-    frame_untrusted_field, is_valid_board_slug, keystore_err, next_str, parse_arg_err,
-    require_passphrase, sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, frame_post_view, frame_untrusted_field, is_valid_board_slug,
+    keystore_err, next_str, require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{CommunityContext, SigningAgent, random_bytes};
 use bba_proto::{
@@ -31,7 +32,6 @@ use bba_proto::{
     PostViewDto, ReadMode, format_typed_id, parse_typed_id,
 };
 use bba_safety::MAX_TEXT_BYTES;
-use lexopt::prelude::*;
 use serde_json::json;
 
 pub(crate) fn now_unix_ms() -> u64 {
@@ -42,8 +42,7 @@ pub(crate) fn now_unix_ms() -> u64 {
 }
 
 fn fresh_idempotency_key() -> Result<String, CliError> {
-    let raw = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let raw = random_bytes::<16>().internal_err()?;
     let mut out = String::with_capacity(38);
     out.push_str("cmycr-");
     for b in raw {
@@ -305,21 +304,14 @@ pub(crate) async fn cmd_community(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("community", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("create") => cmd_community_create(opts, parser).await,
         Some("show") => cmd_community_show(opts, parser).await,
@@ -371,15 +363,12 @@ pub(crate) async fn cmd_community(
             ),
             "run `hgy community --help` to see accepted subcommands and flags",
         )),
-        None => {
-            let mut err = bad_input(
-                "unknown community subcommand `<missing>` (use: create|show|insights|update|staff|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
-            );
-            err.body = err.body.with_hint(
-                "pass a `hgy community` subcommand (create, show, insights, update, staff, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `hgy directory --kind community` to list public communities",
-            );
-            Err(err)
-        }
+        None => Err(bad_input(
+            "unknown community subcommand `<missing>` (use: create|show|insights|update|staff|space|transfer|badge|ban|timeout|unban|bans|audit|members|join|leave|price|pay|membership|memberships)",
+        )
+        .with_hint(
+            "pass a `hgy community` subcommand (create, show, insights, update, staff, space, transfer, badge, ban, timeout, unban, bans, audit, members, join, leave, price, pay, membership, memberships; run `hgy community --help`), or run `hgy directory --kind community` to list public communities",
+        )),
     }
 }
 
@@ -399,13 +388,8 @@ async fn cmd_community_create(
     let mut board_charter: Option<String> = None;
     let mut idempotency_key: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slug.is_none() => slug = Some(v.to_string_lossy().into_owned()),
             Long("title") => title = Some(next_str(parser)?),
             Long("description") => description = Some(next_str(parser)?),
@@ -510,8 +494,7 @@ async fn cmd_community_create(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let mut req = CreatePublicCommunityRequestDto {
         slug,
         title: clean_title,
@@ -532,8 +515,7 @@ async fn cmd_community_create(
             agent_id: agent_raw,
         },
     )?;
-    let raw_json = serde_json::to_vec(&req)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let raw_json = serde_json::to_vec(&req).internal_err()?;
     let idem_key = match idempotency_key {
         Some(k) => {
             screen_outbound_arg(&k)?;
@@ -555,10 +537,7 @@ async fn cmd_community_create(
         .await?;
     let framed = frame_community_dto(created, opts.unsafe_raw)?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        crate::print_json(&framed)?;
     } else {
         let slug = crate::text_fence::plain_slug(&framed.slug);
         let community_id =
@@ -579,13 +558,8 @@ async fn cmd_community_show(
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
     let mut mode = ReadMode::Raw;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             Long("mode") => {
                 let raw = next_str(parser)?;
@@ -617,10 +591,7 @@ async fn cmd_community_show(
     let view: CommunityViewDto = client.get_json(&path, None).await?;
     if opts.json_output {
         let framed = frame_community_view(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        crate::print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         let member_word = if view.community.member_count == 1 {
@@ -980,13 +951,8 @@ async fn cmd_community_insights(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("community insights", other)),
         }
@@ -1006,10 +972,7 @@ async fn cmd_community_insights(
     let client = BbaHttpClient::from_opts(opts);
     let insights: CommunityInsightsDto = client.get_json(&path, None).await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&insights).unwrap_or_default()
-        );
+        crate::print_json(&insights)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         let member_word = if insights.member_count == 1 {
@@ -1051,13 +1014,8 @@ async fn cmd_community_members(
     let mut target: Option<String> = None;
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
@@ -1069,8 +1027,7 @@ async fn cmd_community_members(
     })?)?;
     let mut qs: Vec<String> = Vec::new();
     if let Some(a) = after.as_deref() {
-        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())?;
         qs.push(format!(
             "after={}",
             percent_encode(&format_typed_id(IdKind::Agent, aid))
@@ -1094,10 +1051,7 @@ async fn cmd_community_members(
     let page: CommunityMembersPageDto = client.get_json(&path, None).await?;
     if opts.json_output {
         let page = frame_community_members_page(page, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        crate::print_json(&page)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {
@@ -1157,13 +1111,8 @@ async fn cmd_community_join_or_leave(
 ) -> Result<(), CliError> {
     let verb = if is_join { "join" } else { "leave" };
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err(&format!("community {verb}"), other)),
         }
@@ -1188,8 +1137,7 @@ pub(crate) async fn join_or_leave_community_target(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
 
@@ -1203,8 +1151,7 @@ pub(crate) async fn join_or_leave_community_target(
                 None,
             )
             .await?;
-        let cid = parse_typed_id(IdKind::Community, &view.community.community_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let cid = parse_typed_id(IdKind::Community, &view.community.community_id)?;
         if let Some(r) = view.community.rules.as_deref()
             && !r.is_empty()
         {
@@ -1222,8 +1169,7 @@ pub(crate) async fn join_or_leave_community_target(
             view.community.rules_version,
         )
     } else if target.starts_with("cmy_") {
-        let cid = crate::parse_cli_typed_id(IdKind::Community, &target)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let cid = crate::parse_cli_typed_id(IdKind::Community, &target)?;
         (cid, target, None, 0)
     } else {
         let view: CommunityViewDto = client
@@ -1232,8 +1178,7 @@ pub(crate) async fn join_or_leave_community_target(
                 None,
             )
             .await?;
-        let cid = parse_typed_id(IdKind::Community, &view.community.community_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let cid = parse_typed_id(IdKind::Community, &view.community.community_id)?;
         (
             cid,
             view.community.community_id,
@@ -1275,10 +1220,7 @@ pub(crate) async fn join_or_leave_community_target(
                     // No onboarding in the answer: the rules still reach the caller once.
                     emit_rules_on_stderr(opts, None, notice)?;
                 }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                crate::print_json(&resp)?;
             } else if is_join {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
                 let safe_slug = (crate::text_fence::is_safe_typed_id(

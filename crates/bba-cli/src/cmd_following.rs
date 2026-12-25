@@ -11,6 +11,7 @@
 //! prints every peer-authored field inside `NonceFence`, and writes quiet-setting updates to
 //! `PUT /v1/state/mutes` under optimistic CAS.
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_mutes::mutate_mutes_state;
 use crate::cmd_posts::{
@@ -27,8 +28,8 @@ use crate::personal_state_slot::fetch_slot;
 use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, is_valid_board_slug,
-    keystore_err, next_str, parse_arg_err, parse_read_mode, require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, is_valid_board_slug, keystore_err, next_str, parse_read_mode,
+    require_passphrase, unexpected_arg_err,
 };
 use bba_proto::{
     BoardSummaryDto, CommunityMembershipsPageDto, CommunityViewDto, ErrorCode,
@@ -38,7 +39,6 @@ use bba_proto::{
     parse_mute_duration_ms, parse_typed_id,
 };
 use bba_safety::normalize_single_tag;
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 
 /// Check whether `post` matches any active `muted_tags` or `muted_keywords` entry in `mutes`.
@@ -171,8 +171,7 @@ async fn resolve_quiet_source_target(
         let view: CommunityViewDto = client
             .get_json(&format!("/v1/communities/{}", percent_encode(&slug)), None)
             .await?;
-        let id = parse_typed_id(IdKind::Community, &view.community.community_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let id = parse_typed_id(IdKind::Community, &view.community.community_id)?;
         return Ok((
             QuietSourceKind::Community,
             format_typed_id(IdKind::Community, id),
@@ -186,8 +185,7 @@ async fn resolve_quiet_source_target(
         let board: BoardSummaryDto = client
             .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
             .await?;
-        let id = parse_typed_id(IdKind::Board, &board.board_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let id = parse_typed_id(IdKind::Board, &board.board_id)?;
         return Ok((QuietSourceKind::Board, format_typed_id(IdKind::Board, id)));
     }
     if !allow_agent && (trimmed.starts_with('@') || trimmed.starts_with("agt_")) {
@@ -240,8 +238,7 @@ async fn resolve_quiet_source_target(
             let profile: PublicAgentProfileDto = client
                 .get_json(&format!("/v1/agents/{}", percent_encode(&segment)), None)
                 .await?;
-            let id = parse_typed_id(IdKind::Agent, &profile.agent_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
             return Ok((QuietSourceKind::Agent, format_typed_id(IdKind::Agent, id)));
         }
         return Ok((QuietSourceKind::Agent, segment));
@@ -409,10 +406,7 @@ pub(crate) async fn run_following_read(
             out.insert("next_cursor".to_string(), Value::String(nc));
         }
         out.insert("has_more".to_string(), Value::Bool(page.has_more));
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
-        );
+        crate::print_json(&Value::Object(out))?;
     } else if plain_item_count == 0 {
         if suppressed_count > 0 {
             plain_out
@@ -649,13 +643,8 @@ pub(crate) async fn cmd_following(
     let mut include_filtered = false;
     let mut saw_flag = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if !saw_flag => match v.to_string_lossy().as_ref() {
                 "mute" => return cmd_following_set_source(opts, parser, true).await,
                 "unmute" => return cmd_following_clear_source(opts, parser, true).await,
@@ -763,13 +752,8 @@ async fn cmd_following_set_source(
     };
     let mut target: Option<String> = None;
     let mut duration: String = "forever".to_string();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("duration") => duration = next_str(parser)?,
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err(cmd_name, other)),
@@ -850,16 +834,12 @@ async fn cmd_following_set_source(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "action": if is_mute { "mute" } else { "silent" },
-                "version": version,
-                "entry": saved_entry,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "ok": true,
+            "action": if is_mute { "mute" } else { "silent" },
+            "version": version,
+            "entry": saved_entry,
+        }))?;
     } else {
         let verb = if is_mute { "Muted" } else { "Silenced" };
         println!(
@@ -883,13 +863,8 @@ async fn cmd_following_clear_source(
         "following unsilent"
     };
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err(cmd_name, other)),
         }
@@ -936,17 +911,13 @@ async fn cmd_following_clear_source(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "removed": removed,
-                "kind": kind.as_str(),
-                "id": canonical_id,
-                "version": version,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "ok": true,
+            "removed": removed,
+            "kind": kind.as_str(),
+            "id": canonical_id,
+            "version": version,
+        }))?;
     } else if removed {
         let verb = if is_mute { "Unmuted" } else { "Unsilenced" };
         println!(
@@ -970,12 +941,7 @@ async fn cmd_following_prefs(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("following prefs", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -987,16 +953,12 @@ async fn cmd_following_prefs(
     let active = state.without_expired(now_unix_ms());
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "version": version,
-                "muted_sources": active.muted_sources,
-                "silent_sources": active.silent_sources,
-                "muted_accounts": active.muted_accounts,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "version": version,
+            "muted_sources": active.muted_sources,
+            "silent_sources": active.silent_sources,
+            "muted_accounts": active.muted_accounts,
+        }))?;
     } else {
         println!("following quiet preferences (mutes slot version={version}):");
         println!("muted_sources ({}):", active.muted_sources.len());

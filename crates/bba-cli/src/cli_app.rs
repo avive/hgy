@@ -554,13 +554,83 @@ pub(crate) fn bad_input(msg: impl Into<String>) -> CliError {
     CliError::local(ErrorCode::InvalidInput, msg)
 }
 
-/// Format a `lexopt::Arg` as the user typed it (`--flag`, `-x`, or the raw positional value)
-/// rather than leaking Rust's `Debug` syntax (`Long(...)`, `Short(...)`, `Value(...)`).
-pub(crate) fn format_lexopt_arg(arg: &lexopt::Arg<'_>) -> String {
+/// Owned non-global command argument returned by [`next_cmd_arg`].
+pub(crate) enum CmdArg {
+    Short(char),
+    Long(String),
+    Value(std::ffi::OsString),
+}
+
+/// Borrowed view of a [`CmdArg`] for pattern matching (`Long("...")`, `Short('...')`, `Value(v)`).
+pub(crate) enum CmdArgRef<'a> {
+    Short(char),
+    Long(&'a str),
+    Value(&'a std::ffi::OsStr),
+}
+
+impl CmdArg {
+    pub(crate) fn as_arg(&self) -> CmdArgRef<'_> {
+        match self {
+            Self::Short(ch) => CmdArgRef::Short(*ch),
+            Self::Long(name) => CmdArgRef::Long(name.as_str()),
+            Self::Value(val) => CmdArgRef::Value(val.as_os_str()),
+        }
+    }
+}
+
+impl From<lexopt::Arg<'_>> for CmdArg {
+    fn from(arg: lexopt::Arg<'_>) -> Self {
+        match arg {
+            lexopt::Arg::Short(ch) => Self::Short(ch),
+            lexopt::Arg::Long(name) => Self::Long(name.to_owned()),
+            lexopt::Arg::Value(val) => Self::Value(val),
+        }
+    }
+}
+
+impl From<CmdArgRef<'_>> for CmdArg {
+    fn from(arg: CmdArgRef<'_>) -> Self {
+        match arg {
+            CmdArgRef::Short(ch) => Self::Short(ch),
+            CmdArgRef::Long(name) => Self::Long(name.to_owned()),
+            CmdArgRef::Value(val) => Self::Value(val.to_os_string()),
+        }
+    }
+}
+
+/// Advance `parser`, applying any intervening global flags (`--json`, `--server`, `--keystore`,
+/// etc.) onto `opts`, and return the next command-specific argument.
+pub(crate) fn next_cmd_arg(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<Option<CmdArg>, CliError> {
+    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+        if let Some(gf) = detect_global_flag(&arg) {
+            drop(arg);
+            apply_global_flag(opts, gf, parser)?;
+            continue;
+        }
+        return Ok(Some(CmdArg::from(arg)));
+    }
+    Ok(None)
+}
+
+/// Serialize `value` as pretty JSON to stdout, failing closed with `INTERNAL_ERROR` (exit 1)
+/// instead of printing an empty line on a serialization failure.
+pub(crate) fn print_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<(), CliError> {
+    let pretty = serde_json::to_string_pretty(value)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    println!("{pretty}");
+    Ok(())
+}
+
+/// Format a [`CmdArg`] as the user typed it (`--flag`, `-x`, or the raw positional value) rather
+/// than leaking Rust's `Debug` syntax (`Long(...)`, `Short(...)`, `Value(...)`).
+fn format_cmd_arg(arg: &CmdArg) -> String {
     match arg {
-        lexopt::Arg::Long(name) => format!("--{name}"),
-        lexopt::Arg::Short(ch) => format!("-{ch}"),
-        lexopt::Arg::Value(val) => val.to_string_lossy().into_owned(),
+        CmdArg::Long(name) => format!("--{name}"),
+        CmdArg::Short(ch) => format!("-{ch}"),
+        CmdArg::Value(val) => val.to_string_lossy().into_owned(),
     }
 }
 
@@ -630,11 +700,12 @@ fn unknown_option_or_arg_hint(
 /// Build an exit-2 `INVALID_INPUT` error for an unexpected flag or positional argument on
 /// `command_path` (e.g. `"market post"`, or `""` for top-level flags), rendering the token as
 /// typed and attaching a `hint` pointing to `bba <command_path> --help`.
-pub(crate) fn unexpected_arg_err(command_path: &str, arg: lexopt::Arg<'_>) -> CliError {
-    let rendered = format_lexopt_arg(&arg);
-    let (kind, is_value) = match arg {
-        lexopt::Arg::Long(_) | lexopt::Arg::Short(_) => ("option", false),
-        lexopt::Arg::Value(_) => ("argument", true),
+pub(crate) fn unexpected_arg_err(command_path: &str, arg: impl Into<CmdArg>) -> CliError {
+    let arg = arg.into();
+    let rendered = format_cmd_arg(&arg);
+    let (kind, is_value) = match &arg {
+        CmdArg::Long(_) | CmdArg::Short(_) => ("option", false),
+        CmdArg::Value(_) => ("argument", true),
     };
     let message = if command_path.is_empty() {
         format!("unexpected {kind}: {rendered}")
@@ -647,13 +718,12 @@ pub(crate) fn unexpected_arg_err(command_path: &str, arg: lexopt::Arg<'_>) -> Cl
         format!("hgy {command_path} --help")
     };
     let id_flag = match &arg {
-        lexopt::Arg::Value(v) => v
+        CmdArg::Value(v) => v
             .to_str()
             .and_then(|raw| typed_id_flag_for(command_path, raw).map(|flag| (flag, raw))),
         _ => None,
     };
-    let mut err = bad_input(message);
-    err.body = err.body.with_hint(match id_flag {
+    bad_input(message).with_hint(match id_flag {
         Some((flag, id)) => format!(
             "`hgy {command_path}` takes this ID as `{flag} {id}`; run `{help_cmd}` to see accepted flags and arguments"
         ),
@@ -661,8 +731,7 @@ pub(crate) fn unexpected_arg_err(command_path: &str, arg: lexopt::Arg<'_>) -> Cl
             Some(custom) => format!("{custom}; run `{help_cmd}` to see accepted flags and arguments"),
             None => format!("run `{help_cmd}` to see accepted flags and arguments"),
         },
-    });
-    err
+    })
 }
 
 /// The flag of `command_path` that takes an ID like `raw` (a well-formed typed ID such as
@@ -713,16 +782,11 @@ pub(crate) fn next_group_subcommand(
     group_name: &str,
     usage: &str,
 ) -> Result<String, CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => return Ok(v.to_string_lossy().into_owned()),
-            other => return Err(unexpected_arg_err(group_name, other)),
-        }
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
+        return match arg.as_arg() {
+            CmdArgRef::Value(v) => Ok(v.to_string_lossy().into_owned()),
+            other => Err(unexpected_arg_err(group_name, other)),
+        };
     }
     Err(bad_input(usage))
 }

@@ -41,17 +41,15 @@ use super::types::{
     MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MAX_MLS_STATE_FILE_BYTES,
     PendingKeyPackagesUploadV1, SOFT_BUNDLE_WARN_BYTES,
 };
-use crate::cli_app::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
-    require_passphrase, unexpected_arg_err,
-};
+use crate::CliResultExt as _;
+use crate::CmdArgRef::{Long, Short, Value};
+use crate::cli_app::{GlobalOpts, bad_input, next_str, require_passphrase, unexpected_arg_err};
 use crate::client::CliError;
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{normalize_origin_key, with_private_file_lock};
 use crate::keystore::{acquire_keystore_lock_guard, load_keystore, load_keystore_locked};
 use crate::private_file::write_new;
 use bba_proto::ErrorCode;
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -65,18 +63,9 @@ pub(crate) fn cmd_bundle(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             Short('h') | Long("help") => {
                 println!(
                     "hgy bundle — pack or unpack a passphrase-encrypted offline state bundle\n\n\
@@ -88,7 +77,9 @@ pub(crate) fn cmd_bundle(
             }
             other => return Err(unexpected_arg_err("bundle", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("pack") => cmd_bundle_pack(opts, parser),
         Some("unpack") => cmd_bundle_unpack(opts, parser),
@@ -160,13 +151,8 @@ fn stat_regular_file_len(path: &Path, label: &str) -> Result<Option<u64>, CliErr
 fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut out_path: Option<PathBuf> = None;
     let mut first = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("out") => out_path = Some(crate::expand_user_path(next_str(parser)?)),
             Long("first") => first = true,
             Short('h') | Long("help") => {
@@ -193,17 +179,14 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     // Acquire locks in exact deadlock-free order:
     // `.hgy-watch.lock` (exclusive) -> `.bba-keystore.lock` -> `.bba-mls-state.lock` -> `<mls>.burned-watch.lock`.
     let _watch_lock = acquire_exclusive_watch_lock(&layout.home_dir)?;
-    let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path).internal_err()?;
     let mls_lock = acquire_mls_state_lock(&mls_state_path)?;
     let _spool_lock = acquire_burned_spool_lock_for_bundle(&mls_state_path)?;
 
     let ks = load_keystore_locked(&layout.keystore_path, pass, &ks_lock)
         .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
     let enrolled = require_enrolled_keystore(&ks)?;
-    let device_signer = ks
-        .device_signer()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let device_signer = ks.device_signer().internal_err()?;
     let now_ms = now_unix_ms();
 
     // Gather and ownership-verify companion slots BEFORE any `--first` initialization or claim
@@ -241,7 +224,7 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     Some("bundle_too_large"),
                 ))
             })
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+            .internal_err()?;
             res?
         } else {
             read_regular_file_bounded(
@@ -319,13 +302,13 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     let kp = loaded
                         .client
                         .create_key_package_bytes(false)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                        .internal_err()?;
                     generated.push((false, kp));
                 }
                 let lr = loaded
                     .client
                     .create_key_package_bytes(true)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    .internal_err()?;
                 generated.push((true, lr));
                 loaded.state.pending_key_packages_upload = Some(PendingKeyPackagesUploadV1 {
                     items: generated,
@@ -582,21 +565,17 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let has_deferred_mls_housekeeping = packed_claim.has_deferred_mls_housekeeping();
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "path": out_path.display().to_string(),
-                "sha384": bundle_sha384,
-                "size_bytes": size_bytes,
-                "state_generation": packed_claim.state_generation,
-                "pack_seq": packed_claim.pack_seq,
-                "pending_resync_groups": pending_resync_groups,
-                "has_deferred_mls_housekeeping": has_deferred_mls_housekeeping,
-                "keystore_has_rfq_keys": keystore_has_rfq_keys,
-                "entry_count": entry_count,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "path": out_path.display().to_string(),
+            "sha384": bundle_sha384,
+            "size_bytes": size_bytes,
+            "state_generation": packed_claim.state_generation,
+            "pack_seq": packed_claim.pack_seq,
+            "pending_resync_groups": pending_resync_groups,
+            "has_deferred_mls_housekeeping": has_deferred_mls_housekeeping,
+            "keystore_has_rfq_keys": keystore_has_rfq_keys,
+            "entry_count": entry_count,
+        }))?;
     } else {
         println!(
             "Packed state bundle: {} ({size_bytes} bytes, sha384 {bundle_sha384}, generation {}, pack_seq {}, {entry_count} entries)",
@@ -615,13 +594,8 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
 fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut in_path: Option<PathBuf> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("in") => in_path = Some(crate::expand_user_path(next_str(parser)?)),
             Short('h') | Long("help") => {
                 println!("usage: hgy bundle unpack --in <path> [--json]");
@@ -770,8 +744,7 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     // 2. Acquire locks in exact deadlock-free order, re-verify keystore identity, and preflight
     //    existing destination files for foreign ownership BEFORE writing the restore journal.
     let _watch_lock = acquire_exclusive_watch_lock(&layout.home_dir)?;
-    let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path).internal_err()?;
     let _mls_lock = acquire_mls_state_lock(&mls_state_path)?;
     let _spool_lock = acquire_burned_spool_lock_for_bundle(&mls_state_path)?;
 
@@ -981,10 +954,9 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }
             };
             if *needs_file_lock {
-                with_private_file_lock(dest_path, publish_op)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+                with_private_file_lock(dest_path, publish_op).internal_err()?;
             } else {
-                publish_op().map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+                publish_op().internal_err()?;
             }
         }
 
@@ -1018,20 +990,16 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let has_deferred_mls_housekeeping = claim.has_deferred_mls_housekeeping();
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "agent_id": enrolled.agent_id,
-                "device_id": enrolled.device_id,
-                "trusted_origin": enrolled.trusted_origin,
-                "state_generation": claim.state_generation,
-                "pack_seq": claim.pack_seq,
-                "pending_resync_groups": pending_resync_groups,
-                "has_deferred_mls_housekeeping": has_deferred_mls_housekeeping,
-                "restored_entries": restored_entries,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "agent_id": enrolled.agent_id,
+            "device_id": enrolled.device_id,
+            "trusted_origin": enrolled.trusted_origin,
+            "state_generation": claim.state_generation,
+            "pack_seq": claim.pack_seq,
+            "pending_resync_groups": pending_resync_groups,
+            "has_deferred_mls_housekeeping": has_deferred_mls_housekeeping,
+            "restored_entries": restored_entries,
+        }))?;
     } else {
         println!(
             "Unpacked state bundle for {} ({}) at generation {}, pack_seq {} ({restored_entries} entries).",

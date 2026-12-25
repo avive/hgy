@@ -466,6 +466,12 @@ impl CliError {
         }
     }
 
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.body = self.body.with_hint(hint);
+        self
+    }
+
     pub fn payment_required(&self) -> Option<&str> {
         self.extra
             .as_deref()
@@ -903,6 +909,22 @@ impl From<SafetyError> for CliError {
             SafetyError::NonceGenerationFailed => ErrorCode::InternalError,
         };
         Self::local(code, err.to_string())
+    }
+}
+
+impl From<bba_proto::IdParseError> for CliError {
+    fn from(err: bba_proto::IdParseError) -> Self {
+        Self::local(ErrorCode::InvalidIdPrefix, err.to_string())
+    }
+}
+
+pub(crate) trait CliResultExt<T> {
+    fn internal_err(self) -> Result<T, CliError>;
+}
+
+impl<T, E: std::fmt::Display> CliResultExt<T> for Result<T, E> {
+    fn internal_err(self) -> Result<T, CliError> {
+        self.map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
     }
 }
 

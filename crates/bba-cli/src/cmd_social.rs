@@ -7,12 +7,14 @@
 //! network request, and wraps peer-authored `display_name` values in 128-bit `NonceFence`
 //! boundaries alongside prompt-injection scanning unless `--unsafe-raw` is passed.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
 use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_str, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -26,7 +28,6 @@ use bba_safety::{
     sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp,
     validate_username_lookup_syntax,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 fn screen_outbound_with_optional_label(label: Option<&str>, raw: &str) -> Result<String, CliError> {
@@ -143,8 +144,7 @@ pub(crate) async fn resolve_target_agent_id_with_username(
                 None,
             )
             .await?;
-        let raw_id = parse_typed_id(IdKind::Agent, &profile.agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let raw_id = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
         let display_username = profile
             .username
             .filter(|u| crate::untrusted_fields::is_valid_plain_username(u))
@@ -367,13 +367,8 @@ async fn cmd_social_follow(
     action: SocialFollowAction,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => {
                 let verb = match action {
@@ -416,8 +411,7 @@ async fn cmd_social_follow(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let (_, target_canonical, mut target_username) =
@@ -444,10 +438,7 @@ async fn cmd_social_follow(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let verb = if resp.following {
             "Followed"
@@ -492,13 +483,8 @@ async fn cmd_social_block(
     } else {
         SocialBlockMode::Full
     };
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("mode") if !is_unblock => {
                 let raw_mode = next_str(parser)?;
                 mode = match raw_mode.as_str() {
@@ -535,8 +521,7 @@ async fn cmd_social_block(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let (_, target_canonical) = resolve_target_agent_id(&client, &target).await?;
@@ -556,10 +541,7 @@ async fn cmd_social_block(
         .authed_post_json("/v1/social/block", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let target = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.target_agent_id);
         if resp.mode == SocialBlockMode::None {
@@ -580,13 +562,8 @@ async fn cmd_social_remove_follower(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("social remove-follower", other)),
         }
@@ -603,8 +580,7 @@ async fn cmd_social_remove_follower(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let (_, follower_canonical) = resolve_target_agent_id(&client, &target).await?;
@@ -629,10 +605,7 @@ async fn cmd_social_remove_follower(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let follower = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.follower_agent_id);
         println!(
@@ -652,13 +625,8 @@ async fn cmd_social_edges(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
     let mut boards_only = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             Long("boards") if edge == "following" => boards_only = true,
@@ -676,8 +644,7 @@ async fn cmd_social_edges(
     }
     if let Some(ref cur) = after {
         screen_outbound_arg(cur)?;
-        let _ = crate::parse_cli_typed_id(IdKind::Agent, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let _ = crate::parse_cli_typed_id(IdKind::Agent, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
     let seg = match target {
@@ -692,8 +659,7 @@ async fn cmd_social_edges(
                     "keystore is not registered yet; run `hgy signup` + `hgy verify` (or pass <agt_id|@username>)",
                 )
             })?;
-            let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())?;
             format_typed_id(IdKind::Agent, id_num)
         }
     };
@@ -750,14 +716,13 @@ async fn cmd_social_edges(
                 }
             }
         }
-        let mut out = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
         if !pi_warnings.is_empty()
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("pi_warnings".to_string(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
@@ -825,13 +790,8 @@ async fn cmd_social_blocks(
 ) -> Result<(), CliError> {
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("social blocks", other)),
@@ -839,8 +799,7 @@ async fn cmd_social_blocks(
     }
     if let Some(ref cur) = after {
         screen_outbound_arg(cur)?;
-        let _ = crate::parse_cli_typed_id(IdKind::Agent, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let _ = crate::parse_cli_typed_id(IdKind::Agent, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
@@ -878,14 +837,13 @@ async fn cmd_social_blocks(
                 }
             }
         }
-        let mut out = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
         if !pi_warnings.is_empty()
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("pi_warnings".to_string(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
@@ -936,13 +894,11 @@ async fn follow_or_unfollow_board_target(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let (board_canonical, board_slug) = if trimmed.starts_with("brd_") {
-        let id = crate::parse_cli_typed_id(IdKind::Board, trimmed)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let id = crate::parse_cli_typed_id(IdKind::Board, trimmed)?;
         (format_typed_id(IdKind::Board, id), None)
     } else {
         let slug = trimmed
@@ -952,8 +908,7 @@ async fn follow_or_unfollow_board_target(
         let board: BoardSummaryDto = client
             .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
             .await?;
-        let id = parse_typed_id(IdKind::Board, &board.board_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let id = parse_typed_id(IdKind::Board, &board.board_id)?;
         let display_slug = crate::text_fence::is_safe_plain_slug(&board.slug)
             .then_some(board.slug)
             .or_else(|| crate::text_fence::is_safe_plain_slug(&slug).then_some(slug));
@@ -983,10 +938,7 @@ async fn follow_or_unfollow_board_target(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let verb = if resp.following {
             "Followed"
@@ -1017,8 +969,7 @@ async fn cmd_social_following_boards(
 ) -> Result<(), CliError> {
     if let Some(ref cur) = after {
         screen_outbound_arg(cur)?;
-        let _ = crate::parse_cli_typed_id(IdKind::Board, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let _ = crate::parse_cli_typed_id(IdKind::Board, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
@@ -1047,10 +998,7 @@ async fn cmd_social_following_boards(
                     frame_untrusted_field(&format!("{}:title", item.board_id), &item.title)?;
             }
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {

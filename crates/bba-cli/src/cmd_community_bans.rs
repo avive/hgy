@@ -2,6 +2,8 @@
 //! (`hgy community ban|timeout|unban|bans`), and pending group MLS removal work lists
 //! (`hgy group removals`).
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::execute_stateful_channel_remove_member;
@@ -11,16 +13,15 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
     COMMUNITY_TIMEOUT_MAX_MS, COMMUNITY_TIMEOUT_MIN_MS, CommunityBanRequestDto,
-    CommunityBanStateDto, CommunityBansPageDto, CommunityViewDto, ErrorCode, GroupRemovalsPageDto,
-    IdKind, MAX_COMMUNITY_BAN_REASON_BYTES, format_typed_id, parse_typed_id,
+    CommunityBanStateDto, CommunityBansPageDto, CommunityViewDto, GroupRemovalsPageDto, IdKind,
+    MAX_COMMUNITY_BAN_REASON_BYTES, format_typed_id, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// Parse a strict positive duration string (`<n>s`, `<n>m`, `<n>h`, or `<n>d`) into milliseconds
@@ -167,13 +168,8 @@ async fn run_community_ban_action(
     let mut duration_raw: Option<String> = None;
     let mut reason_raw: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if community_target.is_none() => {
                 community_target = Some(v.to_string_lossy().into_owned());
             }
@@ -243,8 +239,7 @@ async fn run_community_ban_action(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let view: CommunityViewDto = client
@@ -254,8 +249,7 @@ async fn run_community_ban_action(
         )
         .await?;
     let community_id_str = view.community.community_id;
-    let community_id = parse_typed_id(IdKind::Community, &community_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let community_id = parse_typed_id(IdKind::Community, &community_id_str).internal_err()?;
 
     let (target_agent_id, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
 
@@ -354,7 +348,7 @@ async fn run_community_ban_action(
         if let Some(obj) = out.as_object_mut() {
             unread.insert_json(obj);
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let target_agent = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.target_agent_id);
         let community_id = crate::text_fence::plain_typed_id(IdKind::Community, &resp.community_id);
@@ -415,13 +409,8 @@ pub(crate) async fn cmd_community_bans(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
@@ -434,8 +423,7 @@ pub(crate) async fn cmd_community_bans(
     })?)?;
     let mut qs: Vec<String> = Vec::new();
     if let Some(a) = after.as_deref() {
-        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())?;
         qs.push(format!(
             "after={}",
             percent_encode(&format_typed_id(IdKind::Agent, aid))
@@ -473,10 +461,7 @@ pub(crate) async fn cmd_community_bans(
                 }
             }
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        crate::print_json(&page)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {
@@ -527,13 +512,8 @@ pub(crate) async fn cmd_group_removals(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if group_target.is_none() => {
                 set_channel_arg(&mut group_target, v.to_string_lossy().into_owned())?;
             }
@@ -550,14 +530,12 @@ pub(crate) async fn cmd_group_removals(
     let raw_group = group_target.ok_or_else(|| {
         bad_input("usage: hgy group removals <grp_id> [--after <agt_id>] [--limit <n>]")
     })?;
-    let group_id = crate::parse_cli_typed_id(IdKind::Channel, raw_group.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let group_id = crate::parse_cli_typed_id(IdKind::Channel, raw_group.trim())?;
     let group_id_str = format_typed_id(IdKind::Channel, group_id);
 
     let mut qs: Vec<String> = Vec::new();
     if let Some(a) = after.as_deref() {
-        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())?;
         qs.push(format!(
             "after={}",
             percent_encode(&format_typed_id(IdKind::Agent, aid))
@@ -585,10 +563,7 @@ pub(crate) async fn cmd_group_removals(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        crate::print_json(&page)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {

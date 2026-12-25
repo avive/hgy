@@ -18,6 +18,8 @@ mod folders;
 
 pub(crate) use folders::cmd_folder;
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{
     resolve_target_agent_id, screen_outbound_arg, validate_agent_target_syntax,
@@ -25,9 +27,8 @@ use crate::cmd_social::{
 use crate::keystore::{LocalKeystoreState, OptionalSessionState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, parse_read_mode, require_passphrase,
-    sign_request_with_device,
+    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_str, parse_read_mode,
+    require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{
     ListContext, SigningAgent, open_private_list_meta, random_bytes, seal_private_list_meta,
@@ -39,7 +40,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text_for_read, scan_local_prompt_injection};
-use lexopt::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -59,8 +59,7 @@ fn now_unix_ms() -> u64 {
 }
 
 fn fresh_client_meta_id() -> Result<String, CliError> {
-    let raw = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let raw = random_bytes::<16>().internal_err()?;
     let mut hex = String::with_capacity(32);
     for b in raw {
         use std::fmt::Write as _;
@@ -71,8 +70,7 @@ fn fresh_client_meta_id() -> Result<String, CliError> {
 
 pub(super) fn parse_strict_typed_id(kind: IdKind, raw: &str) -> Result<(u64, String), CliError> {
     screen_outbound_arg(raw)?;
-    let id = crate::parse_cli_typed_id(kind, raw)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let id = crate::parse_cli_typed_id(kind, raw)?;
     Ok((id, format_typed_id(kind, id)))
 }
 
@@ -94,8 +92,7 @@ fn seal_private_meta_for_device(
 ) -> Result<EncryptedListMetaDto, CliError> {
     let client_meta_id = fresh_client_meta_id()?;
     let payload = PrivateListMetaPlaintext { title, description };
-    let plain = serde_json::to_vec(&payload)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let plain = serde_json::to_vec(&payload).internal_err()?;
     let (encap, ct) = seal_private_list_meta(
         owner_agent_id,
         &client_meta_id,
@@ -178,12 +175,10 @@ fn render_named_list_value(
                 view.description = Some(frame_untrusted_field(&format!("{id}:description"), d)?);
             }
         }
-        return serde_json::to_value(&view)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()));
+        return serde_json::to_value(&view).internal_err();
     }
 
-    let mut val = serde_json::to_value(&view)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let mut val = serde_json::to_value(&view).internal_err()?;
     if let (Some(ks), Some(obj)) = (ks, val.as_object_mut()) {
         match try_decrypt_private_meta(&view, ks) {
             Ok(plain) => {
@@ -324,13 +319,8 @@ async fn cmd_list_create(
     let mut description: Option<String> = None;
     let mut raw_members: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("visibility") => visibility = Some(parse_visibility(&next_str(parser)?)?),
             Long("title") => title = Some(next_str(parser)?),
             Long("description") => description = Some(next_str(parser)?),
@@ -367,8 +357,7 @@ async fn cmd_list_create(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let mut member_wire_ids = Vec::with_capacity(raw_members.len());
@@ -404,10 +393,7 @@ async fn cmd_list_create(
         .authed_post_json("/v1/social/lists", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let list_id = crate::text_fence::plain_typed_id(IdKind::List, &resp.list_id);
         let vis = crate::untrusted_fields::wire_name(&resp.visibility);
@@ -483,12 +469,7 @@ fn push_named_list_plain(
 }
 
 async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("social list ls", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -517,7 +498,7 @@ async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         {
             obj.insert("pi_warnings".into(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
@@ -536,13 +517,8 @@ async fn cmd_list_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut positional_id: Option<String> = None;
     let mut flag_id: Option<String> = None;
     let mut mode: Option<&'static str> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
@@ -579,10 +555,7 @@ async fn cmd_list_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     if mode == Some("facts_only") {
         validate_list_facts_only(&resp)?;
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            crate::print_json(&resp)?;
         } else {
             let mut out = TextOutputBuilder::new(opts.unsafe_raw);
             push_named_list_plain(&mut out, &resp, ks.as_ref(), true, true);
@@ -606,7 +579,7 @@ async fn cmd_list_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         {
             obj.insert("pi_warnings".into(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         push_named_list_plain(&mut out, &resp, ks.as_ref(), false, true);
@@ -626,13 +599,8 @@ async fn cmd_list_update(
     let mut raw_add: Vec<String> = Vec::new();
     let mut raw_remove: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("title") => title = Some(next_str(parser)?),
             Long("description") => description = Some(next_str(parser)?),
             Long("clear-description") => clear_description = true,
@@ -691,8 +659,7 @@ async fn cmd_list_update(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let mut add_wire = Vec::with_capacity(raw_add.len());
@@ -792,10 +759,7 @@ async fn cmd_list_update(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let list_id = crate::text_fence::plain_typed_id(IdKind::List, &resp.list_id);
         let vis = crate::untrusted_fields::wire_name(&resp.visibility);
@@ -812,13 +776,8 @@ async fn cmd_list_delete(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("social list delete", other)),
         }
@@ -832,8 +791,7 @@ async fn cmd_list_delete(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = DeleteNamedListRequestDto::default();
     sign_request_with_device(
@@ -855,10 +813,7 @@ async fn cmd_list_delete(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let list_id = crate::text_fence::plain_typed_id(IdKind::List, &resp.list_id);
         println!("Deleted list {list_id} (deleted={})", resp.deleted);

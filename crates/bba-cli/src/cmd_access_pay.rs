@@ -11,6 +11,7 @@
 //!   and treats any subsequent membership read failure as a stderr warning only so a confirmed
 //!   payment is never reported as failed.
 
+use crate::CmdArgRef::*;
 use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_channel::set_channel_arg;
@@ -21,8 +22,8 @@ use crate::pay_quotes::{
     save_pay_quote, should_keep_pay_quote_on_error, signed_payment_on_quote,
 };
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
+    unexpected_arg_err,
 };
 use bba_crypto::{AccessPayContext, AccessPriceContext};
 use bba_proto::{
@@ -32,7 +33,6 @@ use bba_proto::{
     SetAccessPriceRequestDto, ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::io::Write as _;
 
@@ -81,22 +81,19 @@ async fn resolve_place_target_online(
 ) -> Result<(String, u64, Option<String>), CliError> {
     match place_kind {
         AccessPlaceKind::Group => {
-            let raw = crate::parse_cli_typed_id(IdKind::Channel, raw_target)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Channel, raw_target)?;
             Ok((format_typed_id(IdKind::Channel, raw), raw, None))
         }
         AccessPlaceKind::Community => {
             let norm = normalize_community_target(raw_target)?;
             if norm.starts_with("cmy_") {
-                let raw = crate::parse_cli_typed_id(IdKind::Community, &norm)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let raw = crate::parse_cli_typed_id(IdKind::Community, &norm)?;
                 Ok((format_typed_id(IdKind::Community, raw), raw, None))
             } else {
                 let view: CommunityViewDto = client
                     .get_json(&format!("/v1/communities/{}", percent_encode(&norm)), None)
                     .await?;
-                let raw = parse_typed_id(IdKind::Community, &view.community.community_id)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let raw = parse_typed_id(IdKind::Community, &view.community.community_id)?;
                 Ok((
                     format_typed_id(IdKind::Community, raw),
                     raw,
@@ -125,13 +122,8 @@ pub(crate) async fn cmd_access_price(
     let mut notice_days: Option<u32> = None;
     let mut expected_version_override: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") if place_kind == AccessPlaceKind::Group => {
                 set_channel_arg(&mut target, next_str(parser)?)?;
             }
@@ -244,8 +236,7 @@ pub(crate) async fn cmd_access_price(
     // (`INVALID_ID_PREFIX` / `INVALID_INPUT`) even without a local keystore.
     match place_kind {
         AccessPlaceKind::Group => {
-            let _ = crate::parse_cli_typed_id(IdKind::Channel, &raw_target)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let _ = crate::parse_cli_typed_id(IdKind::Channel, &raw_target)?;
         }
         AccessPlaceKind::Community => {
             let _ = normalize_community_target(&raw_target)?;
@@ -258,8 +249,7 @@ pub(crate) async fn cmd_access_price(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let (target_id, target_raw, _) =
@@ -346,10 +336,7 @@ pub(crate) async fn cmd_access_price(
     };
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         match resp.period_days {
             Some(days) => println!(
@@ -519,13 +506,8 @@ pub(crate) async fn cmd_access_pay(
     let mut invite_token: Option<String> = None;
     let mut amount_cents_override: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") if place_kind == AccessPlaceKind::Group => {
                 set_channel_arg(&mut target, next_str(parser)?)?;
             }
@@ -562,8 +544,7 @@ pub(crate) async fn cmd_access_pay(
     // arguments always exit `2` (`INVALID_ID_PREFIX` / `INVALID_INPUT`).
     let target_lookup = match place_kind {
         AccessPlaceKind::Group => {
-            let raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_target)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_target)?;
             format_typed_id(IdKind::Channel, raw)
         }
         AccessPlaceKind::Community => normalize_community_target(&raw_target)?,
@@ -584,8 +565,7 @@ pub(crate) async fn cmd_access_pay(
             .agent_id
             .clone()
             .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-        let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
         let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
         let (target_id, target_raw, target_slug) =
             resolve_place_target_online(place_kind, &raw_target, &client).await?;
@@ -618,10 +598,7 @@ pub(crate) async fn cmd_access_pay(
         {
             Ok((resp, _)) => {
                 if opts.json_output {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&resp).unwrap_or_default()
-                    );
+                    crate::print_json(&resp)?;
                 } else {
                     let target = crate::text_fence::plain_typed_id(
                         place_id_kind(place_kind),
@@ -700,8 +677,7 @@ pub(crate) async fn cmd_access_pay(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-    let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
     let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
 
     let quote = load_and_verify_quote_for_proof(
@@ -717,8 +693,7 @@ pub(crate) async fn cmd_access_pay(
     let target_raw = match place_kind {
         AccessPlaceKind::Group => parse_typed_id(IdKind::Channel, &quote.target_id),
         AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
-    }
-    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    }?;
     let req = signed_payment_on_quote(&ks, payer_raw, target_raw, &quote, effective_proof)?;
     let pre_pay_receipt = pre_pay_guard.take();
 
@@ -826,7 +801,7 @@ pub(crate) async fn cmd_access_pay(
 
     if resp.receipt_only {
         if opts.json_output {
-            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            crate::print_json(&out)?;
         } else {
             let reason_label = resp
                 .terminal_receipt_reason
@@ -919,7 +894,7 @@ pub(crate) async fn cmd_access_pay(
                 );
             }
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     }
     Ok(())
 }
@@ -934,13 +909,8 @@ pub(crate) async fn cmd_access_membership(
     let cmd_label = format!("{place_word} membership");
     let mut target: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") if place_kind == AccessPlaceKind::Group => {
                 set_channel_arg(&mut target, next_str(parser)?)?;
             }
@@ -965,8 +935,7 @@ pub(crate) async fn cmd_access_membership(
     })?;
     let target_seg = match place_kind {
         AccessPlaceKind::Group => {
-            let raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_target)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_target)?;
             format_typed_id(IdKind::Channel, raw)
         }
         AccessPlaceKind::Community => normalize_community_target(&raw_target)?,
@@ -985,7 +954,7 @@ pub(crate) async fn cmd_access_membership(
         fetch_framed_membership_value(&client, place_kind, &path, &mut ks, opts, pass).await?;
 
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        crate::print_json(&val)?;
     } else {
         let fallback_slug =
             if place_kind == AccessPlaceKind::Community && !target_seg.starts_with("cmy_") {
@@ -1023,13 +992,8 @@ pub(crate) async fn cmd_community_memberships(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("state") => {
                 let raw = next_str(parser)?;
                 if !matches!(raw.as_str(), "current" | "lapsed") {
@@ -1039,8 +1003,7 @@ pub(crate) async fn cmd_community_memberships(
             }
             Long("after") => {
                 let raw = next_str(parser)?;
-                let id = crate::parse_cli_typed_id(IdKind::Community, &raw)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let id = crate::parse_cli_typed_id(IdKind::Community, &raw)?;
                 after = Some(format_typed_id(IdKind::Community, id));
             }
             Long("limit") => limit.parse_next(parser)?,
@@ -1079,10 +1042,7 @@ pub(crate) async fn cmd_community_memberships(
     }
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        crate::print_json(&page)?;
     } else {
         if page.items.is_empty() {
             println!("No community memberships matched.");

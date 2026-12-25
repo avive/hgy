@@ -138,6 +138,7 @@ pub use canonical_id::{
     parse_cli_typed_id_any_of,
 };
 pub use cli_app::run_from_env;
+pub(crate) use cli_app::{CmdArgRef, next_cmd_arg, print_json};
 pub(crate) use cli_app::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_board_view,
     frame_post_view, frame_untrusted_field, is_valid_board_slug, keystore_err, next_parse,
@@ -151,7 +152,7 @@ pub use cli_app::{
     render_verify_plain_text_for_test, run_watch_with_clock_and_shutdown,
     run_with_args_and_floor_paths,
 };
-pub(crate) use client::CliError;
+pub(crate) use client::{CliError, CliResultExt};
 #[cfg(feature = "test-doubles")]
 pub use cmd_commitments::run_commitments_terms_to_with_keychain_for_test;
 pub use cmd_device::{format_device_recover_plain, format_device_revoke_plain};

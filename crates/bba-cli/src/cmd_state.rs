@@ -12,19 +12,18 @@
 //! `hgy state get` prints decrypted payloads unwrapped for direct round-tripping (matching
 //! `hgy mute ls`).
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::personal_state_slot::{decrypt_slot_plain, put_slot_plain};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    GlobalOpts, bad_input, keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
 };
 use bba_crypto::MAX_PERSONAL_STATE_CIPHERTEXT_BYTES;
 use bba_proto::{ErrorCode, PersonalStateViewDto, PutPersonalStateResponseDto, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -61,9 +60,6 @@ fn validate_slot_name(slot: &str) -> Result<(), CliError> {
 
 fn guard_managed_slot_write(slot: &str, force: bool) -> Result<(), CliError> {
     if MANAGED_SLOTS.contains(&slot) && !force {
-        let mut err = bad_input(format!(
-            "refusing raw overwrite of CLI-managed personal state slot `{slot}` without --force"
-        ));
         let hint = match slot {
             "mutes" => {
                 "use `hgy mute`, `hgy unmute`, or `hgy inbox filter` for `mutes` (or pass `--force` to overwrite raw bytes intentionally)"
@@ -81,8 +77,10 @@ fn guard_managed_slot_write(slot: &str, force: bool) -> Result<(), CliError> {
                 "use `hgy dm archive`, `hgy dm unarchive`, `hgy dm mute`, or `hgy dm unmute` for DM preference slots (or pass `--force` to overwrite raw bytes intentionally)"
             }
         };
-        err.body = err.body.with_hint(hint);
-        return Err(err);
+        return Err(bad_input(format!(
+            "refusing raw overwrite of CLI-managed personal state slot `{slot}` without --force"
+        ))
+        .with_hint(hint));
     }
     Ok(())
 }
@@ -220,21 +218,14 @@ pub(crate) async fn cmd_state(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("state", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("get") => cmd_state_get(opts, parser).await,
         Some("put") => cmd_state_put(opts, parser).await,
@@ -249,13 +240,8 @@ pub(crate) async fn cmd_state(
 /// `hgy state get <slot> [--json]`
 async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut slot: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slot.is_none() => slot = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("state get", other)),
         }
@@ -314,7 +300,7 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
             }
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         println!("slot={slot} version={version} bytes={}", plain.len());
         match std::str::from_utf8(&plain) {
@@ -333,13 +319,8 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut expected_version: Option<u64> = None;
     let mut force = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("value") => {
                 if value_arg.is_some() {
                     return Err(bad_input("--value specified more than once"));
@@ -459,10 +440,7 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                crate::print_json(&resp)?;
             } else {
                 println!(
                     "Stored encrypted personal state slot `{}` (version={})",
@@ -488,13 +466,8 @@ async fn cmd_state_sync(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut slot: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if slot.is_none() => slot = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("state sync", other)),
         }
@@ -543,7 +516,7 @@ async fn cmd_state_sync(
         .await
         {
             Ok(resp) => {
-                emit_sync_output(opts, &resp);
+                emit_sync_output(opts, &resp)?;
                 return Ok(());
             }
             Err(e)
@@ -570,21 +543,18 @@ async fn cmd_state_sync(
     ))
 }
 
-fn emit_sync_output(opts: &GlobalOpts, resp: &PutPersonalStateResponseDto) {
+fn emit_sync_output(opts: &GlobalOpts, resp: &PutPersonalStateResponseDto) -> Result<(), CliError> {
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "synced": true,
-                "slot": resp.slot,
-                "version": resp.version,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "synced": true,
+            "slot": resp.slot,
+            "version": resp.version,
+        }))?;
     } else {
         println!(
             "Synced encrypted personal state slot `{}` to all active devices (version={})",
             resp.slot, resp.version
         );
     }
+    Ok(())
 }

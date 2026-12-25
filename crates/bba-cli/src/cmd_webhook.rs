@@ -5,12 +5,12 @@
 //! before signing or touching the network, and signs mandatory `protocol_version = 2` envelopes
 //! (`bba-webhook-put-v3`, `bba-webhook-delete-v2`).
 
+use crate::CmdArgRef::Long;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{SigningAgent, sha384};
 use bba_proto::{
@@ -19,7 +19,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::validate_webhook_url;
-use lexopt::prelude::*;
 use std::collections::HashSet;
 
 pub async fn cmd_webhook(
@@ -53,13 +52,8 @@ async fn cmd_webhook_set(
     let mut enabled = true;
     let mut suppress_silent = true;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("url") => url = Some(next_str(parser)?),
             Long("lane") => {
                 let raw = next_str(parser)?;
@@ -159,10 +153,7 @@ async fn cmd_webhook_set(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let hints_label = if resp.hints.is_empty() {
             "none".to_string()
@@ -191,12 +182,7 @@ async fn cmd_webhook_get(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("webhook get", arg));
     }
 
@@ -221,10 +207,7 @@ async fn cmd_webhook_get(
     };
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let hints_label = if resp.hints.is_empty() {
             "none".to_string()
@@ -257,12 +240,7 @@ async fn cmd_webhook_delete(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("webhook delete", arg));
     }
 
@@ -296,10 +274,7 @@ async fn cmd_webhook_delete(
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         println!("webhook deleted: {}", resp.deleted);
     }
@@ -310,12 +285,7 @@ async fn cmd_webhook_verify_key(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("webhook verify-key", arg));
     }
 
@@ -331,10 +301,7 @@ async fn cmd_webhook_verify_key(
         client.get_json("/v1/webhooks/signing-key", None).await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let suite = crate::untrusted_fields::wire_name(&resp.signature_suite);
         let current_id = crate::text_fence::plain_ident(&resp.current.key_id, "[unsafe_id]");

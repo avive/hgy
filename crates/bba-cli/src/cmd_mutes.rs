@@ -6,14 +6,12 @@
 //! All state is stored strictly as multi-device PQ-encrypted bytes in `PUT/GET /v1/state/mutes`
 //! (`living_docs/pst:<agent_id>:mutes`) with zero plaintext mute files on disk.
 
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError};
 use crate::hooks_runtime::now_unix_ms;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::personal_state_slot::{fetch_slot, mutate_slot};
-use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase};
 use bba_proto::{
     DmArchiveEntry, DmMuteEntry, ErrorCode, MAX_MUTED_ACCOUNTS, MAX_MUTED_KEYWORD_BYTES,
     MAX_MUTED_KEYWORD_RAW_BYTES, MAX_MUTED_KEYWORDS, MAX_MUTED_TAGS, MutedAccountEntry,
@@ -21,7 +19,6 @@ use bba_proto::{
     QualityFilterConfig, QualityFilterLane, parse_mute_duration_ms,
 };
 use bba_safety::{normalize_single_tag, sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -126,21 +123,14 @@ pub(crate) async fn cmd_mute(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("mute", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("account") => cmd_mute_account(opts, parser).await,
         Some("keyword") => cmd_mute_keyword(opts, parser).await,
@@ -162,13 +152,8 @@ async fn cmd_mute_account(
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
     let mut duration_str = "forever".to_string();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("duration") => duration_str = next_str(parser)?,
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("mute account", other)),
@@ -238,13 +223,8 @@ async fn cmd_mute_keyword(
     let mut phrase: Option<String> = None;
     let mut case_sensitive = false;
     let mut duration_str = "forever".to_string();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("case-sensitive") => case_sensitive = true,
             Long("duration") => duration_str = next_str(parser)?,
             Value(v) if phrase.is_none() => phrase = Some(v.to_string_lossy().into_owned()),
@@ -319,13 +299,8 @@ async fn cmd_mute_keyword(
 async fn cmd_mute_tag(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut raw_tag: Option<String> = None;
     let mut duration_str = "forever".to_string();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("duration") => duration_str = next_str(parser)?,
             Value(v) if raw_tag.is_none() => raw_tag = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("mute tag", other)),
@@ -382,13 +357,8 @@ async fn cmd_mute_tag(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
 
 async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut include_expired = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("include-expired") => include_expired = true,
             other => return Err(crate::unexpected_arg_err("mute ls", other)),
         }
@@ -423,10 +393,7 @@ async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             archived_dms: &shown_dm_prefs.archived_dms,
             muted_dms: &shown_dm_prefs.muted_dms,
         };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".into())
-        );
+        crate::print_json(&out)?;
     } else {
         println!(
             "mutes state v{version} | quality_filter={} (min_rep={}, lanes={})",
@@ -496,12 +463,7 @@ async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
 }
 
 async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("mute sync", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -570,21 +532,14 @@ pub(crate) async fn cmd_unmute(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("unmute", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("account") => cmd_unmute_account(opts, parser).await,
         Some("keyword") => cmd_unmute_keyword(opts, parser).await,
@@ -601,13 +556,8 @@ async fn cmd_unmute_account(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("unmute account", other)),
         }
@@ -656,13 +606,8 @@ async fn cmd_unmute_keyword(
 ) -> Result<(), CliError> {
     let mut phrase: Option<String> = None;
     let mut case_sensitive: Option<bool> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("case-sensitive") => case_sensitive = Some(true),
             Value(v) if phrase.is_none() => phrase = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("unmute keyword", other)),
@@ -724,13 +669,8 @@ async fn cmd_unmute_tag(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut raw_tag: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if raw_tag.is_none() => raw_tag = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("unmute tag", other)),
         }
@@ -773,21 +713,14 @@ pub(crate) async fn cmd_inbox_filter(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("inbox filter", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("status") => cmd_inbox_filter_status(opts, parser).await,
         Some("set") => cmd_inbox_filter_set(opts, parser).await,
@@ -802,12 +735,7 @@ async fn cmd_inbox_filter_status(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("inbox filter status", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -851,13 +779,8 @@ async fn cmd_inbox_filter_set(
     let mut min_rep: Option<u8> = None;
     let mut lanes_raw: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("enable") => enable = true,
             Long("disable") => disable = true,
             Long("min-rep") => min_rep = Some(next_parse(parser)?),

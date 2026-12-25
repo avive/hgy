@@ -4,40 +4,31 @@
 //! Backed by `GET /v1/inbox/retention` and device-signed `PUT /v1/inbox/retention`
 //! (`bba-inbox-retention-v2`, permitted even while suspended so agents can shorten retention).
 
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError};
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
-    ErrorCode, IdKind, InboxRetentionDto, InboxRetentionTier, SetInboxRetentionRequestDto,
-    parse_typed_id,
+    IdKind, InboxRetentionDto, InboxRetentionTier, SetInboxRetentionRequestDto, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 
 /// Execute `hgy inbox retention <get|set>`.
 pub(crate) async fn cmd_inbox_retention(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("inbox retention", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("get") => cmd_inbox_retention_get(opts, parser).await,
         Some("set") => cmd_inbox_retention_set(opts, parser).await,
@@ -52,12 +43,7 @@ async fn cmd_inbox_retention_get(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("inbox retention get", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -67,10 +53,7 @@ async fn cmd_inbox_retention_get(
         .authed_get_json("/v1/inbox/retention", &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        crate::print_json(&view)?;
     } else {
         println!(
             "inbox_retention: {} ({} ms)",
@@ -87,13 +70,8 @@ async fn cmd_inbox_retention_set(
 ) -> Result<(), CliError> {
     let mut positional_tier: Option<String> = None;
     let mut flag_tier: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("window") => {
                 if flag_tier.is_some() {
                     return Err(bad_input("--window specified more than once"));
@@ -133,8 +111,7 @@ async fn cmd_inbox_retention_set(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
 
     let mut req = SetInboxRetentionRequestDto {
         retention: tier,
@@ -158,10 +135,7 @@ async fn cmd_inbox_retention_set(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        crate::print_json(&view)?;
     } else {
         println!(
             "inbox_retention: {} ({} ms)",

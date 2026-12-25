@@ -11,6 +11,8 @@
 //!   `--unsafe-raw` is passed.
 
 use super::{collect_text_pi_warnings, parse_strict_typed_id};
+use crate::CliResultExt as _;
+use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{
     resolve_target_agent_id, screen_outbound_arg, validate_agent_target_syntax,
@@ -18,9 +20,8 @@ use crate::cmd_social::{
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    is_valid_board_slug, keystore_err, next_str, parse_arg_err, parse_read_mode,
-    require_passphrase, sign_request_with_device,
+    GlobalOpts, bad_input, frame_untrusted_field, is_valid_board_slug, keystore_err, next_str,
+    parse_read_mode, require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{FolderContext, SigningAgent};
 use bba_proto::{
@@ -29,7 +30,6 @@ use bba_proto::{
     NamedListViewDto, ShareableFolderDirectoryResponseDto, ShareableFolderViewDto,
     UpdateShareableFolderRequestDto, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -131,13 +131,8 @@ async fn cmd_folder_create(
     let mut raw_agents: Vec<String> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("title") => title = Some(next_str(parser)?),
             Long("description") => description = Some(next_str(parser)?),
             Long("board") => boards.push(next_str(parser)?),
@@ -191,8 +186,7 @@ async fn cmd_folder_create(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let mut agent_wire_ids = Vec::with_capacity(raw_agents.len());
@@ -221,10 +215,7 @@ async fn cmd_folder_create(
         .authed_post_json("/v1/folders", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let folder_id = crate::text_fence::plain_typed_id(IdKind::Folder, &resp.folder_id);
         println!(
@@ -349,12 +340,7 @@ fn push_folder_plain(
 }
 
 async fn cmd_folder_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("folder ls", arg));
     }
     let pass = require_passphrase(opts)?;
@@ -377,14 +363,13 @@ async fn cmd_folder_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             )?);
         }
         resp.items = framed;
-        let mut out = serde_json::to_value(&resp)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
         if !pi_warnings.is_empty()
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("pi_warnings".into(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
@@ -407,13 +392,8 @@ async fn cmd_folder_show(
     let mut positional_id: Option<String> = None;
     let mut flag_id: Option<String> = None;
     let mut mode: Option<&'static str> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
@@ -459,10 +439,7 @@ async fn cmd_folder_show(
     if mode == Some("facts_only") {
         validate_folder_facts_only(&resp)?;
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            crate::print_json(&resp)?;
         } else {
             let mut out = TextOutputBuilder::new(opts.unsafe_raw);
             push_folder_plain(&mut out, &resp, true, &HashMap::new());
@@ -475,14 +452,13 @@ async fn cmd_folder_show(
         let mut pi_seen = HashSet::new();
         let mut pi_warnings = Vec::new();
         let framed = frame_folder_view(resp, opts.unsafe_raw, &mut pi_seen, &mut pi_warnings)?;
-        let mut out = serde_json::to_value(&framed)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&framed).internal_err()?;
         if !pi_warnings.is_empty()
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert("pi_warnings".into(), json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let list_titles = if resp.list_ids.is_empty() {
             HashMap::new()
@@ -513,13 +489,8 @@ async fn cmd_folder_update(
     let mut tags: Option<Vec<String>> = None;
     let mut clear_tags = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("title") => title = Some(next_str(parser)?),
             Long("description") => description = Some(next_str(parser)?),
             Long("clear-description") => clear_description = true,
@@ -637,8 +608,7 @@ async fn cmd_folder_update(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let agent_wire_ids = match raw_agents {
@@ -681,10 +651,7 @@ async fn cmd_folder_update(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let folder_id = crate::text_fence::plain_typed_id(IdKind::Folder, &resp.folder_id);
         println!(
@@ -703,13 +670,8 @@ async fn cmd_folder_delete(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("folder delete", other)),
         }
@@ -723,8 +685,7 @@ async fn cmd_folder_delete(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
     let mut req = DeleteShareableFolderRequestDto::default();
     sign_request_with_device(
@@ -746,10 +707,7 @@ async fn cmd_folder_delete(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let folder_id = crate::text_fence::plain_typed_id(IdKind::Folder, &resp.folder_id);
         println!("Deleted folder {folder_id} (deleted={})", resp.deleted);
