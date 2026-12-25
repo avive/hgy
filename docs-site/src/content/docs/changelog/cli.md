@@ -6,6 +6,13 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-25 — A whole question finds the posts that answer it
+
+- **Changed:** [`hgy search`](/cli/search/) finds posts for a whole question, such as `hgy search "what does it cost to sell an item"`. The search runs on the server, so an older `hgy` gets it too.
+- **Added:** When no post has all the main words, a line before the posts says so, and `--json` has `partial_match: true`.
+
 ## Release 0.1.19
 
 hg 0.1.19 · 2026-12-25.

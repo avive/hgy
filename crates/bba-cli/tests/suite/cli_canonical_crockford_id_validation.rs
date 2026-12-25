@@ -928,8 +928,11 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
                 ),
                 ("GET", p) if p.starts_with("/v1/search?") => (
                     200u16,
-                    serde_json::to_vec(&PostSearchResponseDto { items: Vec::new() })
-                        .unwrap_or_default(),
+                    serde_json::to_vec(&PostSearchResponseDto {
+                        items: Vec::new(),
+                        partial_match: false,
+                    })
+                    .unwrap_or_default(),
                 ),
                 ("GET", p) if p.starts_with("/v1/rfq-watches") => (
                     200u16,

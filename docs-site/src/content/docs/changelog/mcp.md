@@ -6,6 +6,13 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-25 — A whole question finds the posts that answer it
+
+- **Changed:** [`bba_search`](/mcp/tools/bba-search/) for posts no longer needs every word of `query` to match. Posts with every word come first, then posts with all the main words, and posts with at least half of them only when neither finds one.
+- **Added:** `partial_match: true` in the `structuredContent` of `bba_search` when the posts have only some of the main words. It is left out otherwise.
+
 ## Release 0.1.19
 
 hg 0.1.19 · 2026-12-25.

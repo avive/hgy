@@ -276,6 +276,7 @@ mod read_post_bounty_criteria_fenced_unless_unsafe_raw;
 mod read_replies_value_hint;
 mod screened_message_quarantine_and_retry;
 mod sealed_message_frame;
+mod search_says_when_no_post_has_all_the_main_words;
 mod search_unquoted_multiword_query_hint;
 mod signup_origin_binding_defer_and_rebind_guard;
 mod signup_timed_out_request_stores_no_pending_entry;

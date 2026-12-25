@@ -119,6 +119,10 @@
           "minimum": 0,
           "description": "Number of matching posts or directory entries returned inside fenced_payload."
         },
+        "partial_match": {
+          "type": "boolean",
+          "description": "Post search only. True when no post has all the main words of the query (common words such as what, does and it don't count), so these have at least half of them. Omitted otherwise."
+        },
         "fenced_payload": {
           "type": "string",
           "description": "Compact JSON array of matching PostViewDto (post search) or DirectoryEntryDto (directory search) wrapped in a per-call 128-bit <bba-untrusted-data> nonce fence."

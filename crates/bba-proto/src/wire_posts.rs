@@ -107,6 +107,11 @@ pub struct ReplyPageDto {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct PostSearchResponseDto {
     pub items: Vec<PostViewDto>,
+    /// `true` when no post has all the main words of `q`, which are the words left without common
+    /// ones such as `what`, `does` and `it`. The items then have at least half of them. Omitted
+    /// when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_match: bool,
 }
 
 /// Default page size for `GET /v1/posts` and `hgy posts`.

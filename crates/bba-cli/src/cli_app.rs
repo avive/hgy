@@ -3517,6 +3517,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     .await?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: PostSearchResponseDto = client.get_json(&path, None).await?;
+    let partial_match = resp.partial_match;
     let hits = resp.items;
     if mode == Some("facts_only") {
         for h in &hits {
@@ -3541,8 +3542,11 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         for h in hits {
             framed.push(frame_post_view(h, opts.unsafe_raw)?);
         }
-        let mut value =
-            serde_json::to_value(PostSearchResponseDto { items: framed }).unwrap_or_default();
+        let mut value = serde_json::to_value(PostSearchResponseDto {
+            items: framed,
+            partial_match,
+        })
+        .unwrap_or_default();
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
         print_json(&value)?;
     } else {
@@ -3570,6 +3574,10 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         if hits.is_empty() {
             out.push_label("No matching posts found.");
+        } else if partial_match {
+            out.push_label(
+                "No post has all the main words of your search. These have at least half of them.",
+            );
         }
         for h in &hits {
             if filtered_ids.contains(&h.id) {

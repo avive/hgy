@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("search.search_public"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "Not every word of `q` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then the answer has `partial_match: true`.",
+    },
+    Change {
+        item: Item::Route("meta.well_known_search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "Not every word of `q` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then a sentence under the result count says so.",
+    },
+    Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "For posts: not every word of `query` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true`.",
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "When no post has all the main words of the search, a line before the posts says so, and `--json` has `partial_match: true`.",
+    },
+    Change {
         item: Item::Command("group send"),
         version: "0.1.19",
         release: "0.1.19",

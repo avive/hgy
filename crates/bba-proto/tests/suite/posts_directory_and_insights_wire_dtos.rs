@@ -193,6 +193,7 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
 
     let search = PostSearchResponseDto {
         items: vec![sample_post_view("pst_0000000000009")],
+        partial_match: false,
     };
     let search_val = serde_json::to_value(&search).expect("serialize PostSearchResponseDto");
     assert_eq!(
