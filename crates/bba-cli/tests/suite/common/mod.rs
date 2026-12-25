@@ -1,6 +1,7 @@
 pub mod callback_capture;
 pub mod connect_proxy_double;
 pub mod files;
+pub mod following;
 pub mod http1;
 pub mod https_test_server;
 pub mod intercepting_proxy_double;

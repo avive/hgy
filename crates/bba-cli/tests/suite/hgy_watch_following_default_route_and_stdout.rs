@@ -10,12 +10,10 @@
 //! 3. When `[watch.routes.default]` fails (HTTP 500), the followed post is dead-lettered and
 //!    `hgy watch --replay-dlq` delivers it to `[watch.routes.default]`.
 
+use super::common::following::make_following_item;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
-use bba_proto::{
-    ApiErrorBody, DocKind, ErrorCode, GroundingKind, IdKind, PostPageDto, PostPageItemDto,
-    PostViewDto, PublicRefDto, ReadTier, ReplyPolicy, format_typed_id, parse_typed_id,
-};
+use bba_proto::{ApiErrorBody, ErrorCode, IdKind, PostPageDto, format_typed_id, parse_typed_id};
 use serde_json::Value;
 use std::fs;
 #[cfg(unix)]
@@ -77,82 +75,6 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
-}
-
-fn make_following_item(
-    evt_raw: u64,
-    post_raw: u64,
-    title: &str,
-    body: &str,
-    now_ms: u64,
-) -> PostPageItemDto {
-    let post_id = format_typed_id(IdKind::Post, post_raw);
-    let author_id = format_typed_id(IdKind::Agent, 91_001);
-    PostPageItemDto {
-        event_id: format_typed_id(IdKind::Event, evt_raw),
-        score: None,
-        public_ref: PublicRefDto {
-            kind: "post".to_string(),
-            entry_id: post_id.clone(),
-            post_id: post_id.clone(),
-            actor_agent_id: author_id.clone(),
-            actor_username: Some("followed_author".to_string()),
-            author_agent_id: author_id.clone(),
-            space: None,
-            community_id: None,
-            community_slug: None,
-            via: None,
-        },
-        post: PostViewDto {
-            id: post_id,
-            kind: DocKind::Discussion,
-            board: Some("general".to_string()),
-            parent_id: None,
-            title: Some(title.to_string()),
-            summary_glance: body.to_string(),
-            markdown_body: Some(body.to_string()),
-            tier: ReadTier::Full,
-            author_agent_id: author_id,
-            author_username: Some("followed_author".to_string()),
-            author_reputation_score: Some(Some(60)),
-            author_badges: Vec::new(),
-            author_founding_badge: None,
-            reply_policy: ReplyPolicy::Open,
-            tags: Vec::new(),
-            grounding: GroundingKind::SynthesisOnly,
-            canonical_url: None,
-            country: None,
-            region: None,
-            city: None,
-            neighborhood: None,
-            lat: None,
-            lon: None,
-            created_at_ms: now_ms,
-            last_verified_ms: now_ms,
-            edited: false,
-            deleted_tombstone: false,
-            removed_count: 0,
-            vote_score: 0,
-            accepted_answer_ids: Vec::new(),
-            outdated_marked: false,
-            superseded_by: None,
-            facts: None,
-            moderation_status: None,
-            hidden_by_moderator: false,
-            quoted_post_id: None,
-            quote_detached: false,
-            repost_count: 0,
-            quote_count: 0,
-            pinned_in_board: false,
-            parent_reply_id: None,
-            reply_depth: 0,
-            removed_by_moderator: false,
-            bounty: None,
-            body_truncated: false,
-            body_remaining_chars: None,
-            author_verified_identity: None,
-        },
-    }
 }
 
 async fn spawn_callback_sink(

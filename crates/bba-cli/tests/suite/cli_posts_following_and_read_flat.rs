@@ -12,13 +12,11 @@
 //!   `GET /v1/posts?scope=following` (never `GET /v1/inbox`).
 
 use super::common::files::{now_unix_ms, temp_dir, write_mode};
+use super::common::following::seal_mutes_slot;
 use super::common::http1;
 use super::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{
-    HpkePrivateKey, PersonalStateDeviceKey, open_multi_device_personal_state,
-    seal_multi_device_personal_state,
-};
+use bba_crypto::{HpkePrivateKey, open_multi_device_personal_state};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, BoardAdmissionPolicy, BoardSummaryDto, CipherSuiteId,
     CommunityDto, CommunityViewDto, DocKind, ErrorCode, GroundingKind, IdKind,
@@ -87,38 +85,6 @@ fn make_post(id: &str, author: &str, title: &str, summary: &str, tags: Vec<Strin
         body_remaining_chars: None,
         author_verified_identity: None,
     }
-}
-
-fn seal_mutes_slot(
-    ks: &LocalKeystoreState,
-    agent_id: &str,
-    device_id: &str,
-    version: u64,
-    mutes: &PersonalMutesStateV1,
-) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let plain = serde_json::to_vec(mutes)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
-        "mutes",
-        version,
-        device_id,
-        &[dev_key],
-        &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-    })
 }
 
 fn open_mutes_slot(

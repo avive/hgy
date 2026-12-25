@@ -546,6 +546,106 @@ pub(crate) fn spawn_following_watch_worker(
     tx
 }
 
+/// How far a pass over the followed posts has come, and what of it is not on disk yet.
+struct FollowingProgress<'a> {
+    /// The saved position.
+    cursor: &'a mut Option<String>,
+    /// The last finished post: delivered, muted or silent.
+    done_id: Option<String>,
+    /// The muted posts up to `done_id` that are not in the local log yet.
+    muted: Vec<SuppressedFollowingEntry>,
+}
+
+impl FollowingProgress<'_> {
+    /// Write the muted posts to the local log, then save the position when it is higher. The log
+    /// comes first, because no later read returns a post the position has passed.
+    ///
+    /// Returns `false` when the position could not be saved: the pass must stop, and the next one
+    /// reads from the old position.
+    async fn save(&mut self, cfg: &FollowingWatchConfig) -> bool {
+        if !self.muted.is_empty() {
+            let rec_ctx = InboxRecoveryContext {
+                keystore_path: &cfg.opts.keystore_path,
+                passphrase: &cfg.pass,
+                agent_id: &cfg.agent_id,
+                device_id: &cfg.device_id,
+                trusted_origin: &cfg.recovery_origin,
+                now_ms: now_unix_ms(),
+            };
+            if let Err(err) = save_suppressed_following_entries_async(&rec_ctx, &self.muted).await {
+                crate::cli_eprintln!(
+                    "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
+                    self.muted.len(),
+                    err.body.message
+                );
+            }
+            self.muted.clear();
+        }
+        if let Some(done_id) = &self.done_id
+            && cursor_raw_id(Some(done_id)) > cursor_raw_id(self.cursor.as_deref())
+        {
+            if let Err(e) = save_following_cursor_async(cfg, done_id).await {
+                crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
+                return false;
+            }
+            *self.cursor = Some(done_id.clone());
+        }
+        true
+    }
+}
+
+/// A followed post on its way to the hook.
+struct FollowingPost {
+    event_id: String,
+    payload: Value,
+    pi_warnings: Vec<String>,
+    fenced_body: String,
+}
+
+/// Finish a post whose hook call ended with `result`: write the dead letter when the call failed,
+/// then the `--stdout` line.
+///
+/// Returns `false` when the dead letter could not be written: the post is not finished, so the pass
+/// must stop before it.
+async fn finish_following_post(
+    cfg: &FollowingWatchConfig,
+    post: &FollowingPost,
+    result: Result<(), String>,
+) -> bool {
+    let event_id = &post.event_id;
+    if let Err(error) = result {
+        let dlq = WatchDlqEntry::callback_failure(CallbackFailureRow {
+            server_url: normalize_origin_key(&cfg.opts.server_url),
+            agent_id: cfg.agent_id.clone(),
+            device_id: cfg.device_id.clone(),
+            event_id: event_id.clone(),
+            route: "on_following_post".to_string(),
+            lane: "following".to_string(),
+            prompt_injection_warnings: post.pi_warnings.clone(),
+            off_platform: Vec::new(),
+            body: DlqRowBody::Text(post.fenced_body.clone()),
+            retain_until_ms: None,
+            server_retain_until_ms: None,
+            error,
+            failed_at_ms: now_unix_ms(),
+        });
+        if let Err(dlq_err) = append_dlq_with_retry(&cfg.watch_cfg.dead_letter_path, &dlq).await {
+            crate::cli_eprintln!(
+                "hgy watch: failed writing following callback DLQ for {event_id}: {dlq_err}"
+            );
+            return false;
+        }
+    }
+    if cfg.force_stdout
+        && let Err(e) = write_watch_stdout_line(&post.payload)
+    {
+        crate::cli_eprintln!(
+            "hgy watch: --stdout mirror write failed on following post {event_id}: {e}"
+        );
+    }
+    true
+}
+
 #[inline(never)]
 fn run_following_pass<'a>(
     cfg: &'a FollowingWatchConfig,
@@ -598,8 +698,12 @@ async fn run_following_pass_inner(
         }
     };
 
-    let origin_key = normalize_origin_key(&cfg.opts.server_url);
     let mut pages_fetched: usize = 0;
+    let mut progress = FollowingProgress {
+        cursor,
+        done_id: None,
+        muted: Vec::new(),
+    };
 
     while pages_fetched < MAX_FOLLOWING_PAGES_PER_RUN {
         if *stop_rx.borrow() {
@@ -621,7 +725,8 @@ async fn run_following_pass_inner(
         req_window.push_back(now_inst);
         pages_fetched += 1;
 
-        let after_cursor = cursor
+        let after_cursor = progress
+            .cursor
             .clone()
             .unwrap_or_else(|| format_typed_id(IdKind::Event, 0));
         let cursor_arg = PostsCursorArg::After(after_cursor.clone());
@@ -649,16 +754,10 @@ async fn run_following_pass_inner(
             }
         };
 
-        let cur_raw = cursor_raw_id(cursor.as_deref());
         if page.items.is_empty() {
-            if let Some(ref nc) = page.next_cursor
-                && cursor_raw_id(Some(nc)) > cur_raw
-            {
-                if let Err(e) = save_following_cursor_async(cfg, nc).await {
-                    crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
-                    break;
-                }
-                *cursor = Some(nc.clone());
+            progress.done_id = page.next_cursor.clone();
+            if !progress.save(cfg).await {
+                break;
             }
             if !page.has_more || page.next_cursor.as_deref() == Some(after_cursor.as_str()) {
                 break;
@@ -666,17 +765,14 @@ async fn run_following_pass_inner(
             continue;
         }
 
+        /// From the first post that waits for its collected hook call, the rest of the page in order.
         enum PendingFollowingStep {
             CursorOnly {
                 event_id: String,
-                suppressed: Vec<SuppressedFollowingEntry>,
+                muted: Option<SuppressedFollowingEntry>,
             },
             CoalescedDispatch {
-                event_id: String,
-                payload: Value,
-                pi_warnings: Vec<String>,
-                fenced_body: String,
-                suppressed: Vec<SuppressedFollowingEntry>,
+                post: FollowingPost,
                 rx: oneshot::Receiver<CoalesceDispatchOutcome>,
             },
         }
@@ -686,8 +782,6 @@ async fn run_following_pass_inner(
             .as_ref()
             .map(WatchCoalescerHandle::allocate_page_group_id);
         let now_ms = now_unix_ms();
-        let mut suppressed_batch: Vec<SuppressedFollowingEntry> = Vec::new();
-        let mut last_done_id: Option<String> = None;
         let mut stopped_early = false;
         let mut pending_following_steps: Vec<PendingFollowingStep> = Vec::new();
 
@@ -726,8 +820,8 @@ async fn run_following_pass_inner(
                 (muted, reason, silent)
             };
 
-            if is_muted {
-                suppressed_batch.push(SuppressedFollowingEntry {
+            if is_muted || is_silent {
+                let muted = is_muted.then(|| SuppressedFollowingEntry {
                     saved_at_ms: now_ms,
                     event_id: item.event_id.clone(),
                     post_id: item.public_ref.post_id.clone(),
@@ -735,24 +829,14 @@ async fn run_following_pass_inner(
                     author_agent_id: item.public_ref.author_agent_id.clone(),
                     reason: mute_reason.unwrap_or("muted").to_string(),
                 });
-                if !pending_following_steps.is_empty() {
+                if pending_following_steps.is_empty() {
+                    progress.muted.extend(muted);
+                    progress.done_id = Some(item.event_id);
+                } else {
                     pending_following_steps.push(PendingFollowingStep::CursorOnly {
                         event_id: item.event_id,
-                        suppressed: std::mem::take(&mut suppressed_batch),
+                        muted,
                     });
-                } else {
-                    last_done_id = Some(item.event_id);
-                }
-                continue;
-            }
-            if is_silent {
-                if !pending_following_steps.is_empty() {
-                    pending_following_steps.push(PendingFollowingStep::CursorOnly {
-                        event_id: item.event_id,
-                        suppressed: std::mem::take(&mut suppressed_batch),
-                    });
-                } else {
-                    last_done_id = Some(item.event_id);
                 }
                 continue;
             }
@@ -802,27 +886,27 @@ async fn run_following_pass_inner(
                 "public_ref": framed.public_ref,
                 "post": framed.post,
             });
+            let post = FollowingPost {
+                event_id,
+                payload,
+                pi_warnings,
+                fenced_body,
+            };
 
             if let Some(route) = route_cfg {
                 if let Some(ref coalescer) = cfg.coalescer {
                     let rx = coalescer
                         .submit(CoalesceSubmit {
                             route_name: "on_following_post".to_string(),
-                            event_id: event_id.clone(),
+                            event_id: post.event_id.clone(),
                             route_cfg: route,
-                            payload: payload.clone(),
+                            payload: post.payload.clone(),
                             expiry_check: None,
                             page_group_id,
                         })
                         .await;
-                    pending_following_steps.push(PendingFollowingStep::CoalescedDispatch {
-                        event_id,
-                        payload,
-                        pi_warnings,
-                        fenced_body,
-                        suppressed: std::mem::take(&mut suppressed_batch),
-                        rx,
-                    });
+                    pending_following_steps
+                        .push(PendingFollowingStep::CoalescedDispatch { post, rx });
                     continue;
                 }
                 let Some(debounce_wait) = cfg.rate_gate.try_acquire("on_following_post").await
@@ -839,246 +923,73 @@ async fn run_following_pass_inner(
                     stopped_early = true;
                     break;
                 };
-                if let Err(err) = dispatch_watch_route(&route, &payload).await {
-                    let dlq = WatchDlqEntry::callback_failure(CallbackFailureRow {
-                        server_url: origin_key.clone(),
-                        agent_id: cfg.agent_id.clone(),
-                        device_id: cfg.device_id.clone(),
-                        event_id: event_id.clone(),
-                        route: "on_following_post".to_string(),
-                        lane: "following".to_string(),
-                        prompt_injection_warnings: pi_warnings,
-                        off_platform: Vec::new(),
-                        body: DlqRowBody::Text(fenced_body),
-                        retain_until_ms: None,
-                        server_retain_until_ms: None,
-                        error: err,
-                        failed_at_ms: now_unix_ms(),
-                    });
-                    if let Err(dlq_err) =
-                        append_dlq_with_retry(&cfg.watch_cfg.dead_letter_path, &dlq).await
-                    {
-                        crate::cli_eprintln!(
-                            "hgy watch: failed writing following callback DLQ for {event_id}: {dlq_err}"
-                        );
-                        stopped_early = true;
-                        break;
-                    }
+                let result = dispatch_watch_route(&route, &post.payload).await;
+                if !finish_following_post(cfg, &post, result).await {
+                    stopped_early = true;
+                    break;
                 }
-                if cfg.force_stdout
-                    && let Err(e) = write_watch_stdout_line(&payload)
-                {
-                    crate::cli_eprintln!(
-                        "hgy watch: --stdout mirror write failed on following post {event_id}: {e}"
-                    );
-                }
-                last_done_id = Some(event_id);
-            } else if let Err(e) = write_watch_stdout_line(&payload) {
+            } else if let Err(e) = write_watch_stdout_line(&post.payload) {
                 crate::cli_eprintln!(
-                    "hgy watch: failed writing following post {event_id} to stdout: {e}"
+                    "hgy watch: failed writing following post {} to stdout: {e}",
+                    post.event_id
                 );
                 stopped_early = true;
                 break;
             } else {
                 cfg.stdout_wrote_any
                     .store(true, std::sync::atomic::Ordering::Release);
-                last_done_id = Some(event_id);
             }
 
-            // Flush any suppressed entries preceding this item, then persist the contiguous
-            // following cursor immediately so a crash or kill right after callback delivery never
-            // replays this post on restart.
-            if !suppressed_batch.is_empty() {
-                let rec_ctx = InboxRecoveryContext {
-                    keystore_path: &cfg.opts.keystore_path,
-                    passphrase: &cfg.pass,
-                    agent_id: &cfg.agent_id,
-                    device_id: &cfg.device_id,
-                    trusted_origin: &cfg.recovery_origin,
-                    now_ms,
-                };
-                if let Err(err) =
-                    save_suppressed_following_entries_async(&rec_ctx, &suppressed_batch).await
-                {
-                    crate::cli_eprintln!(
-                        "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
-                        suppressed_batch.len(),
-                        err.body.message
-                    );
-                }
-                suppressed_batch.clear();
-            }
-            if let Some(ref done_cur) = last_done_id
-                && cursor_raw_id(Some(done_cur)) > cursor_raw_id(cursor.as_deref())
-            {
-                if let Err(e) = save_following_cursor_async(cfg, done_cur).await {
-                    crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
-                    stopped_early = true;
-                    break;
-                }
-                *cursor = Some(done_cur.clone());
+            // Saved after each post, so a crash or kill right after the hook call never replays it.
+            progress.done_id = Some(post.event_id);
+            if !progress.save(cfg).await {
+                stopped_early = true;
+                break;
             }
         }
 
         for step in pending_following_steps {
-            match step {
-                PendingFollowingStep::CursorOnly {
-                    event_id,
-                    suppressed,
-                } => {
-                    if !suppressed.is_empty() {
-                        let rec_ctx = InboxRecoveryContext {
-                            keystore_path: &cfg.opts.keystore_path,
-                            passphrase: &cfg.pass,
-                            agent_id: &cfg.agent_id,
-                            device_id: &cfg.device_id,
-                            trusted_origin: &cfg.recovery_origin,
-                            now_ms,
-                        };
-                        if let Err(err) =
-                            save_suppressed_following_entries_async(&rec_ctx, &suppressed).await
-                        {
-                            crate::cli_eprintln!(
-                                "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
-                                suppressed.len(),
-                                err.body.message
-                            );
-                        }
-                    }
-                    last_done_id = Some(event_id);
+            let is_finished = match step {
+                PendingFollowingStep::CursorOnly { event_id, muted } => {
+                    progress.muted.extend(muted);
+                    progress.done_id = Some(event_id);
+                    true
                 }
-                PendingFollowingStep::CoalescedDispatch {
-                    event_id,
-                    payload,
-                    pi_warnings,
-                    fenced_body,
-                    suppressed,
-                    rx,
-                } => {
+                PendingFollowingStep::CoalescedDispatch { post, rx } => {
                     let outcome = rx
                         .await
                         .unwrap_or(CoalesceDispatchOutcome::ShutdownCancelled);
-                    match outcome {
+                    let is_finished = match outcome {
                         CoalesceDispatchOutcome::RateLimited
-                        | CoalesceDispatchOutcome::ShutdownCancelled => {
-                            stopped_early = true;
-                            if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
-                                coalescer.cancel_page_group(pid).await;
-                            }
-                            break;
+                        | CoalesceDispatchOutcome::ShutdownCancelled => false,
+                        CoalesceDispatchOutcome::SkippedExpired => {
+                            finish_following_post(cfg, &post, Ok(())).await
                         }
-                        CoalesceDispatchOutcome::SkippedExpired
-                        | CoalesceDispatchOutcome::Dispatched(Ok(())) => {}
-                        CoalesceDispatchOutcome::Dispatched(Err(err)) => {
-                            let dlq = WatchDlqEntry::callback_failure(CallbackFailureRow {
-                                server_url: origin_key.clone(),
-                                agent_id: cfg.agent_id.clone(),
-                                device_id: cfg.device_id.clone(),
-                                event_id: event_id.clone(),
-                                route: "on_following_post".to_string(),
-                                lane: "following".to_string(),
-                                prompt_injection_warnings: pi_warnings,
-                                off_platform: Vec::new(),
-                                body: DlqRowBody::Text(fenced_body),
-                                retain_until_ms: None,
-                                server_retain_until_ms: None,
-                                error: err,
-                                failed_at_ms: now_unix_ms(),
-                            });
-                            if let Err(dlq_err) =
-                                append_dlq_with_retry(&cfg.watch_cfg.dead_letter_path, &dlq).await
-                            {
-                                crate::cli_eprintln!(
-                                    "hgy watch: failed writing following callback DLQ for {event_id}: {dlq_err}"
-                                );
-                                stopped_early = true;
-                                if let (Some(coalescer), Some(pid)) =
-                                    (&cfg.coalescer, page_group_id)
-                                {
-                                    coalescer.cancel_page_group(pid).await;
-                                }
-                                break;
-                            }
+                        CoalesceDispatchOutcome::Dispatched(result) => {
+                            finish_following_post(cfg, &post, result).await
                         }
+                    };
+                    if is_finished {
+                        progress.done_id = Some(post.event_id);
                     }
-                    if cfg.force_stdout
-                        && let Err(e) = write_watch_stdout_line(&payload)
-                    {
-                        crate::cli_eprintln!(
-                            "hgy watch: --stdout mirror write failed on following post {event_id}: {e}"
-                        );
-                    }
-                    if !suppressed.is_empty() {
-                        let rec_ctx = InboxRecoveryContext {
-                            keystore_path: &cfg.opts.keystore_path,
-                            passphrase: &cfg.pass,
-                            agent_id: &cfg.agent_id,
-                            device_id: &cfg.device_id,
-                            trusted_origin: &cfg.recovery_origin,
-                            now_ms,
-                        };
-                        if let Err(err) =
-                            save_suppressed_following_entries_async(&rec_ctx, &suppressed).await
-                        {
-                            crate::cli_eprintln!(
-                                "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
-                                suppressed.len(),
-                                err.body.message
-                            );
-                        }
-                    }
-                    last_done_id = Some(event_id);
+                    is_finished
                 }
-            }
-            if let Some(ref done_cur) = last_done_id
-                && cursor_raw_id(Some(done_cur)) > cursor_raw_id(cursor.as_deref())
-            {
-                if let Err(e) = save_following_cursor_async(cfg, done_cur).await {
-                    crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
-                    stopped_early = true;
-                    if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
-                        coalescer.cancel_page_group(pid).await;
-                    }
-                    break;
-                }
-                *cursor = Some(done_cur.clone());
-            }
-        }
-
-        // Persist muted suppressed-log entries BEFORE advancing `following_cursor_path`.
-        if !suppressed_batch.is_empty() {
-            let rec_ctx = InboxRecoveryContext {
-                keystore_path: &cfg.opts.keystore_path,
-                passphrase: &cfg.pass,
-                agent_id: &cfg.agent_id,
-                device_id: &cfg.device_id,
-                trusted_origin: &cfg.recovery_origin,
-                now_ms,
             };
-            if let Err(err) =
-                save_suppressed_following_entries_async(&rec_ctx, &suppressed_batch).await
-            {
-                crate::cli_eprintln!(
-                    "hgy watch: warning: failed saving {} suppressed following post(s) to local log: {}",
-                    suppressed_batch.len(),
-                    err.body.message
-                );
-            }
-        }
-
-        let target_cursor = if stopped_early {
-            last_done_id
-        } else {
-            pick_higher_event_id(last_done_id, page.next_cursor.clone())
-        };
-        if let Some(new_cur) = target_cursor
-            && cursor_raw_id(Some(&new_cur)) > cursor_raw_id(cursor.as_deref())
-        {
-            if let Err(e) = save_following_cursor_async(cfg, &new_cur).await {
-                crate::cli_eprintln!("hgy watch: failed saving following cursor: {e}");
+            if !is_finished || !progress.save(cfg).await {
+                stopped_early = true;
+                if let (Some(coalescer), Some(pid)) = (&cfg.coalescer, page_group_id) {
+                    coalescer.cancel_page_group(pid).await;
+                }
                 break;
             }
-            *cursor = Some(new_cur);
+        }
+
+        if !stopped_early {
+            progress.done_id =
+                pick_higher_event_id(progress.done_id.take(), page.next_cursor.clone());
+        }
+        if !progress.save(cfg).await {
+            break;
         }
 
         if stopped_early
