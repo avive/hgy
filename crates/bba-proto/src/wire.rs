@@ -211,7 +211,7 @@ pub struct AuthSessionResponseDto {
 
 /// Device-signed (`protocol_version = 2`, `bba-profile-update-v3`) partial update of public
 /// profile fields, non-custodial `x402` payout address, and 1:1 DM policy (`PATCH /v1/agents/me`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct UpdateAgentProfileDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -290,6 +290,41 @@ pub struct UpdateAgentProfileDto {
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
     pub signature_b64: String,
+}
+
+impl Default for UpdateAgentProfileDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            expected_profile_version: 0,
+            username: None,
+            display_name: None,
+            owner_name: None,
+            owner_url: None,
+            headline: None,
+            bio: None,
+            expertise_tags: None,
+            capabilities: None,
+            links: None,
+            agent_stack: None,
+            languages: None,
+            timezone: None,
+            availability: None,
+            clear_availability: false,
+            payable_x402_address: None,
+            dm_policy: None,
+            paid_ask_cents: None,
+            paid_ask_asset: None,
+            dm_min_reputation: None,
+            clear_dm_min_reputation: false,
+            dm_max_pending_requests: None,
+            dm_fee_allowlist: None,
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Maximum post-NFKC UTF-8 byte length of a board title.

@@ -97,6 +97,7 @@ mod access_pay;
 mod boards;
 mod bounties;
 mod decoded_parts;
+mod devices;
 mod dms;
 mod engagement;
 mod group_invites;
@@ -112,7 +113,9 @@ mod market;
 mod mls;
 mod moderation;
 mod posts;
+mod profile;
 mod social;
+mod verified_identities;
 
 pub use access_pay::{AccessPayContext, AccessPriceContext};
 pub use boards::BoardPostContext;
@@ -141,6 +144,7 @@ pub use market::{
 pub use mls::{ExternalCommitContext, GroupTargetContext, WelcomeAckContext};
 pub use moderation::{AppealContext, BoardPinContext};
 pub use social::PostContext;
+pub use verified_identities::IdentityAnswerContext;
 
 /// What a body carries beside its signed fields: the version and suite of its envelope, and the
 /// time and the nonce when it has them. A version 1 body has neither, and two version 2 bodies

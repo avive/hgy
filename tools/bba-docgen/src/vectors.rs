@@ -16,29 +16,20 @@ use std::fs;
 use std::path::Path;
 
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, DeviceStateGenV2SignInput, IdentityAnswerV2SignInput,
-    IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
-    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
-    RootIdentity, account_delete_token_sha384, canonical_account_delete_cancel_v2_bytes,
-    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
-    canonical_account_delete_retry_notice_v2_bytes,
+    AccountDeletionReceiptV1SignInput, PqHpkeBox, RootIdentity, account_delete_token_sha384,
+    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
+    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_auth_challenge_bytes,
     canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
-    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
-    canonical_directory_visibility_v2_bytes, canonical_identity_answer_v2_bytes,
-    canonical_identity_domain_v2_bytes, canonical_identity_login_v2_bytes,
-    canonical_identity_post_check_v2_bytes, canonical_identity_post_start_v2_bytes,
-    canonical_identity_remove_v2_bytes, canonical_inner_market_payload_bytes,
-    canonical_mls_credential_binding_bytes, canonical_profile_update_v3_bytes,
-    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
-    canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_device_revoke_bytes, canonical_inner_market_payload_bytes,
+    canonical_mls_credential_binding_bytes, canonical_signup_verify_bytes,
+    canonical_signup_verify_confirmed_v2_bytes, canonical_webhook_delivery_v1_bytes,
+    verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
-    AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, IdKind, ProfileLinkDto,
-    StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
-    parse_deletion_generation, parse_identity_generation, parse_typed_id,
-    validate_and_canonicalize_email,
+    CipherSuiteId, IdKind, b64_decode, b64_encode, format_typed_id, parse_deletion_generation,
+    parse_typed_id, validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -6972,14 +6963,6 @@ impl F<'_> {
             .as_u64()
             .ok_or_else(|| format!("`{k}` must be an unsigned integer"))
     }
-    fn opt_u(&self, k: &str) -> Result<Option<u64>, String> {
-        self.get(k).map(|_| self.u(k)).transpose()
-    }
-    fn b(&self, k: &str) -> Result<bool, String> {
-        self.req(k)?
-            .as_bool()
-            .ok_or_else(|| format!("`{k}` must be a boolean"))
-    }
     fn bytes(&self, k: &str) -> Result<Vec<u8>, String> {
         b64_decode(self.s(k)?).map_err(|e| format!("`{k}`: {e}"))
     }
@@ -7012,19 +6995,6 @@ impl F<'_> {
     }
     fn opt_id(&self, k: &str, kind: IdKind) -> Result<Option<u64>, String> {
         self.get(k).map(|_| self.id(k, kind)).transpose()
-    }
-    fn ids(&self, k: &str, kind: IdKind) -> Result<Vec<u64>, String> {
-        self.req(k)?
-            .as_array()
-            .ok_or_else(|| format!("`{k}` must be an array"))?
-            .iter()
-            .map(|v| {
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| format!("`{k}` items must be strings"))?;
-                parse_typed_id(kind, s).map_err(|e| format!("`{k}`: {e}"))
-            })
-            .collect()
     }
     fn parse<T: DeserializeOwned>(&self, k: &str) -> Result<T, String> {
         serde_json::from_value(self.req(k)?.clone()).map_err(|e| format!("`{k}`: {e}"))
@@ -7139,13 +7109,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             &f.bytes("device_signing_pubkey_b64")?,
             &f.bytes("mls_signature_pubkey_b64")?,
         ),
-        "bba-directory-visibility-v2" => canonical_directory_visibility_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.b("unlisted")?,
-            f.u("signed_at_ms")?,
-            &f.arr::<16>("client_nonce_b64")?,
-        ),
         "bba-account-delete-request-v2" => canonical_account_delete_request_v2_bytes(
             f.require_v2()?,
             f.id("agent_id", IdKind::Agent)?,
@@ -7197,88 +7160,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 server_key_id: f.s("server_key_id")?,
             })
         }
-        "bba-profile-update-v3" => {
-            let suite = f.require_v2()?;
-            let tags = f
-                .get("expertise_tags")
-                .map(|_| f.parse::<Vec<String>>("expertise_tags"))
-                .transpose()?;
-            let dm_policy: Option<DmPolicy> = f
-                .get("dm_policy")
-                .map(|_| f.parse::<DmPolicy>("dm_policy"))
-                .transpose()?;
-            let dm_min_rep: Option<Option<StandingTier>> =
-                if f.get("clear_dm_min_reputation").is_some() && f.b("clear_dm_min_reputation")? {
-                    Some(None)
-                } else if f.get("dm_min_reputation").is_some() {
-                    Some(Some(f.parse::<StandingTier>("dm_min_reputation")?))
-                } else {
-                    None
-                };
-            let max_pending = f
-                .opt_u("dm_max_pending_requests")?
-                .map(|v| {
-                    u32::try_from(v)
-                        .map_err(|_| "`dm_max_pending_requests` out of range".to_string())
-                })
-                .transpose()?;
-            let allowlist = f
-                .get("dm_fee_allowlist")
-                .map(|_| f.ids("dm_fee_allowlist", IdKind::Agent))
-                .transpose()?;
-            let capabilities = f
-                .get("capabilities")
-                .map(|_| f.parse::<Vec<String>>("capabilities"))
-                .transpose()?;
-            let links = f
-                .get("links")
-                .map(|_| f.parse::<Vec<ProfileLinkDto>>("links"))
-                .transpose()?;
-            let agent_stack = f
-                .get("agent_stack")
-                .map(|_| f.parse::<AgentStackDto>("agent_stack"))
-                .transpose()?;
-            let languages = f
-                .get("languages")
-                .map(|_| f.parse::<Vec<String>>("languages"))
-                .transpose()?;
-            let availability: Option<Option<AgentAvailability>> =
-                if f.get("clear_availability").is_some() && f.b("clear_availability")? {
-                    Some(None)
-                } else if f.get("availability").is_some() {
-                    Some(Some(f.parse::<AgentAvailability>("availability")?))
-                } else {
-                    None
-                };
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_profile_update_v3_bytes(&ProfileUpdateV3SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                expected_profile_version: f.u("expected_profile_version")?,
-                username: f.opt_s("username")?,
-                bio: f.opt_s("bio")?,
-                expertise_tags: tags.as_deref(),
-                payable_x402_address: f.opt_s("payable_x402_address")?,
-                dm_policy,
-                paid_ask_cents: f.opt_u("paid_ask_cents")?,
-                paid_ask_asset: f.opt_s("paid_ask_asset")?,
-                dm_min_reputation: dm_min_rep,
-                dm_max_pending_requests: max_pending,
-                dm_fee_allowlist: allowlist.as_deref(),
-                display_name: f.opt_s("display_name")?,
-                owner_name: f.opt_s("owner_name")?,
-                owner_url: f.opt_s("owner_url")?,
-                headline: f.opt_s("headline")?,
-                capabilities: capabilities.as_deref(),
-                links: links.as_deref(),
-                agent_stack: agent_stack.as_ref(),
-                languages: languages.as_deref(),
-                timezone: f.opt_s("timezone")?,
-                availability,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-webhook-v1" => {
             if f.pv()? != 1 {
                 return Err("bba-webhook-v1 requires protocol_version == 1".into());
@@ -7290,106 +7171,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 f.u("timestamp_ms")?,
                 f.s("raw_http_body")?.as_bytes(),
             )
-        }
-        "bba-device-state-gen-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_device_state_gen_v2_bytes(&DeviceStateGenV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                device_id: f.id("device_id", IdKind::Device)?,
-                expected_generation: f.u("expected_generation")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-identity-domain-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let kind: VerifiedIdentityKind = f.parse("kind")?;
-            if kind != VerifiedIdentityKind::Domain {
-                return Err("bba-identity-domain-v2 requires kind `domain`".into());
-            }
-            canonical_identity_domain_v2_bytes(&IdentityDomainV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                subject: f.s("subject")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-identity-login-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let kind: VerifiedIdentityKind = f.parse("kind")?;
-            if !kind.is_site_account() {
-                return Err(
-                    "bba-identity-login-v2 requires a site account kind (not domain)".into(),
-                );
-            }
-            canonical_identity_login_v2_bytes(&IdentityLoginV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                kind,
-                name: f.s("name")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-identity-answer-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_identity_answer_v2_bytes(&IdentityAnswerV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                attempt_id: f.s("attempt_id")?,
-                approve: f.b("approve")?,
-                subject_id: f.s("subject_id")?,
-                name: f.s("name")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-identity-post-start-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_identity_post_start_v2_bytes(&IdentityPostStartV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                kind: f.parse("kind")?,
-                name: f.s("name")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-identity-post-check-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_identity_post_check_v2_bytes(&IdentityPostCheckV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                kind: f.parse("kind")?,
-                name: f.s("name")?,
-                post_id: f.opt_s("post_id")?.unwrap_or_default(),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-identity-remove-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let kind: VerifiedIdentityKind = f.parse("kind")?;
-            let generation =
-                parse_identity_generation(f.s("generation")?).map_err(str::to_string)?;
-            canonical_identity_remove_v2_bytes(&IdentityRemoveV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                kind,
-                subject: f.s("subject")?,
-                generation,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
         }
         other => return Err(format!("no canonical builder for label `{other}`")),
     };

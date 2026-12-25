@@ -314,6 +314,20 @@ pub struct CheckIdentityRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for CheckIdentityRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            kind: VerifiedIdentityKind::Domain,
+            subject: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// What one check of a proof found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -355,6 +369,21 @@ pub struct RemoveIdentityRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for RemoveIdentityRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            kind: VerifiedIdentityKind::Domain,
+            subject: String::new(),
+            generation: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Response of `POST /v1/agents/me/identities/remove`.

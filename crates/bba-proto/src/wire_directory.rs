@@ -164,6 +164,19 @@ pub struct SetDirectoryVisibilityRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for SetDirectoryVisibilityRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            unlisted: false,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Paginated response envelope returned by `GET /v1/directory` and MCP `bba_directory`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

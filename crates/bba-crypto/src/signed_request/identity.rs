@@ -1,4 +1,4 @@
-//! Signup and devices.
+//! Signup.
 
 use super::{
     Envelope, EnvelopeVersions, SignedRequest, SigningInputError, SigningInputProblem, base64_bytes,

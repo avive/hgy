@@ -51,6 +51,19 @@ pub struct ClaimDeviceStateGenerationRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for ClaimDeviceStateGenerationRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            expected_generation: 0,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RecoverDeviceChallengeDto {

@@ -49,6 +49,20 @@ pub struct StartIdentityPostRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for StartIdentityPostRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            kind: VerifiedIdentityKind::X,
+            name: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Response of `POST /v1/agents/me/identities/post`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -81,6 +95,21 @@ pub struct CheckIdentityPostRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for CheckIdentityPostRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            kind: VerifiedIdentityKind::X,
+            name: String::new(),
+            post_id: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// What one check of a posted code found.

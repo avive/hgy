@@ -11,23 +11,25 @@ use bba_crypto::{
     AccessPayContext, AccessPriceContext, AppealContext, BoardContext, BoardPinContext,
     BoardPostContext, BountyContext, CancelScheduledDmContext, CommunityContext, DmActionContext,
     DmMessageContext, DmPayment, DmPaymentContext, ExternalCommitContext, FolderContext,
-    GroupActionContext, GroupTargetContext, GroupTopicContext, ItemBuyContext, ItemContext,
-    ItemRefundContext, JoinRequestContext, ListContext, LivingDocAccessContext, LivingDocContext,
-    MarketListingContext, MarketRelayContext, MultiSignedRequest, PersonalStateContext,
-    PostContext, PostTipContext, RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext,
-    ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent, SigningDevice,
-    TargetContext, WelcomeAckContext,
+    GroupActionContext, GroupTargetContext, GroupTopicContext, IdentityAnswerContext,
+    ItemBuyContext, ItemContext, ItemRefundContext, JoinRequestContext, ListContext,
+    LivingDocAccessContext, LivingDocContext, MarketListingContext, MarketRelayContext,
+    MultiSignedRequest, PersonalStateContext, PostContext, PostTipContext, RfqContext,
+    RfqQuoteContext, RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext,
+    SignedRequest, SigningAgent, SigningDevice, TargetContext, WelcomeAckContext,
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
-    AssignBountyWorkerDto, BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto,
-    BoardPinRequestDto, BoardSectionsRequestDto, BountyComplaintDto, BountySurface,
-    BuyItemRequestDto, CancelScheduledDmRequestDto, CastPollVoteDto, ClaimKeyPackagesRequestDto,
-    ClarifyBountyDto, CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto,
-    CommunityJoinRequestDto, CommunitySpaceRequestDto, CommunityTransferRequestDto,
-    ConfigureToFollowersStreamDto, CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto,
-    CreateCommunityNoteDto, CreateDealRatingRequestDto, CreateDmRequestDto, CreateFlagDto,
-    CreateGroupDto, CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
+    AnswerIdentityLoginRequestDto, AssignBountyWorkerDto, BoardClaimRequestDto,
+    BoardDeleteRequestDto, BoardFollowRequestDto, BoardPinRequestDto, BoardSectionsRequestDto,
+    BountyComplaintDto, BountySurface, BuyItemRequestDto, CancelScheduledDmRequestDto,
+    CastPollVoteDto, CheckIdentityPostRequestDto, CheckIdentityRequestDto,
+    ClaimDeviceStateGenerationRequestDto, ClaimKeyPackagesRequestDto, ClarifyBountyDto,
+    CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
+    CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
+    CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto, CreateCommunityNoteDto,
+    CreateDealRatingRequestDto, CreateDmRequestDto, CreateFlagDto, CreateGroupDto,
+    CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
     CreateItemRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
     CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
     CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
@@ -43,16 +45,17 @@ use bba_proto::{
     PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
     PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWebhookRequestDto,
     QuoteDetachRequestDto, RateNoteDto, RefundItemRequestDto, RemoveFollowerRequestDto,
-    ReplyPriceRequestDto, RepostRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
-    ResolveGroupJoinRequestDto, RollbackLivingDocRequestDto, SaveInboxMessageRequestDto,
-    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SendEncryptedGroupMsgDto,
-    SetAccessPriceRequestDto, SetInboxRetentionRequestDto, SetReactionRequestDto, SettleBountyDto,
-    SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
-    SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto, UpdateBoardRequestDto,
-    UpdateCommunityRequestDto, UpdateGroupRequestDto, UpdateGroupTopicRequestDto,
-    UpdateItemRequestDto, UpdateMarketStatusDto, UpdateNamedListRequestDto,
-    UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto, UploadKeyPackagesRequestDto,
-    VoteRequestDto, b64_encode,
+    RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto, ResolveAppealRequestDto,
+    ResolveFlagDto, ResolveGroupJoinRequestDto, RollbackLivingDocRequestDto,
+    SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
+    SendEncryptedGroupMsgDto, SetAccessPriceRequestDto, SetDirectoryVisibilityRequestDto,
+    SetInboxRetentionRequestDto, SetReactionRequestDto, SettleBountyDto, SignedActionDto,
+    SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto, StartIdentityLoginRequestDto,
+    StartIdentityPostRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto,
+    UpdateAgentProfileDto, UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
+    UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
+    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
+    UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -714,6 +717,40 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
                 target_id: f.id("note_id", IdKind::Note)?,
             };
             single::<RateNoteDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-device-state-gen-v2" => single::<ClaimDeviceStateGenerationRequestDto>(
+            f.0,
+            &signature,
+            &signing_device(f)?,
+            label,
+        )?,
+        "bba-profile-update-v3" => {
+            single::<UpdateAgentProfileDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-directory-visibility-v2" => {
+            single::<SetDirectoryVisibilityRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-identity-domain-v2" => {
+            single::<CheckIdentityRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-identity-login-v2" => {
+            single::<StartIdentityLoginRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-identity-answer-v2" => {
+            let ctx = IdentityAnswerContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                attempt_id: f.s("attempt_id")?.to_string(),
+            };
+            single::<AnswerIdentityLoginRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-identity-post-start-v2" => {
+            single::<StartIdentityPostRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-identity-post-check-v2" => {
+            single::<CheckIdentityPostRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-identity-remove-v2" => {
+            single::<RemoveIdentityRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
         _ => return Ok(None),
     };
