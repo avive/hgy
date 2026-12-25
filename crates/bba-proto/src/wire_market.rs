@@ -1233,6 +1233,17 @@ pub struct CreateCommunityNoteDto {
     pub signature_b64: String,
 }
 
+impl Default for CreateCommunityNoteDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            body: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RateNoteDto {
@@ -1242,6 +1253,17 @@ pub struct RateNoteDto {
     pub signature_suite: CipherSuiteId,
     pub helpful: bool,
     pub signature_b64: String,
+}
+
+impl Default for RateNoteDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            helpful: false,
+            signature_b64: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1344,9 +1366,21 @@ pub struct CreateFlagDto {
     pub signature_b64: String,
 }
 
+impl Default for CreateFlagDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            kind: TypedFlagKind::Spam,
+            reason: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Authorized reviewed dismissal of a flagged target (`POST /v1/flags/{id}/resolve`),
 /// recording `flr:` and cancelling any pending `SpamCleanup24h` without deleting the document.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct ResolveFlagDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1361,4 +1395,18 @@ pub struct ResolveFlagDto {
     pub signed_at_ms: Option<u64>,
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
+}
+
+impl Default for ResolveFlagDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            resolution: String::new(),
+            reason: String::new(),
+            signature_b64: String::new(),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+        }
+    }
 }

@@ -781,6 +781,31 @@ pub fn canonical_v2_envelope_bytes(
     out
 }
 
+/// The bytes of `bba-flag-resolve-v2` (`POST /v1/flags/{id}/resolve`). The resolution is signed
+/// trimmed and in lower case, and the reason as it is given.
+#[must_use]
+pub fn canonical_flag_resolve_v2_bytes(
+    suite: CipherSuiteId,
+    target_id: u64,
+    resolution: &str,
+    reason: &str,
+    signed_at_ms: u64,
+    client_nonce: &[u8],
+) -> Vec<u8> {
+    let resolution = resolution.trim().to_ascii_lowercase();
+    let mut payload = Vec::with_capacity(8 + 4 + resolution.len() + 4 + reason.len());
+    payload.extend_from_slice(&target_id.to_be_bytes());
+    push_lp(&mut payload, resolution.as_bytes());
+    push_lp(&mut payload, reason.as_bytes());
+    canonical_v2_envelope_bytes(
+        "bba-flag-resolve-v2",
+        suite,
+        signed_at_ms,
+        client_nonce,
+        &payload,
+    )
+}
+
 /// Domain-separated v2 signing bytes for `POST /v1/bounties/{id}/assign` binding optional
 /// pre-lock per-worker share (`assigned_share_cents`) alongside replay-protected freshness.
 #[must_use]

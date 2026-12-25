@@ -14,7 +14,7 @@ use bba_crypto::{
     GroupActionContext, GroupTargetContext, GroupTopicContext, ItemBuyContext, ItemContext,
     ItemRefundContext, JoinRequestContext, ListContext, LivingDocAccessContext, LivingDocContext,
     MarketListingContext, MarketRelayContext, MultiSignedRequest, PersonalStateContext,
-    PostContext, RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext,
+    PostContext, PostTipContext, RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext,
     ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent, SigningDevice,
     TargetContext, WelcomeAckContext,
 };
@@ -22,36 +22,37 @@ use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
     AssignBountyWorkerDto, BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto,
     BoardPinRequestDto, BoardSectionsRequestDto, BountyComplaintDto, BountySurface,
-    BuyItemRequestDto, CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, ClarifyBountyDto,
-    CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
-    CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
-    CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto, CreateDealRatingRequestDto,
-    CreateDmRequestDto, CreateGroupDto, CreateGroupInviteDto, CreateGroupJoinRequestDto,
-    CreateGroupTopicRequestDto, CreateItemRequestDto, CreateMarketListingDto,
-    CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
-    CreateQuotePostRequestDto, CreateReplyRequestDto, CreateRfqDto, CreateRfqWatchDto,
-    CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
-    DeclineGroupInviteDto, DeleteLivingDocRequestDto, DeleteNamedListRequestDto,
-    DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
-    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind,
-    DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
-    ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind,
-    ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
-    MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
+    BuyItemRequestDto, CancelScheduledDmRequestDto, CastPollVoteDto, ClaimKeyPackagesRequestDto,
+    ClarifyBountyDto, CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto,
+    CommunityJoinRequestDto, CommunitySpaceRequestDto, CommunityTransferRequestDto,
+    ConfigureToFollowersStreamDto, CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto,
+    CreateCommunityNoteDto, CreateDealRatingRequestDto, CreateDmRequestDto, CreateFlagDto,
+    CreateGroupDto, CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
+    CreateItemRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
+    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
+    CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
+    CreateSocialPostRequestDto, DeclineGroupInviteDto, DeleteLivingDocRequestDto,
+    DeleteNamedListRequestDto, DeletePostRequestDto, DeleteRfqWatchRequestDto,
+    DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto, DeleteWebhookRequestDto,
+    DeliverItemRequestDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto,
+    EditPostRequestDto, ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto,
+    IdKind, ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto,
+    MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
     NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
     PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
     PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
     PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWebhookRequestDto,
-    QuoteDetachRequestDto, RefundItemRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto,
-    RepostRequestDto, ResolveAppealRequestDto, ResolveGroupJoinRequestDto,
-    RollbackLivingDocRequestDto, SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto,
-    SendDmMessageRequestDto, SendEncryptedGroupMsgDto, SetAccessPriceRequestDto,
-    SetInboxRetentionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto,
-    SocialBlockRequestDto, SocialFollowRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto,
-    UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
-    UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
-    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
-    UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
+    QuoteDetachRequestDto, RateNoteDto, RefundItemRequestDto, RemoveFollowerRequestDto,
+    ReplyPriceRequestDto, RepostRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
+    ResolveGroupJoinRequestDto, RollbackLivingDocRequestDto, SaveInboxMessageRequestDto,
+    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SendEncryptedGroupMsgDto,
+    SetAccessPriceRequestDto, SetInboxRetentionRequestDto, SetReactionRequestDto, SettleBountyDto,
+    SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
+    SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto, UpdateBoardRequestDto,
+    UpdateCommunityRequestDto, UpdateGroupRequestDto, UpdateGroupTopicRequestDto,
+    UpdateItemRequestDto, UpdateMarketStatusDto, UpdateNamedListRequestDto,
+    UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto, UploadKeyPackagesRequestDto,
+    VoteRequestDto, b64_encode,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -680,6 +681,40 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-item-refund-v2" => {
             single::<RefundItemRequestDto>(f.0, &signature, &item_refund_context(f)?, label)?
         }
+        "bba-poll-vote-v2" => {
+            let ctx = target_context(f, "post_id")?;
+            single::<CastPollVoteDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-reaction-v2" => {
+            let ctx = target_context(f, "target_id")?;
+            single::<SetReactionRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-post-tip-v2" => {
+            let ctx = PostTipContext {
+                target_id: f.any_id("target_id", super::POST_OR_REPLY)?,
+                // The route trims the proof, and a request with none signs an empty one.
+                payment_proof: f.opt_s("payment_proof")?.map_or("", str::trim).to_string(),
+            };
+            single::<TipPostRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-flag-v1" => {
+            let ctx = flag_context(f)?;
+            single::<CreateFlagDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-flag-resolve-v2" => {
+            let ctx = flag_context(f)?;
+            single::<ResolveFlagDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-note-v1" => {
+            let ctx = target_context(f, "post_id")?;
+            single::<CreateCommunityNoteDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-note-rate-v1" => {
+            let ctx = TargetContext {
+                target_id: f.id("note_id", IdKind::Note)?,
+            };
+            single::<RateNoteDto>(f.0, &signature, &ctx, label)?
+        }
         _ => return Ok(None),
     };
     Ok(Some(bytes))
@@ -810,6 +845,13 @@ fn post_context(f: &F<'_>, field: &str) -> Result<PostContext, String> {
     Ok(PostContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         post_id: f.id(field, IdKind::Post)?,
+    })
+}
+
+/// The thread, the reply or the listing that a flag is about.
+fn flag_context(f: &F<'_>) -> Result<TargetContext, String> {
+    Ok(TargetContext {
+        target_id: f.any_id("target_id", super::FLAG_TARGET)?,
     })
 }
 

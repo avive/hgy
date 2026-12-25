@@ -98,6 +98,7 @@ mod boards;
 mod bounties;
 mod decoded_parts;
 mod dms;
+mod engagement;
 mod group_invites;
 mod group_messages;
 mod groups;
@@ -125,6 +126,7 @@ pub use dms::{
     CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
     ScheduleDmContext,
 };
+pub use engagement::PostTipContext;
 pub use group_invites::JoinRequestContext;
 pub use group_messages::GroupTopicContext;
 pub use groups::{GroupActionContext, invited_members};

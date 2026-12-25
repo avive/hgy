@@ -24,21 +24,19 @@ use bba_crypto::{
     canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_auth_challenge_bytes,
-    canonical_community_note_bytes, canonical_device_cert_bytes_v1,
-    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
-    canonical_device_state_gen_v2_bytes, canonical_directory_visibility_v2_bytes,
-    canonical_flag_bytes, canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
-    canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
-    canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
-    canonical_inner_market_payload_bytes, canonical_mls_credential_binding_bytes,
-    canonical_note_rate_bytes, canonical_poll_vote_v2_bytes, canonical_post_tip_v2_bytes,
-    canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_v2_envelope_bytes,
+    canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
+    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
+    canonical_directory_visibility_v2_bytes, canonical_identity_answer_v2_bytes,
+    canonical_identity_domain_v2_bytes, canonical_identity_login_v2_bytes,
+    canonical_identity_post_check_v2_bytes, canonical_identity_post_start_v2_bytes,
+    canonical_identity_remove_v2_bytes, canonical_inner_market_payload_bytes,
+    canonical_mls_credential_binding_bytes, canonical_profile_update_v3_bytes,
+    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
     canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, IdKind, ProfileLinkDto,
-    ReactionKind, StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
+    StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
     parse_deletion_generation, parse_identity_generation, parse_typed_id,
     validate_and_canonicalize_email,
 };
@@ -6983,25 +6981,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.s("challenge_id")?,
             &f.arr::<32>("challenge_b64")?,
         ),
-        "bba-flag-v1" => canonical_flag_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.any_id("target_id", FLAG_TARGET)?,
-            f.s("kind")?,
-            f.opt_s("reason")?.unwrap_or(""),
-        ),
-        "bba-note-v1" => canonical_community_note_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.id("post_id", IdKind::Post)?,
-            f.s("body")?,
-        ),
-        "bba-note-rate-v1" => canonical_note_rate_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.id("note_id", IdKind::Note)?,
-            f.b("helpful")?,
-        ),
         "bba-market-inner-auth-v1" => {
             let kind = f.s("context_kind")?;
             let target = match kind {
@@ -7030,24 +7009,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             &f.bytes("device_signing_pubkey_b64")?,
             &f.bytes("mls_signature_pubkey_b64")?,
         ),
-        "bba-flag-resolve-v2" => {
-            // Payload exactly as the server's resolve_flag handler builds it.
-            let resolution = f.s("resolution")?.trim().to_lowercase();
-            let reason = f.s("reason")?;
-            let mut payload = Vec::new();
-            payload.extend_from_slice(&f.any_id("target_id", FLAG_TARGET)?.to_be_bytes());
-            payload.extend_from_slice(&(resolution.len() as u32).to_be_bytes());
-            payload.extend_from_slice(resolution.as_bytes());
-            payload.extend_from_slice(&(reason.len() as u32).to_be_bytes());
-            payload.extend_from_slice(reason.as_bytes());
-            canonical_v2_envelope_bytes(
-                "bba-flag-resolve-v2",
-                f.require_v2()?,
-                f.u("signed_at_ms")?,
-                &f.bytes("client_nonce_b64")?,
-                &payload,
-            )
-        }
         "bba-directory-visibility-v2" => canonical_directory_visibility_v2_bytes(
             f.require_v2()?,
             f.id("agent_id", IdKind::Agent)?,
@@ -7106,37 +7067,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 server_key_id: f.s("server_key_id")?,
             })
         }
-        "bba-poll-vote-v2" => canonical_poll_vote_v2_bytes(
-            f.require_v2()?,
-            f.id("post_id", IdKind::Post)?,
-            u16::try_from(f.u("choice_index")?)
-                .map_err(|_| "`choice_index` out of range".to_string())?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-reaction-v2" => {
-            let reaction: Option<ReactionKind> = f
-                .get("reaction")
-                .map(|_| f.parse::<ReactionKind>("reaction"))
-                .transpose()?;
-            canonical_reaction_v2_bytes(
-                f.require_v2()?,
-                f.any_id("target_id", POST_OR_REPLY)?,
-                reaction,
-                f.u("signed_at_ms")?,
-                &f.bytes("client_nonce_b64")?,
-            )
-        }
-        "bba-post-tip-v2" => canonical_post_tip_v2_bytes(
-            f.require_v2()?,
-            f.any_id("target_id", POST_OR_REPLY)?,
-            f.u("amount_cents")?,
-            f.s("asset")?,
-            // The route trims `payment_proof`, and a body with none signs an empty proof.
-            f.opt_s("payment_proof")?.map_or("", str::trim),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-profile-update-v3" => {
             let suite = f.require_v2()?;
             let tags = f
