@@ -1132,6 +1132,21 @@ pub struct GroupAdminRightsRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for GroupAdminRightsRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            target_agent_id: String::new(),
+            action: String::new(),
+            rights: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// One admin's rights entry in `GET` / `POST /v1/groups/{id}/admin-rights`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

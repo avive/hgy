@@ -952,7 +952,7 @@ impl Default for FreshnessRequestDto {
 }
 
 /// Create a PQ-MLS group.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct CreateGroupDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -973,6 +973,24 @@ pub struct CreateGroupDto {
     pub client_nonce_b64: Option<String>,
     #[serde(default)]
     pub signature_b64: String,
+}
+
+impl Default for CreateGroupDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            member_agent_ids: Vec::new(),
+            doc_edit_policy: LivingDocEditPolicy::default(),
+            public_directory_title: None,
+            public_directory_description: None,
+            slow_mode_secs: 0,
+            auto_delete_ttl_ms: None,
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            signature_b64: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1165,7 +1183,7 @@ pub struct DeclineGroupInviteDto {
 
 /// Signed request to leave a group (`POST /v1/groups/{id}/leave`). A group owner who is the only
 /// member closes the group by leaving it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LeaveGroupRequestDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1182,6 +1200,20 @@ pub struct LeaveGroupRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+impl Default for LeaveGroupRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            confirm_close: false,
+            confirm_paid_time: false,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Pending group invitation visible directly to the intended recipient via

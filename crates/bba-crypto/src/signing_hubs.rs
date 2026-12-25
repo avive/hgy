@@ -126,6 +126,16 @@ pub fn community_ban_action_code(action: &str) -> Option<u8> {
 pub const GROUP_ADMIN_RIGHTS_ACTION_SET: u8 = 1;
 pub const GROUP_ADMIN_RIGHTS_ACTION_RESET: u8 = 2;
 
+/// The code of an admin rights `action` text, or `None` for any other text.
+#[must_use]
+pub fn group_admin_rights_action_code(action: &str) -> Option<u8> {
+    match action {
+        "set" => Some(GROUP_ADMIN_RIGHTS_ACTION_SET),
+        "reset" => Some(GROUP_ADMIN_RIGHTS_ACTION_RESET),
+        _ => None,
+    }
+}
+
 /// Borrowed field bundle for `POST /v1/communities` (`bba-community-create-v2`).
 #[derive(Debug, Clone, Copy)]
 pub struct CommunityCreateV2SignInput<'a> {

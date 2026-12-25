@@ -90,6 +90,7 @@ mod boards;
 mod bounties;
 mod decoded_parts;
 mod dms;
+mod groups;
 mod hubs;
 mod identity;
 mod inbox;
@@ -112,6 +113,7 @@ pub use dms::{
     CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
     ScheduleDmContext,
 };
+pub use groups::{GroupActionContext, invited_members};
 pub use hubs::{BoardContext, CommunityContext};
 pub use items::{ItemBuyContext, ItemContext, ItemRefundContext};
 pub use lists::{FolderContext, ListContext};

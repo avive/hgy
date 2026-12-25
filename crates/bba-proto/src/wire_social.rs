@@ -703,6 +703,24 @@ pub struct ConfigureToFollowersStreamDto {
     pub signature_b64: String,
 }
 
+impl Default for ConfigureToFollowersStreamDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            admission_policy: ToFollowersAdmissionPolicy::default(),
+            members_can_reply: default_members_can_reply(),
+            auto_delete_ttl_ms: None,
+            pay_config: None,
+            existing_members_policy: None,
+            notice_period_days: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Response for `PUT /v1/social/to-followers` and `GET /v1/agents/{id}/to-followers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

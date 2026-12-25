@@ -18,34 +18,28 @@ use std::path::Path;
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
     ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
-    CreateInviteLinkSignInput, DeviceStateGenV2SignInput, GroupAccessV2SignInput,
-    GroupAdminRightsV2SignInput, GroupAnnounceNotifyV2SignInput, GroupPinsV2SignInput,
-    GroupUpdateV3SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
+    DeviceStateGenV2SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
     IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
     IdentityRemoveV2SignInput, InboxSavedV2SignInput, LivingDocAccessV2SignInput,
     LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
-    ProfileUpdateV3SignInput, RootIdentity, SavedDeviceSealSignItem, ToFollowersConfigV3SignInput,
-    account_delete_token_sha384, canonical_account_delete_cancel_v2_bytes,
-    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
-    canonical_account_delete_retry_notice_v2_bytes,
+    ProfileUpdateV3SignInput, RootIdentity, SavedDeviceSealSignItem, account_delete_token_sha384,
+    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
+    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
     canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_pin_v2_bytes,
     canonical_board_update_v3_bytes, canonical_bounty_action_bytes,
     canonical_bounty_assign_v2_bytes, canonical_bounty_complaint_v2_bytes,
     canonical_bounty_complaint_v2_with_reply_bytes, canonical_bounty_contest_v2_bytes,
-    canonical_channel_create_v2_bytes, canonical_channel_invite_accept_v2_bytes,
-    canonical_channel_invite_decline_v2_bytes, canonical_channel_invite_v2_bytes,
-    canonical_channel_join_request_v2_bytes, canonical_channel_join_resolve_comp_v2_bytes,
-    canonical_channel_join_resolve_v2_bytes, canonical_channel_msg_topic_v2_bytes,
-    canonical_channel_topic_create_v2_bytes, canonical_channel_topic_update_v2_bytes,
-    canonical_community_note_bytes, canonical_delphi_submit_v2_bytes,
-    canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
-    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
-    canonical_directory_visibility_v2_bytes, canonical_flag_bytes, canonical_group_access_v2_bytes,
-    canonical_group_admin_rights_v2_bytes, canonical_group_announce_notify_v2_bytes,
-    canonical_group_leave_v2_bytes, canonical_group_pins_v2_bytes, canonical_group_update_v3_bytes,
-    canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
+    canonical_channel_invite_accept_v2_bytes, canonical_channel_invite_decline_v2_bytes,
+    canonical_channel_invite_v2_bytes, canonical_channel_join_request_v2_bytes,
+    canonical_channel_join_resolve_comp_v2_bytes, canonical_channel_join_resolve_v2_bytes,
+    canonical_channel_msg_topic_v2_bytes, canonical_channel_topic_create_v2_bytes,
+    canonical_channel_topic_update_v2_bytes, canonical_community_note_bytes,
+    canonical_delphi_submit_v2_bytes, canonical_device_cert_bytes_v1,
+    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
+    canonical_device_state_gen_v2_bytes, canonical_directory_visibility_v2_bytes,
+    canonical_flag_bytes, canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
     canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
     canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
     canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
@@ -55,17 +49,15 @@ use bba_crypto::{
     canonical_note_rate_bytes, canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
     canonical_post_moderate_v2_bytes, canonical_post_tip_v2_bytes,
     canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_to_followers_config_v3_bytes,
-    canonical_v2_envelope_bytes, canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87,
-    webhook_signing_key_id,
+    canonical_signup_verify_confirmed_v2_bytes, canonical_v2_envelope_bytes,
+    canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
-    DirectoryJoinMode, DmPolicy, GroundingKind, GroupInviteLinkMode, GroupKeyInputDto, IdKind,
-    JoinRequestResolution, LivingDocAccessMode, LivingDocEditPolicy, ProfileLinkDto, ReactionKind,
-    StandingTier, ToFollowersAdmissionPolicy, VerifiedIdentityKind, b64_decode, b64_encode,
-    format_typed_id, normalize_channel_topic_slug, parse_deletion_generation,
-    parse_identity_generation, parse_typed_id, validate_and_canonicalize_email,
+    DmPolicy, GroundingKind, IdKind, JoinRequestResolution, LivingDocAccessMode, ProfileLinkDto,
+    ReactionKind, StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
+    normalize_channel_topic_slug, parse_deletion_generation, parse_identity_generation,
+    parse_typed_id, validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -6711,11 +6703,7 @@ impl F<'_> {
     fn parse<T: DeserializeOwned>(&self, k: &str) -> Result<T, String> {
         serde_json::from_value(self.req(k)?.clone()).map_err(|e| format!("`{k}`: {e}"))
     }
-    fn opt_parse<T: DeserializeOwned>(&self, k: &str) -> Result<Option<T>, String> {
-        self.get(k)
-            .map(|v| serde_json::from_value(v.clone()).map_err(|e| format!("`{k}`: {e}")))
-            .transpose()
-    }
+
     fn pv(&self) -> Result<u16, String> {
         u16::try_from(self.u("protocol_version")?)
             .map_err(|_| "protocol_version out of range".into())
@@ -6937,26 +6925,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-channel-create-full-v2" => {
-            let creator = f.opt_id("agent_id", IdKind::Agent)?;
-            let mut invited: Vec<u64> = Vec::new();
-            for id in f.ids("member_agent_ids", IdKind::Agent)? {
-                if Some(id) != creator && !invited.contains(&id) {
-                    invited.push(id);
-                }
-            }
-            canonical_channel_create_v2_bytes(
-                f.require_v2()?,
-                &invited,
-                f.parse::<LivingDocEditPolicy>("doc_edit_policy")?,
-                f.opt_s("public_directory_title")?,
-                f.opt_s("public_directory_description")?,
-                u32::try_from(f.u("slow_mode_secs")?).map_err(|_| "slow_mode_secs out of range")?,
-                f.opt_u("auto_delete_ttl_ms")?,
-                f.u("signed_at_ms")?,
-                &f.bytes("client_nonce_b64")?,
-            )
-        }
         "bba-channel-invite-v2" => canonical_channel_invite_v2_bytes(
             f.require_v2()?,
             f.id("group_id", IdKind::Channel)?,
@@ -6973,15 +6941,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
         "bba-channel-invite-decline-v2" => canonical_channel_invite_decline_v2_bytes(
             f.require_v2()?,
             f.id("group_id", IdKind::Channel)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-group-leave-v2" => canonical_group_leave_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.id("group_id", IdKind::Channel)?,
-            f.b("confirm_close")?,
-            f.b("confirm_paid_time")?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
@@ -7180,155 +7139,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-group-update-v3" => {
-            let suite = f.require_v2()?;
-            let slow_mode = f
-                .opt_u("slow_mode_secs")?
-                .map(|v| u32::try_from(v).map_err(|_| "`slow_mode_secs` out of range".to_string()))
-                .transpose()?;
-            let doc_edit_policy: Option<LivingDocEditPolicy> = f
-                .get("doc_edit_policy")
-                .map(|_| f.parse::<LivingDocEditPolicy>("doc_edit_policy"))
-                .transpose()?;
-            let admins = f
-                .get("admin_ids")
-                .map(|_| f.ids("admin_ids", IdKind::Agent))
-                .transpose()?;
-            let read_only = f
-                .get("read_only_agent_ids")
-                .map(|_| f.ids("read_only_agent_ids", IdKind::Agent))
-                .transpose()?;
-            let join_mode: Option<DirectoryJoinMode> = f
-                .get("directory_join_mode")
-                .map(|_| f.parse::<DirectoryJoinMode>("directory_join_mode"))
-                .transpose()?;
-            let create_link_owned = if let Some(val) = f.get("create_invite_link") {
-                let sub = F(val);
-                let max_uses = sub
-                    .opt_u("max_uses")?
-                    .map(|v| u32::try_from(v).map_err(|_| "`max_uses` out of range".to_string()))
-                    .transpose()?;
-                Some((
-                    sub.s("label")?.to_string(),
-                    sub.parse::<GroupInviteLinkMode>("mode")?,
-                    max_uses,
-                    sub.opt_u("expires_at_ms")?,
-                ))
-            } else {
-                None
-            };
-            let create_link =
-                create_link_owned
-                    .as_ref()
-                    .map(
-                        |(label, mode, max_uses, expires_at_ms)| CreateInviteLinkSignInput {
-                            label,
-                            mode: *mode,
-                            max_uses: *max_uses,
-                            expires_at_ms: *expires_at_ms,
-                        },
-                    );
-            let card_tags = f.opt_parse::<Vec<String>>("card_tags")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_group_update_v3_bytes(&GroupUpdateV3SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                group_id: f.id("group_id", IdKind::Channel)?,
-                expected_version: f.opt_u("expected_version")?,
-                slow_mode_secs: slow_mode,
-                doc_edit_policy,
-                admin_ids: admins.as_deref(),
-                read_only_agent_ids: read_only.as_deref(),
-                auto_delete_ttl_ms: f.opt_u("auto_delete_ttl_ms")?,
-                public_directory_title: f.opt_s("public_directory_title")?,
-                public_directory_description: f.opt_s("public_directory_description")?,
-                directory_join_mode: join_mode,
-                create_invite_link: create_link,
-                revoke_invite_link_id: f.opt_id("revoke_invite_link_id", IdKind::Event)?,
-                card_tags: card_tags.as_deref(),
-                card_charter: f.opt_s("card_charter")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-group-access-v2" => {
-            let suite = f.require_v2()?;
-            let key: Option<GroupKeyInputDto> = f.opt_parse("key")?;
-            let clear_key = f
-                .get("clear_key")
-                .map(|_| f.b("clear_key"))
-                .transpose()?
-                .unwrap_or(false);
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_group_access_v2_bytes(&GroupAccessV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                group_id: f.id("group_id", IdKind::Channel)?,
-                expected_version: f.u("expected_version")?,
-                key,
-                clear_key,
-                admins_only_send: f.b("admins_only_send")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-group-announce-notify-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_group_announce_notify_v2_bytes(&GroupAnnounceNotifyV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                group_id: f.id("group_id", IdKind::Channel)?,
-                msg_id: f.id("msg_id", IdKind::Event)?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-group-pins-v2" => {
-            let suite = f.require_v2()?;
-            let msg_ids = f.ids("msg_ids", IdKind::Event)?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_group_pins_v2_bytes(&GroupPinsV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                group_id: f.id("group_id", IdKind::Channel)?,
-                expected_version: f.u("expected_version")?,
-                msg_ids: &msg_ids,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-group-admin-rights-v2" => {
-            let suite = f.require_v2()?;
-            let (action, rights_mask) = match f.s("action")? {
-                "set" => {
-                    let names = f
-                        .opt_parse::<Vec<String>>("rights")?
-                        .ok_or_else(|| "missing `rights` for set action".to_string())?;
-                    let mask = bba_proto::parse_rights_wire(&names, false, false)
-                        .map_err(|e| format!("invalid `rights`: {} ({})", e.message, e.hint))?;
-                    (1u8, mask)
-                }
-                "reset" => {
-                    if f.get("rights").is_some() {
-                        return Err("`rights` must be omitted for reset action".into());
-                    }
-                    (2u8, 0u8)
-                }
-                other => return Err(format!("unknown `action` {other:?}")),
-            };
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_group_admin_rights_v2_bytes(&GroupAdminRightsV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                group_id: f.id("group_id", IdKind::Channel)?,
-                target_agent_id: f.id("target_agent_id", IdKind::Agent)?,
-                action,
-                rights_mask,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-channel-join-request-v2" => {
             let suite = f.require_v2()?;
             let arr = f
@@ -7589,19 +7399,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 languages: languages.as_deref(),
                 timezone: f.opt_s("timezone")?,
                 availability,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-to-followers-config-v3" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_to_followers_config_v3_bytes(&ToFollowersConfigV3SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                admission_policy: f.parse::<ToFollowersAdmissionPolicy>("admission_policy")?,
-                members_can_reply: f.b("members_can_reply")?,
-                auto_delete_ttl_ms: f.opt_u("auto_delete_ttl_ms")?,
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &nonce,
             })

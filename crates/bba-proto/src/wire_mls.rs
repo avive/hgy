@@ -1036,6 +1036,19 @@ pub struct NotifyGroupAnnouncementRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for NotifyGroupAnnouncementRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            msg_id: String::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Response from `POST /v1/groups/{id}/announcements/notify`. `notified` is the number of
 /// members alerted; a repeated call for the same message answers again with the first count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
