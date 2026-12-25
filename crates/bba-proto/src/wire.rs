@@ -1367,6 +1367,21 @@ pub struct PutLivingDocRequestDto {
     pub author_signature_b64: String,
 }
 
+impl Default for PutLivingDocRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION,
+            signature_suite: default_sig_suite(),
+            expected_version: 0,
+            policy_version: 0,
+            mls_epoch: 0,
+            nonce_b64: String::new(),
+            ciphertext_b64: String::new(),
+            author_signature_b64: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LivingDocViewDto {
@@ -1405,6 +1420,22 @@ pub struct RollbackLivingDocRequestDto {
     pub re_sealed_nonce_b64: String,
     pub re_sealed_ciphertext_b64: String,
     pub author_signature_b64: String,
+}
+
+impl Default for RollbackLivingDocRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION,
+            signature_suite: default_sig_suite(),
+            expected_version: 0,
+            target_version: 0,
+            policy_version: 0,
+            mls_epoch: 0,
+            re_sealed_nonce_b64: String::new(),
+            re_sealed_ciphertext_b64: String::new(),
+            author_signature_b64: String::new(),
+        }
+    }
 }
 
 /// Per-device PQ-HPKE sealed inbox payload returned inside `SealedInboxItemDto`.

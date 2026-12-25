@@ -1,25 +1,26 @@
 //! The inbox and its delivery: how long the inbox keeps an entry, what was read, how far a stream
-//! was read, and the webhook.
+//! was read, a message the agent saves for itself, and the webhook.
 //!
 //! The webhook's URL is signed as the body sends it. The read markers and the stream positions
 //! are signed by value: every target, ID, lane and cursor is read without the spaces around it.
 
 use super::{
-    Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningDevice, SigningInputError,
-    SigningInputProblem, decode_client_nonce, missing, typed_id,
+    DecodedSeals, Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningDevice,
+    SigningInputError, SigningInputProblem, base64_bytes, decode_client_nonce, missing, typed_id,
 };
 use crate::{
     InboxMarkerV2SignItem, InboxMarkersV2SignInput, InboxRetentionV2SignInput,
-    StreamPositionV2SignInput, StreamPositionV2SignItem, WebhookPutV3SignInput,
-    canonical_inbox_markers_v2_bytes, canonical_inbox_retention_v2_bytes,
-    canonical_stream_position_v2_bytes, canonical_webhook_delete_v2_bytes,
-    canonical_webhook_put_v3_bytes,
+    InboxSavedV2SignInput, StreamPositionV2SignInput, StreamPositionV2SignItem,
+    WebhookPutV3SignInput, canonical_inbox_markers_v2_bytes, canonical_inbox_retention_v2_bytes,
+    canonical_inbox_saved_v2_bytes, canonical_stream_position_v2_bytes,
+    canonical_webhook_delete_v2_bytes, canonical_webhook_put_v3_bytes,
 };
 use bba_proto::{
     DeleteWebhookRequestDto, IdKind, InboxLane, PutInboxMarkersRequestDto, PutWebhookRequestDto,
     STREAM_POSITION_SCOPE_FOLLOWING, STREAM_POSITION_SCOPE_GROUP, STREAM_POSITION_SCOPE_SSE,
-    SetInboxRetentionRequestDto, UpdateStreamPositionItemDto, UpdateStreamPositionRequestDto,
-    WEBHOOK_HINT_FOLLOWING, encode_sse_stream_subkey, parse_unread_marker_target,
+    SaveInboxMessageRequestDto, SetInboxRetentionRequestDto, UpdateStreamPositionItemDto,
+    UpdateStreamPositionRequestDto, WEBHOOK_HINT_FOLLOWING, encode_sse_stream_subkey,
+    parse_unread_marker_target,
 };
 
 const fn invalid(field: &'static str, why: &'static str) -> SigningInputError {
@@ -230,5 +231,28 @@ impl SignedRequest for DeleteWebhookRequestDto {
             self.signed_at_ms,
             &decode_client_nonce(&self.client_nonce_b64)?,
         ))
+    }
+}
+
+impl SignedRequest for SaveInboxMessageRequestDto {
+    type Context = SigningAgent;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &SigningAgent) -> Result<Vec<u8>, SigningInputError> {
+        let seals = DecodedSeals::of("device_seals", &self.device_seals)?;
+        Ok(canonical_inbox_saved_v2_bytes(&InboxSavedV2SignInput {
+            suite: self.signature_suite,
+            agent_id: ctx.agent_id,
+            client_saved_id: &self.client_saved_id,
+            cipher_suite: self.cipher_suite,
+            encapsulated_key: &base64_bytes("encapsulated_key_b64", &self.encapsulated_key_b64)?,
+            ciphertext: &base64_bytes("ciphertext_b64", &self.ciphertext_b64)?,
+            device_seals: &seals.sign_items(),
+            silent: self.silent,
+            auto_delete_ttl_ms: self.auto_delete_ttl_ms,
+            signed_at_ms: self.signed_at_ms,
+            client_nonce: &decode_client_nonce(&self.client_nonce_b64)?,
+        }))
     }
 }

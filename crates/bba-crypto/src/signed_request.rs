@@ -68,9 +68,13 @@ macro_rules! envelope_with_optional_time_and_nonce {
     };
 }
 
-/// The same methods for a version 1 body, which has no time and no nonce.
+/// The same methods for a version 1 body, which has no time and no nonce. The argument is the
+/// name of its signature's field, `signature_b64` when there is none.
 macro_rules! envelope_without_time_or_nonce {
     () => {
+        envelope_without_time_or_nonce!(signature_b64);
+    };
+    ($signature:ident) => {
         fn envelope(&self) -> Envelope<'_> {
             Envelope {
                 protocol_version: self.protocol_version,
@@ -80,11 +84,11 @@ macro_rules! envelope_without_time_or_nonce {
             }
         }
         fn signature_b64(&self) -> &str {
-            &self.signature_b64
+            &self.$signature
         }
         fn set_stamp(&mut self, _signed_at_ms: u64, _client_nonce: &[u8; 16]) {}
         fn set_signature(&mut self, signature_b64: String) {
-            self.signature_b64 = signature_b64;
+            self.$signature = signature_b64;
         }
     };
 }
@@ -102,6 +106,7 @@ mod identity;
 mod inbox;
 mod items;
 mod lists;
+mod living_docs;
 mod market;
 mod mls;
 mod moderation;
@@ -126,6 +131,7 @@ pub use groups::{GroupActionContext, invited_members};
 pub use hubs::{BoardContext, CommunityContext};
 pub use items::{ItemBuyContext, ItemContext, ItemRefundContext};
 pub use lists::{FolderContext, ListContext};
+pub use living_docs::{LivingDocAccessContext, LivingDocContext, PersonalStateContext};
 pub use market::{
     MarketListingContext, MarketRelayContext, RfqContext, RfqQuoteContext, RfqWatchContext,
     SavedSearchContext, SignedActionContext,

@@ -12,10 +12,11 @@ use bba_crypto::{
     BoardPostContext, BountyContext, CancelScheduledDmContext, CommunityContext, DmActionContext,
     DmMessageContext, DmPayment, DmPaymentContext, ExternalCommitContext, FolderContext,
     GroupActionContext, GroupTargetContext, GroupTopicContext, ItemBuyContext, ItemContext,
-    ItemRefundContext, JoinRequestContext, ListContext, MarketListingContext, MarketRelayContext,
-    MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext, RfqWatchContext,
-    SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent,
-    SigningDevice, TargetContext, WelcomeAckContext,
+    ItemRefundContext, JoinRequestContext, ListContext, LivingDocAccessContext, LivingDocContext,
+    MarketListingContext, MarketRelayContext, MultiSignedRequest, PersonalStateContext,
+    PostContext, RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext,
+    ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent, SigningDevice,
+    TargetContext, WelcomeAckContext,
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
@@ -30,17 +31,20 @@ use bba_proto::{
     CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
     CreateQuotePostRequestDto, CreateReplyRequestDto, CreateRfqDto, CreateRfqWatchDto,
     CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
-    DeclineGroupInviteDto, DeleteNamedListRequestDto, DeletePostRequestDto,
-    DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto,
-    DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind, DmActionRequestDto,
-    DmPaymentRequestDto, EditBountyDto, EditPostRequestDto, ExternalCommitRequestDto,
-    FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind, ItemReceivedRequestDto,
-    ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto, MarketRelayMessageDto,
-    MlsCommitRequestDto, ModeratePostRequestDto, NotifyGroupAnnouncementRequestDto,
-    PayAccessRequestDto, PinPostRequestDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
-    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
-    RefundItemRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
-    ResolveAppealRequestDto, ResolveGroupJoinRequestDto, ScheduleDmMessageRequestDto,
+    DeclineGroupInviteDto, DeleteLivingDocRequestDto, DeleteNamedListRequestDto,
+    DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
+    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind,
+    DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
+    ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind,
+    ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
+    MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
+    NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
+    PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
+    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
+    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWebhookRequestDto,
+    QuoteDetachRequestDto, RefundItemRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto,
+    RepostRequestDto, ResolveAppealRequestDto, ResolveGroupJoinRequestDto,
+    RollbackLivingDocRequestDto, SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto,
     SendDmMessageRequestDto, SendEncryptedGroupMsgDto, SetAccessPriceRequestDto,
     SetInboxRetentionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto,
     SocialBlockRequestDto, SocialFollowRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto,
@@ -423,6 +427,49 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             &group_target_context(f)?,
             label,
         )?,
+        "bba-living-doc-v1" => single::<PutLivingDocRequestDto>(
+            f.0,
+            &author_signature,
+            &living_doc_context(f)?,
+            label,
+        )?,
+        "bba-living-doc-rollback-v1" => single::<RollbackLivingDocRequestDto>(
+            f.0,
+            &author_signature,
+            &living_doc_context(f)?,
+            label,
+        )?,
+        "bba-living-doc-policy-v1" => single::<PutLivingDocPolicyRequestDto>(
+            f.0,
+            &json!({ "admin_signature_b64": "" }),
+            &living_doc_context(f)?,
+            label,
+        )?,
+        "bba-living-doc-delete-v2" => {
+            single::<DeleteLivingDocRequestDto>(f.0, &signature, &living_doc_context(f)?, label)?
+        }
+        "bba-living-doc-access-v2" => single::<PutLivingDocAccessRequestDto>(
+            f.0,
+            &signature,
+            &LivingDocAccessContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                group_id: f.id("group_id", IdKind::Channel)?,
+                doc_name: f.s("doc_name")?.to_string(),
+            },
+            label,
+        )?,
+        "bba-personal-state-v2" => single::<PutEncryptedPersonalStateDto>(
+            f.0,
+            &signature,
+            &PersonalStateContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                slot: f.s("slot")?.to_string(),
+            },
+            label,
+        )?,
+        "bba-inbox-saved-v2" => {
+            single::<SaveInboxMessageRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
         "bba-mls-commit-ext-v2" | "bba-mls-commit-expiry-cleanup-v2" => {
             part::<MlsCommitRequestDto>(
                 f.0,
@@ -655,6 +702,13 @@ fn group_action_context(f: &F<'_>) -> Result<GroupActionContext, String> {
     Ok(GroupActionContext {
         agent_id: f.id("agent_id", IdKind::Agent)?,
         group_id: f.id("group_id", IdKind::Channel)?,
+    })
+}
+
+fn living_doc_context(f: &F<'_>) -> Result<LivingDocContext, String> {
+    Ok(LivingDocContext {
+        group_id: f.id("group_id", IdKind::Channel)?,
+        doc_name: f.s("doc_name")?.to_string(),
     })
 }
 

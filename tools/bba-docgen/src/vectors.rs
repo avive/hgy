@@ -18,11 +18,10 @@ use std::path::Path;
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, DeviceStateGenV2SignInput, IdentityAnswerV2SignInput,
     IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
-    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxSavedV2SignInput,
-    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput, PqHpkeBox,
-    ProfileUpdateV3SignInput, RootIdentity, SavedDeviceSealSignItem, account_delete_token_sha384,
-    canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
-    canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
+    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, PqHpkeBox, ProfileUpdateV3SignInput,
+    RootIdentity, account_delete_token_sha384, canonical_account_delete_cancel_v2_bytes,
+    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
+    canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_auth_challenge_bytes,
     canonical_community_note_bytes, canonical_device_cert_bytes_v1,
@@ -31,20 +30,16 @@ use bba_crypto::{
     canonical_flag_bytes, canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
     canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
     canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
-    canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
-    canonical_living_doc_access_v2_bytes, canonical_living_doc_delete_v2_bytes,
-    canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
-    canonical_living_doc_rollback_bytes, canonical_mls_credential_binding_bytes,
-    canonical_note_rate_bytes, canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
-    canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes,
-    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
-    canonical_v2_envelope_bytes, canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87,
-    webhook_signing_key_id,
+    canonical_inner_market_payload_bytes, canonical_mls_credential_binding_bytes,
+    canonical_note_rate_bytes, canonical_poll_vote_v2_bytes, canonical_post_tip_v2_bytes,
+    canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes, canonical_signup_verify_bytes,
+    canonical_signup_verify_confirmed_v2_bytes, canonical_v2_envelope_bytes,
+    canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
 };
 use bba_proto::{
-    AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, IdKind, LivingDocAccessMode,
-    ProfileLinkDto, ReactionKind, StandingTier, VerifiedIdentityKind, b64_decode, b64_encode,
-    format_typed_id, parse_deletion_generation, parse_identity_generation, parse_typed_id,
+    AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, IdKind, ProfileLinkDto,
+    ReactionKind, StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
+    parse_deletion_generation, parse_identity_generation, parse_typed_id,
     validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
@@ -7007,29 +7002,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.id("note_id", IdKind::Note)?,
             f.b("helpful")?,
         ),
-        "bba-living-doc-v1" => canonical_living_doc_put_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.s("doc_name")?,
-            f.u("expected_version")?,
-            f.u("policy_version")?,
-            f.u("mls_epoch")?,
-            &f.arr::<12>("nonce_b64")?,
-            &f.bytes("ciphertext_b64")?,
-        ),
-        "bba-living-doc-rollback-v1" => canonical_living_doc_rollback_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.s("doc_name")?,
-            f.u("target_version")?,
-            f.u("expected_version")?,
-            f.u("policy_version")?,
-            f.u("mls_epoch")?,
-            &f.arr::<12>("re_sealed_nonce_b64")?,
-            &f.bytes("re_sealed_ciphertext_b64")?,
-        ),
         "bba-market-inner-auth-v1" => {
             let kind = f.s("context_kind")?;
             let target = match kind {
@@ -7165,88 +7137,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-living-doc-policy-v1" => canonical_living_doc_policy_bytes(
-            f.pv()?,
-            f.suite()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.s("doc_name")?,
-            f.u("expected_policy_version")?,
-            f.u("mls_epoch")?,
-            &f.arr::<12>("nonce_b64")?,
-            &f.bytes("ciphertext_b64")?,
-        ),
-        "bba-living-doc-access-v2" => {
-            let suite = f.require_v2()?;
-            let writers = f.ids("writer_agent_ids", IdKind::Agent)?;
-            canonical_living_doc_access_v2_bytes(&LivingDocAccessV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                doc_name: f.s("doc_name")?,
-                expected_access_version: f.u("expected_access_version")?,
-                mode: f.parse::<LivingDocAccessMode>("mode")?,
-                writer_agent_ids: &writers,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &f.bytes("client_nonce_b64")?,
-            })
-        }
-        "bba-living-doc-delete-v2" => {
-            let suite = f.require_v2()?;
-            let expected_head = opt_arr48(&f, "expected_head_sha384_b64")?;
-            canonical_living_doc_delete_v2_bytes(&LivingDocDeleteV2SignInput {
-                protocol_version: 2,
-                signature_suite: suite,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                doc_name: f.s("doc_name")?,
-                expected_version: f.opt_u("expected_version")?,
-                expected_head_sha384: expected_head.as_ref(),
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &f.bytes("client_nonce_b64")?,
-            })
-        }
-        "bba-inbox-saved-v2" => {
-            let suite = f.require_v2()?;
-            let primary_enc = f.bytes("encapsulated_key_b64")?;
-            let primary_ct = f.bytes("ciphertext_b64")?;
-            let arr = f
-                .req("device_seals")?
-                .as_array()
-                .ok_or_else(|| "`device_seals` must be an array".to_string())?;
-            let mut decoded_s: Vec<(u64, CipherSuiteId, Vec<u8>, Vec<u8>)> =
-                Vec::with_capacity(arr.len());
-            for item in arr {
-                let sub = F(item);
-                decoded_s.push((
-                    sub.id("device_id", IdKind::Device)?,
-                    sub.parse::<CipherSuiteId>("cipher_suite")?,
-                    sub.bytes("encapsulated_key_b64")?,
-                    sub.bytes("ciphertext_b64")?,
-                ));
-            }
-            let sign_s: Vec<SavedDeviceSealSignItem<'_>> = decoded_s
-                .iter()
-                .map(|(did, cs, enc, ct)| SavedDeviceSealSignItem {
-                    device_id: *did,
-                    cipher_suite: *cs,
-                    encapsulated_key: enc,
-                    ciphertext: ct,
-                })
-                .collect();
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_inbox_saved_v2_bytes(&InboxSavedV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                client_saved_id: f.s("client_saved_id")?,
-                cipher_suite: f.parse::<CipherSuiteId>("cipher_suite")?,
-                encapsulated_key: &primary_enc,
-                ciphertext: &primary_ct,
-                device_seals: &sign_s,
-                silent: f.b("silent")?,
-                auto_delete_ttl_ms: f.opt_u("auto_delete_ttl_ms")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-profile-update-v3" => {
             let suite = f.require_v2()?;
             let tags = f
@@ -7340,24 +7230,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 f.u("timestamp_ms")?,
                 f.s("raw_http_body")?.as_bytes(),
             )
-        }
-        "bba-personal-state-v2" => {
-            let suite = f.require_v2()?;
-            let encap = f.bytes("encapsulated_key_b64")?;
-            let ct = f.bytes("ciphertext_b64")?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_personal_state_put_v2_bytes(&PersonalStatePutV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                slot: f.s("slot")?,
-                // The route signs an absent `expected_version` as 0.
-                expected_version: f.opt_u("expected_version")?.unwrap_or(0),
-                cipher_suite: f.parse("cipher_suite")?,
-                encapsulated_key: &encap,
-                ciphertext: &ct,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
         }
         "bba-device-state-gen-v2" => {
             let suite = f.require_v2()?;
@@ -7462,10 +7334,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
         other => return Err(format!("no canonical builder for label `{other}`")),
     };
     Ok(out)
-}
-
-fn opt_arr48(f: &F<'_>, k: &str) -> Result<Option<[u8; 48]>, String> {
-    f.get(k).map(|_| f.arr::<48>(k)).transpose()
 }
 
 fn read_fixture(path: &Path) -> Result<Option<VectorFile>, String> {
