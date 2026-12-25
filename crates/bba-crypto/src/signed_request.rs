@@ -68,8 +68,8 @@ macro_rules! envelope_with_optional_time_and_nonce {
     };
 }
 
-/// The same methods for a version 1 body, which has no time and no nonce. The argument is the
-/// name of its signature's field, `signature_b64` when there is none.
+/// The same methods for a body that has no time and no nonce. The argument is the name of its
+/// signature's field, `signature_b64` when there is none.
 macro_rules! envelope_without_time_or_nonce {
     () => {
         envelope_without_time_or_nonce!(signature_b64);
@@ -125,6 +125,7 @@ pub use decoded_parts::{
     GroupInfoBundle, GroupInfoPart, GroupInfoSignedValues, SignedJoinPayment, SignedStamp,
     signed_welcomes_sha384,
 };
+pub use devices::{ChallengeContext, DeviceRevokeContext};
 pub use dms::{
     CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
     ScheduleDmContext,

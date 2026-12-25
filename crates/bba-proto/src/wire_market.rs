@@ -35,6 +35,17 @@ pub struct RootRevokeDeviceRequestDto {
     pub root_signature_b64: String,
 }
 
+impl Default for RootRevokeDeviceRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            revoked_at_ms: 0,
+            root_signature_b64: String::new(),
+        }
+    }
+}
+
 /// Device-signed compare-and-set claim (`PUT /v1/devices/me/state-generation`) advancing a
 /// bundle-managed device's server-held generation number strictly from `expected_generation`
 /// to `expected_generation + 1`.
@@ -107,6 +118,23 @@ pub struct RecoverDeviceRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoke_device_id: Option<String>,
     pub root_signature_b64: String,
+}
+
+impl Default for RecoverDeviceRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            agent_id: String::new(),
+            challenge_id: String::new(),
+            device_label: String::new(),
+            device_signing_pubkey_b64: String::new(),
+            device_hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            device_hpke_pubkey_b64: String::new(),
+            revoke_device_id: None,
+            root_signature_b64: String::new(),
+        }
+    }
 }
 
 /// Summary of an enrolled or revoked device returned by `GET /v1/devices` and `POST /v1/devices`.

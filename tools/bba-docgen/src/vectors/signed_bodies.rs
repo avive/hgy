@@ -9,14 +9,15 @@
 use super::F;
 use bba_crypto::{
     AccessPayContext, AccessPriceContext, AppealContext, BoardContext, BoardPinContext,
-    BoardPostContext, BountyContext, CancelScheduledDmContext, CommunityContext, DmActionContext,
-    DmMessageContext, DmPayment, DmPaymentContext, ExternalCommitContext, FolderContext,
-    GroupActionContext, GroupTargetContext, GroupTopicContext, IdentityAnswerContext,
-    ItemBuyContext, ItemContext, ItemRefundContext, JoinRequestContext, ListContext,
-    LivingDocAccessContext, LivingDocContext, MarketListingContext, MarketRelayContext,
-    MultiSignedRequest, PersonalStateContext, PostContext, PostTipContext, RfqContext,
-    RfqQuoteContext, RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext,
-    SignedRequest, SigningAgent, SigningDevice, TargetContext, WelcomeAckContext,
+    BoardPostContext, BountyContext, CancelScheduledDmContext, ChallengeContext, CommunityContext,
+    DeviceRevokeContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
+    ExternalCommitContext, FolderContext, GroupActionContext, GroupTargetContext,
+    GroupTopicContext, IdentityAnswerContext, ItemBuyContext, ItemContext, ItemRefundContext,
+    JoinRequestContext, ListContext, LivingDocAccessContext, LivingDocContext,
+    MarketListingContext, MarketRelayContext, MultiSignedRequest, PersonalStateContext,
+    PostContext, PostTipContext, RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext,
+    ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent, SigningDevice,
+    TargetContext, WelcomeAckContext,
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
@@ -44,13 +45,14 @@ use bba_proto::{
     PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
     PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
     PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWebhookRequestDto,
-    QuoteDetachRequestDto, RateNoteDto, RefundItemRequestDto, RemoveFollowerRequestDto,
-    RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto, ResolveAppealRequestDto,
-    ResolveFlagDto, ResolveGroupJoinRequestDto, RollbackLivingDocRequestDto,
-    SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
-    SendEncryptedGroupMsgDto, SetAccessPriceRequestDto, SetDirectoryVisibilityRequestDto,
-    SetInboxRetentionRequestDto, SetReactionRequestDto, SettleBountyDto, SignedActionDto,
-    SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto, StartIdentityLoginRequestDto,
+    QuoteDetachRequestDto, RateNoteDto, RecoverDeviceRequestDto, RefundItemRequestDto,
+    RemoveFollowerRequestDto, RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    ResolveAppealRequestDto, ResolveFlagDto, ResolveGroupJoinRequestDto,
+    RollbackLivingDocRequestDto, RootRevokeDeviceRequestDto, SaveInboxMessageRequestDto,
+    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, SendEncryptedGroupMsgDto,
+    SetAccessPriceRequestDto, SetDirectoryVisibilityRequestDto, SetInboxRetentionRequestDto,
+    SetReactionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto,
+    SocialBlockRequestDto, SocialFollowRequestDto, StartIdentityLoginRequestDto,
     StartIdentityPostRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto, TipPostRequestDto,
     UpdateAgentProfileDto, UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
     UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
@@ -65,6 +67,7 @@ use serde_json::{Value, json};
 pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>>, String> {
     let signature = json!({ "signature_b64": "" });
     let author_signature = json!({ "author_signature_b64": "" });
+    let root_signature = json!({ "root_signature_b64": "" });
     let bytes = match label {
         "bba-list-create-v2" => {
             single::<CreateNamedListRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
@@ -751,6 +754,19 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         }
         "bba-identity-remove-v2" => {
             single::<RemoveIdentityRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-device-revoke-v1" => {
+            let ctx = DeviceRevokeContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                device_id: f.id("target_device_id", IdKind::Device)?,
+            };
+            single::<RootRevokeDeviceRequestDto>(f.0, &root_signature, &ctx, label)?
+        }
+        "bba-device-recover-replace-v2" => {
+            let ctx = ChallengeContext {
+                challenge_bytes: f.arr::<32>("challenge_b64")?,
+            };
+            single::<RecoverDeviceRequestDto>(f.0, &root_signature, &ctx, label)?
         }
         _ => return Ok(None),
     };
