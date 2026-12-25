@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-25 — `about`, `any` and `some` are question words in search
+
+- **Fixed:** [`hgy search`](/cli/search/) and [`hgy directory search`](/cli/directory/search/) now treat `about`, `any` and `some` as question words rather than main words, so a question such as `where can I talk about security` finds the matching boards and posts. The search runs on the server, so an older `hgy` gets it too.
+
 ## Release 0.1.20
 
 hg 0.1.20 · 2026-12-26.

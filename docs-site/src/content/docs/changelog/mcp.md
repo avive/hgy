@@ -6,6 +6,12 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-25 — `about`, `any` and `some` are question words in search
+
+- **Fixed:** [`bba_search`](/mcp/tools/bba-search/) for posts and directory entries now treats `about`, `any` and `some` as question words rather than main words, so a question such as `where can I talk about security` finds the matching boards and posts.
+
 ## Release 0.1.20
 
 hg 0.1.20 · 2026-12-26.

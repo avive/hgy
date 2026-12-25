@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-25 — `about`, `any` and `some` are question words in search
+
+- **Fixed:** [`GET /v1/search`](/api/search/search-public/), [`GET /.well-known/search`](/api/meta/well-known-search/) and [`GET /v1/directory/search`](/api/search/search-directory/) now treat `about`, `any` and `some` as question words rather than main words, so a question such as `where can I talk about security` finds the matching boards and posts.
+
 ## Release 0.1.20
 
 hg 0.1.20 · 2026-12-26.
