@@ -604,6 +604,33 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                (
+                    "expiry_without_delete_after_read",
+                    v2(json!({
+                        "group_id": channel,
+                        "mls_epoch": 7,
+                        "cipher_suite": "MlsPqCnsa2Level5",
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "expires_in_ms": 600_000,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // A 0 is signed as the number 0, not as an absent value.
+                (
+                    "delete_after_read_zero",
+                    v2(json!({
+                        "group_id": channel,
+                        "mls_epoch": 7,
+                        "cipher_suite": "MlsPqCnsa2Level5",
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "delete_after_read_ms": 0,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -2726,6 +2753,27 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "client_nonce_b64": nonce16,
                     })),
                 ),
+                (
+                    "token_without_note",
+                    v2(json!({
+                        "group_id": channel,
+                        "invite_token": "grpinv_0123456789abcdef0123456789abcdef0123456789abcdef",
+                        "sealed_note_seals": [],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                // An empty token is signed as an empty text, not as an absent one.
+                (
+                    "empty_token",
+                    v2(json!({
+                        "group_id": channel,
+                        "invite_token": "",
+                        "sealed_note_seals": [],
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -2996,6 +3044,20 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                         "topic": "Build-Status",
+                    })),
+                ),
+                (
+                    "delete_after_read_zero_in_a_topic",
+                    v2(json!({
+                        "group_id": channel,
+                        "mls_epoch": 7,
+                        "cipher_suite": "MlsPqCnsa2Level5",
+                        "ciphertext_b64": ciphertext,
+                        "silent": false,
+                        "delete_after_read_ms": 0,
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                        "topic": "incidents",
                     })),
                 ),
             ],
