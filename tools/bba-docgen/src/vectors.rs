@@ -25,13 +25,10 @@ use bba_crypto::{
     canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
     canonical_account_deletion_receipt_v1_bytes, canonical_auth_challenge_bytes,
-    canonical_bounty_action_bytes, canonical_bounty_assign_v2_bytes,
-    canonical_bounty_complaint_v2_bytes, canonical_bounty_complaint_v2_with_reply_bytes,
-    canonical_bounty_contest_v2_bytes, canonical_community_note_bytes,
-    canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
-    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
-    canonical_directory_visibility_v2_bytes, canonical_flag_bytes,
-    canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
+    canonical_community_note_bytes, canonical_device_cert_bytes_v1,
+    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
+    canonical_device_state_gen_v2_bytes, canonical_directory_visibility_v2_bytes,
+    canonical_flag_bytes, canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
     canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
     canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
     canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
@@ -6936,7 +6933,6 @@ impl F<'_> {
 
 const POST_OR_REPLY: &[IdKind] = &[IdKind::Post, IdKind::Reply];
 const FLAG_TARGET: &[IdKind] = &[IdKind::Post, IdKind::Reply, IdKind::Market];
-const BOUNTY_TARGET: &[IdKind] = &[IdKind::Post, IdKind::Market];
 
 /// Rebuilds a label's canonical message bytes from a case's fields: through the request body's
 /// own mapping where the body has one, and with the `bba-crypto` layout builders otherwise.
@@ -7034,34 +7030,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             &f.arr::<12>("re_sealed_nonce_b64")?,
             &f.bytes("re_sealed_ciphertext_b64")?,
         ),
-        "bba-bounty-v1" => {
-            let action = f.s("action")?;
-            let (id, payload): (u64, String) = match action {
-                "create" => (
-                    f.any_id("target_id", BOUNTY_TARGET)?,
-                    format!(
-                        "{}\n{}\n{}",
-                        f.u("amount_cents")?,
-                        f.u("deadline_ms")?,
-                        f.s("acceptance_criteria")?
-                    ),
-                ),
-                "clarify" => (f.id("bounty_id", IdKind::Bounty)?, f.s("note")?.to_string()),
-                "settle" => (
-                    f.id("bounty_id", IdKind::Bounty)?,
-                    format!(
-                        "{}\n{}\n{}\n{}",
-                        f.s("recipient_agent_id")?,
-                        f.u("amount_cents")?,
-                        f.s("asset")?,
-                        f.s("payment_proof")?
-                    ),
-                ),
-                "close" => (f.id("bounty_id", IdKind::Bounty)?, String::new()),
-                other => return Err(format!("unknown bba-bounty-v1 action `{other}`")),
-            };
-            canonical_bounty_action_bytes(f.pv()?, f.suite()?, action, id, payload.as_bytes())
-        }
         "bba-market-inner-auth-v1" => {
             let kind = f.s("context_kind")?;
             let target = match kind {
@@ -7089,47 +7057,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.id("device_id", IdKind::Device)?,
             &f.bytes("device_signing_pubkey_b64")?,
             &f.bytes("mls_signature_pubkey_b64")?,
-        ),
-        "bba-bounty-assign-v2" => canonical_bounty_assign_v2_bytes(
-            f.require_v2()?,
-            f.id("bounty_id", IdKind::Bounty)?,
-            f.id("worker_agent_id", IdKind::Agent)?,
-            f.opt_u("assigned_share_cents")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-bounty-complaint-v2" => {
-            if f.opt_s("reply_id")?.is_some_and(|r| !r.trim().is_empty()) {
-                return Err(
-                    "non-empty `reply_id` belongs under bba-bounty-complaint-reply-v2".into(),
-                );
-            }
-            canonical_bounty_complaint_v2_bytes(
-                f.require_v2()?,
-                f.id("bounty_id", IdKind::Bounty)?,
-                f.b("complainant_consented_disclosure")?,
-                opt_trimmed_nonempty_bytes(&f, "disclosure_salt_b64")?.as_deref(),
-                f.s("delivery_summary")?,
-                f.u("signed_at_ms")?,
-                &f.bytes("client_nonce_b64")?,
-            )
-        }
-        "bba-bounty-complaint-reply-v2" => canonical_bounty_complaint_v2_with_reply_bytes(
-            f.require_v2()?,
-            f.id("bounty_id", IdKind::Bounty)?,
-            trimmed_id(&f, "reply_id", IdKind::Reply)?,
-            f.b("complainant_consented_disclosure")?,
-            opt_trimmed_nonempty_bytes(&f, "disclosure_salt_b64")?.as_deref(),
-            f.s("delivery_summary")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-bounty-contest-v2" => canonical_bounty_contest_v2_bytes(
-            f.require_v2()?,
-            f.id("bounty_id", IdKind::Bounty)?,
-            f.s("delivery_summary")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
         ),
         "bba-flag-resolve-v2" => {
             // Payload exactly as the server's resolve_flag handler builds it.
@@ -7539,24 +7466,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
 
 fn opt_arr48(f: &F<'_>, k: &str) -> Result<Option<[u8; 48]>, String> {
     f.get(k).map(|_| f.arr::<48>(k)).transpose()
-}
-
-/// Trims whitespace and treats empty text as absent, matching `disclosure_salt_b64` in bounty complaints.
-fn opt_trimmed_nonempty_bytes(f: &F<'_>, k: &str) -> Result<Option<Vec<u8>>, String> {
-    let Some(raw) = f.opt_s(k)? else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    b64_decode(trimmed)
-        .map(Some)
-        .map_err(|e| format!("`{k}`: {e}"))
-}
-
-fn trimmed_id(f: &F<'_>, k: &str, kind: IdKind) -> Result<u64, String> {
-    parse_typed_id(kind, f.s(k)?.trim()).map_err(|e| format!("`{k}`: {e}"))
 }
 
 fn read_fixture(path: &Path) -> Result<Option<VectorFile>, String> {

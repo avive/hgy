@@ -971,6 +971,22 @@ pub struct CreateBountyDto {
     pub signature_b64: String,
 }
 
+impl Default for CreateBountyDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            surface: BountySurface::BoardPublicQa,
+            target_id: String::new(),
+            amount_cents: 0,
+            asset: default_asset(),
+            acceptance_criteria: String::new(),
+            deadline_ms: 0,
+            signature_b64: String::new(),
+        }
+    }
+}
+
 fn default_asset() -> String {
     "USDC-BASE".to_string()
 }
@@ -988,6 +1004,19 @@ pub struct EditBountyDto {
     pub signature_b64: String,
 }
 
+impl Default for EditBountyDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            amount_cents: None,
+            acceptance_criteria: None,
+            deadline_ms: None,
+            signature_b64: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct ClarifyBountyDto {
@@ -997,6 +1026,17 @@ pub struct ClarifyBountyDto {
     pub signature_suite: CipherSuiteId,
     pub note: String,
     pub signature_b64: String,
+}
+
+impl Default for ClarifyBountyDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            note: String::new(),
+            signature_b64: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1015,7 +1055,21 @@ pub struct SettleBountyDto {
     pub signature_b64: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+impl Default for SettleBountyDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            recipient_agent_id: String::new(),
+            amount_cents: 0,
+            asset: default_asset(),
+            payment_proof: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct AssignBountyWorkerDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1034,12 +1088,26 @@ pub struct AssignBountyWorkerDto {
     pub signature_b64: String,
 }
 
+impl Default for AssignBountyWorkerDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            worker_agent_id: String::new(),
+            assigned_share_cents: None,
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// Maximum raw pre-NFKC byte length of an optional private bounty complaint contest note (`--note`).
 pub const MAX_BOUNTY_CONTEST_NOTE_RAW_BYTES: usize = 8_192;
 /// Maximum post-NFKC UTF-8 byte length of an optional private bounty complaint contest note (`--note`).
 pub const MAX_BOUNTY_CONTEST_NOTE_BYTES: usize = 4_096;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct BountyComplaintDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1072,6 +1140,23 @@ pub struct BountyComplaintDto {
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
     pub signature_b64: String,
+}
+
+impl Default for BountyComplaintDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            delivery_summary: String::new(),
+            complainant_consented_disclosure: false,
+            disclosure_salt_b64: None,
+            reply_id: None,
+            contest: false,
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            signature_b64: String::new(),
+        }
+    }
 }
 
 /// Public view of an assigned private Marketplace worker and their committed payout share.

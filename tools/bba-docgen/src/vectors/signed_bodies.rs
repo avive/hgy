@@ -19,32 +19,33 @@ use bba_crypto::{
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
-    BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto, BoardPinRequestDto,
-    BoardSectionsRequestDto, BuyItemRequestDto, CancelScheduledDmRequestDto,
-    ClaimKeyPackagesRequestDto, CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto,
-    CommunityJoinRequestDto, CommunitySpaceRequestDto, CommunityTransferRequestDto,
-    ConfigureToFollowersStreamDto, CreateAppealRequestDto, CreateBoardRequestDto,
-    CreateDealRatingRequestDto, CreateDmRequestDto, CreateGroupDto, CreateGroupInviteDto,
-    CreateGroupJoinRequestDto, CreateGroupTopicRequestDto, CreateItemRequestDto,
-    CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
-    CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
-    CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
-    CreateSocialPostRequestDto, DeclineGroupInviteDto, DeleteNamedListRequestDto,
-    DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
-    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind,
-    DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
-    ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind,
-    ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
-    MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
-    NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
-    PutGroupAccessRequestDto, PutGroupInfoRequestDto, PutGroupPinsRequestDto,
-    PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto, RefundItemRequestDto,
-    RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto, ResolveAppealRequestDto,
-    ResolveGroupJoinRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
-    SendEncryptedGroupMsgDto, SetAccessPriceRequestDto, SetInboxRetentionRequestDto,
-    SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
-    SubmitBlindEntryDto, SubmitRfqQuoteDto, UpdateBoardRequestDto, UpdateCommunityRequestDto,
-    UpdateGroupRequestDto, UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
+    AssignBountyWorkerDto, BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto,
+    BoardPinRequestDto, BoardSectionsRequestDto, BountyComplaintDto, BountySurface,
+    BuyItemRequestDto, CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, ClarifyBountyDto,
+    CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
+    CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
+    CreateAppealRequestDto, CreateBoardRequestDto, CreateBountyDto, CreateDealRatingRequestDto,
+    CreateDmRequestDto, CreateGroupDto, CreateGroupInviteDto, CreateGroupJoinRequestDto,
+    CreateGroupTopicRequestDto, CreateItemRequestDto, CreateMarketListingDto,
+    CreateNamedListRequestDto, CreatePostRequestDto, CreatePublicCommunityRequestDto,
+    CreateQuotePostRequestDto, CreateReplyRequestDto, CreateRfqDto, CreateRfqWatchDto,
+    CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
+    DeclineGroupInviteDto, DeleteNamedListRequestDto, DeletePostRequestDto,
+    DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto,
+    DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind, DmActionRequestDto,
+    DmPaymentRequestDto, EditBountyDto, EditPostRequestDto, ExternalCommitRequestDto,
+    FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind, ItemReceivedRequestDto,
+    ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto, MarketRelayMessageDto,
+    MlsCommitRequestDto, ModeratePostRequestDto, NotifyGroupAnnouncementRequestDto,
+    PayAccessRequestDto, PinPostRequestDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
+    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
+    RefundItemRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    ResolveAppealRequestDto, ResolveGroupJoinRequestDto, ScheduleDmMessageRequestDto,
+    SendDmMessageRequestDto, SendEncryptedGroupMsgDto, SetAccessPriceRequestDto,
+    SetInboxRetentionRequestDto, SettleBountyDto, SignedActionDto, SignupRequestDto,
+    SocialBlockRequestDto, SocialFollowRequestDto, SubmitBlindEntryDto, SubmitRfqQuoteDto,
+    UpdateBoardRequestDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
+    UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
     UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
     UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
 };
@@ -175,9 +176,75 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             let ctx = target_context(f, "post_id")?;
             single::<SubmitBlindEntryDto>(f.0, &signature, &ctx, label)?
         }
-        "bba-bounty-v1" if f.s("action")? == "edit" => single::<EditBountyDto>(
+        "bba-bounty-v1" => match f.s("action")? {
+            "create" => {
+                let surface = if f.s("target_id")?.starts_with("mkt_") {
+                    BountySurface::MarketPrivateTask
+                } else {
+                    BountySurface::BoardPublicQa
+                };
+                single::<CreateBountyDto>(
+                    f.0,
+                    &json!({ "surface": surface, "asset": "USDC-BASE", "signature_b64": "" }),
+                    &(),
+                    label,
+                )?
+            }
+            "edit" => single::<EditBountyDto>(
+                f.0,
+                &signature,
+                &BountyContext {
+                    bounty_id: f.id("bounty_id", IdKind::Bounty)?,
+                },
+                label,
+            )?,
+            "clarify" => single::<ClarifyBountyDto>(
+                f.0,
+                &signature,
+                &BountyContext {
+                    bounty_id: f.id("bounty_id", IdKind::Bounty)?,
+                },
+                label,
+            )?,
+            "settle" => single::<SettleBountyDto>(
+                f.0,
+                &signature,
+                &BountyContext {
+                    bounty_id: f.id("bounty_id", IdKind::Bounty)?,
+                },
+                label,
+            )?,
+            "close" => single::<SignedActionDto>(
+                f.0,
+                &signature,
+                &SignedActionContext::BountyClose {
+                    bounty_id: f.id("bounty_id", IdKind::Bounty)?,
+                },
+                label,
+            )?,
+            other => return Err(format!("unknown bba-bounty-v1 action `{other}`")),
+        },
+        "bba-bounty-assign-v2" => single::<AssignBountyWorkerDto>(
             f.0,
             &signature,
+            &BountyContext {
+                bounty_id: f.id("bounty_id", IdKind::Bounty)?,
+            },
+            label,
+        )?,
+        "bba-bounty-complaint-v2" | "bba-bounty-complaint-reply-v2" => {
+            single::<BountyComplaintDto>(
+                f.0,
+                &signature,
+                &BountyContext {
+                    bounty_id: f.id("bounty_id", IdKind::Bounty)?,
+                },
+                label,
+            )?
+        }
+        "bba-bounty-contest-v2" => single::<BountyComplaintDto>(
+            f.0,
+            &json!({ "contest": true, "signature_b64": "" }),
             &BountyContext {
                 bounty_id: f.id("bounty_id", IdKind::Bounty)?,
             },
