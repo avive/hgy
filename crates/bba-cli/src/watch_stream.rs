@@ -479,6 +479,12 @@ impl GroupWatchCursorEntry {
         if raw != 0 && raw <= self.last_msg_raw() {
             return true;
         }
+        self.is_handled_above(msg_id)
+    }
+
+    /// Whether the message itself was recorded as handled ahead of `last_msg_id`.
+    #[must_use]
+    pub fn is_handled_above(&self, msg_id: &str) -> bool {
         self.above_handled.iter().any(|existing| existing == msg_id)
     }
 
@@ -491,7 +497,7 @@ impl GroupWatchCursorEntry {
         if raw == 0 || raw <= self.last_msg_raw() {
             return false;
         }
-        if self.above_handled.iter().any(|existing| existing == msg_id) {
+        if self.is_handled_above(msg_id) {
             return false;
         }
         self.above_handled.push(msg_id.to_string());

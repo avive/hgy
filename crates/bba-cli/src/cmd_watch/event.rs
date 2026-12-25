@@ -20,7 +20,7 @@ use crate::inbox_recovery::INBOX_RECOVERY_TTL_MS;
 use crate::message_delivery::{BurnedMessage, KeptMessage};
 use crate::screened_message::ScreenedKeptForRetry;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit};
-use crate::watch_hints::{GroupWatchCmd, InboxMlsGroupDisposition};
+use crate::watch_hints::{GroupInspect, GroupWatchCmd, InboxMlsGroupDisposition};
 use crate::watch_stream::WatchJobOutcome;
 use bba_proto::{IdKind, InboxLane, SealedInboxItemDto, parse_typed_id};
 use serde_json::{Value, json};
@@ -435,11 +435,12 @@ impl WatchRun<'_> {
         {
             let (reply, disposition) = tokio::sync::oneshot::channel();
             if tx
-                .send(GroupWatchCmd::InspectInboxMlsGroup {
+                .send(GroupWatchCmd::InspectInboxMlsGroup(GroupInspect {
                     group_id: gid.to_string(),
                     msg_id: mid.to_string(),
+                    is_burned: item.burned_on_read == Some(true),
                     reply,
-                })
+                }))
                 .await
                 .is_err()
             {

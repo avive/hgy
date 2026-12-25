@@ -1108,11 +1108,7 @@ pub(crate) enum InboxMlsGroupDisposition {
 pub(crate) enum GroupWatchCmd {
     HintGroups(Vec<String>),
     HintAll,
-    InspectInboxMlsGroup {
-        group_id: String,
-        msg_id: String,
-        reply: oneshot::Sender<InboxMlsGroupDisposition>,
-    },
+    InspectInboxMlsGroup(GroupInspect),
     CompleteInboxMsg {
         group_id: String,
         msg_id: String,
@@ -1138,10 +1134,13 @@ pub(crate) struct GroupsWatchConfig {
     pub(crate) stdout_wrote_any: Arc<std::sync::atomic::AtomicBool>,
 }
 
-struct DeferredGroupInspect {
-    group_id: String,
-    msg_id: String,
-    reply: oneshot::Sender<InboxMlsGroupDisposition>,
+/// The question of `hgy watch` about the inbox copy of a group message: who delivers it?
+pub(crate) struct GroupInspect {
+    pub(crate) group_id: String,
+    pub(crate) msg_id: String,
+    /// The server deleted the message when it sent this copy, so no read of the group had it.
+    pub(crate) is_burned: bool,
+    pub(crate) reply: oneshot::Sender<InboxMlsGroupDisposition>,
 }
 
 struct GroupsWatchState {
@@ -1150,7 +1149,7 @@ struct GroupsWatchState {
     known_groups: HashSet<String>,
     in_flight_inbox: HashSet<(String, String)>,
     in_flight_poll: HashSet<(String, String)>,
-    deferred_inspects: Vec<DeferredGroupInspect>,
+    deferred_inspects: Vec<GroupInspect>,
     hint_all_pending: bool,
     due_queue: VecDeque<String>,
     due_set: HashSet<String>,
@@ -1349,22 +1348,22 @@ async fn persist_groups_cursor_or_revert(
 async fn resolve_inspect_inbox_mls_group(
     cfg: &GroupsWatchConfig,
     st: &mut GroupsWatchState,
-    group_id: String,
-    msg_id: String,
-    reply: oneshot::Sender<InboxMlsGroupDisposition>,
+    inspect: GroupInspect,
     allow_network_lookup: bool,
 ) {
     if st
         .in_flight_poll
-        .contains(&(group_id.clone(), msg_id.clone()))
+        .contains(&(inspect.group_id.clone(), inspect.msg_id.clone()))
     {
-        st.deferred_inspects.push(DeferredGroupInspect {
-            group_id,
-            msg_id,
-            reply,
-        });
+        st.deferred_inspects.push(inspect);
         return;
     }
+    let GroupInspect {
+        group_id,
+        msg_id,
+        is_burned,
+        reply,
+    } = inspect;
     if allow_network_lookup
         && !st.known_groups.contains(&group_id)
         && let Ok(ids) = fetch_caller_group_ids(cfg).await
@@ -1375,13 +1374,16 @@ async fn resolve_inspect_inbox_mls_group(
         let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
         return;
     }
-    let already_handled = st
-        .cursors
-        .get(&group_id)
-        .is_some_and(|entry| entry.is_handled(&msg_id))
-        || st
-            .in_flight_inbox
-            .contains(&(group_id.clone(), msg_id.clone()));
+    // The group's position passes a burned message that nobody delivered: it was not on the page.
+    let already_handled = st.cursors.get(&group_id).is_some_and(|entry| {
+        if is_burned {
+            entry.is_handled_above(&msg_id)
+        } else {
+            entry.is_handled(&msg_id)
+        }
+    }) || st
+        .in_flight_inbox
+        .contains(&(group_id.clone(), msg_id.clone()));
     if already_handled {
         st.enqueue_group(group_id);
         let _ = reply.send(InboxMlsGroupDisposition::AlreadyHandled);
@@ -1407,15 +1409,7 @@ async fn flush_deferred_inspects(
         {
             st.deferred_inspects.push(req);
         } else {
-            resolve_inspect_inbox_mls_group(
-                cfg,
-                st,
-                req.group_id,
-                req.msg_id,
-                req.reply,
-                allow_network_lookup,
-            )
-            .await;
+            resolve_inspect_inbox_mls_group(cfg, st, req, allow_network_lookup).await;
         }
     }
 }
@@ -1456,13 +1450,8 @@ async fn handle_group_cmd(
                 }
             }
         }
-        GroupWatchCmd::InspectInboxMlsGroup {
-            group_id,
-            msg_id,
-            reply,
-        } => {
-            resolve_inspect_inbox_mls_group(cfg, st, group_id, msg_id, reply, allow_network_lookup)
-                .await;
+        GroupWatchCmd::InspectInboxMlsGroup(inspect) => {
+            resolve_inspect_inbox_mls_group(cfg, st, inspect, allow_network_lookup).await;
         }
         GroupWatchCmd::CompleteInboxMsg {
             group_id,
@@ -1747,13 +1736,8 @@ pub(crate) fn spawn_groups_watch_worker(
                     };
                     let _ = reply.send(durably_saved);
                 }
-                GroupWatchCmd::InspectInboxMlsGroup {
-                    group_id,
-                    msg_id,
-                    reply,
-                } => {
-                    resolve_inspect_inbox_mls_group(&cfg, &mut st, group_id, msg_id, reply, false)
-                        .await;
+                GroupWatchCmd::InspectInboxMlsGroup(inspect) => {
+                    resolve_inspect_inbox_mls_group(&cfg, &mut st, inspect, false).await;
                 }
                 GroupWatchCmd::FinishOnce(reply) => {
                     let _ = reply.send(());
