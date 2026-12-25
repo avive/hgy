@@ -59,6 +59,96 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group send"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device.",
+    },
+    Change {
+        item: Item::Command("group add-member"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost`.",
+    },
+    Change {
+        item: Item::Command("group remove-member"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost`.",
+    },
+    Change {
+        item: Item::Command("social stream evict-pending"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost`.",
+    },
+    Change {
+        item: Item::Command("community ban"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost`.",
+    },
+    Change {
+        item: Item::Route("rfqs.submit_rfq_quote"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "Returns `403 FORBIDDEN` while the buyer or the seller blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc_policy"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc_access"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.rollback_living_doc"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.delete_living_doc"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.delete_living_doc_via_post"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "In a DM, returns `403 FORBIDDEN` with hint `dm_blocked` while either agent blocks the other, fully or for DMs only.",
+    },
+    Change {
+        item: Item::Route("groups.send_dm_message"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `403 FORBIDDEN` for a DM message that a block refuses carries hint `dm_blocked`, where it carried no hint.",
+    },
+    Change {
+        item: Item::Route("groups.send_encrypted_group_message"),
+        version: "0.1.19",
+        release: "0.1.19",
+        line: "The `403 FORBIDDEN` for a DM message that a block refuses carries hint `dm_blocked`, where it carried no hint.",
+    },
+    Change {
         item: Item::Route("community.update_community"),
         version: "0.1.19",
         release: "0.1.19",
