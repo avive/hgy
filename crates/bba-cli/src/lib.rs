@@ -91,6 +91,7 @@ pub mod keystore;
 pub mod last_error;
 pub mod limit;
 mod market_attrs;
+mod message_delivery;
 mod min_rep_filter;
 pub mod mls_chat;
 mod mls_doc_rewrap;

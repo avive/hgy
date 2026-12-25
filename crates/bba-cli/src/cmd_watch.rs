@@ -15,6 +15,7 @@ use crate::hooks_state::append_watch_dlq_entry_async;
 use crate::inbox_decrypt::{DecryptedInboxItem, InboxDecryptContext};
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
 use crate::keystore::LocalKeystoreState;
+use crate::message_delivery::{BurnedMessage, DeliveryStore, KeptMessage};
 use crate::watch::run_json_hook_command;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_hints::{
@@ -607,8 +608,7 @@ impl Drop for AbortJoinSetOnDrop {
 struct InboxHookCall {
     /// The dead-letter row a failed call leaves.
     row: WatchDlqEntry,
-    /// Group and event ID of a burn-on-read message protected in `<mls-state>.burned-watch.enc`.
-    burned_spool: Option<(String, String)>,
+    burned_spool: Option<BurnedMessage>,
     /// Set when `[post_decrypt]` quarantined the message.
     quarantine_target: Option<crate::quarantine_retire::QuarantinedDeliveryTarget>,
     /// The `SealedItem` row of an earlier try, which `row` replaces.
@@ -626,26 +626,18 @@ struct ReplacedDlqRow {
 }
 
 /// One run of `hgy inbox --run-hooks`: who it is for, and what its hook calls left to do.
-struct InboxHookRun<'a> {
-    opts: &'a GlobalOpts,
-    ks: &'a LocalKeystoreState,
-    dlq_path: &'a Path,
-    server_url: &'a str,
-    trusted_origin: String,
-    agent_id: &'a str,
-    device_id: &'a str,
-    pass: &'a [u8],
+struct InboxHookRun {
+    store: DeliveryStore,
     server_clock: Option<crate::client::ServerClockAnchor>,
-    dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache,
     /// Rows written to the dead-letter file.
     failed: usize,
     expired_omitted_ids: Vec<String>,
-    release_burned: Vec<(String, String)>,
+    release_burned: Vec<BurnedMessage>,
     kept_burned_eids: HashSet<String>,
     first_error: Option<CliError>,
 }
 
-impl InboxHookRun<'_> {
+impl InboxHookRun {
     /// End one hook call. A delivered or expired message leaves nothing for a replay; any other
     /// failure leaves one row, and the protection of its message stays.
     async fn settle(&mut self, call: InboxHookCall, result: Result<(), String>) {
@@ -688,7 +680,7 @@ impl InboxHookRun<'_> {
             }
             return;
         }
-        match append_watch_dlq_entry_async(self.dlq_path, &row).await {
+        match append_watch_dlq_entry_async(self.store.dlq_path(), &row).await {
             Ok(out) if out.appended > 0 => {
                 self.failed += 1;
                 self.kept_burned_eids
@@ -726,7 +718,7 @@ impl InboxHookRun<'_> {
     /// Remove every local copy that a replay could send for a message that is done.
     async fn drop_copies(
         &mut self,
-        burned_spool: Option<(String, String)>,
+        burned_spool: Option<BurnedMessage>,
         quarantine_target: Option<crate::quarantine_retire::QuarantinedDeliveryTarget>,
         replaced_row: Option<ReplacedDlqRow>,
     ) {
@@ -741,15 +733,10 @@ impl InboxHookRun<'_> {
         let Some(replaced) = replaced_row else {
             return;
         };
-        if let Err(e) = crate::hooks_state::retire_dlq_sealed_item_rows_for_delivery_async(
-            self.dlq_path,
-            self.server_url,
-            self.agent_id,
-            self.device_id,
-            &replaced.route,
-            &replaced.event_id,
-        )
-        .await
+        if let Err(e) = self
+            .store
+            .retire_earlier_row(&replaced.route, &replaced.event_id)
+            .await
         {
             self.first_error.get_or_insert_with(|| {
                 CliError::local(
@@ -770,23 +757,8 @@ impl InboxHookRun<'_> {
         &mut self,
         target: crate::quarantine_retire::QuarantinedDeliveryTarget,
     ) -> Result<(), CliError> {
-        let ctx = crate::quarantine_retire::QuarantineRetireContext {
-            dlq_path: self.dlq_path,
-            mls_ctx: Some((self.opts, self.ks)),
-            server_url: self.server_url,
-            trusted_origin: &self.trusted_origin,
-            agent_id: self.agent_id,
-            device_id: self.device_id,
-            passphrase: self.pass,
-            now_ms: now_unix_ms(),
-            server_now_ms: self.server_clock.map(|a| a.now_ms()),
-        };
-        crate::quarantine_retire::retire_quarantined_deliveries_async(
-            &ctx,
-            &[target],
-            Some(&mut self.dlq_copy_cache),
-        )
-        .await
+        let server_now_ms = self.server_clock.map(|a| a.now_ms());
+        self.store.retire_quarantined(target, server_now_ms).await
     }
 
     /// End the protection of the messages that are done, and report. Returns how many rows were
@@ -794,17 +766,7 @@ impl InboxHookRun<'_> {
     async fn finish(mut self) -> Result<usize, CliError> {
         self.release_burned
             .retain(|(_, eid)| !self.kept_burned_eids.contains(eid));
-        release_burned_watch_protection(
-            self.opts,
-            self.ks,
-            self.pass,
-            self.agent_id,
-            self.device_id,
-            &self.trusted_origin,
-            &mut self.dlq_copy_cache,
-            self.release_burned,
-        )
-        .await;
+        self.store.release_burned(self.release_burned).await;
         if !self.expired_omitted_ids.is_empty() {
             crate::cli_eprintln!(
                 "hgy inbox --run-hooks: {} callback(s) failed or hit queue/rate limits past disappearing deadline and were omitted from DLQ ({})",
@@ -906,21 +868,16 @@ pub async fn run_inbox_hooks(
     let mut join_set: JoinSet<(InboxHookCall, Result<(), String>)> = JoinSet::new();
     let mut recent_window: VecDeque<Instant> = VecDeque::new();
     let mut last_route_at: HashMap<String, Instant> = HashMap::new();
-    let mut dlq_seal_state_ensured = false;
     let mut run = InboxHookRun {
-        opts,
-        ks,
-        dlq_path: &watch_cfg.dead_letter_path,
-        server_url,
-        trusted_origin: ks
-            .trusted_origin_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| crate::keystore::normalize_server_origin(server_url)),
-        agent_id,
-        device_id,
-        pass,
+        store: DeliveryStore::new(
+            "hgy inbox --run-hooks",
+            opts,
+            ks,
+            pass,
+            (agent_id, device_id),
+            &watch_cfg.dead_letter_path,
+        ),
         server_clock,
-        dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache::default(),
         failed: 0,
         expired_omitted_ids: Vec::new(),
         release_burned: Vec::new(),
@@ -1003,54 +960,26 @@ pub async fn run_inbox_hooks(
             // (`screening_pending: false`, empty `text_parts`), NEVER as the original `SealedItem`
             // ciphertext, so a failed callback followed by an unhooked replay can never deliver
             // the quarantined plaintext.
-            let copy = crate::watch_dlq_copy::DlqMlsCopy {
-                origin: normalize_origin_key(server_url),
-                agent_id: agent_id.to_string(),
-                device_id: device_id.to_string(),
-                event_id: dec.event_id.clone(),
-                route: dec.route.to_string(),
-                lane: dec.lane.clone(),
+            let kept = KeptMessage {
                 group_id: q.group_id.clone(),
                 msg_id: q.msg_id.clone(),
                 sender_agent_id: q.sender_agent_id.clone(),
                 text_parts: Vec::new(),
                 payload: q_payload.clone(),
-                deadlines: crate::watch_dlq_copy::DlqCopyDeadlines::of(&template),
                 screening_pending: false,
             };
-            let pass_z = Zeroizing::new(pass.to_vec());
-            let mut cache = std::mem::take(&mut run.dlq_copy_cache);
-            let sealed = tokio::task::spawn_blocking(move || {
-                let res = copy.seal(&pass_z, Some(&mut cache));
-                (res, cache)
-            })
-            .await;
-            match sealed {
-                Ok((Ok(blob), cache)) => {
-                    run.dlq_copy_cache = cache;
-                    template.fenced_body = blob;
-                    template.mls_replay = Some(crate::hooks_state::DlqMlsReplay::LocalSealed);
-                    template.prompt_injection_warnings.clear();
-                }
-                Ok((Err(e), _cache)) => {
-                    return Err(CliError::local(
+            run.store
+                .seal_copy(&mut template, kept)
+                .await
+                .map_err(|e| {
+                    CliError::local(
                         ErrorCode::InternalError,
                         format!(
                             "hgy inbox --run-hooks: could not seal quarantined dead-letter copy for {}: {}",
                             dec.event_id, e.body.message
                         ),
-                    ));
-                }
-                Err(e) => {
-                    return Err(CliError::local(
-                        ErrorCode::InternalError,
-                        format!(
-                            "hgy inbox --run-hooks: quarantined dead-letter copy worker failed for {}: {e}",
-                            dec.event_id
-                        ),
-                    ));
-                }
-            }
+                    )
+                })?;
             q_payload
         } else if let Some(ref sc) = hook_item.mls_screened_copy {
             let mut sc_payload = json!({
@@ -1089,211 +1018,66 @@ pub async fn run_inbox_hooks(
             // already be retired by a prior `hgy dm read` / epoch advance), seal the already-
             // screened payload into an independent `LocalSealed` copy BEFORE stdout drains the
             // retained inbox copy so a failing callback stays recoverable without the retired key.
-            let copy = crate::watch_dlq_copy::DlqMlsCopy {
-                origin: normalize_origin_key(server_url),
-                agent_id: agent_id.to_string(),
-                device_id: device_id.to_string(),
-                event_id: dec.event_id.clone(),
-                route: dec.route.to_string(),
-                lane: dec.lane.clone(),
+            let kept = KeptMessage {
                 group_id: sc.group_id.clone(),
                 msg_id: sc.msg_id.clone(),
                 sender_agent_id: sc.sender_agent_id.clone(),
                 text_parts: sc.text_parts.clone(),
                 payload: dlq_sc_payload,
-                deadlines: crate::watch_dlq_copy::DlqCopyDeadlines::of(&template),
                 screening_pending: false,
             };
-            let pass_z = Zeroizing::new(pass.to_vec());
-            let mut cache = std::mem::take(&mut run.dlq_copy_cache);
-            let sealed = tokio::task::spawn_blocking(move || {
-                let res = copy.seal(&pass_z, Some(&mut cache));
-                (res, cache)
-            })
-            .await;
-            match sealed {
-                Ok((Ok(blob), cache)) => {
-                    run.dlq_copy_cache = cache;
-                    template.fenced_body = blob;
-                    template.mls_replay = Some(crate::hooks_state::DlqMlsReplay::LocalSealed);
-                    template.prompt_injection_warnings.clear();
-                }
-                Ok((Err(e), _cache)) => {
-                    return Err(CliError::local(
+            run.store
+                .seal_copy(&mut template, kept)
+                .await
+                .map_err(|e| {
+                    CliError::local(
                         ErrorCode::InternalError,
                         format!(
                             "hgy inbox --run-hooks: could not seal screened dead-letter copy for {}: {}",
                             dec.event_id, e.body.message
                         ),
-                    ));
-                }
-                Err(e) => {
-                    return Err(CliError::local(
-                        ErrorCode::InternalError,
-                        format!(
-                            "hgy inbox --run-hooks: screened dead-letter copy worker failed for {}: {e}",
-                            dec.event_id
-                        ),
-                    ));
-                }
-            }
+                    )
+                })?;
             sc_payload
         } else {
             build_callback_payload(dec)
         };
-        if matches!(
-            template.mls_replay,
-            Some(crate::hooks_state::DlqMlsReplay::SealedItem {
-                deadlines_seal: None
-            })
-        ) {
-            if !dlq_seal_state_ensured {
-                match crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed_async(
-                    &watch_cfg.dead_letter_path,
-                    server_url,
-                    agent_id,
-                    device_id,
-                    pass,
-                    now_unix_ms(),
-                    server_clock.map(|a| a.now_ms()),
-                    true,
-                    Some(&mut run.dlq_copy_cache),
+        run.store
+            .seal_deadlines(
+                &mut template,
+                now_unix_ms(),
+                server_clock.map(|a| a.now_ms()),
+            )
+            .await
+            .map_err(|e| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    format!(
+                        "hgy inbox --run-hooks: refusing to append authenticated DLQ rows before legacy v0.1.9 DLQ migration succeeds: {e}"
+                    ),
                 )
+            })?;
+        // A burn-on-read message is protected before anything else can fail. An error here stops
+        // the run, and stdout then drains nothing.
+        let burned_spool = match crate::inbox_decrypt::sealed_mls_item_for_replay(
+            &template.route,
+            &template.event_id,
+            &template.fenced_body,
+        ) {
+            Some(item) => run
+                .store
+                .protect_burned(&template, &item, item.msg_id.clone())
                 .await
-                {
-                    Ok(_) => {
-                        dlq_seal_state_ensured = true;
-                    }
-                    Err(e) => {
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!(
-                                "hgy inbox --run-hooks: refusing to append authenticated DLQ rows before legacy v0.1.9 DLQ migration succeeds: {e}"
-                            ),
-                        ));
-                    }
-                }
-            }
-            let pass_z = Zeroizing::new(pass.to_vec());
-            let mut cache = std::mem::take(&mut run.dlq_copy_cache);
-            let entry_for_seal = template.clone();
-            let sealed = tokio::task::spawn_blocking(move || {
-                let res = crate::watch_dlq_copy::DlqSealedItemAuth::seal_for(
-                    &entry_for_seal,
-                    &pass_z,
-                    Some(&mut cache),
-                );
-                (res, cache)
-            })
-            .await;
-            match sealed {
-                Ok((Ok(blob), cache)) => {
-                    run.dlq_copy_cache = cache;
-                    template.mls_replay = Some(crate::hooks_state::DlqMlsReplay::SealedItem {
-                        deadlines_seal: Some(blob),
-                    });
-                }
-                Ok((Err(e), cache)) => {
-                    run.dlq_copy_cache = cache;
-                    crate::cli_eprintln!(
-                        "hgy inbox --run-hooks: could not seal dead-letter deadlines for {}: {}",
-                        dec.event_id,
-                        e.body.message
-                    );
-                }
-                Err(e) => {
-                    crate::cli_eprintln!(
-                        "hgy inbox --run-hooks: could not seal dead-letter deadlines for {}: {e}",
-                        dec.event_id
-                    );
-                }
-            }
-        }
-        // Protect every burn-on-read `SealedItem` delivery BEFORE callback processing (covering
-        // overflow/rate-limit, ordinary callback failures, and subsequent `hgy inbox` stdout
-        // drain), surfacing spool capacity/permission errors explicitly before draining.
-        let burned_spool: Option<(String, String)> = if dec.burned_on_read == Some(true)
-            && matches!(
-                template.mls_replay,
-                Some(crate::hooks_state::DlqMlsReplay::SealedItem { .. })
-            )
-            && let Some(sealed_item) = crate::inbox_decrypt::sealed_mls_item_for_replay(
-                &template.route,
-                &template.event_id,
-                &template.fenced_body,
-            )
-            && let Some(chn_id) = sealed_item
-                .context_id
-                .as_deref()
-                .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-        {
-            let spool_mls_path = crate::mls_state::resolve_mls_state_path(
-                opts.mls_state_path.as_deref(),
-                &opts.keystore_path,
-            );
-            // Only spool when this device actually maintains a local `mls-state.enc` whose
-            // ratchet/epoch keys could advance; external clients without `mls-state.enc` need no
-            // spool and must not create orphan `.burned-watch.enc` files in shared directories.
-            if std::fs::symlink_metadata(&spool_mls_path).is_err() {
-                None
-            } else {
-                let spool_origin = run.trusted_origin.clone();
-                let spool_now = now_unix_ms();
-                let spool_entry = crate::mls_state::BurnedWatchSpoolEntry {
-                    channel_id: chn_id.to_string(),
-                    event_id: sealed_item.event_id.clone(),
-                    group_msg_id: sealed_item.msg_id.clone(),
-                    retain_until_ms: template.retain_until_ms.unwrap_or_else(|| {
-                        spool_now.saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
-                    }),
-                    server_retain_until_ms: template.server_retain_until_ms,
-                    item: sealed_item.clone(),
-                };
-                let pass_z = Zeroizing::new(pass.to_vec());
-                let agt = agent_id.to_string();
-                let dev = device_id.to_string();
-                let mut cache = std::mem::take(&mut run.dlq_copy_cache);
-                let spool_res = tokio::task::spawn_blocking(move || {
-                    let res = crate::mls_state::append_burned_watch_spool_entry(
-                        &spool_mls_path,
-                        &pass_z,
-                        &agt,
-                        &dev,
-                        &spool_origin,
-                        spool_entry,
-                        spool_now,
-                        Some(&mut cache),
-                    );
-                    (res, cache)
-                })
-                .await;
-                match spool_res {
-                    Ok((Ok(()), cache)) => {
-                        run.dlq_copy_cache = cache;
-                        Some((chn_id.to_string(), sealed_item.event_id))
-                    }
-                    Ok((Err(e), _cache)) => {
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!(
-                                "hgy inbox --run-hooks: could not protect burned MLS delivery {}: {e}",
-                                dec.event_id
-                            ),
-                        ));
-                    }
-                    Err(e) => {
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!(
-                                "hgy inbox --run-hooks: burned MLS spool worker failed for {}: {e}",
-                                dec.event_id
-                            ),
-                        ));
-                    }
-                }
-            }
-        } else {
-            None
+                .map_err(|e| {
+                    CliError::local(
+                        ErrorCode::InternalError,
+                        format!(
+                            "hgy inbox --run-hooks: could not protect burned MLS delivery {}: {e}",
+                            dec.event_id
+                        ),
+                    )
+                })?,
+            None => None,
         };
         let only_local_copy = dec.burned_on_read == Some(true)
             || template.mls_replay == Some(crate::hooks_state::DlqMlsReplay::LocalSealed);
