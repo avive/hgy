@@ -8220,8 +8220,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         } else {
                             None
                         };
-                        let burned_screened_copy = if res.used_kept_plaintext
-                            && res.decrypted_usable_plaintext
+                        let burned_screened_copy = if res.decrypted_usable_plaintext
                             && !res.hook_quarantined
                             && !res.screened_text_parts.is_empty()
                         {

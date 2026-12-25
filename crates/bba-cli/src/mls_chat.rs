@@ -7311,12 +7311,6 @@ pub(crate) struct BurnedInboxIngestResult {
     pub expired_dropped: bool,
     /// `true` strictly when usable unquarantined plaintext was emitted into `view`.
     pub decrypted_usable_plaintext: bool,
-    /// `true` when decryption reused an already-retained plaintext copy from `mls-state.enc`
-    /// (`existing_kept.decrypted_plaintext`), meaning the original MLS receive key may already
-    /// have been retired by a prior `hgy dm read` / epoch advance and a failed `--run-hooks`
-    /// callback must persist an independently sealed, screened copy before stdout drains the inbox
-    /// copy.
-    pub used_kept_plaintext: bool,
     /// Stage-0-sanitized text parts captured from the rendered payload for mute evaluation when
     /// persisting an independently sealed, screened `LocalSealed` callback copy.
     pub screened_text_parts: Vec<String>,
@@ -7794,7 +7788,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         output_deadline: rec_deadline,
         expired_dropped: false,
         decrypted_usable_plaintext: false,
-        used_kept_plaintext: false,
         screened_text_parts: Vec::new(),
         screened: None,
         hook_quarantined: false,
@@ -7817,7 +7810,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 output_deadline: rec_deadline,
                 expired_dropped: false,
                 decrypted_usable_plaintext: false,
-                used_kept_plaintext: false,
                 screened_text_parts: Vec::new(),
                 screened: None,
                 hook_quarantined: false,
@@ -7854,7 +7846,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     output_deadline: rec_deadline,
                     expired_dropped: false,
                     decrypted_usable_plaintext: false,
-                    used_kept_plaintext: false,
                     screened_text_parts: Vec::new(),
                     screened: None,
                     hook_quarantined: false,
@@ -7994,12 +7985,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     // Decrypt using either the kept plaintext (on `hook_deferred` / broken-pipe retry) or
     // OpenMLS `decrypt_application_with_sender_bytes` on the loaded group, in memory only: the
     // advanced ratchet is dropped with the session.
-    let (plain, sender_agent_id, sender_device_id, used_kept_plaintext): (
-        Vec<u8>,
-        Option<String>,
-        Option<String>,
-        bool,
-    ) = if let Some(kept_plain) = existing_kept
+    let (plain, sender_agent_id, sender_device_id) = if let Some(kept_plain) = existing_kept
         .as_ref()
         .and_then(|e| e.decrypted_plaintext.clone())
     {
@@ -8010,7 +7996,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         let sender_did = existing_kept
             .as_ref()
             .and_then(|e| e.decrypted_sender_device_id.clone());
-        (kept_plain, sender_aid, sender_did, true)
+        (kept_plain, sender_aid, sender_did)
     } else {
         let Some(ref mut grp) = group_opt else {
             return Ok(default_untouched());
@@ -8025,7 +8011,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 output_deadline,
                 expired_dropped: false,
                 decrypted_usable_plaintext: false,
-                used_kept_plaintext: false,
                 screened_text_parts: Vec::new(),
                 screened: None,
                 hook_quarantined: false,
@@ -8054,7 +8039,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 output_deadline,
                 expired_dropped: false,
                 decrypted_usable_plaintext: false,
-                used_kept_plaintext: false,
                 screened_text_parts: Vec::new(),
                 screened: None,
                 hook_quarantined: false,
@@ -8076,7 +8060,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 if let Some(ref aid) = sender_aid {
                     wire.sender_agent_id = aid.clone();
                 }
-                (dec_app.plaintext, sender_aid, sender_did, false)
+                (dec_app.plaintext, sender_aid, sender_did)
             }
             Err(bba_crypto::CryptoError::MlsGenerationTooDistantInFuture) => {
                 // Keep the staged burned ciphertext intact under its existing 15-minute
@@ -8111,7 +8095,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     output_deadline,
                     expired_dropped: false,
                     decrypted_usable_plaintext: false,
-                    used_kept_plaintext: false,
                     screened_text_parts: Vec::new(),
                     screened: None,
                     hook_quarantined: false,
@@ -8158,7 +8141,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     output_deadline,
                     expired_dropped: false,
                     decrypted_usable_plaintext: false,
-                    used_kept_plaintext: false,
                     screened_text_parts: Vec::new(),
                     screened: None,
                     hook_quarantined: false,
@@ -8239,7 +8221,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 output_deadline,
                 expired_dropped: false,
                 decrypted_usable_plaintext: false,
-                used_kept_plaintext,
                 screened_text_parts: Vec::new(),
                 screened: None,
                 hook_quarantined: false,
@@ -8264,7 +8245,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
             output_deadline,
             expired_dropped: true,
             decrypted_usable_plaintext: false,
-            used_kept_plaintext,
             screened_text_parts: Vec::new(),
             screened: None,
             hook_quarantined: false,
@@ -8344,7 +8324,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
             output_deadline,
             expired_dropped: true,
             decrypted_usable_plaintext: false,
-            used_kept_plaintext,
             screened_text_parts: Vec::new(),
             screened: None,
             hook_quarantined: false,
@@ -8489,7 +8468,6 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         output_deadline,
         expired_dropped: false,
         decrypted_usable_plaintext,
-        used_kept_plaintext,
         screened_text_parts,
         screened: Some(screen_outcome.primary),
         hook_quarantined: quarantined && !hook_failed,
