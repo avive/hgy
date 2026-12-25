@@ -148,7 +148,8 @@ if (BBS_APP) {
 		writeFileSync(join(STAGE, '_pages.json'), `${JSON.stringify(sitePages, null, 2)}\n`);
 
 		// Once linked, the site's page sitemap (the one sitemap.xml's index names) and llms.txt list it;
-		// llms.txt keeps the website's 4 KB cap (website-spec §6.2).
+		// llms.txt keeps the website's 4 KB cap (website-spec §6.2), which a build for a local http://
+		// address is not held to: its installer command is the longer GitHub one.
 		if (linked) {
 			const sitemapFile = join(STAGE, existsSync(join(STAGE, 'sitemap-site.xml')) ? 'sitemap-site.xml' : 'sitemap.xml');
 			const sitemap = readFileSync(sitemapFile, 'utf8');
@@ -164,7 +165,7 @@ if (BBS_APP) {
 			const head = nextAt < 0 ? llms : llms.slice(0, nextAt);
 			const line = `${head.trimEnd().split('\n').pop().startsWith('- ') ? '' : '\n'}- [${title}](${SITE}/bbs.md): ${description}\n`;
 			llms = `${head}${line}${nextAt < 0 ? '' : llms.slice(nextAt)}`;
-			if (Buffer.byteLength(llms, 'utf8') > 4096) {
+			if (SITE.startsWith('https://') && Buffer.byteLength(llms, 'utf8') > 4096) {
 				throw new Error(`llms.txt with the BBS line is ${Buffer.byteLength(llms, 'utf8')} bytes, over the 4 KB cap (website-spec §6.2); shorten _bbs.json's title or description, or the website's llms.txt`);
 			}
 			writeFileSync(llmsFile, llms);

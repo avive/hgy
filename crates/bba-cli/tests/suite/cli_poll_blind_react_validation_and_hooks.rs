@@ -1588,11 +1588,13 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
             .as_u64()
             .expect("poll_closes_at_ms");
         let blind_until = posted["blind_until_ms"].as_u64().expect("blind_until_ms");
+        // The deadlines and the signature read the clock one after the other, so they can differ by
+        // a few milliseconds. A deadline taken before the 2 s hook would differ by 2,000 or more.
         assert!(
-            closes_at >= t_before + 66_500 && closes_at == signed_ts + 65_000,
+            closes_at >= t_before + 66_500 && closes_at.abs_diff(signed_ts + 65_000) <= 500,
             "1m close deadline must resolve after 2s hook prep: t_before={t_before}, signed_ts={signed_ts}, closes_at={closes_at}"
         );
-        assert_eq!(blind_until, signed_ts + 65_000);
+        assert_eq!(blind_until, closes_at);
     }
     let show_plain = hgy.output(&["poll", "show", &pst_id]).await?;
     assert_eq!(

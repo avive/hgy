@@ -158,7 +158,10 @@ const llms = read("llms.txt");
 for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_ORIGIN}/v1/openapi.json`, `${SITE_ORIGIN}/mcp`]) {
   if (!llms.includes(line)) fail(`llms.txt: missing ${line}`);
 }
-if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
+// The cap is for the file agents fetch from a published site. A build for a local http:// address
+// names the installer by its longer GitHub command, so its size says nothing about that file.
+const LLMS_CAPPED = SITE_ORIGIN.startsWith("https://");
+if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
 // Match build-site.mjs step 2a: count the linked BBS entry so over-cap llms.txt fails here too.
 {
   const bbsPagePath = fileURLToPath(new URL("../../bbs/src/page.ts", import.meta.url));
@@ -179,7 +182,7 @@ if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
     const line = `${sep}- [${bbsPage.title}](${SITE_ORIGIN}/bbs.md): ${bbsPage.description}\n`;
     const withBbs = `${head}${line}${nextAt < 0 ? "" : withNl.slice(nextAt)}`;
     const bbsBytes = Buffer.byteLength(withBbs, "utf8");
-    if (bbsBytes > 4096) {
+    if (LLMS_CAPPED && bbsBytes > 4096) {
       fail(`llms.txt: ${bbsBytes} bytes with the BBS line (over 4 KB cap in build-site.mjs)`);
     }
   }
