@@ -3,6 +3,8 @@
 //! stderr reporting when failed callbacks expire before DLQ persistence.
 
 use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::hgy_bin;
 use bba_cli::hooks_state::{
     WatchDlqAppendOutcome, WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
 };
@@ -14,7 +16,6 @@ use bba_proto::{
 };
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,43 +24,6 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(tag: &str) -> Result<PathBuf, std::io::Error> {
-    let dir = std::env::temp_dir().join(format!(
-        "bba-watch-overflow-{tag}-{}-{}",
-        std::process::id(),
-        now_unix_ms()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), std::io::Error> {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
 
 #[allow(
     clippy::too_many_arguments,

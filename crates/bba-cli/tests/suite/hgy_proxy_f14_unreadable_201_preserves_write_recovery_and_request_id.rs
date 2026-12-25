@@ -5,6 +5,7 @@
 //!    same signed bytes on retry instead of regenerating a conflicting request.
 //! 2. `hgy accept` still enters ambiguous-write recovery (readback) instead of skipping recovery.
 
+use crate::common::files::now_unix_ms;
 use crate::common::https_test_server::{
     proxy_temp_dir, seed_enrolled_keystore_with_session, write_private_file,
 };
@@ -20,7 +21,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -31,12 +31,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SCHEDULE_REQ_ID: &str = "req_01hq3k5m7n9m3";
 const ACCEPT_REQ_ID: &str = "req_01hq3k5m7n9m4";
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
 
 #[tokio::test]
 async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback_with_request_id()

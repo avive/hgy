@@ -3,24 +3,17 @@
 //! expiry instead of its 24-hour retry window, a refetch of its ciphertext never shortens that, and
 //! trimming the core state for size never takes a row holding plaintext.
 
+use crate::common::files::now_unix_ms;
 use bba_cli::keystore::LocalKeystoreState;
 use bba_cli::mls_state::{LocalMlsStateV2, acquire_mls_state_lock, load_or_init_mls_state};
 use bba_proto::{
     CipherSuiteId, EncryptedGroupMessageViewDto, IdKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
     format_typed_id,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const DAY_MS: u64 = 86_400_000;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
-}
 
 /// A fresh local MLS state for one device, in its own temp directory.
 fn fresh_state(
@@ -29,7 +22,7 @@ fn fresh_state(
     let dir = std::env::temp_dir().join(format!(
         "hgy-kept-retention-{label}-{}-{}",
         std::process::id(),
-        now_ms()
+        now_unix_ms()
     ));
     std::fs::create_dir_all(&dir)?;
     let mut ks = LocalKeystoreState::generate("kept-retention")?;
@@ -47,7 +40,7 @@ fn fresh_state(
         &device,
         "http://127.0.0.1:9",
         &signer,
-        now_ms(),
+        now_unix_ms(),
         &lock,
     )?;
     Ok((dir, loaded.state))
@@ -101,7 +94,7 @@ fn retain_until(state: &LocalMlsStateV2, grp: &str, raw: u64) -> Option<u64> {
 fn a_hook_deferred_row_keeps_the_messages_own_deadline() -> TestResult {
     let (dir, mut state) = fresh_state("deadline")?;
     let grp = format_typed_id(IdKind::Channel, 7301);
-    let now = now_ms();
+    let now = now_unix_ms();
     let week = 7 * DAY_MS;
     let msg = wire(501, now, Some(week), false);
 
@@ -142,7 +135,7 @@ fn a_hook_deferred_row_keeps_the_messages_own_deadline() -> TestResult {
 fn core_trimming_never_takes_a_row_holding_plaintext() -> TestResult {
     let (dir, mut state) = fresh_state("trim")?;
     let grp = format_typed_id(IdKind::Channel, 7302);
-    let now = now_ms();
+    let now = now_unix_ms();
     state.store_decrypted_kept_message(
         &grp,
         &wire(601, now, None, false),

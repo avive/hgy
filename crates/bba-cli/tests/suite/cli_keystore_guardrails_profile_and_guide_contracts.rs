@@ -3,20 +3,10 @@
 //! keystores (never suggesting `hgy init` on non-missing files), local `hgy profile set-wallet`
 //! validation exit codes, and `hgy guide` matching-nonce untrusted-data fence documentation.
 
+use crate::common::files::temp_dir;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("bba-cli-{label}-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 fn write_passphrase_file(dir: &Path) -> std::io::Result<PathBuf> {
     let p = dir.join("pass.txt");

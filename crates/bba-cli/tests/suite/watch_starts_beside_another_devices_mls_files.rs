@@ -5,6 +5,7 @@
 
 #![cfg(feature = "test-doubles")]
 
+use crate::common::files::now_unix_ms;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     BurnedWatchSpoolEntry, acquire_mls_state_lock, append_burned_watch_spool_entry,
@@ -54,13 +55,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// A server whose event stream is empty and whose other routes answer `404`.

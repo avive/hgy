@@ -16,6 +16,8 @@
 //! 5. `hgy inbox --run-hooks` coalesces same-target bursts via `flush_all()` without waiting
 //!    out `coalesce_ms` and consumes only one `max_callbacks_per_min` slot per flushed burst.
 
+use crate::common::files::now_unix_ms;
+use crate::common::http1::{HttpRequest, format_imf_fixdate, read_http_request};
 use bba_cli::hooks_config::{DEFAULT_WATCH_COALESCE_MS, MAX_WATCH_COALESCE_MS, parse_hooks_toml};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -75,46 +77,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn format_imf_fixdate(unix_ms: u64) -> String {
-    let secs = unix_ms / 1_000;
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-    let dow_idx = (days + 4).rem_euclid(7) as usize;
-    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        DOW[dow_idx],
-        day,
-        MON[(month - 1) as usize],
-        year,
-        hour,
-        min,
-        sec
-    )
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -288,50 +250,6 @@ fn make_following_item(
     }
 }
 
-async fn read_http_head_and_body(
-    sock: &mut tokio::net::TcpStream,
-    read_body: bool,
-) -> Option<(String, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = sock.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let body = if read_body {
-        let content_len: usize = head
-            .lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.trim()
-                    .eq_ignore_ascii_case("content-length")
-                    .then(|| v.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0);
-        while buf.len() < header_end + content_len {
-            let Ok(n) = sock.read(&mut tmp).await else {
-                break;
-            };
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&tmp[..n]);
-        }
-        buf[header_end..(header_end + content_len).min(buf.len())].to_vec()
-    } else {
-        Vec::new()
-    };
-    Some((head, body))
-}
-
 async fn spawn_callback_sink(
     tasks: &mut JoinSet<()>,
     fail_mode: Arc<AtomicBool>,
@@ -348,7 +266,7 @@ async fn spawn_callback_sink(
             let fail = fail_mode.load(Ordering::SeqCst);
             let hits = Arc::clone(&hit_counter);
             conn_tasks.spawn(async move {
-                let Some((_, body)) = read_http_head_and_body(&mut sock, true).await else {
+                let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                     return;
                 };
                 hits.fetch_add(1, Ordering::SeqCst);
@@ -411,14 +329,10 @@ async fn spawn_mock_hg_server(
                     let following_items = Arc::clone(&following_arc);
                     let inbox_items = Arc::clone(&inbox_arc);
                     conn_tasks.spawn(async move {
-                        let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                        let Some(request) = read_http_request(&mut sock).await else {
                             return;
                         };
-                        let req_target = head
-                            .lines()
-                            .next()
-                            .and_then(|l| l.split_whitespace().nth(1))
-                            .unwrap_or("/");
+                        let req_target = request.target.as_str();
                         let (path_only, query) = req_target
                             .split_once('?')
                             .unwrap_or((req_target, ""));
@@ -1100,14 +1014,10 @@ async fn spawn_interactive_sse_server(
                     let agt = agent_id.clone();
                     let sse_fn = Arc::clone(&sse_writer);
                     conn_tasks.spawn(async move {
-                        let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                        let Some(request) = read_http_request(&mut sock).await else {
                             return;
                         };
-                        let req_target = head
-                            .lines()
-                            .next()
-                            .and_then(|l| l.split_whitespace().nth(1))
-                            .unwrap_or("/");
+                        let req_target = request.target.as_str();
                         let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                         let version_hdrs = format!(
                             "X-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
@@ -1826,7 +1736,7 @@ async fn watch_coalesce_rechecks_group_expiry_after_semaphore_permit_with_zero_d
         let finish = Arc::clone(&allow_slow_finish);
         tasks.spawn(async move {
             if let Ok((mut sock, _)) = slow_listener.accept().await {
-                let _ = read_http_head_and_body(&mut sock, true).await;
+                let _ = read_http_request(&mut sock).await;
                 started.notify_one();
                 let _ = tokio::time::timeout(Duration::from_secs(10), finish.notified()).await;
                 let _ = sock
@@ -2040,7 +1950,7 @@ async fn watch_coalesce_sizes_full_serialized_envelope_and_flushes_oversized_sin
             while let Ok((mut sock, _)) = listener.accept().await {
                 let tx = tx.clone();
                 conn_tasks.spawn(async move {
-                    let Some((_, body)) = read_http_head_and_body(&mut sock, true).await else {
+                    let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                         return;
                     };
                     if let Ok(val) = serde_json::from_slice::<Value>(&body) {
@@ -2225,7 +2135,7 @@ http_url = "{sink_b_url}"
             let tx = ts_tx.clone();
             conn_tasks.spawn(async move {
                 let at = Instant::now();
-                let Some((_, body)) = read_http_head_and_body(&mut sock, true).await else {
+                let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                     return;
                 };
                 if let Ok(val) = serde_json::from_slice::<Value>(&body)
@@ -2332,7 +2242,7 @@ async fn watch_coalesce_reachable_primary_cap_and_all_expired_rate_slot_preserva
         let finish = Arc::clone(&allow_slow_finish);
         tasks.spawn(async move {
             if let Ok((mut sock, _)) = slow_listener.accept().await {
-                let _ = read_http_head_and_body(&mut sock, true).await;
+                let _ = read_http_request(&mut sock).await;
                 started.notify_one();
                 let _ = tokio::time::timeout(Duration::from_secs(10), finish.notified()).await;
                 let _ = sock
@@ -2351,7 +2261,7 @@ async fn watch_coalesce_reachable_primary_cap_and_all_expired_rate_slot_preserva
         while let Ok((mut sock, _)) = sized_listener.accept().await {
             let tx = batch_tx.clone();
             conn_tasks.spawn(async move {
-                let Some((_, body)) = read_http_head_and_body(&mut sock, true).await else {
+                let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                     return;
                 };
                 if let Ok(val) = serde_json::from_slice::<Value>(&body) {
@@ -2518,7 +2428,7 @@ http_url = "{sized_url}"
         let finish = Arc::clone(&slow2_finish);
         tasks.spawn(async move {
             if let Ok((mut sock, _)) = slow2_listener.accept().await {
-                let _ = read_http_head_and_body(&mut sock, true).await;
+                let _ = read_http_request(&mut sock).await;
                 started.notify_one();
                 let _ = tokio::time::timeout(Duration::from_secs(10), finish.notified()).await;
                 let _ = sock
@@ -2772,10 +2682,10 @@ async fn watch_coalesce_hints_rate_limit_cancels_page_tail_without_dropping_sse_
                         let f_notify = Arc::clone(&f_notify);
                         let mut f1_rx = f1_rx_orig.clone();
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let req_target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let version_hdrs = format!(
                                 "X-Hgy-Min-Version: {HGY_MIN_COMPATIBLE}\r\nX-Hgy-Latest-Version: {HGY_LATEST}\r\n"
@@ -3108,7 +3018,7 @@ http_url = "{sink_url}"
                 let first_tx = first_tx.clone();
                 let tx = b_replay_tx.clone();
                 conn_tasks.spawn(async move {
-                    let Some((_, body)) = read_http_head_and_body(&mut sock, true).await else {
+                    let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                         return;
                     };
                     hits.fetch_add(1, Ordering::SeqCst);
@@ -3439,12 +3349,11 @@ async fn watch_coalesce_bounded_sigterm_unblocks_groups_poller_and_acks_targeted
                         let mut sse_go_rx = sse_go_orig.clone();
                         let poll2_tx = poll2_tx.clone();
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
-                            let method = req_parts.next().unwrap_or("GET");
-                            let req_target = req_parts.next().unwrap_or("/");
+                            let method = request.method.as_str();
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let date_hdr = format_imf_fixdate(now_unix_ms());
                             let version_hdrs = format!(
@@ -4227,10 +4136,10 @@ http_url = "{wake_c_url}"
                         let sse2 = sse2.clone();
                         let mut go2 = go2_orig.clone();
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let req_target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let date_hdr = format_imf_fixdate(now_unix_ms());
                             let version_hdrs = format!(
@@ -4544,12 +4453,11 @@ async fn watch_coalesce_bounded_sigterm_while_inspect_pending_on_groups_poll() -
                         let mut sse_go_rx = sse_go_orig.clone();
                         let poll2_tx = poll2_tx.clone();
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
-                            let method = req_parts.next().unwrap_or("GET");
-                            let req_target = req_parts.next().unwrap_or("/");
+                            let method = request.method.as_str();
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let date_hdr = format_imf_fixdate(now_unix_ms());
                             let version_hdrs = format!(
@@ -4966,11 +4874,12 @@ async fn watch_coalesce_groups_cursor_save_failure_cancels_page_and_preserves_ss
         let rel_rx_orig = release_g1_rx.clone();
         tasks.spawn(async move {
             while let Ok((mut sock, _)) = sink_listener.accept().await {
-                let Some((head, body)) = read_http_head_and_body(&mut sock, true).await else {
+                let Some(request) = read_http_request(&mut sock).await else {
                     continue;
                 };
-                if head.contains("POST /wake")
-                    && let Ok(val) = serde_json::from_slice::<Value>(&body)
+                if request.method == "POST"
+                    && request.target.starts_with("/wake")
+                    && let Ok(val) = serde_json::from_slice::<Value>(&request.body)
                 {
                     if val["event_id"].as_str() == Some(g1_match.as_str())
                         && sabotage_srv.swap(false, Ordering::SeqCst)
@@ -5040,12 +4949,11 @@ async fn watch_coalesce_groups_cursor_save_failure_cancels_page_and_preserves_ss
                         let mut hr_rx = hr_rx_orig.clone();
                         let p1_tail = p1_tail_tx.clone();
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
-                            let method = req_parts.next().unwrap_or("GET");
-                            let req_target = req_parts.next().unwrap_or("/");
+                            let method = request.method.as_str();
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let date_hdr = format_imf_fixdate(now_unix_ms());
                             let version_hdrs = format!(
@@ -5456,11 +5364,12 @@ async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -
         let unblock_orig = unblock_hang_rx.clone();
         tasks.spawn(async move {
             while let Ok((mut sock, _)) = sink_listener.accept().await {
-                let Some((head, body)) = read_http_head_and_body(&mut sock, true).await else {
+                let Some(request) = read_http_request(&mut sock).await else {
                     continue;
                 };
-                if head.contains("POST /wake")
-                    && let Ok(val) = serde_json::from_slice::<Value>(&body)
+                if request.method == "POST"
+                    && request.target.starts_with("/wake")
+                    && let Ok(val) = serde_json::from_slice::<Value>(&request.body)
                 {
                     if val["event_id"].as_str() == Some(msg2_match.as_str())
                         && hang_srv.swap(false, Ordering::SeqCst)
@@ -5527,12 +5436,11 @@ async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -
                         let hung_notify = Arc::clone(&hung_notify_srv);
                         let sse_sent = sse_sent_srv.clone();
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
-                            let method = req_parts.next().unwrap_or("GET");
-                            let req_target = req_parts.next().unwrap_or("/");
+                            let method = request.method.as_str();
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let date_hdr = format_imf_fixdate(now_unix_ms());
                             let version_hdrs = format!(
@@ -6014,11 +5922,12 @@ async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_wi
         let rel_orig = release_m2_rx.clone();
         tasks.spawn(async move {
             while let Ok((mut sock, _)) = sink_listener.accept().await {
-                let Some((head, body)) = read_http_head_and_body(&mut sock, true).await else {
+                let Some(request) = read_http_request(&mut sock).await else {
                     continue;
                 };
-                if head.contains("POST /wake")
-                    && let Ok(val) = serde_json::from_slice::<Value>(&body)
+                if request.method == "POST"
+                    && request.target.starts_with("/wake")
+                    && let Ok(val) = serde_json::from_slice::<Value>(&request.body)
                 {
                     if val["event_id"].as_str() == Some(gate_match.as_str())
                         && gate_hold_srv.swap(false, Ordering::SeqCst)
@@ -6101,12 +6010,11 @@ async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_wi
                         let sse_conn_tx = sse_conn_tx.clone();
                         let sse_sent = Arc::clone(&sse_sent_srv);
                         conn_tasks.spawn(async move {
-                            let Some((head, _)) = read_http_head_and_body(&mut sock, false).await else {
+                            let Some(request) = read_http_request(&mut sock).await else {
                                 return;
                             };
-                            let mut req_parts = head.lines().next().unwrap_or("").split_whitespace();
-                            let method = req_parts.next().unwrap_or("GET");
-                            let req_target = req_parts.next().unwrap_or("/");
+                            let method = request.method.as_str();
+                            let req_target = request.target.as_str();
                             let (path_only, query) = req_target.split_once('?').unwrap_or((req_target, ""));
                             let date_hdr = format_imf_fixdate(now_unix_ms());
                             let version_hdrs = format!(

@@ -5,26 +5,22 @@
 //! invalid URLs (query, fragment, userinfo, dot/empty segments, or non-loopback `http://`) with
 //! exit `2`, and falling back to `https://hyperground.net/docs` when unset or empty.
 
+use crate::common::run::HgyRun;
 use serde_json::Value;
 use std::process::Output;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
 
 const DEFAULT_DOCS: &str = "https://hyperground.net/docs";
 
 async fn run_bba(docs_url: Option<&str>, args: &[&str]) -> std::io::Result<Output> {
     let home = crate::common::files::temp_dir("docs-origin")?;
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", &home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(args);
+    let mut run = HgyRun::new(&home);
     if let Some(url) = docs_url {
-        cmd.env("HGY_DOCS_URL", url);
+        run = run.env("HGY_DOCS_URL", url);
     }
-    let out = cmd.output().await;
+    let out = run.output(args).await;
     let _ = std::fs::remove_dir_all(&home);
     out
 }

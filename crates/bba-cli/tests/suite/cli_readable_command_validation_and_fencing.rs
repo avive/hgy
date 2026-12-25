@@ -6,7 +6,7 @@
     reason = "CLI integration test assertions"
 )]
 
-use crate::common::files::temp_dir as common_temp_dir;
+use crate::common::files::temp_dir;
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
 use bba_cli::cmd_readable::{
@@ -16,11 +16,6 @@ use bba_cli::cmd_readable::{
 };
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 use std::fs;
-use std::path::PathBuf;
-
-fn temp_dir(label: &str) -> PathBuf {
-    common_temp_dir(label).unwrap()
-}
 
 #[test]
 fn readable_target_parsing_accepts_canonical_targets_and_refuses_bare_slugs() {
@@ -206,7 +201,7 @@ fn readable_stdout_strips_verified_outer_server_fence_and_neutralizes_malformed_
     );
 
     // 3. Atomic `--out` writes exact unchanged server bytes and refuses symlinks and directories.
-    let dir = temp_dir("atomic-out");
+    let dir = temp_dir("atomic-out").unwrap();
     let nested = dir.join("nested").join("page.md");
     write_atomic_output_file(&nested, clean_server_bytes.as_bytes()).unwrap();
     let disk_bytes = fs::read(&nested).unwrap();
@@ -517,7 +512,7 @@ async fn readable_cli_refuses_bad_arguments_before_network() {
     use bba_cli::hooks_config::FloorPaths;
     use bba_cli::run_with_args_and_floor_paths;
 
-    let dir = temp_dir("cli-args");
+    let dir = temp_dir("cli-args").unwrap();
     let floor = FloorPaths {
         system_floor: None,
         require_system_root_owned: false,
@@ -590,7 +585,7 @@ async fn readable_cli_refuses_bad_arguments_before_network() {
 async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
     use tokio::io::AsyncWriteExt as _;
 
-    let dir = temp_dir("out-nonretryable");
+    let dir = temp_dir("out-nonretryable").unwrap();
     let blocker_file = dir.join("not-a-dir");
     fs::write(&blocker_file, b"regular file").unwrap();
     let bad_out = blocker_file.join("page.md");
@@ -646,7 +641,7 @@ async fn readable_out_local_path_error_is_non_retryable_exit_2_json() {
 async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_raw() {
     use tokio::io::AsyncWriteExt as _;
 
-    let dir = temp_dir("empty-body");
+    let dir = temp_dir("empty-body").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let mut tasks = tokio::task::JoinSet::new();

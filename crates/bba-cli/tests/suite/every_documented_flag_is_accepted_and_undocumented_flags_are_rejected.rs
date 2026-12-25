@@ -4,20 +4,10 @@
 //! Runs the real binary with an isolated HOME/keystore and an unreachable server, so commands
 //! fail after parsing (no passphrase, connection refused) without touching real state.
 
+use crate::common::files::temp_dir;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn isolated_home() -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("bba-cli-flags-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 /// The parser rejected `flag` if its error says "unexpected" and names that flag.
 fn rejected(stderr: &str, flag: &str) -> bool {
@@ -90,7 +80,7 @@ fn assert_clean_unexpected_arg(
 
 #[test]
 fn every_documented_flag_is_accepted_and_undocumented_flags_are_rejected() -> std::io::Result<()> {
-    let home = isolated_home()?;
+    let home = temp_dir("cli-flags")?;
     let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .env_clear()
         .env("HOME", &home)

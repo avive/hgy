@@ -11,6 +11,7 @@
 //! `AlreadyExists` directory checks call `test-doubles`-only helpers.
 #![cfg(feature = "test-doubles")]
 
+use crate::common::files::write_mode;
 use serde_json::Value;
 use std::fs;
 #[cfg(unix)]
@@ -47,18 +48,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
 }
 
 #[tokio::test]

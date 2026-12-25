@@ -21,6 +21,7 @@
 //!   `NotPresent`, `LeftUntouchedForeign`, `Rotated`, and `RemovedExpired`).
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::files::temp_dir;
 use bba_cli::inbox_recovery::{
     INBOX_RECOVERY_TTL_MS, InboxRecoveryContext, InboxRecoveryRotationOutcome,
     MAX_INBOX_RECOVERY_IRREPLACEABLE_BYTES, MAX_INBOX_RECOVERY_IRREPLACEABLE_ITEMS,
@@ -37,23 +38,9 @@ use bba_proto::{
     format_typed_id,
 };
 use std::fs;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const NINETY_DAYS_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-inbox-recovery-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
 
 fn sample_item_for_channel(
     seq: u64,

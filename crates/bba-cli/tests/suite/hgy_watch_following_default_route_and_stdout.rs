@@ -11,6 +11,7 @@
 //!    `hgy watch --replay-dlq` delivers it to `[watch.routes.default]`.
 
 use super::common::following::make_following_item;
+use crate::common::files::now_unix_ms;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
 use bba_proto::{ApiErrorBody, ErrorCode, IdKind, PostPageDto, format_typed_id, parse_typed_id};
@@ -58,13 +59,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

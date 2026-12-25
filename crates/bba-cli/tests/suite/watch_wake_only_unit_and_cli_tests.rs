@@ -13,6 +13,9 @@
 //!   later arrivals in one trailing `pending` slot, enforces `max_callbacks_per_min` on retries,
 //!   and recovers hints via periodic `live_heads` ticks.
 
+use crate::common::files::{now_unix_ms, write_mode};
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::{compute_hub_signature_256, derive_wake_cursor_path};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
@@ -31,8 +34,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(all(feature = "test-doubles", unix))]
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
+#[cfg(all(feature = "test-doubles", unix))]
 use tokio::process::Command;
 #[cfg(all(feature = "test-doubles", unix))]
 use tokio::sync::Notify;
@@ -68,25 +72,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
 }
 
 fn make_sealed_meta_item(
@@ -146,19 +131,15 @@ async fn run_hgy(
     server_url: &str,
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
+    let mut run = HgyRun::new(home)
         .env("HGY_HOME", hgy_home)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_SERVER", server_url)
-        .env("HGY_CONNECT_RETRIES", "0");
+        .keystore_env(ks_path)
+        .server_env(server_url)
+        .no_connect_retries();
     if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
+        run = run.passphrase_file_env(pf);
     }
-    cmd.output().await
+    run.output(args).await
 }
 
 async fn spawn_probe_listener() -> std::io::Result<(String, Arc<AtomicUsize>, JoinSet<()>)> {
@@ -176,50 +157,6 @@ async fn spawn_probe_listener() -> std::io::Result<(String, Arc<AtomicUsize>, Jo
         }
     });
     Ok((format!("http://{addr}"), hits, set))
-}
-
-#[derive(Debug, Clone)]
-struct RecordedWebhookReq {
-    headers: String,
-    body_bytes: Vec<u8>,
-}
-
-async fn read_http_request(sock: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        let n = sock.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if buf.len() > 64 * 1024 {
-            return None;
-        }
-    };
-    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let content_len = headers
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + 4 + content_len {
-        let n = sock.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = buf[header_end + 4..].to_vec();
-    Some((headers, body))
 }
 
 #[tokio::test]
@@ -461,17 +398,14 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
     let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
     let hook_fail = Arc::new(AtomicBool::new(true));
     let hook_fail_srv = Arc::clone(&hook_fail);
-    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<RecordedWebhookReq>();
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<HttpRequest>();
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((headers, body_bytes)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let _ = hook_tx.send(RecordedWebhookReq {
-                headers,
-                body_bytes,
-            });
+            let _ = hook_tx.send(request);
             let reply = if hook_fail_srv.load(Ordering::SeqCst) {
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail"
             } else {
@@ -502,23 +436,11 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
 
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/")
-                .to_string();
-            let last_event_id = headers
-                .lines()
-                .find_map(|l| {
-                    let (k, v) = l.split_once(':')?;
-                    k.trim()
-                        .eq_ignore_ascii_case("last-event-id")
-                        .then(|| v.trim().to_string())
-                });
+            let target = request.target.clone();
+            let last_event_id = request.header("last-event-id").map(str::to_string);
             let _ = req_tx.send(match last_event_id {
                 Some(ref id) => format!("{target} [Last-Event-ID={id}]"),
                 None => target.clone(),
@@ -748,16 +670,13 @@ async fn wake_only_once_subscribes_sse_before_live_heads_pages_and_isolates_curs
     while let Ok(_r) = req_rx.try_recv() {}
 
     let wh_req = hook_rx.try_recv().expect("webhook received on ok run");
-    let expected_sig = compute_hub_signature_256(hmac_secret, &wh_req.body_bytes);
+    let expected_sig = compute_hub_signature_256(hmac_secret, &wh_req.body);
     assert!(
-        wh_req
-            .headers
-            .to_ascii_lowercase()
-            .contains(&format!("x-hub-signature-256: {expected_sig}")),
-        "missing matching HMAC signature in:\n{}",
+        wh_req.header("x-hub-signature-256") == Some(expected_sig.as_str()),
+        "missing matching HMAC signature in:\n{:?}",
         wh_req.headers
     );
-    let wh_json: Value = serde_json::from_slice(&wh_req.body_bytes)?;
+    let wh_json: Value = serde_json::from_slice(&wh_req.body)?;
     assert_eq!(wh_json["event"], "hg_wake");
     assert_eq!(wh_json["schema"], "hg.wake.v1");
     assert_eq!(wh_json["categories"], serde_json::json!(["dm", "groups"]));
@@ -842,20 +761,11 @@ async fn wake_only_backlog_truncated_vs_stream_lagged_and_command_target() -> Te
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
-            let last_event_id = headers.lines().find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.trim()
-                    .eq_ignore_ascii_case("last-event-id")
-                    .then(|| v.trim().to_string())
-            });
+            let target = request.target.as_str();
+            let last_event_id = request.header("last-event-id").map(str::to_string);
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let _ = seen_since_tx.send(last_event_id);
@@ -1015,21 +925,17 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
     let hook_url = format!("http://{}/webhooks/hg", hook_listener.local_addr()?);
     let hook_count = Arc::new(AtomicUsize::new(0));
     let hook_count_srv = Arc::clone(&hook_count);
-    let (hook_tx, mut hook_rx) =
-        mpsc::unbounded_channel::<(std::time::Instant, RecordedWebhookReq)>();
+    let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<(std::time::Instant, HttpRequest)>();
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((headers, body_bytes)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
             let seq = hook_count_srv.fetch_add(1, Ordering::SeqCst);
             let _ = hook_tx.send((
                 std::time::Instant::now(),
-                RecordedWebhookReq {
-                    headers,
-                    body_bytes,
-                },
+                request,
             ));
             let reply = if seq == 0 {
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail"
@@ -1055,14 +961,10 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
         let mut sse_rx_opt = Some(sse_push_rx);
         let mut conn_tasks = JoinSet::new();
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let rx_opt = sse_rx_opt.take();
@@ -1203,7 +1105,7 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
     let (t1, req1) = tokio::time::timeout(Duration::from_secs(10), hook_rx.recv())
         .await?
         .expect("attempt 1");
-    let v1: Value = serde_json::from_slice(&req1.body_bytes)?;
+    let v1: Value = serde_json::from_slice(&req1.body)?;
     assert_eq!(v1["categories"], serde_json::json!(["dm"]));
     assert!(!wake_cursor_path.exists());
 
@@ -1220,15 +1122,11 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
         .await?
         .expect("attempt 2 retry");
     assert_eq!(
-        req2.body_bytes, req1.body_bytes,
+        req2.body, req1.body,
         "retry must send identical frozen JSON bytes (same wake_id and sent_at_ms)"
     );
-    let expected_sig = compute_hub_signature_256(hmac_secret, &req1.body_bytes);
-    assert!(
-        req2.headers
-            .to_ascii_lowercase()
-            .contains(&format!("x-hub-signature-256: {expected_sig}"))
-    );
+    let expected_sig = compute_hub_signature_256(hmac_secret, &req1.body);
+    assert!(req2.header("x-hub-signature-256") == Some(expected_sig.as_str()));
     let _ = (t1, t2);
 
     // 3. Event B arrives in its OWN trailing wake with a new `wake_id`, blocked ONLY until the
@@ -1241,7 +1139,7 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
         "rate limit (2/window) must gate Event B until Attempt 1 aged out (elapsed {:?})",
         t3.duration_since(t1)
     );
-    let v3: Value = serde_json::from_slice(&req3.body_bytes)?;
+    let v3: Value = serde_json::from_slice(&req3.body)?;
     assert_ne!(v3["wake_id"], v1["wake_id"]);
     assert_eq!(v3["categories"], serde_json::json!(["social"]));
 
@@ -1254,7 +1152,7 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
     let (_t4, req4) = tokio::time::timeout(Duration::from_secs(10), hook_rx.recv())
         .await?
         .expect("periodic live_heads wake");
-    let v4: Value = serde_json::from_slice(&req4.body_bytes)?;
+    let v4: Value = serde_json::from_slice(&req4.body)?;
     assert_eq!(v4["categories"], serde_json::json!(["groups"]));
 
     // Wait briefly for .wake cursor persistence after final 200 OK.
@@ -1514,7 +1412,7 @@ async fn wake_only_bounds_groups_wakes_lower_id_in_other_group_and_checks_cursor
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             hook_hits_srv.fetch_add(1, Ordering::SeqCst);
@@ -1548,14 +1446,10 @@ async fn wake_only_bounds_groups_wakes_lower_id_in_other_group_and_checks_cursor
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             let p = phase_srv.load(Ordering::SeqCst);
             if path == "/v1/events/stream" {
@@ -1817,7 +1711,7 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
@@ -1851,14 +1745,10 @@ async fn wake_only_correlates_mls_group_inbox_item_and_hint_in_both_orders_and_r
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             let p = phase_srv.load(Ordering::SeqCst);
             if path == "/v1/events/stream" {
@@ -2157,7 +2047,7 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
@@ -2190,14 +2080,10 @@ async fn wake_only_unread_meta_skips_own_silent_follows_short_pages_respects_bou
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             let p = phase_srv.load(Ordering::SeqCst);
             if path == "/v1/events/stream" {
@@ -2664,14 +2550,10 @@ async fn wake_only_quiet_scan_does_not_record_head_while_group_in_flight() -> Te
         let mut sse_rx_opt = Some(sse_push_rx);
         let mut conn_tasks = JoinSet::new();
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let rx_opt = sse_rx_opt.take();
@@ -2840,7 +2722,7 @@ async fn wake_only_rescans_live_heads_after_backlog_truncated_in_once() -> TestR
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
@@ -2866,14 +2748,10 @@ async fn wake_only_rescans_live_heads_after_backlog_truncated_in_once() -> TestR
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let idx = sse_count_srv.fetch_add(1, Ordering::SeqCst);
@@ -3022,7 +2900,7 @@ async fn wake_only_once_returns_error_on_single_failed_unread_meta_group_and_del
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
@@ -3046,14 +2924,10 @@ async fn wake_only_once_returns_error_on_single_failed_unread_meta_group_and_del
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let mut sse = format!(
@@ -3214,7 +3088,7 @@ async fn wake_only_once_queued_rescan_clears_prior_unread_meta_failure() -> Test
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
@@ -3249,14 +3123,10 @@ async fn wake_only_once_queued_rescan_clears_prior_unread_meta_failure() -> Test
     bg.spawn(async move {
         let mut conns = JoinSet::new();
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let idx = sse_count_srv.fetch_add(1, Ordering::SeqCst);
@@ -3488,14 +3358,10 @@ async fn run_delayed_unread_meta_in_flight_scenario(
         let mut scans = 0usize;
         let mut conns = JoinSet::new();
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             if path == "/v1/events/stream" {
                 let rx_opt = sse_rx_opt.take();
@@ -3729,7 +3595,7 @@ async fn wake_only_loud_13_above_scanned_head_12_not_counted_for_12() -> TestRes
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         while let Ok((mut sock, _)) = hook_listener.accept().await {
-            let Some((_, body)) = read_http_request(&mut sock).await else {
+            let Some(HttpRequest { body, .. }) = read_http_request(&mut sock).await else {
                 continue;
             };
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
@@ -3759,14 +3625,10 @@ async fn wake_only_loud_13_above_scanned_head_12_not_counted_for_12() -> TestRes
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         while let Ok((mut sock, _)) = srv_listener.accept().await {
-            let Some((headers, _)) = read_http_request(&mut sock).await else {
+            let Some(request) = read_http_request(&mut sock).await else {
                 continue;
             };
-            let target = headers
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("/");
+            let target = request.target.as_str();
             let (path, _) = target.split_once('?').unwrap_or((target, ""));
             let p = phase_srv.load(Ordering::SeqCst);
             if path == "/v1/events/stream" {

@@ -5,6 +5,7 @@
 //! (`following_cursor_path`, `groups_cursor_path`), `GroupsCursorFile` 256-entry `above_handled`
 //! capping/pruning, and ownership-verified `--wipe-local` cleanup.
 
+use crate::common::files::temp_dir;
 use bba_cli::hooks_config::{KNOWN_WATCH_ROUTES, parse_hooks_toml};
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, is_expired_dlq_entry_at_server_time,
@@ -22,21 +23,7 @@ use bba_proto::{DEFAULT_RELAY_RETENTION_MS, IdKind, format_typed_id};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-watch-hints-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 #[test]
 fn watch_hints_config_lane_alias_canonicalization_and_route_mapping() {

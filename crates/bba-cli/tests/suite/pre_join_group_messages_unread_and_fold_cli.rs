@@ -11,6 +11,7 @@
 //!    remains excluded from `HGSTBN01` state bundles (`0.1.16`-compatible closed 9-variant
 //!    `BundleSlotV1` allowlist).
 
+use crate::common::files::now_unix_ms;
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, install_prepared_mls_groups,
     make_group_meta_item, make_signed_group_info, prepare_two_party_mls_group_fixture,
@@ -26,13 +27,6 @@ use serde_json::{Value, json};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 #[tokio::test]
 async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_cleanly()

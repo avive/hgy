@@ -11,7 +11,7 @@
     reason = "CLI integration test assertions"
 )]
 
-use crate::common::files::{now_unix_ms, temp_dir as common_temp_dir, write_mode};
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
 use crate::common::signed_rows::is_signed_by;
@@ -29,7 +29,6 @@ use bba_proto::{
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -39,14 +38,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// `2026-12-21T16:00:00Z` -> UTC date `21 Dec 2026`.
 const DEC_21_2026_MS: u64 = 1_797_868_800_000;
-
-fn temp_dir(label: &str) -> PathBuf {
-    common_temp_dir(label).expect("create temp dir")
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    write_mode(path, bytes, 0o600).expect("write file");
-}
 
 fn is_fenced(s: &str) -> bool {
     s.starts_with("<bba-untrusted-data nonce=\"") && s.contains("</bba-untrusted-data nonce=\"")
@@ -135,13 +126,13 @@ async fn spawn_http_front(
 
 #[tokio::test]
 async fn hgy_identity_list_and_remove_support_name_subjects_for_x_and_linkedin() -> TestResult {
-    let dir = temp_dir("list-remove");
+    let dir = temp_dir("list-remove").expect("create temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-post-list-remove-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600).expect("write file");
 
     let hgy = HgyRun::new(&home)
         .keystore_env(&keystore)
@@ -698,13 +689,13 @@ fn make_post_view(
 
 #[tokio::test]
 async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks() -> TestResult {
-    let dir = temp_dir("marks-alerts");
+    let dir = temp_dir("marks-alerts").expect("create temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-post-marks-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600).expect("write file");
 
     let hgy = HgyRun::new(&home)
         .keystore_env(&keystore)

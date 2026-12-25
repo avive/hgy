@@ -11,7 +11,7 @@
     reason = "CLI integration test assertions"
 )]
 
-use crate::common::files::{now_unix_ms, temp_dir as common_temp_dir, write_mode};
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, update_keystore};
@@ -30,21 +30,12 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs;
-use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> PathBuf {
-    common_temp_dir(label).expect("create temp dir")
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    write_mode(path, bytes, 0o600).expect("write file");
-}
 
 #[derive(Debug, Clone)]
 struct RecordedReq {
@@ -125,13 +116,13 @@ async fn spawn_http_front(
 
 #[tokio::test]
 async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestResult {
-    let dir = temp_dir("slice1");
+    let dir = temp_dir("slice1").expect("create temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-cli-test-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600).expect("write file");
     let hgy_plain = HgyRun::new(&home);
     let hgy = hgy_plain
         .clone()
@@ -749,13 +740,13 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
 
 #[tokio::test]
 async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> TestResult {
-    let dir = temp_dir("alerts");
+    let dir = temp_dir("alerts").expect("create temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-alerts-test-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600).expect("write file");
 
     let hgy = HgyRun::new(&home)
         .keystore_env(&keystore)
@@ -967,13 +958,13 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
 #[cfg(feature = "test-doubles")]
 #[tokio::test]
 async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() -> TestResult {
-    let dir = temp_dir("wait-deadline");
+    let dir = temp_dir("wait-deadline").expect("create temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home)?;
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"identity-wait-deadline-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600).expect("write file");
 
     let hgy = HgyRun::new(&home)
         .keystore_env(&keystore)
