@@ -7,6 +7,77 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// A test's temporary directory, used as its path. It is removed when the test ends, a failed test
+/// included.
+#[derive(Debug)]
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    /// Takes over the directory at `path`.
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    fn remove(&self) -> std::io::Result<()> {
+        match fs::remove_dir_all(&self.0) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    /// Undoes what a test that stopped halfway can leave on a folder inside: the immutable flag,
+    /// an ACL that denies deletion, or a read-only mode.
+    #[cfg(unix)]
+    fn unlock(&self) {
+        let run = |program: &str, args: &[&str]| {
+            let _ = std::process::Command::new(program)
+                .args(args)
+                .arg(&self.0)
+                .stderr(std::process::Stdio::null())
+                .status();
+        };
+        #[cfg(target_os = "macos")]
+        {
+            run("/usr/bin/chflags", &["-R", "nouchg"]);
+            run("/bin/chmod", &["-R", "-N"]);
+        }
+        run("/bin/chmod", &["-R", "u+rwX"]);
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TempDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if self.remove().is_ok() {
+            return;
+        }
+        #[cfg(unix)]
+        self.unlock();
+        if let Err(e) = self.remove() {
+            eprintln!("could not remove {}: {e}", self.0.display());
+        }
+    }
+}
+
 /// Create a unique, private (`0o700` on Unix) temporary directory and return its canonical path.
 ///
 /// Suites that specifically test home-directory permission or symlink handling create their own

@@ -12,6 +12,7 @@
     reason = "shared HTTPS test double helpers used across separate proxy test suites"
 )]
 
+use super::files::TempDir;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{HpkePublicKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
@@ -636,8 +637,9 @@ async fn write_http1_response_with_versions(
     let _ = stream.shutdown().await;
 }
 
-/// Create a private temporary directory for one proxy test.
-pub fn proxy_temp_dir(label: &str) -> std::io::Result<PathBuf> {
+/// Create a private temporary directory for one proxy test. The directory is removed with the
+/// returned value.
+pub fn proxy_temp_dir(label: &str) -> std::io::Result<TempDir> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -650,7 +652,7 @@ pub fn proxy_temp_dir(label: &str) -> std::io::Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    fs::canonicalize(&dir)
+    fs::canonicalize(&dir).map(TempDir::new)
 }
 
 /// Write a `0o600` regular file inside a test directory.

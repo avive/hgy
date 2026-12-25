@@ -5,6 +5,7 @@
 //! outer `bba-market-relay-v2` signatures, stores sealed PQ-HPKE items in recipient `market`
 //! inboxes, and supports deterministic fault injection for uncertain delivery tests.
 
+use super::files::TempDir;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
     RootIdentity, canonical_auth_challenge_bytes, canonical_market_relay_to_v2_bytes,
@@ -33,7 +34,7 @@ use tokio::task::JoinSet;
 
 pub const TEST_PASSPHRASE: &str = "relay-cli-test-passphrase";
 
-pub fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
+pub fn temp_dir(label: &str) -> std::io::Result<TempDir> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -43,7 +44,7 @@ pub fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
         std::process::id()
     ));
     fs::create_dir_all(&dir)?;
-    Ok(dir)
+    Ok(TempDir::new(dir))
 }
 
 pub fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {

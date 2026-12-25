@@ -11,6 +11,7 @@
     reason = "shared unread mock server helpers used selectively across separate H11 test suites"
 )]
 
+use super::files::TempDir;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     UnfilteredReadWatermark, acquire_mls_state_lock, load_or_init_mls_state,
@@ -64,7 +65,7 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn unread_temp_dir(tag: &str) -> std::io::Result<PathBuf> {
+pub fn unread_temp_dir(tag: &str) -> std::io::Result<TempDir> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -76,7 +77,7 @@ pub fn unread_temp_dir(tag: &str) -> std::io::Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    fs::canonicalize(&dir)
+    fs::canonicalize(&dir).map(TempDir::new)
 }
 
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
