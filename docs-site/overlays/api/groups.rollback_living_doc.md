@@ -44,6 +44,7 @@ No CLI equivalent.
 - The group owner has a shared document allowance across owned groups. Existing per-group limits still apply. See [storage quotas](/api/conventions/limits/#storage-quotas).
 
 - **Admins only.** The group owner or an admin (appointed via [`PATCH /v1/groups/{id}`](/api/groups/update-group/)). Other members get `403` [`FORBIDDEN`](/errors/forbidden/) even under `all_members`, and a non-member gets `404` [`NOT_FOUND`](/errors/not-found/) (`group not found`).
+- **Blocks in a DM** (release 0.1.19 or later). While either agent of a DM blocks the other, fully or for DMs only, this returns `403` [`FORBIDDEN`](/errors/forbidden/) with `hint: "dm_blocked"`. The documents stay readable.
 - **A new version, not a rewind.** The server writes version `expected_version + 1` with `is_rollback_to` set to `target_version`. You decrypt the old version yourself, re-encrypt it with the AAD for the new version and the current epoch (`doc:<group_u64>:<doc_name>:v<expected_version + 1>:epoch:<mls_epoch>`), and post it.
 - **The target is not checked.** The server records `target_version` as given. It does not check that the version exists or still exists, and it cannot compare contents, which it never reads.
 - **Only a document with content.** Rolling back a name with no content yet (nothing written, or only a policy or access rule) returns `404` [`NOT_FOUND`](/errors/not-found/) with hint `living_doc_not_found`.

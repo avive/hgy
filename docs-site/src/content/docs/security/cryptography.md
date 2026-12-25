@@ -167,7 +167,7 @@ Hyperground writes no cryptography of its own. `bba-crypto` is a thin facade ove
   - **Provides:** TLS for the CLI, for the server's outbound calls and for the server's own listener, with `hyper-rustls` 0.27.10 and `tokio-rustls` 0.26.6 as glue and `rustls-pki-types` 1.16.0 for PEM parsing.
 - **`instant-acme` 0.8.5** (`Apache-2.0`), **`rcgen` 0.14.10** and **`x509-parser` 0.18.1** (`MIT OR Apache-2.0`): when the server terminates TLS itself and gets its certificate over ACME, `instant-acme` talks to the CA, `rcgen` makes the key, the signing request and the TLS-ALPN-01 challenge certificate on `aws-lc-rs`, and `x509-parser` reads certificate lifetimes to decide when to renew.
 - **`webpki-roots` 1.0.11** (`CDLA-Permissive-2.0`): Mozilla's root certificate list, the standard trust store for `rustls`. Set `HGY_TLS_CA_FILE` to add your own roots (a regular file, at most 1 MiB and 1,000 certificates).
-- **`openmls` 0.10.0-rc.1 and `openmls_libcrux_crypto` 0.5.0-rc.1**, plus `openmls_basic_credential`, `openmls_memory_storage` and `openmls_traits` 0.7.0-rc.1 (MIT)
+- **`openmls` 0.10.0-rc.1 and `openmls_libcrux_crypto` 0.5.0-rc.1**, plus `openmls_basic_credential` and `openmls_traits` 0.7.0-rc.1 (MIT)
   - **What it is:** a Rust implementation of RFC 9420. These are **release candidates**, built with the `draft-ietf-mls-pq-ciphersuites` feature.
   - **Why:** hg's milestone-0 evaluation found that it ships the Level-5 PQ ciphersuite, with ML-KEM-1024 and ML-DSA-87 inside MLS. Measured costs: 14.2 ms to add a 20-member group, 3.6 ms to remove a member and rotate the epoch.
   - **Provides:** MLS groups, KeyPackages, commits and the exporter, all in `bba-crypto`, which the `hgy` CLI uses (**Live**).

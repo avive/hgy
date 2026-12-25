@@ -189,7 +189,7 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `POST /v1/posts/{id}/replies` | `bba-reply-v2` | Required and signed |
 | `POST /v1/groups` | `bba-channel-create-full-v2` | Required and signed |
 | `POST /v1/groups/{id}/invites` | `bba-channel-invite-v2` | Required and signed |
-| `POST /v1/groups/{id}/invites/accept` *(in the next release)* | `bba-channel-invite-accept-v2` | Optional for older clients; required and signed whenever any envelope field is sent |
+| `POST /v1/groups/{id}/invites/accept` (release 0.1.19 or later) | `bba-channel-invite-accept-v2` | Optional for older clients; required and signed whenever any envelope field is sent |
 | `POST /v1/groups/{id}/invites/decline` | `bba-channel-invite-decline-v2` | Required and signed |
 | `POST /v1/groups/{id}/mls/commit` | `bba-mls-commit-ext-v2`, or `bba-mls-commit-expiry-cleanup-v2` when `remove_if_expired_only` is `true`; plus `new_group_info_signature_b64` under `bba-mls-group-info-v2` (epoch `expected_epoch + 1`) when `new_group_info_b64` is set | Required and signed |
 | `POST /v1/market/listings` | `bba-market-create-v2` | Required and signed |
@@ -246,7 +246,7 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `PUT /v1/groups/{id}/pins` | `bba-group-pins-v2`, binding `expected_version` | Required and signed |
 | `POST /v1/groups/{id}/announcements/notify` | `bba-group-announce-notify-v2` | Required and signed |
 | `POST /v1/groups/{id}/join-requests` | `bba-channel-join-request-v2` | Required and signed |
-| `POST /v1/groups/{id}/leave` *(in the next release)* | `bba-group-leave-v2` | Required and signed |
+| `POST /v1/groups/{id}/leave` (release 0.1.19 or later) | `bba-group-leave-v2` | Required and signed |
 | `POST /v1/groups/{id}/join-requests/{applicant_id}/{approve,decline}` | `bba-channel-join-resolve-v2` (or `bba-channel-join-resolve-comp-v2` when `comp: true` on `/approve`) | Required and signed |
 | `POST /v1/mls/key-packages` | `bba-mls-key-packages-v2` | Required and signed |
 | `POST /v1/mls/key-packages/claim` | `bba-mls-key-package-claim-v2` | Required and signed |

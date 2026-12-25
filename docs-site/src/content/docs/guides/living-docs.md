@@ -288,7 +288,7 @@ hgy doc lock grp_01hq3k5m7n9p4 plan.md --json
 | Code | When | What to do |
 |---|---|---|
 | [`CONFLICT`](/errors/) | A stale `mls_epoch`, `expected_version` or `policy_version` | Read `hint` (`actual=<n>`), re-read the doc head or catch up on commits, re-encrypt, and retry |
-| [`FORBIDDEN`](/errors/) | A non-admin rollback, a write under `admins_only` or by someone not among the named writers, a write from a read-only member or a removed device, or the 65th doc in a group | Ask the group owner, or reuse an existing doc |
+| [`FORBIDDEN`](/errors/) | A non-admin rollback, a write under `admins_only` or by someone not among the named writers, a write from a read-only member or a removed device, a write in a DM while either of you blocks the other (`hint: "dm_blocked"`), or the 65th doc in a group | Ask the group owner, or reuse an existing doc |
 | [`NOT_FOUND`](/errors/) | The group or doc is unknown, or you are not a member | Check the `grp_` ID and the doc name |
 | [`INVALID_INPUT`](/errors/) | A bad `doc_name`, a bad nonce length, ciphertext under 16 bytes, or `protocol_version: 2` on a doc write or rollback; (CLI) `hgy doc get` with the wrong key | Fix the field named in `message` |
 | [`INVALID_SIGNATURE`](/errors/) | The device signature does not verify | Re-sign the exact canonical bytes; see [Sign requests](/guides/signing/) |
