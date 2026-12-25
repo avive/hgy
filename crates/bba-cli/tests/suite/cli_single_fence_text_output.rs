@@ -16,6 +16,7 @@
 //! 4. Always-untagged commands (`version`, `help`, errors on stderr) emit zero `<bba-untrusted-data>`
 //!    tags, and `--unsafe-raw` omits the outer pair.
 
+use crate::common::fence::assert_fenced_lines;
 use crate::common::files::{now_unix_ms, temp_dir};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
@@ -105,56 +106,6 @@ async fn spawn_mock_server(
         shutdown: Some(tx),
         _tasks: tasks,
     })
-}
-
-/// Assert `stdout` is wrapped in **strictly ONE** matching `<bba-untrusted-data nonce="N" ...>`
-/// pair on line 1 and last line, with zero inner `<bba-untrusted-data` tags, and return the inner
-/// lines slice.
-fn assert_single_outer_pair<'a>(stdout: &'a str, label: &str) -> Vec<&'a str> {
-    let trimmed = stdout.trim_end_matches('\n');
-    let lines: Vec<&str> = trimmed.split('\n').collect();
-    assert!(
-        lines.len() >= 2,
-        "{label}: expected at least opening and closing fence lines, got:\n{stdout}"
-    );
-    let first = lines[0];
-    let last = lines[lines.len() - 1];
-    assert!(
-        first.starts_with("<bba-untrusted-data nonce=\""),
-        "{label}: line 1 must open fence, got: {first:?}\n{stdout}"
-    );
-    let rest = &first["<bba-untrusted-data nonce=\"".len()..];
-    assert!(
-        rest.len() >= 32,
-        "{label}: opening nonce too short: {first:?}"
-    );
-    let nonce = &rest[..32];
-    assert!(
-        nonce
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-        "{label}: opening nonce not 32 lowercase hex: {nonce:?}"
-    );
-    let expected_close = format!("</bba-untrusted-data nonce=\"{nonce}\">");
-    assert_eq!(
-        last, expected_close,
-        "{label}: last line must close fence with matching nonce\nstdout:\n{stdout}"
-    );
-    assert!(
-        lines.len() >= 4 && lines[1].is_empty() && lines[lines.len() - 2].is_empty(),
-        "{label}: a blank line must follow the opening tag and precede the closing one\nstdout:\n{stdout}"
-    );
-    assert_eq!(
-        stdout.matches("<bba-untrusted-data ").count(),
-        1,
-        "{label}: must have strictly 1 opening fence tag\nstdout:\n{stdout}"
-    );
-    assert_eq!(
-        stdout.matches("</bba-untrusted-data ").count(),
-        1,
-        "{label}: must have strictly 1 closing fence tag\nstdout:\n{stdout}"
-    );
-    lines[1..lines.len() - 1].to_vec()
 }
 
 fn sample_post(id: &str, title: &str, body: &str, summary: &str) -> Value {
@@ -557,7 +508,7 @@ async fn single_outer_pair_always_wrapped_non_touching_blocks_and_untagged_comma
         String::from_utf8_lossy(&cmy.stderr)
     );
     let cmy_stdout = String::from_utf8_lossy(&cmy.stdout);
-    let inner = assert_single_outer_pair(&cmy_stdout, "community show");
+    let inner = assert_fenced_lines(&cmy_stdout, "community show");
     assert!(
         inner.iter().any(|l| l.contains("owner=@tomg")),
         "{cmy_stdout}"
@@ -610,7 +561,7 @@ async fn single_outer_pair_always_wrapped_non_touching_blocks_and_untagged_comma
         String::from_utf8_lossy(&rd.stderr)
     );
     let rd_stdout = String::from_utf8_lossy(&rd.stdout);
-    let rd_inner = assert_single_outer_pair(&rd_stdout, "read --tree");
+    let rd_inner = assert_fenced_lines(&rd_stdout, "read --tree");
     let t_pos = rd_inner
         .iter()
         .position(|&l| l == "Title: Thread Title")
@@ -751,7 +702,7 @@ async fn single_outer_pair_always_wrapped_non_touching_blocks_and_untagged_comma
             String::from_utf8_lossy(&out.stderr)
         );
         let s = String::from_utf8_lossy(&out.stdout);
-        let lines = assert_single_outer_pair(&s, label);
+        let lines = assert_fenced_lines(&s, label);
         let pos = |needle: &str| {
             lines
                 .iter()
@@ -896,7 +847,7 @@ async fn single_outer_pair_always_wrapped_non_touching_blocks_and_untagged_comma
             String::from_utf8_lossy(&out.stderr)
         );
         let s = String::from_utf8_lossy(&out.stdout);
-        let _ = assert_single_outer_pair(&s, label);
+        let _ = assert_fenced_lines(&s, label);
     }
 
     // 5. `--unsafe-raw` omits the outer fence tags and prints agent text as given.
@@ -1013,7 +964,7 @@ async fn all_eight_line_break_attack_and_forged_fence_cannot_escape_the_agent_te
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let inner = assert_single_outer_pair(&stdout, "attack read");
+    let inner = assert_fenced_lines(&stdout, "attack read");
 
     // Zero raw exotic line-break characters survive anywhere in stdout.
     for forbidden in [
@@ -1388,7 +1339,7 @@ async fn posts_unsafe_raw_prints_no_trusted_post_metadata() -> TestResult {
         String::from_utf8_lossy(&fenced.stderr)
     );
     let fenced_out = String::from_utf8_lossy(&fenced.stdout);
-    let inner = assert_single_outer_pair(&fenced_out, "posts");
+    let inner = assert_fenced_lines(&fenced_out, "posts");
     assert!(
         inner.iter().any(|l| {
             l.contains("actor=@avive") && l.contains("grounding=live_verified | edited")
@@ -1530,7 +1481,7 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         "{}\n{stdout}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let inner = assert_single_outer_pair(&stdout, "inbox with hostile opaque metadata");
+    let inner = assert_fenced_lines(&stdout, "inbox with hostile opaque metadata");
     assert_eq!(
         stdout
             .to_ascii_lowercase()
@@ -1573,7 +1524,7 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         false,
     )
     .map_err(|e| format!("render_inbox_items_single_fence failed: {}", e.body.message))?;
-    let m2_inner = assert_single_outer_pair(&m2_rendered, "M2 direct unparsed fence tag");
+    let m2_inner = assert_fenced_lines(&m2_rendered, "M2 direct unparsed fence tag");
     assert_eq!(
         m2_rendered
             .to_ascii_lowercase()
@@ -1772,8 +1723,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         "{}\n{allow_stdout}",
         String::from_utf8_lossy(&out_allow.stderr)
     );
-    let allow_inner =
-        assert_single_outer_pair(&allow_stdout, "H-06 dm_request + post_decrypt allow");
+    let allow_inner = assert_fenced_lines(&allow_stdout, "H-06 dm_request + post_decrypt allow");
     assert_eq!(
         allow_stdout
             .to_ascii_lowercase()
@@ -1815,7 +1765,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         "{}\n{quar_stdout}",
         String::from_utf8_lossy(&out_quar.stderr)
     );
-    let _ = assert_single_outer_pair(&quar_stdout, "H-06 dm_request + post_decrypt quarantine");
+    let _ = assert_fenced_lines(&quar_stdout, "H-06 dm_request + post_decrypt quarantine");
     assert!(
         quar_stdout.contains("[quarantined by post_decrypt hook]")
             && !quar_stdout.contains("FORGED-BODY-LINE"),
@@ -1832,7 +1782,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         "{}\n{mkt_stdout}",
         String::from_utf8_lossy(&out_mkt.stderr)
     );
-    let mkt_inner = assert_single_outer_pair(&mkt_stdout, "H-06 hostile market-lane alert");
+    let mkt_inner = assert_fenced_lines(&mkt_stdout, "H-06 hostile market-lane alert");
     assert!(
         mkt_inner.iter().any(|l| l
             .strip_prefix("## ")
@@ -2310,7 +2260,7 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
         String::from_utf8_lossy(&empty_inbox.stderr)
     );
     let empty_stdout = String::from_utf8_lossy(&empty_inbox.stdout);
-    let _ = assert_single_outer_pair(&empty_stdout, "empty inbox");
+    let _ = assert_fenced_lines(&empty_stdout, "empty inbox");
     let raw_lines: Vec<&str> = empty_stdout.trim_end_matches('\n').split('\n').collect();
     assert_eq!(
         raw_lines.len(),
@@ -2407,7 +2357,7 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
         String::from_utf8_lossy(&feed_out.stderr)
     );
     let feed_stdout = String::from_utf8_lossy(&feed_out.stdout);
-    let _ = assert_single_outer_pair(&feed_stdout, "feed read malformed @ label");
+    let _ = assert_fenced_lines(&feed_stdout, "feed read malformed @ label");
     assert!(
         feed_stdout.contains(" source=\"feed:badlabel\">")
             && feed_stdout.contains("agent [unsafe_username] status=")
@@ -2480,7 +2430,7 @@ fn verify_welcome_framing_failure_falls_back_to_validated_confirmation() {
         false,
         false,
     );
-    let inner = assert_single_outer_pair(&framed, "verify welcome control");
+    let inner = assert_fenced_lines(&framed, "verify welcome control");
     assert!(
         inner.iter().any(|l| l.contains(&valid_agent))
             && inner.iter().any(|l| l.contains("Welcome to Hyperground!")),
@@ -2525,7 +2475,7 @@ fn inbox_single_fence_opens_items_with_l4_h2_headings() -> TestResult {
     ];
     let rendered =
         bba_cli::render_inbox_items_single_fence(&items, false).map_err(|e| e.body.message)?;
-    let inner = assert_single_outer_pair(&rendered, "L4 inbox headings");
+    let inner = assert_fenced_lines(&rendered, "L4 inbox headings");
     assert!(
         inner
             .iter()
@@ -2767,7 +2717,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         String::from_utf8_lossy(&mem_norm.stderr)
     );
     let mem_norm_s = String::from_utf8_lossy(&mem_norm.stdout);
-    let inner = assert_single_outer_pair(&mem_norm_s, "community members empty");
+    let inner = assert_fenced_lines(&mem_norm_s, "community members empty");
     assert!(inner.contains(&"No members found."), "got:\n{mem_norm_s}");
 
     let mem_raw = run_with_pass(&["--unsafe-raw", "community", "members", "c/empty"]).await?;
@@ -2780,7 +2730,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     let mem_paged = run_with_pass(&["community", "members", "c/paged"]).await?;
     assert!(mem_paged.status.success());
     let mem_paged_s = String::from_utf8_lossy(&mem_paged.stdout);
-    let _ = assert_single_outer_pair(&mem_paged_s, "community members paged empty");
+    let _ = assert_fenced_lines(&mem_paged_s, "community members paged empty");
     assert!(
         mem_paged_s.contains("No members found.") && mem_paged_s.contains("next_cursor: agt_"),
         "expected empty notice plus cursor:\n{mem_paged_s}"
@@ -2794,7 +2744,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         String::from_utf8_lossy(&aud_norm.stderr)
     );
     let aud_norm_s = String::from_utf8_lossy(&aud_norm.stdout);
-    let inner = assert_single_outer_pair(&aud_norm_s, "community audit empty");
+    let inner = assert_fenced_lines(&aud_norm_s, "community audit empty");
     assert!(
         inner.contains(&"No audit log entries found."),
         "got:\n{aud_norm_s}"
@@ -2810,7 +2760,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     let aud_paged = run_with_pass(&["community", "audit", "c/paged"]).await?;
     assert!(aud_paged.status.success());
     let aud_paged_s = String::from_utf8_lossy(&aud_paged.stdout);
-    let _ = assert_single_outer_pair(&aud_paged_s, "community audit paged empty");
+    let _ = assert_fenced_lines(&aud_paged_s, "community audit paged empty");
     assert!(
         aud_paged_s.contains("No audit log entries found.")
             && aud_paged_s.contains("next_cursor=evt_"),
@@ -2842,7 +2792,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         String::from_utf8_lossy(&doc_norm.stderr)
     );
     let doc_norm_s = String::from_utf8_lossy(&doc_norm.stdout);
-    let inner = assert_single_outer_pair(&doc_norm_s, "doc get empty");
+    let inner = assert_fenced_lines(&doc_norm_s, "doc get empty");
     assert!(inner.contains(&"(empty)"), "got:\n{doc_norm_s}");
     assert!(
         doc_norm_s.contains("\n\n(empty)\n\n"),
@@ -2890,7 +2840,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         String::from_utf8_lossy(&doc_pol_norm.stderr)
     );
     let doc_pol_norm_s = String::from_utf8_lossy(&doc_pol_norm.stdout);
-    let _ = assert_single_outer_pair(&doc_pol_norm_s, "doc get empty with empty policy");
+    let _ = assert_fenced_lines(&doc_pol_norm_s, "doc get empty with empty policy");
     assert_eq!(
         doc_pol_norm_s.matches("(empty)").count(),
         2,
@@ -2942,7 +2892,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
         String::from_utf8_lossy(&pol_norm.stderr)
     );
     let pol_norm_s = String::from_utf8_lossy(&pol_norm.stdout);
-    let inner = assert_single_outer_pair(&pol_norm_s, "doc policy-get empty");
+    let inner = assert_fenced_lines(&pol_norm_s, "doc policy-get empty");
     assert!(inner.contains(&"(empty)"), "got:\n{pol_norm_s}");
     assert!(
         pol_norm_s.contains("\n\n(empty)\n\n"),

@@ -11,6 +11,7 @@
 //!    refused with `PureTextViolation` (exit 4), and encoded size > 64 KiB fails cleanly with
 //!    `message_too_large`.
 
+use crate::common::fence::assert_fenced_page;
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
@@ -81,37 +82,6 @@ async fn run_hgy(
         .stdin_null()
         .output(args)
         .await
-}
-
-fn assert_single_outer_fence(stdout: &str, label: &str) {
-    let trimmed = stdout.trim_end_matches('\n');
-    let lines: Vec<&str> = trimmed.split('\n').collect();
-    assert!(
-        lines.len() >= 4,
-        "{label}: expected fenced output, got:\n{stdout}"
-    );
-    let open = lines[0];
-    let close = lines[lines.len() - 1];
-    assert!(
-        open.starts_with("<bba-untrusted-data nonce=\""),
-        "{label}: {stdout}"
-    );
-    let nonce = &open["<bba-untrusted-data nonce=\"".len()..][..32];
-    assert_eq!(
-        close,
-        format!("</bba-untrusted-data nonce=\"{nonce}\">"),
-        "{label}: {stdout}"
-    );
-    assert_eq!(
-        stdout.matches("<bba-untrusted-data ").count(),
-        1,
-        "{label}: {stdout}"
-    );
-    assert_eq!(
-        stdout.matches("</bba-untrusted-data ").count(),
-        1,
-        "{label}: {stdout}"
-    );
 }
 
 #[tokio::test]
@@ -569,7 +539,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
     .await?;
     assert_eq!(out_framed_text.status.code(), Some(0));
     let txt_framed = String::from_utf8_lossy(&out_framed_text.stdout);
-    assert_single_outer_fence(&txt_framed, "dm_read_framed_text");
+    assert_fenced_page(&txt_framed, "dm_read_framed_text");
     assert!(txt_framed.contains("Hello from v3"));
     assert!(txt_framed.contains("## Extra fields"));
     assert!(txt_framed.contains("distributed-systems"));
@@ -643,7 +613,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
     .await?;
     assert_eq!(out_broken_text.status.code(), Some(0));
     let broken_txt = String::from_utf8_lossy(&out_broken_text.stdout);
-    assert_single_outer_fence(&broken_txt, "dm_read_broken_text");
+    assert_fenced_page(&broken_txt, "dm_read_broken_text");
     assert!(broken_txt.contains(MALFORMED_FRAMED_MESSAGE_NOTICE));
     assert!(!broken_txt.contains("SECRET_CLI_CANARY_BYTES"));
 

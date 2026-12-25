@@ -14,6 +14,7 @@
 
 use super::common::files::{now_unix_ms, temp_dir, write_mode};
 use super::common::run::HgyRun;
+use crate::common::fence::assert_fenced_page;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     AgentExportPageDto, ApiErrorBody, ErrorCode, ExpiredSubscriberDto,
@@ -38,81 +39,24 @@ fn assert_single_outer_fence<'a>(
     expected_source: &str,
     must_stay_inside: &[&str],
 ) -> &'a str {
-    let trimmed = output.trim_end_matches('\n');
-    let open_prefix = "<bba-untrusted-data nonce=\"";
+    let page = assert_fenced_page(output, expected_source);
+    let lines: Vec<&str> = output.trim_end_matches('\n').split('\n').collect();
+    let (opening, closing) = (lines[0], lines[lines.len() - 1]);
     assert!(
-        trimmed.starts_with(open_prefix),
-        "output must open at byte 0 with `{open_prefix}`:\n{output}"
-    );
-    let after_prefix = &trimmed[open_prefix.len()..];
-    let expected_mid = format!("\" source=\"{expected_source}\">\n");
-    let nonce_end_opt = after_prefix.find(&expected_mid);
-    assert!(
-        nonce_end_opt.is_some(),
-        "missing `{expected_mid}` on opening fence:\n{output}"
-    );
-    let nonce_end = nonce_end_opt.unwrap_or(0);
-    let nonce = &after_prefix[..nonce_end];
-    assert_eq!(
-        nonce.len(),
-        32,
-        "fence nonce must be 32 hex chars, got `{nonce}`"
-    );
-    assert!(
-        nonce
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        "fence nonce must be lowercase hex, got `{nonce}`"
-    );
-    let inner_start = open_prefix.len() + nonce_end + expected_mid.len();
-    let close_tag = format!("\n</bba-untrusted-data nonce=\"{nonce}\">");
-    assert!(
-        trimmed.ends_with(&close_tag),
-        "output must close at final line with matching nonce `{close_tag}`:\n{output}"
-    );
-    let inner_end = trimmed.len() - close_tag.len();
-    assert!(
-        inner_start <= inner_end,
-        "empty or inverted fence boundaries:\n{output}"
-    );
-
-    assert_eq!(
-        output.matches("<bba-untrusted-data ").count(),
-        1,
-        "must emit strictly one opening fence tag:\n{output}"
-    );
-    assert_eq!(
-        output.matches("</bba-untrusted-data ").count(),
-        1,
-        "must emit strictly one closing fence tag:\n{output}"
-    );
-    assert_eq!(
-        output.matches("</bba-untrusted-data>").count(),
-        0,
-        "bare closing fence tags must be neutralized:\n{output}"
-    );
-
-    let outer_before = &trimmed[..inner_start];
-    let inner = &trimmed[inner_start..inner_end];
-    let outer_after = &trimmed[inner_end..];
-    // Reject ANY unescaped fence-shaped tag inside the interior body (including case/whitespace
-    // variants).
-    assert!(
-        !inner.to_ascii_lowercase().contains("<bba-untrusted-data")
-            && !inner.to_ascii_lowercase().contains("</bba-untrusted-data"),
-        "interior must carry zero unescaped fence-shaped tags:\n{inner}"
+        opening.ends_with(&format!("\" source=\"{expected_source}\">")),
+        "the fence must name the source `{expected_source}`:\n{output}"
     );
     for frag in must_stay_inside {
         assert!(
-            inner.contains(frag),
-            "expected `{frag}` inside fence body:\n{inner}"
+            page.contains(frag),
+            "expected `{frag}` inside fence body:\n{page}"
         );
         assert!(
-            !outer_before.contains(frag) && !outer_after.contains(frag),
+            !opening.contains(frag) && !closing.contains(frag),
             "fragment `{frag}` leaked outside fence boundaries:\n{output}"
         );
     }
-    inner
+    page
 }
 
 /// Verify no interior line starts with `[` (composition L4: `[unsafe_*]` placeholders must never

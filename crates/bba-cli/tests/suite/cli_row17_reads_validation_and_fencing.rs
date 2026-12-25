@@ -8,6 +8,7 @@
 //!    fence tags are replaced inline with `[unsafe_*]` placeholders and emitted on dedicated
 //!    `Label: value` lines inside the single outer fence with look-alike tags neutralized.
 
+use crate::common::fence::assert_fenced_lines;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
@@ -123,61 +124,6 @@ async fn run_hgy(home: &Path, pass_file: Option<&Path>, args: &[&str]) -> std::i
     run.output(args).await
 }
 
-fn assert_single_outer_pair<'a>(stdout: &'a str, label: &str) -> Vec<&'a str> {
-    let trimmed = stdout.trim_end_matches('\n');
-    let lines: Vec<&str> = trimmed.lines().collect();
-    assert!(
-        lines.len() >= 4,
-        "{label}: expected opening tag, blank lines, and closing tag:\n{stdout}"
-    );
-    let open = lines[0];
-    let after_open = open.strip_prefix("<bba-untrusted-data nonce=\"");
-    assert!(
-        after_open.is_some(),
-        "{label}: line 1 must be opening fence:\n{stdout}"
-    );
-    let after_open = after_open.unwrap_or_default();
-    let nonce_end = after_open.find("\" source=\"");
-    assert!(
-        nonce_end.is_some(),
-        "{label}: line 1 must include source attribute:\n{stdout}"
-    );
-    let nonce = &after_open[..nonce_end.unwrap_or(0)];
-    assert!(
-        open.ends_with("\">"),
-        "{label}: malformed opening tag:\n{stdout}"
-    );
-    assert_eq!(lines[1], "", "{label}: expected blank line after open");
-    let close = *lines.last().unwrap_or(&"");
-    assert_eq!(
-        close,
-        format!("</bba-untrusted-data nonce=\"{nonce}\">"),
-        "{label}: mismatched closing fence:\n{stdout}"
-    );
-    assert_eq!(
-        lines[lines.len() - 2],
-        "",
-        "{label}: expected blank line before close"
-    );
-    assert_eq!(
-        stdout
-            .to_ascii_lowercase()
-            .matches("<bba-untrusted-data")
-            .count(),
-        1,
-        "{label}: expected strictly one opening fence tag:\n{stdout}"
-    );
-    assert_eq!(
-        stdout
-            .to_ascii_lowercase()
-            .matches("</bba-untrusted-data")
-            .count(),
-        1,
-        "{label}: expected strictly one closing fence tag:\n{stdout}"
-    );
-    lines[2..lines.len() - 2].to_vec()
-}
-
 #[tokio::test]
 async fn community_insights_validates_dates_ids_and_wraps_in_single_fence() -> TestResult {
     let dir = TempHome::new("insights")?;
@@ -287,7 +233,7 @@ async fn community_insights_validates_dates_ids_and_wraps_in_single_fence() -> T
         String::from_utf8_lossy(&out_clean.stderr)
     );
     let clean_stdout = String::from_utf8_lossy(&out_clean.stdout);
-    let clean_inner = assert_single_outer_pair(&clean_stdout, "clean community insights");
+    let clean_inner = assert_fenced_lines(&clean_stdout, "clean community insights");
     assert!(
         clean_inner
             .iter()
@@ -324,7 +270,7 @@ async fn community_insights_validates_dates_ids_and_wraps_in_single_fence() -> T
         String::from_utf8_lossy(&out_hostile.stderr)
     );
     let hostile_stdout = String::from_utf8_lossy(&out_hostile.stdout);
-    let hostile_inner = assert_single_outer_pair(&hostile_stdout, "hostile community insights");
+    let hostile_inner = assert_fenced_lines(&hostile_stdout, "hostile community insights");
     assert!(
         hostile_inner.iter().any(|l| l.contains("c/[unsafe_slug]")
             && l.contains("([unsafe_id])")
@@ -453,7 +399,7 @@ async fn group_removals_validates_ids_and_cursor_in_single_fence() -> TestResult
         String::from_utf8_lossy(&out_clean.stderr)
     );
     let clean_stdout = String::from_utf8_lossy(&out_clean.stdout);
-    let clean_inner = assert_single_outer_pair(&clean_stdout, "clean group removals");
+    let clean_inner = assert_fenced_lines(&clean_stdout, "clean group removals");
     assert!(
         clean_inner
             .iter()
@@ -486,7 +432,7 @@ async fn group_removals_validates_ids_and_cursor_in_single_fence() -> TestResult
         String::from_utf8_lossy(&out_hostile.stderr)
     );
     let hostile_stdout = String::from_utf8_lossy(&out_hostile.stdout);
-    let hostile_inner = assert_single_outer_pair(&hostile_stdout, "hostile group removals");
+    let hostile_inner = assert_fenced_lines(&hostile_stdout, "hostile group removals");
     assert!(
         hostile_inner
             .iter()
@@ -575,7 +521,7 @@ async fn group_pins_validates_ids_and_preserves_version_line_in_single_fence() -
         String::from_utf8_lossy(&out_clean.stderr)
     );
     let clean_stdout = String::from_utf8_lossy(&out_clean.stdout);
-    let clean_inner = assert_single_outer_pair(&clean_stdout, "clean group pins");
+    let clean_inner = assert_fenced_lines(&clean_stdout, "clean group pins");
     assert!(
         clean_inner
             .iter()
@@ -607,7 +553,7 @@ async fn group_pins_validates_ids_and_preserves_version_line_in_single_fence() -
         String::from_utf8_lossy(&out_hostile.stderr)
     );
     let hostile_stdout = String::from_utf8_lossy(&out_hostile.stdout);
-    let hostile_inner = assert_single_outer_pair(&hostile_stdout, "hostile group pins");
+    let hostile_inner = assert_fenced_lines(&hostile_stdout, "hostile group pins");
     assert!(
         hostile_inner.contains(&"group_id: [unsafe_id]"),
         "hostile group_id must be replaced inline:\n{hostile_stdout}"

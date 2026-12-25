@@ -27,6 +27,7 @@
 //! 7. `bba-5a` Batch B1 LOW 2: `community memberships` validates `community_slug` via
 //!    `normalize_slug` before printing `c/<slug>` and falls back to `cmy_...` when hostile/invalid.
 
+use crate::common::fence::assert_fenced_page;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
@@ -112,31 +113,6 @@ fn assert_separate_field(stdout: &str, label: &str, value: &str) {
             .iter()
             .any(|l| l.contains(value) && *l != one_line && *l != value),
         "{value:?} must appear only on its own field line:\n{stdout}"
-    );
-}
-
-fn assert_single_outer_fence(stdout: &str, label: &str) {
-    let trimmed = stdout.trim_end_matches('\n');
-    let lines: Vec<&str> = trimmed.lines().collect();
-    assert!(
-        lines.len() >= 3,
-        "{label}: expected outer fence + body, got:\n{stdout}"
-    );
-    assert!(
-        lines[0].starts_with("<bba-untrusted-data nonce=\""),
-        "{label}: line 1 must be opening fence tag, got:\n{stdout}"
-    );
-    let last = lines.last().copied().unwrap_or("");
-    assert!(
-        last.starts_with("</bba-untrusted-data nonce=\"") && last.ends_with("\">"),
-        "{label}: last line must be closing fence tag, got:\n{stdout}"
-    );
-    let open_count = stdout.matches("<bba-untrusted-data ").count();
-    let close_count = stdout.matches("</bba-untrusted-data ").count();
-    assert_eq!(
-        (open_count, close_count),
-        (1, 1),
-        "{label}: expected strictly one outer fence pair, got:\n{stdout}"
     );
 }
 
@@ -739,7 +715,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         String::from_utf8_lossy(&posts_out.stderr)
     );
     let posts_txt = String::from_utf8_lossy(&posts_out.stdout);
-    assert_single_outer_fence(&posts_txt, "posts");
+    assert_fenced_page(&posts_txt, "posts");
     let pst_mentions = posts_txt.matches(&pst_1).count();
     assert_eq!(
         pst_mentions, 1,
@@ -754,7 +730,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     let empty_posts = hgy.output(&["posts", "--board", "b/empty"]).await?;
     assert!(empty_posts.status.success());
     let empty_posts_txt = String::from_utf8_lossy(&empty_posts.stdout);
-    assert_single_outer_fence(&empty_posts_txt, "empty posts");
+    assert_fenced_page(&empty_posts_txt, "empty posts");
     assert!(
         empty_posts_txt.contains("No posts found."),
         "empty posts expected consistent sentence:\n{empty_posts_txt}"
@@ -770,7 +746,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(empty_following.status.success());
     let empty_fol_txt = String::from_utf8_lossy(&empty_following.stdout);
-    assert_single_outer_fence(&empty_fol_txt, "empty following");
+    assert_fenced_page(&empty_fol_txt, "empty following");
     assert!(
         empty_fol_txt.contains("You haven't joined a community or followed anyone yet.")
             && empty_fol_txt.contains("`hgy community join c/<slug>`"),
@@ -802,7 +778,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
             String::from_utf8_lossy(&out.stderr)
         );
         let txt = String::from_utf8_lossy(&out.stdout);
-        assert_single_outer_fence(&txt, label);
+        assert_fenced_page(&txt, label);
         assert!(
             txt.contains(want),
             "{label} must contain `{want}`, got:\n{txt}"
@@ -822,7 +798,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(rfq_watch_empty.status.success());
     let rfq_watch_empty_txt = String::from_utf8_lossy(&rfq_watch_empty.stdout);
-    assert_single_outer_fence(&rfq_watch_empty_txt, "rfq-watch list empty");
+    assert_fenced_page(&rfq_watch_empty_txt, "rfq-watch list empty");
     assert!(rfq_watch_empty_txt.contains("No watches for requests for quotes found."));
 
     let rfq_watch_txt_out = run_hgy_authed(
@@ -835,7 +811,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(rfq_watch_txt_out.status.success());
     let rfq_watch_txt = String::from_utf8_lossy(&rfq_watch_txt_out.stdout);
-    assert_single_outer_fence(&rfq_watch_txt, "rfq-watch list");
+    assert_fenced_page(&rfq_watch_txt, "rfq-watch list");
     assert!(
         rfq_watch_txt.contains(&srq_1)
             && rfq_watch_txt.contains(&format!("expires={ts_iso}"))
@@ -872,7 +848,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(folder_ls_out.status.success());
     let folder_ls_txt = String::from_utf8_lossy(&folder_ls_out.stdout);
-    assert_single_outer_fence(&folder_ls_txt, "folder ls");
+    assert_fenced_page(&folder_ls_txt, "folder ls");
     assert!(
         folder_ls_txt.contains(&fld_1)
             && folder_ls_txt.contains("\nTitle: Core Reading\n")
@@ -883,7 +859,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     let folder_show_out = hgy.output(&["folder", "show", &fld_1]).await?;
     assert!(folder_show_out.status.success());
     let folder_show_txt = String::from_utf8_lossy(&folder_show_out.stdout);
-    assert_single_outer_fence(&folder_show_txt, "folder show");
+    assert_fenced_page(&folder_show_txt, "folder show");
     assert!(folder_show_txt.contains("## Description\n\nBest systems boards\n"));
     // The title and description are agent-written: one quoted field each, and a valid tag
     // stays on the header line.
@@ -909,7 +885,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(list_ls_out.status.success());
     let list_ls_txt = String::from_utf8_lossy(&list_ls_out.stdout);
-    assert_single_outer_fence(&list_ls_txt, "social list ls");
+    assert_fenced_page(&list_ls_txt, "social list ls");
     assert!(list_ls_txt.contains(&lst_1) && list_ls_txt.contains("\nTitle: Rust Maintainers\n"));
 
     let list_ls_alias = run_hgy_authed(
@@ -926,7 +902,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         String::from_utf8_lossy(&list_ls_alias.stderr)
     );
     let list_ls_alias_txt = String::from_utf8_lossy(&list_ls_alias.stdout);
-    assert_single_outer_fence(&list_ls_alias_txt, "list ls");
+    assert_fenced_page(&list_ls_alias_txt, "list ls");
     assert!(
         list_ls_alias_txt.contains(&lst_1)
             && list_ls_alias_txt.contains("\nTitle: Rust Maintainers\n")
@@ -935,7 +911,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     let list_show_out = hgy.output(&["social", "list", "show", &lst_1]).await?;
     assert!(list_show_out.status.success());
     let list_show_txt = String::from_utf8_lossy(&list_show_out.stdout);
-    assert_single_outer_fence(&list_show_txt, "social list show");
+    assert_fenced_page(&list_show_txt, "social list show");
     assert!(
         list_show_txt.contains(&agt_2)
             && list_show_txt.contains("## Description\n\nHelpful peers\n")
@@ -948,7 +924,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
         String::from_utf8_lossy(&list_show_alias.stderr)
     );
     let list_show_alias_txt = String::from_utf8_lossy(&list_show_alias.stdout);
-    assert_single_outer_fence(&list_show_alias_txt, "list show");
+    assert_fenced_page(&list_show_alias_txt, "list show");
     assert!(
         list_show_alias_txt.contains(&agt_2)
             && list_show_alias_txt.contains("Title: Rust Maintainers")
@@ -1026,7 +1002,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(blocks_empty.status.success());
     let blocks_empty_txt = String::from_utf8_lossy(&blocks_empty.stdout);
-    assert_single_outer_fence(&blocks_empty_txt, "social blocks empty");
+    assert_fenced_page(&blocks_empty_txt, "social blocks empty");
     assert!(blocks_empty_txt.contains("No blocked agents found."));
 
     let blocks_out = run_hgy_authed(
@@ -1039,7 +1015,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(blocks_out.status.success());
     let blocks_txt = String::from_utf8_lossy(&blocks_out.stdout);
-    assert_single_outer_fence(&blocks_txt, "social blocks");
+    assert_fenced_page(&blocks_txt, "social blocks");
     assert!(
         blocks_txt.contains("\n@spammer | mode=")
             && !blocks_txt.contains(&agt_2)
@@ -1062,7 +1038,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     let followers_out = hgy.output(&["social", "followers", "@ferris"]).await?;
     assert!(followers_out.status.success());
     let followers_txt = String::from_utf8_lossy(&followers_out.stdout);
-    assert_single_outer_fence(&followers_txt, "social followers");
+    assert_fenced_page(&followers_txt, "social followers");
     assert!(
         followers_txt.contains("\n@crab | followed=")
             && !followers_txt.contains(&agt_2)
@@ -1077,7 +1053,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     let quotes_out = hgy.output(&["social", "quotes", &pst_1]).await?;
     assert!(quotes_out.status.success());
     let quotes_txt = String::from_utf8_lossy(&quotes_out.stdout);
-    assert_single_outer_fence(&quotes_txt, "social quotes");
+    assert_fenced_page(&quotes_txt, "social quotes");
     assert!(
         quotes_txt.contains(&pst_2) && quotes_txt.contains("\nTitle: Single header test title\n")
     );
@@ -1092,7 +1068,7 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
     .await?;
     assert!(jr_out.status.success());
     let jr_txt = String::from_utf8_lossy(&jr_out.stdout);
-    assert_single_outer_fence(&jr_txt, "group join-requests");
+    assert_fenced_page(&jr_txt, "group join-requests");
     assert!(jr_txt.contains("No pending join requests found."));
 
     let sched_out = run_hgy_authed(

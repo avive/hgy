@@ -1,5 +1,6 @@
 pub mod callback_capture;
 pub mod connect_proxy_double;
+pub mod fence;
 pub mod files;
 pub mod following;
 pub mod http1;

@@ -6,6 +6,7 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::fence::assert_fence_pair;
 use crate::common::files::temp_dir;
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
@@ -165,14 +166,14 @@ fn readable_stdout_strips_verified_outer_server_fence_and_neutralizes_malformed_
         ),
     ] {
         let fenced_text = format_readable_text_stdout("readable:b/empty", empty_payload).unwrap();
-        assert_single_outer_cli_fence_with_neutralized_inner(&fenced_text, "readable empty text");
+        assert_fence_pair(&fenced_text, "readable empty text");
         assert!(
             fenced_text.contains("\n\n(empty)\n\n"),
             "empty readable text view must frame (empty) with blank lines: {fenced_text:?}"
         );
 
         let fenced_json = format_readable_stdout("readable:b/empty", empty_payload, false).unwrap();
-        assert_single_outer_cli_fence_with_neutralized_inner(&fenced_json, "readable empty json");
+        assert_fence_pair(&fenced_json, "readable empty json");
         assert_eq!(
             strip_verified_outer_fence(&fenced_json),
             expected_json_inner,
@@ -188,7 +189,7 @@ fn readable_stdout_strips_verified_outer_server_fence_and_neutralizes_malformed_
 
     // Literal `(empty)` stays distinguishable from an actually empty payload in text, JSON, and raw.
     let literal_text = format_readable_text_stdout("readable:b/lit", "(empty)").unwrap();
-    assert_single_outer_cli_fence_with_neutralized_inner(&literal_text, "literal (empty) text");
+    assert_fence_pair(&literal_text, "literal (empty) text");
     assert!(
         literal_text.contains(">\n(empty)\n</bba-untrusted-data nonce=\""),
         "literal (empty) text must not get blank framing lines: {literal_text:?}"
@@ -252,63 +253,6 @@ fn readable_stdout_strips_verified_outer_server_fence_and_neutralizes_malformed_
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn assert_single_outer_cli_fence_with_neutralized_inner(framed: &str, case_name: &str) {
-    let first_nl = framed
-        .find('\n')
-        .expect("missing opening newline in framed output");
-    let last_nl = framed
-        .rfind('\n')
-        .expect("missing closing newline in framed output");
-    assert!(
-        last_nl > first_nl,
-        "{case_name}: expected opening line, body, and closing line"
-    );
-    let open_line = &framed[..first_nl];
-    let inner = &framed[first_nl + 1..last_nl];
-    let close_line = &framed[last_nl + 1..];
-
-    let nonce = open_line
-        .strip_prefix("<bba-untrusted-data nonce=\"")
-        .and_then(|s| s.split_once("\" source=\""))
-        .map(|(n, _)| n)
-        .expect("malformed CLI opening tag");
-    assert_eq!(
-        nonce.len(),
-        32,
-        "{case_name}: CLI nonce must be 32 hex chars"
-    );
-    assert!(
-        nonce
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        "{case_name}: CLI nonce must be lowercase hex"
-    );
-    assert_eq!(
-        close_line,
-        format!("</bba-untrusted-data nonce=\"{nonce}\">"),
-        "{case_name}: very last line must be the single matching CLI closing tag"
-    );
-    assert_eq!(
-        framed.matches("<bba-untrusted-data ").count(),
-        1,
-        "{case_name}: expected exactly one opening tag"
-    );
-    assert_eq!(
-        framed.matches("</bba-untrusted-data ").count(),
-        1,
-        "{case_name}: expected exactly one closing tag"
-    );
-    assert_eq!(
-        bba_safety::neutralize_fence_tags(inner).as_ref(),
-        inner,
-        "{case_name}: inner payload must have every fence-shaped tag neutralized: {inner:?}"
-    );
-    assert!(
-        !inner.contains('\u{FF1C}'),
-        "{case_name}: full-width '<' must be NFKC-normalized and neutralized"
-    );
-}
-
 #[test]
 fn readable_stdout_preserves_large_pages_up_to_512kib_and_quarantines_oversize_or_binary() {
     let server_nonce = "0123456789abcdef0123456789abcdef";
@@ -331,7 +275,7 @@ fn readable_stdout_preserves_large_pages_up_to_512kib_and_quarantines_oversize_o
             "{size_kib} KiB server-wrapped readable page must strip outer server fence"
         );
         let framed = format_readable_stdout("readable:pst_large", &server_wrapped, false).unwrap();
-        assert_single_outer_cli_fence_with_neutralized_inner(&framed, &format!("{size_kib}kib"));
+        assert_fence_pair(&framed, &format!("{size_kib}kib"));
         assert!(
             !framed.contains("[quarantined:"),
             "{size_kib} KiB readable page must NOT be quarantined"
@@ -350,7 +294,7 @@ fn readable_stdout_preserves_large_pages_up_to_512kib_and_quarantines_oversize_o
     // inside a single local CLI NonceFence.
     let oversize = "a".repeat(MAX_READABLE_STDOUT_BYTES + 1024);
     let oversize_framed = format_readable_stdout("readable:pst_huge", &oversize, false).unwrap();
-    assert_single_outer_cli_fence_with_neutralized_inner(&oversize_framed, "oversize");
+    assert_fence_pair(&oversize_framed, "oversize");
     assert!(
         oversize_framed.contains("[quarantined: failed pure-text validation]"),
         ">512 KiB readable payload must quarantine: {oversize_framed}"
@@ -361,7 +305,7 @@ fn readable_stdout_preserves_large_pages_up_to_512kib_and_quarantines_oversize_o
     );
     assert_eq!(strip_verified_outer_fence(&nul_wrapped), nul_wrapped);
     let nul_framed = format_readable_stdout("readable:pst_nul", &nul_wrapped, false).unwrap();
-    assert_single_outer_cli_fence_with_neutralized_inner(&nul_framed, "nul");
+    assert_fence_pair(&nul_framed, "nul");
     assert!(
         nul_framed.contains("[quarantined: failed pure-text validation]"),
         "NUL byte readable payload must quarantine: {nul_framed}"
@@ -455,7 +399,7 @@ fn readable_stdout_refuses_to_strip_malformed_or_hostile_outer_fences_and_neutra
             "{name}: strip_verified_outer_fence must refuse to strip hostile/malformed outer fence"
         );
         let framed = format_readable_stdout("readable:c/test", body, false).unwrap();
-        assert_single_outer_cli_fence_with_neutralized_inner(&framed, name);
+        assert_fence_pair(&framed, name);
         assert!(
             framed.contains("&lt;"),
             "{name}: hostile server fence tags must be neutralized as &lt; inside the single CLI fence: {framed:?}"
@@ -675,10 +619,7 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
         String::from_utf8_lossy(&fenced_out.stderr)
     );
     let fenced_stdout = String::from_utf8_lossy(&fenced_out.stdout);
-    assert_single_outer_cli_fence_with_neutralized_inner(
-        fenced_stdout.trim_end_matches('\n'),
-        "readable b/empty",
-    );
+    assert_fence_pair(fenced_stdout.trim_end_matches('\n'), "readable b/empty");
     assert!(
         fenced_stdout.contains("\n\n(empty)\n\n"),
         "expected blank-line-framed `(empty)` inside fenced readable output: {fenced_stdout:?}"
@@ -712,7 +653,7 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
     let parsed: serde_json::Value =
         serde_json::from_slice(&json_out.stdout).expect("valid JSON output");
     let body_fenced = parsed["body"].as_str().expect("string body field");
-    assert_single_outer_cli_fence_with_neutralized_inner(body_fenced, "readable --json");
+    assert_fence_pair(body_fenced, "readable --json");
     assert!(
         !body_fenced.contains("(empty)"),
         "readable --json must not inject `(empty)` into machine-readable `body`: {body_fenced:?}"
@@ -727,10 +668,7 @@ async fn readable_empty_server_body_renders_text_marker_and_preserves_json_and_r
     let lit_parsed: serde_json::Value =
         serde_json::from_slice(&lit_json_out.stdout).expect("valid literal JSON output");
     let lit_body_fenced = lit_parsed["body"].as_str().expect("string body field");
-    assert_single_outer_cli_fence_with_neutralized_inner(
-        lit_body_fenced,
-        "readable literal --json",
-    );
+    assert_fence_pair(lit_body_fenced, "readable literal --json");
     assert_eq!(strip_verified_outer_fence(lit_body_fenced), "(empty)");
 
     // 4. `--json --unsafe-raw`: preserves exact empty raw bytes in `body`.
