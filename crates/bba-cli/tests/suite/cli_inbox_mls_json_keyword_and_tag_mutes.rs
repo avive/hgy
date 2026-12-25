@@ -27,6 +27,8 @@
 //!   async item loop so concurrent MLS writers (`hgy dm send` / `hgy group read`) are not starved.
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, MAX_INBOX_RECOVERY_FILE_BYTES, MAX_SUPPRESSED_MLS_FINGERPRINT_BYTES,
     MAX_SUPPRESSED_MLS_FINGERPRINTS, SuppressedMlsFingerprintRecord, drain_recovered_inbox_items,
@@ -52,42 +54,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-mls-json-mutes-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn seal_mutes_view(
     bob_ks: &LocalKeystoreState,
@@ -394,28 +365,17 @@ async fn run_hgy_inbox_with_hooks(
     hooks_cfg: Option<&Path>,
     extra_args: &[&str],
 ) -> std::io::Result<std::process::Output> {
-    let mut args: Vec<String> = vec![
-        "--server".into(),
-        server_url.into(),
-        "--keystore".into(),
-        ks_path.to_string_lossy().into_owned(),
-        "--mls-state".into(),
-        mls_path.to_string_lossy().into_owned(),
-        "--passphrase-file".into(),
-        pass_file.to_string_lossy().into_owned(),
-    ];
+    let mut run = HgyRun::new(home)
+        .server_flag(server_url)
+        .keystore_flag(ks_path)
+        .passphrase_file_flag(pass_file);
     if let Some(hc) = hooks_cfg {
-        args.push("--hooks-config".into());
-        args.push(hc.to_string_lossy().into_owned());
+        run = run.hooks_config_flag(hc);
     }
-    args.extend(extra_args.iter().map(|s| (*s).to_string()));
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .args(&args)
-        .output()
-        .await
+    let mls_state = mls_path.to_string_lossy();
+    let mut args = vec!["--mls-state", mls_state.as_ref()];
+    args.extend_from_slice(extra_args);
+    run.output(&args).await
 }
 
 async fn run_hgy_inbox(
@@ -517,7 +477,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
     let ct_2 = alice_mls.encrypt_application_bytes(&mut alice_grp, &payload_2)?;
     let ct_3 = alice_mls.encrypt_application_bytes(&mut alice_grp, &payload_3)?;
 
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let far_exp = ts + 86_400_000;
     let evt_1 = format_typed_id(IdKind::Event, 900_001);
     let evt_2 = format_typed_id(IdKind::Event, 900_002);
@@ -750,7 +710,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 agent_id: &bob_id,
                 device_id: &bob_dev_id,
                 trusted_origin: &server_url,
-                now_ms: now_ms(),
+                now_ms: now_unix_ms(),
             },
             "dm",
             None,
@@ -1132,7 +1092,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &server_url,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock,
         )
         .map_err(std::io::Error::other)?;
@@ -1146,7 +1106,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         let mut gmap_adv = BTreeMap::new();
         gmap_adv.insert(chn_id.clone(), joined_gid.clone());
         bob_loaded_adv
-            .persist_self_groups_locked(&gmap_adv, pass.as_bytes(), now_ms(), &lock)
+            .persist_self_groups_locked(&gmap_adv, pass.as_bytes(), now_unix_ms(), &lock)
             .map_err(std::io::Error::other)?;
         drop(lock);
 
@@ -1233,7 +1193,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         )?;
         let lock = acquire_mls_state_lock(&mls4).map_err(std::io::Error::other)?;
         bob_loaded_adv
-            .persist_self_groups_locked(&gmap_adv, pass.as_bytes(), now_ms(), &lock)
+            .persist_self_groups_locked(&gmap_adv, pass.as_bytes(), now_unix_ms(), &lock)
             .map_err(std::io::Error::other)?;
         drop(lock);
 
@@ -1305,7 +1265,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &srv_4d,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock4d,
         )
         .map_err(std::io::Error::other)?;
@@ -1315,7 +1275,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_loaded_adv.client,
                 &gmap_adv,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock4d,
             )
             .map_err(std::io::Error::other)?;
@@ -1327,7 +1287,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             agent_id: &bob_id,
             device_id: &bob_dev_id,
             trusted_origin: &srv_4d,
-            now_ms: now_ms(),
+            now_ms: now_unix_ms(),
         };
         let fp_ct2 = test_mls_ct_fp_hex(&chn_id, &ct_2);
         let kw_hash = test_kw_ci_rule_hash_hex("spoiler-alpha");
@@ -1403,7 +1363,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &srv_4u,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock4u,
         )
         .map_err(std::io::Error::other)?;
@@ -1413,7 +1373,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_loaded_adv.client,
                 &gmap_adv,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock4u,
             )
             .map_err(std::io::Error::other)?;
@@ -1424,7 +1384,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             agent_id: &bob_id,
             device_id: &bob_dev_id,
             trusted_origin: &srv_4u,
-            now_ms: now_ms(),
+            now_ms: now_unix_ms(),
         };
         let _ = save_suppressed_mls_messages_with_fingerprints(
             &rec_ctx_4u,
@@ -1809,7 +1769,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &srv_6,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock6,
         )
         .map_err(std::io::Error::other)?;
@@ -1821,7 +1781,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_mls_6,
                 &gmap6,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock6,
             )
             .map_err(std::io::Error::other)?;
@@ -1972,7 +1932,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &srv_6b,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock6b,
         )
         .map_err(std::io::Error::other)?;
@@ -1982,7 +1942,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_mls_6,
                 &gmap6,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock6b,
             )
             .map_err(std::io::Error::other)?;
@@ -2010,7 +1970,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 agent_id: &bob_id,
                 device_id: &bob_dev_id,
                 trusted_origin: &srv_6b,
-                now_ms: now_ms(),
+                now_ms: now_unix_ms(),
             },
             "dm",
             None,
@@ -2153,7 +2113,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &srv_7,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock7,
         )
         .map_err(std::io::Error::other)?;
@@ -2165,7 +2125,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_mls_7,
                 &gmap7,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock7,
             )
             .map_err(std::io::Error::other)?;
@@ -2227,7 +2187,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_mls_7,
                 &gmap7,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock7,
             )
             .map_err(std::io::Error::other)?;
@@ -2305,7 +2265,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         let evt_17 = format_typed_id(IdKind::Event, 980_001);
         let item_17 = make_mls_inbox_item(&evt_17, "dm", &chn_id, ts + 40, far_exp, None, &ct_17);
 
-        let now_8a = now_ms();
+        let now_8a = now_unix_ms();
         let mut mutes_17 = PersonalMutesStateV1::default();
         for i in 1..=16u64 {
             mutes_17.muted_keywords.push(MutedKeywordEntry {
@@ -2351,7 +2311,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             &bob_dev_id,
             &srv_8,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock8,
         )
         .map_err(std::io::Error::other)?;
@@ -2363,7 +2323,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 &bob_mls_8,
                 &gmap8,
                 pass.as_bytes(),
-                now_ms(),
+                now_unix_ms(),
                 &lock8,
             )
             .map_err(std::io::Error::other)?;
@@ -2392,7 +2352,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
                 agent_id: &bob_id,
                 device_id: &bob_dev_id,
                 trusted_origin: &srv_8,
-                now_ms: now_ms(),
+                now_ms: now_unix_ms(),
             },
             "dm",
             None,
@@ -2674,14 +2634,14 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         let dm_id_ext = format_typed_id(IdKind::Dm, 985_001);
         let msg_ext_id = format_typed_id(IdKind::Event, 985_101);
         let inb_ext_id = format_typed_id(IdKind::Event, 985_201);
-        let ext_start = now_ms();
+        let ext_start = now_unix_ms();
         let (cutoff_tx, cutoff_rx) = oneshot::channel::<u64>();
         let (mutes_tx, mutes_rx) = watch::channel(None);
         let bob_ks_ext = bob_ks.clone();
         let bob_id_ext = bob_id.clone();
         let bob_dev_id_ext = bob_dev_id.clone();
         let first_mutes_factory: LazyFirstMutesFn = Box::new(move || {
-            let minted_now = now_ms();
+            let minted_now = now_unix_ms();
             let old_cutoff_ms = minted_now + 2_000;
             let mut temp_mutes = PersonalMutesStateV1::default();
             temp_mutes.muted_keywords.push(MutedKeywordEntry {
@@ -2836,7 +2796,9 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         let _ = mutes_tx.send(Some(extended_view));
 
         // Step 3: Wait strictly past `old_cutoff_ms`, then poll `hgy --json inbox --run-hooks`.
-        let wait_ms = old_cutoff_ms.saturating_add(50).saturating_sub(now_ms());
+        let wait_ms = old_cutoff_ms
+            .saturating_add(50)
+            .saturating_sub(now_unix_ms());
         if wait_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
         }
@@ -3140,7 +3102,7 @@ async fn inbox_json_decrypts_burned_zero_delay_dm_and_recovers_after_hook_failur
         })?,
     )?;
 
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let dm_view = DmViewDto {
         dm_id: dm_id.clone(),
         initiator_agent_id: alice_id.clone(),
@@ -3659,7 +3621,7 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         })?,
     )?;
 
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let dm_view = DmViewDto {
         dm_id: dm_id.clone(),
         initiator_agent_id: alice_id.clone(),
@@ -5254,7 +5216,7 @@ async fn inbox_and_dm_read_plain_text_mls_reply_excerpt_and_quoted_text_have_exp
     let ct_inbox = alice_mls.encrypt_application_bytes(&mut alice_grp, &rich_payload)?;
     let ct_dm = alice_mls.encrypt_application_bytes(&mut alice_grp, &rich_payload)?;
 
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let far_exp = ts + 86_400_000;
     let dm_view = DmViewDto {
         dm_id: dm_id.clone(),

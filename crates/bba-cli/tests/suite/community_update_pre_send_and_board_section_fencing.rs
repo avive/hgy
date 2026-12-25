@@ -5,49 +5,24 @@
 //!    while leaving valid canonical `section_tags` and closed-enum `allowed_kinds` plain (and
 //!    confirming `--unsafe-raw` prints `section_tags` unfenced).
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_proto::{BoardAdmissionPolicy, BoardSummaryDto, IdKind, format_typed_id};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn temp_dir(tag: &str) -> std::io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "hgy-{tag}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path)?;
-    Ok(path)
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
 async fn run_hgy(home: &Path, hooks_path: Option<&Path>, args: &[&str]) -> std::io::Result<Output> {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .args(args);
+    let mut run = HgyRun::new(home).env("PATH", "/usr/bin:/bin");
     if let Some(hp) = hooks_path {
-        cmd.env("HGY_HOOKS_CONFIG", hp);
+        run = run.hooks_config_env(hp);
     }
-    cmd.output().await
+    run.output(args).await
 }
 
 #[tokio::test]

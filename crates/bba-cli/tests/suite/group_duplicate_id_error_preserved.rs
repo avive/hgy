@@ -3,39 +3,20 @@
 //! existing `"group ID specified more than once; pass either <grp_id> or --group <grp_id>, not both"`
 //! message across `group send`, `group announce`, and sibling single-group commands.
 
-use bba_crypto::random_bytes;
+use crate::common::files::temp_dir;
+use crate::common::run::HgyRun;
 use bba_proto::{IdKind, format_typed_id};
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
-use tokio::process::Command;
+use std::path::Path;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const DUPLICATE_GROUP_ID_MSG: &str =
     "group ID specified more than once; pass either <grp_id> or --group <grp_id>, not both";
 
-fn temp_dir(tag: &str) -> TestResult<PathBuf> {
-    let salt = random_bytes::<8>()?;
-    let mut hex = String::with_capacity(16);
-    for b in salt {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    let dir = std::env::temp_dir().join(format!("hg-{tag}-{hex}"));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 async fn run_hgy(home: &Path, args: &[&str]) -> TestResult<std::process::Output> {
-    let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(args)
-        .output()
-        .await?;
-    Ok(out)
+    Ok(HgyRun::new(home).output(args).await?)
 }
 
 #[tokio::test]

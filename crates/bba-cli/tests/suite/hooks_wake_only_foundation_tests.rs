@@ -7,6 +7,7 @@
 //! - Immutable retry bytes, `wke_<32hex>` IDs, `X-Hub-Signature-256`, no-proxy/no-redirect HTTP;
 //! - Fail-closed verification that Commit 1 still rejects new wake TOML keys in `hooks.toml`.
 
+use crate::common::files::temp_dir;
 use bba_cli::hooks_config::parse_hooks_toml;
 #[cfg(feature = "test-doubles")]
 use bba_cli::hooks_config::{FloorPaths, load_hooks_config_with_paths};
@@ -25,30 +26,11 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::net::TcpListener as StdTcpListener;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-wake-foundation-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dir)
-}
 
 #[cfg(unix)]
 fn write_mode_file(path: &std::path::Path, content: &[u8], mode: u32) -> std::io::Result<()> {

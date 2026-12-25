@@ -9,40 +9,18 @@
 //! - Page ending at version 1 omits `next_before_version` even if `X-BBA-Has-More: true`.
 //! - Omitting `X-BBA-Has-More` emits zero trailing probe request and omits `next_before_version`.
 
+use crate::common::files::{temp_dir, write_mode};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{IdKind, LivingDocViewDto, b64_encode, format_typed_id};
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-doc-history-paging-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 fn setup_enrolled_keystore(
     ks_path: &Path,

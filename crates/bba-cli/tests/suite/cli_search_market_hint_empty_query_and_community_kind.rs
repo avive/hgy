@@ -10,28 +10,16 @@
 //!    renders community entries (`c/…`, never boards `b/…`), and `hgy help search` clarifies that
 //!    `--kind community` searches communities only (including single-board starter communities).
 
-use std::path::{Path, PathBuf};
+use crate::common::files::temp_dir;
+use crate::common::run::HgyRun;
+use std::path::Path;
 use std::process::Output;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-search-ux-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 async fn spawn_search_fixture_server()
 -> std::io::Result<(String, mpsc::UnboundedReceiver<String>, JoinSet<()>)> {
@@ -71,22 +59,18 @@ async fn spawn_search_fixture_server()
 }
 
 async fn run_hgy(home: &Path, server: &str, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", server)
-        .env("HGY_CONNECT_RETRIES", "0")
+    HgyRun::new(home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env(server)
+        .no_connect_retries()
         .current_dir(home)
-        .output()
+        .output(args)
         .await
 }
 
 #[tokio::test]
 async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResult {
-    let home = isolated_home("all")?;
+    let home = temp_dir("all")?;
     let (server, mut seen_rx, mut tasks) = spawn_search_fixture_server().await?;
 
     // 1. `--kind market|marketplace|listing|listings|rfq|rfqs` exits 2 with targeted hint and

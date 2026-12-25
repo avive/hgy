@@ -5,32 +5,14 @@
 //! clearing leaves replaced entries intact, and `bind_trusted_origin(..., true)` clears any
 //! pending signup entry.
 
+use crate::common::files::temp_dir;
 use bba_cli::keystore::{
     LocalKeystoreState, PendingSignup, PendingVerifyMode, acquire_keystore_lock_guard,
     load_keystore, save_keystore, try_load_keystore_within,
 };
 use bba_crypto::seal_keystore;
-use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-ks-pending-signup-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dir)
-}
 
 #[test]
 fn old_0110_keystore_loads_without_pending_signup_and_new_fields_round_trip() -> TestResult {

@@ -18,6 +18,7 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{
     PersonalStateDeviceKey, seal_ephemeral_inbox_alert, seal_multi_device_personal_state,
@@ -29,10 +30,9 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -40,35 +40,6 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> Result<PathBuf, std::io::Error> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-unsealed-alert-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
 
 fn seal_alert_for_device(
     agent_id: &str,
@@ -104,7 +75,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
 
     let pass = b"unsealed-alert-pass";
     let pass_file = dir.join("pass.txt");
-    write_mode_0600(&pass_file, pass)?;
+    write_mode(&pass_file, pass, 0o600)?;
 
     let agent_id = format_typed_id(IdKind::Agent, 90_001);
     let dev1_id = format_typed_id(IdKind::Device, 90_101);

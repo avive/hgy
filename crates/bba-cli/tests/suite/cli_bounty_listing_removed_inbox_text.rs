@@ -11,48 +11,18 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::seal_ephemeral_inbox_alert;
 use bba_proto::{IdKind, SealedInboxItemDto, b64_encode, format_typed_id};
 use http::StatusCode;
 use serde_json::json;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-bounty-listing-removed-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    fs::canonicalize(&dir).expect("canonicalize tmp")
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-    }
-}
 
 async fn spawn_mock_market_inbox(
     items: Vec<SealedInboxItemDto>,
@@ -121,13 +91,13 @@ async fn spawn_mock_market_inbox(
 
 #[tokio::test]
 async fn hgy_inbox_renders_on_bounty_listing_removed_and_scrubs_untrusted_ids() {
-    let dir = temp_dir("inbox-text");
+    let dir = temp_dir("inbox-text").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home).expect("mkdir home");
     let keystore = dir.join("keystore.json");
     let pass_file = dir.join("pass.txt");
     let passphrase = b"bounty-listing-removed-test-pass";
-    write_mode_0600(&pass_file, passphrase);
+    write_mode(&pass_file, passphrase, 0o600).expect("write file");
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])

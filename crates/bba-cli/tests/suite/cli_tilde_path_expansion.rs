@@ -2,47 +2,15 @@
 //! environment variables (`expand_user_path`), plus `default_keystore_path()` falling back to the
 //! OS passwd home when `HOME` is unset instead of `"."`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::hgy_bin;
 use bba_cli::hooks_config::{expand_user_path_with_homes, os_passwd_home_dir_strict};
 use bba_cli::keystore::default_keystore_path_with_homes;
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
-
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-fn temp_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-tilde-{tag}-{}-{nanos}-{seq}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
 
 #[test]
 fn expand_user_path_and_default_keystore_path_rules() {
