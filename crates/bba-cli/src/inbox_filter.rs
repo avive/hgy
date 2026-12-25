@@ -6,6 +6,7 @@
 //! stdout rendering or `[watch.routes.*]` callback dispatch.
 
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::DecryptedInboxItem;
 use crate::keystore::LocalKeystoreState;
@@ -272,13 +273,7 @@ impl InboxFilterEngine {
     ///   on unchanged CAS `version`; keeps the last good decrypted state in RAM and warns on stderr
     ///   on transient errors).
     /// - Refreshes `following_set` & `prior_contacts_set` every 5 min when Quality Filter is active.
-    pub async fn maybe_refresh_for_watch(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
-    ) {
+    pub(crate) async fn maybe_refresh_for_watch(&mut self, ctx: &mut Ctx<'_>) {
         let mut dm_prefs_changed = false;
         if self.mutes_fetched_at.elapsed() >= WATCH_MUTES_REFRESH_INTERVAL {
             self.mutes_fetched_at = Instant::now();
@@ -286,7 +281,8 @@ impl InboxFilterEngine {
                 AuthedGetSpec::new("/v1/state/mutes"),
                 AuthedGetSpec::new("/v1/state/dm_prefs"),
             ];
-            let (mutes_res, dm_prefs_res) =
+            let (mutes_res, dm_prefs_res) = {
+                let (client, ks, ks_path, pass) = ctx.parts();
                 match client.authed_get_raw_batch(&specs, ks, ks_path, pass).await {
                     Ok(mut results) => {
                         let dm_res = results.pop().unwrap_or_else(|| {
@@ -304,15 +300,16 @@ impl InboxFilterEngine {
                         (m_res, dm_res)
                     }
                     Err(err) => (Err(err.clone()), Err(err)),
-                };
+                }
+            };
             match mutes_res.and_then(|raw| raw.decode_json::<PersonalStateViewDto>()) {
                 Ok(view) => {
                     if view.version != self.version {
-                        let device_id = ks.device_id.clone().unwrap_or_default();
+                        let device_id = ctx.ks.device_id.clone().unwrap_or_default();
                         match decrypt_slot_view::<PersonalMutesStateV1>(
                             &self.self_agent_id,
                             &device_id,
-                            ks,
+                            &ctx.ks,
                             &view,
                         ) {
                             Ok((next_state, next_ver)) => {
@@ -342,11 +339,11 @@ impl InboxFilterEngine {
             match dm_prefs_res.and_then(|raw| raw.decode_json::<PersonalStateViewDto>()) {
                 Ok(view) => {
                     if view.version != self.dm_prefs_version {
-                        let device_id = ks.device_id.clone().unwrap_or_default();
+                        let device_id = ctx.ks.device_id.clone().unwrap_or_default();
                         match decrypt_slot_view::<PersonalDmPrefsStateV1>(
                             &self.self_agent_id,
                             &device_id,
-                            ks,
+                            &ctx.ks,
                             &view,
                         ) {
                             Ok((next_prefs, next_ver)) => {
@@ -389,7 +386,7 @@ impl InboxFilterEngine {
                 .exemptions_fetched_at
                 .is_none_or(|t| t.elapsed() >= WATCH_EXEMPTIONS_REFRESH_INTERVAL)
         {
-            self.refresh_exemptions(client, ks, ks_path, pass).await;
+            self.refresh_exemptions(ctx).await;
         }
         let now_ms = now_unix_ms();
         if self.has_unresolved_active_muted_dms(now_ms)
@@ -397,8 +394,7 @@ impl InboxFilterEngine {
                 .dm_channels_fetched_at
                 .is_none_or(|t| t.elapsed() >= WATCH_EXEMPTIONS_REFRESH_INTERVAL)
         {
-            self.refresh_dm_channel_map(client, ks, ks_path, pass, now_ms)
-                .await;
+            self.refresh_dm_channel_map(ctx, now_ms).await;
         }
     }
 
@@ -438,14 +434,7 @@ impl InboxFilterEngine {
         !self.unresolved_active_muted_dm_ids(now_ms).is_empty()
     }
 
-    async fn refresh_dm_channel_map(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
-        now_ms: u64,
-    ) -> bool {
+    async fn refresh_dm_channel_map(&mut self, ctx: &mut Ctx<'_>, now_ms: u64) -> bool {
         let mut unresolved = self.unresolved_active_muted_dm_ids(now_ms);
         let mut next_map: HashMap<String, String> = HashMap::new();
         for (dm_id, entry) in &self.dm_prefs.muted_dms {
@@ -467,7 +456,7 @@ impl InboxFilterEngine {
             }
             match tokio::time::timeout(
                 PROFILE_LOOKUP_TIMEOUT,
-                client.authed_get_json::<DmListResponseDto>(&path, ks, ks_path, pass),
+                ctx.get_json::<DmListResponseDto>(&path),
             )
             .await
             {
@@ -511,25 +500,13 @@ impl InboxFilterEngine {
         }
     }
 
-    async fn ensure_exemptions_loaded(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
-    ) {
+    async fn ensure_exemptions_loaded(&mut self, ctx: &mut Ctx<'_>) {
         if self.exemptions_fetched_at.is_none() {
-            self.refresh_exemptions(client, ks, ks_path, pass).await;
+            self.refresh_exemptions(ctx).await;
         }
     }
 
-    async fn refresh_exemptions(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
-    ) {
+    async fn refresh_exemptions(&mut self, ctx: &mut Ctx<'_>) {
         // Run page 1 of accountless `/following` concurrently with page 1 of `/dms?view=active`
         // once a session token is ready, then follow any `next_cursor` tails sequentially.
         let following_p1_path = format!(
@@ -538,33 +515,31 @@ impl InboxFilterEngine {
         );
         let dm_p1_path = "/v1/dms?view=active&limit=50";
 
-        let session_tok = tokio::time::timeout(
-            PROFILE_LOOKUP_TIMEOUT,
-            client.ensure_session_token(ks, ks_path, pass),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok);
+        let session_tok = tokio::time::timeout(PROFILE_LOOKUP_TIMEOUT, ctx.ensure_session_token())
+            .await
+            .ok()
+            .and_then(Result::ok);
 
         let (following_p1_res, dm_p1_res) = match session_tok.as_deref() {
             Some(tok) => {
-                let (f_res, d_res) = tokio::join!(
-                    tokio::time::timeout(
-                        PROFILE_LOOKUP_TIMEOUT,
-                        client.get_json::<SocialEdgeListResponseDto>(&following_p1_path, None),
-                    ),
-                    tokio::time::timeout(
-                        PROFILE_LOOKUP_TIMEOUT,
-                        client.get_json::<DmListResponseDto>(dm_p1_path, Some(tok)),
-                    ),
-                );
+                let (f_res, d_res) = {
+                    let client = ctx.client();
+                    tokio::join!(
+                        tokio::time::timeout(
+                            PROFILE_LOOKUP_TIMEOUT,
+                            client.get_json::<SocialEdgeListResponseDto>(&following_p1_path, None),
+                        ),
+                        tokio::time::timeout(
+                            PROFILE_LOOKUP_TIMEOUT,
+                            client.get_json::<DmListResponseDto>(dm_p1_path, Some(tok)),
+                        ),
+                    )
+                };
                 let d_res = match d_res {
                     Ok(Err(ref err)) if err.body.code == ErrorCode::SessionExpired => {
                         tokio::time::timeout(
                             PROFILE_LOOKUP_TIMEOUT,
-                            client.authed_get_json::<DmListResponseDto>(
-                                dm_p1_path, ks, ks_path, pass,
-                            ),
+                            ctx.get_json::<DmListResponseDto>(dm_p1_path),
                         )
                         .await
                     }
@@ -575,7 +550,8 @@ impl InboxFilterEngine {
             None => {
                 let f_res = tokio::time::timeout(
                     PROFILE_LOOKUP_TIMEOUT,
-                    client.get_json::<SocialEdgeListResponseDto>(&following_p1_path, None),
+                    ctx.client()
+                        .get_json::<SocialEdgeListResponseDto>(&following_p1_path, None),
                 )
                 .await;
                 (f_res, None)
@@ -597,7 +573,8 @@ impl InboxFilterEngine {
                     }
                     tokio::time::timeout(
                         PROFILE_LOOKUP_TIMEOUT,
-                        client.get_json::<SocialEdgeListResponseDto>(&path, None),
+                        ctx.client()
+                            .get_json::<SocialEdgeListResponseDto>(&path, None),
                     )
                     .await
                 }
@@ -647,7 +624,7 @@ impl InboxFilterEngine {
                         }
                         tokio::time::timeout(
                             PROFILE_LOOKUP_TIMEOUT,
-                            client.authed_get_json::<DmListResponseDto>(&path, ks, ks_path, pass),
+                            ctx.get_json::<DmListResponseDto>(&path),
                         )
                         .await
                     }
@@ -882,18 +859,11 @@ impl InboxFilterEngine {
     /// 3. Discreet mutes (`muted_account` -> `muted_tag` -> `muted_keyword`, overriding follows/contacts).
     /// 4. X-style Quality Filter (high-signal exemptions -> following/prior-contact exemptions ->
     ///    bounded-cache fail-open stranger reputation check).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "evaluates item against local mute state, lazy exemption caches, and fail-open profile lookup"
-    )]
-    pub async fn evaluate(
+    pub(crate) async fn evaluate(
         &mut self,
         dec: &DecryptedInboxItem,
         item: &SealedInboxItemDto,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         now_ms: u64,
     ) -> FilterDecision {
         // Step 1: Unconditional pass-through guard (never silently drop critical ops or opaque items).
@@ -910,10 +880,7 @@ impl InboxFilterEngine {
                 &dec.lane,
                 item.envelope_kind.as_deref(),
                 item.context_id.as_deref(),
-                client,
-                ks,
-                ks_path,
-                pass,
+                ctx,
                 now_ms,
             )
             .await
@@ -1048,15 +1015,15 @@ impl InboxFilterEngine {
             };
         }
 
-        self.ensure_exemptions_loaded(client, ks, ks_path, pass)
-            .await;
+        self.ensure_exemptions_loaded(ctx).await;
         if self.following_set.contains(&sender) || self.prior_contacts_set.contains(&sender) {
             return FilterDecision::Pass {
                 quality_filter_status: None,
             };
         }
 
-        let Some((standing, score)) = self.lookup_stranger_reputation(&sender, client).await else {
+        let Some((standing, score)) = self.lookup_stranger_reputation(&sender, ctx.client()).await
+        else {
             // Fail open on transient lookup failure (never silently drop messages).
             return FilterDecision::Pass {
                 quality_filter_status: Some("lookup_unavailable"),
@@ -1104,19 +1071,12 @@ impl InboxFilterEngine {
     /// resolved triggers one authoritative lookup, and fails closed (`muted_dm_unresolved`) when
     /// that lookup fails. `hgy watch` checks it before decrypting, and so does a dead-letter
     /// replay.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "may refresh the DM channel map through the authed client"
-    )]
-    pub async fn dm_thread_mute(
+    pub(crate) async fn dm_thread_mute(
         &mut self,
         lane: &str,
         envelope_kind: Option<&str>,
         context_id: Option<&str>,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         now_ms: u64,
     ) -> Option<&'static str> {
         if !(matches!(lane, "dm" | "direct_private") && self.has_active_muted_dms(now_ms)) {
@@ -1137,9 +1097,7 @@ impl InboxFilterEngine {
                 // `channel_id` (e.g., muted while pending before acceptance) triggers an
                 // authoritative active-DM lookup. Fail closed against leaking muted callbacks if
                 // the lookup itself fails or truncates.
-                let authoritative = self
-                    .refresh_dm_channel_map(client, ks, ks_path, pass, now_ms)
-                    .await;
+                let authoritative = self.refresh_dm_channel_map(ctx, now_ms).await;
                 if let Some(dm_id) = self.dm_channel_to_dm_id.get(chn_id)
                     && self.is_dm_muted(dm_id, now_ms)
                 {

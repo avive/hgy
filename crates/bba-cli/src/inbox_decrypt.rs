@@ -4,6 +4,7 @@
 
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::hooks_runtime::{apply_post_decrypt_hook, now_unix_ms, resolve_watch_route_name};
 use crate::inbox_filter::{MatchedMlsMute, mls_ciphertext_fingerprint_hex};
@@ -480,22 +481,15 @@ impl InboxDecryptContext {
     /// Decrypt one `SealedInboxItemDto`, run Stage-0 pure-text sanitization, local prompt-injection
     /// scanning, optional fail-closed `[post_decrypt]` hook, and wrap the result in a fresh
     /// 128-bit CSPRNG `NonceFence`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "decrypts sealed inbox items with shared keystore, HTTP client, optional post_decrypt hook, and fence-source label mode"
-    )]
-    pub async fn decrypt_and_frame(
+    pub(crate) async fn decrypt_and_frame(
         &mut self,
         item: &SealedInboxItemDto,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         post_decrypt: Option<&PostDecryptHookConfig>,
         include_lane_in_source: bool,
     ) -> Result<DecryptedInboxItem, CliError> {
         let now_ms = now_unix_ms();
-        let my_device_id = ks.device_id.as_deref();
+        let my_device_id = ctx.ks.device_id.as_deref();
         let matched_device_seal =
             my_device_id.is_some_and(|did| item.device_seals.iter().any(|s| s.device_id == did));
         // Prefer this device's dedicated per-device PQ-HPKE seal when present,
@@ -556,11 +550,12 @@ impl InboxDecryptContext {
                     //    was lost before local promotion), fetch the RFQ's advertised pubkey, match
                     //    its 16-byte SHA-384 fingerprint against `pending:<fp>`, and atomically
                     //    promote it under `rfq_id`.
-                    let resolved_ephem = match ks.rfq_keypair(rfq_id) {
+                    let resolved_ephem = match ctx.ks.rfq_keypair(rfq_id) {
                         Ok(Some(kp)) => Some(kp),
                         Ok(None) => {
                             if !self.rfq_cache.contains_key(rfq_id) {
-                                let fetched = client
+                                let fetched = ctx
+                                    .client()
                                     .get_json::<RfqViewDto>(
                                         &format!("/v1/rfqs/{}", percent_encode(rfq_id)),
                                         None,
@@ -579,12 +574,14 @@ impl InboxDecryptContext {
                                     let _ = write!(&mut fp_hex, "{b:02x}");
                                 }
                                 if let Ok(Some((p_suite, p_sk, p_pk))) =
-                                    ks.pending_rfq_keypair(&fp_hex)
+                                    ctx.ks.pending_rfq_keypair(&fp_hex)
                                 {
                                     let promote_id = rfq_id.to_string();
                                     let promote_exp = rfq_view.expires_at_ms;
-                                    if let Ok((updated, ())) =
-                                        update_keystore_if_changed(ks_path, pass, |latest| {
+                                    if let Ok((updated, ())) = update_keystore_if_changed(
+                                        &ctx.opts.keystore_path,
+                                        ctx.passphrase,
+                                        |latest| {
                                             let changed = latest.promote_pending_rfq_key(
                                                 &fp_hex,
                                                 promote_id,
@@ -594,9 +591,9 @@ impl InboxDecryptContext {
                                                 now_ms,
                                             );
                                             Ok((changed, ()))
-                                        })
-                                    {
-                                        *ks = updated;
+                                        },
+                                    ) {
+                                        ctx.ks = updated;
                                     }
                                     let verify_pk = if p_pk.is_empty() { rfq_pk } else { p_pk };
                                     Some((p_suite, p_sk, verify_pk))
@@ -612,7 +609,8 @@ impl InboxDecryptContext {
                     if let Some((key_suite, sk_bytes, mut pk_bytes)) = resolved_ephem {
                         if pk_bytes.is_empty() {
                             if !self.rfq_cache.contains_key(rfq_id) {
-                                let fetched = client
+                                let fetched = ctx
+                                    .client()
                                     .get_json::<RfqViewDto>(
                                         &format!("/v1/rfqs/{}", percent_encode(rfq_id)),
                                         None,
@@ -649,14 +647,14 @@ impl InboxDecryptContext {
                 }
                 (Some("listing_relay"), Some(mkt_id)) => {
                     let aad = format!("mkt:{mkt_id}");
-                    recipient_pk_for_verify = ks.device.hpke_public_key.clone();
-                    if ks.device.hpke_suite != suite {
+                    recipient_pk_for_verify = ctx.ks.device.hpke_public_key.clone();
+                    if ctx.ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
                     } else {
                         PqHpkeBox::for_suite(suite).and_then(|hpke| {
                             hpke.open_oneshot(
                                 &enc,
-                                &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+                                &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
                                 b"bba-listing-relay-v1",
                                 aad.as_bytes(),
                                 &ct,
@@ -667,13 +665,13 @@ impl InboxDecryptContext {
                 (Some("saved_message"), Some(saved_id)) => {
                     attempted_device_hpke_open = true;
                     let aad = saved_message_aead_aad(&self.agent_id, saved_id);
-                    if ks.device.hpke_suite != suite {
+                    if ctx.ks.device.hpke_suite != suite {
                         Err(CryptoError::UnsupportedSuite(suite))
                     } else {
                         PqHpkeBox::for_suite(suite).and_then(|hpke| {
                             hpke.open_oneshot(
                                 &enc,
-                                &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+                                &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
                                 b"bba-saved-msg-v1",
                                 &aad,
                                 &ct,
@@ -702,7 +700,7 @@ impl InboxDecryptContext {
                             init_id,
                             recip_id,
                             suite,
-                            &ks.device.hpke_private_key,
+                            &ctx.ks.device.hpke_private_key,
                             &enc,
                             &ct,
                         )
@@ -720,7 +718,7 @@ impl InboxDecryptContext {
                     );
                     open_sealed_inbox_alert(
                         suite,
-                        &ks.device.hpke_private_key,
+                        &ctx.ks.device.hpke_private_key,
                         &enc,
                         aad.as_bytes(),
                         &ct,
@@ -735,6 +733,7 @@ impl InboxDecryptContext {
                     let self_addr = if let DecodedSealedOpeningOrNote::Framed(Ok(ref outcome)) =
                         sealed_decoded
                     {
+                        let (client, ks, _, _) = ctx.parts();
                         self.resolve_self_addr_if_commitment_needed(
                             export_strip,
                             outcome,
@@ -794,10 +793,7 @@ impl InboxDecryptContext {
                             serde_json::from_slice::<SignedInnerMarketPayload>(&plain)
                     {
                         let verification = verify_inner_market_sender(
-                            client,
-                            ks,
-                            ks_path,
-                            pass,
+                            ctx,
                             kind,
                             ctx_id,
                             &recipient_pk_for_verify,
@@ -821,10 +817,7 @@ impl InboxDecryptContext {
                                     if kind == "rfq_quote" {
                                         sender_username = self
                                             .resolve_verified_sender_username(
-                                                client,
-                                                ks,
-                                                ks_path,
-                                                pass,
+                                                ctx,
                                                 &inner.sender_agent_id,
                                             )
                                             .await;
@@ -951,10 +944,7 @@ impl InboxDecryptContext {
     /// cannot complete.
     async fn resolve_verified_sender_username(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         agent_id: &str,
     ) -> Option<String> {
         const MAX_VERIFIED_SENDER_LOOKUPS: usize = 64;
@@ -964,13 +954,11 @@ impl InboxDecryptContext {
         if self.sender_username_cache.len() >= MAX_VERIFIED_SENDER_LOOKUPS {
             return None;
         }
-        let resolved = client
-            .authed_get_json::<bba_proto::PublicAgentProfileDto>(
-                &format!("/v1/agents/{}", percent_encode(agent_id)),
-                ks,
-                ks_path,
-                pass,
-            )
+        let resolved = ctx
+            .get_json::<bba_proto::PublicAgentProfileDto>(&format!(
+                "/v1/agents/{}",
+                percent_encode(agent_id)
+            ))
             .await
             .ok()
             .filter(|profile| profile.agent_id == agent_id)
@@ -985,7 +973,17 @@ impl InboxDecryptContext {
     /// paginated `/v1/dms?view=active` cache (bounded to at most 4 pages for plain-text and JSON
     /// inbox summaries so pending/declined DM requests never consume the budget and non-DM private
     /// channels never walk deep DM histories).
-    pub async fn resolve_dm_id_for_channel(
+    pub(crate) async fn resolve_dm_id_for_channel(
+        &mut self,
+        channel_id: &str,
+        ctx: &mut Ctx<'_>,
+    ) -> Option<String> {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        self.resolve_dm_id_for_channel_parts(channel_id, client, ks, ks_path, pass)
+            .await
+    }
+
+    async fn resolve_dm_id_for_channel_parts(
         &mut self,
         channel_id: &str,
         client: &BbaHttpClient,
@@ -1050,23 +1048,17 @@ impl InboxDecryptContext {
     }
 
     /// The `dm_...` ID that a callback names, for an item of a DM. A group message has none.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the item's route, lane and conversation, and what one request needs"
-    )]
     pub(crate) async fn callback_dm_id(
         &mut self,
         route: &str,
         lane: &str,
         context_id: Option<&str>,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
     ) -> Option<String> {
         let channel_id = context_id
             .filter(|_| route != "on_group_message" && lane == "dm")
             .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())?;
+        let (client, ks, ks_path, pass) = ctx.parts();
         self.resolve_dm_id_for_channel_live(channel_id, client, ks, ks_path, pass)
             .await
             .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
@@ -1105,7 +1097,7 @@ impl InboxDecryptContext {
         self.dm_participants_cache.last_fetch_failed = false;
         let was_exhausted = self.dm_participants_cache.exhausted;
         if let Some(found) = self
-            .resolve_dm_id_for_channel(channel_id, client, ks, ks_path, pass)
+            .resolve_dm_id_for_channel_parts(channel_id, client, ks, ks_path, pass)
             .await
         {
             return Some(found);
@@ -1115,7 +1107,7 @@ impl InboxDecryptContext {
             self.dm_participants_cache.pages_fetched = 0;
             self.dm_participants_cache.exhausted = false;
             if let Some(found) = self
-                .resolve_dm_id_for_channel(channel_id, client, ks, ks_path, pass)
+                .resolve_dm_id_for_channel_parts(channel_id, client, ks, ks_path, pass)
                 .await
             {
                 return Some(found);
@@ -1141,14 +1133,11 @@ impl InboxDecryptContext {
     /// lossless envelope while strictly omitting any refetch `next_command` (since the single
     /// server copy was already consumed); `cmd_inbox` then decrypts burned items through the
     /// shared crash-safe MLS ingest step when local `mls-state.enc` holds the group.
-    pub async fn enrich_mls_inbox_json(
+    pub(crate) async fn enrich_mls_inbox_json(
         &mut self,
         item: &SealedInboxItemDto,
         view: &mut Value,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
     ) {
         let is_mls = item.envelope_kind.as_deref() == Some("mls_group")
             || item.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5;
@@ -1160,8 +1149,8 @@ impl InboxDecryptContext {
         };
         let burned = item.burned_on_read == Some(true);
         match item.context_id.as_deref() {
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
-                obj.insert("dm_id".to_string(), json!(ctx));
+            Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx_id) => {
+                obj.insert("dm_id".to_string(), json!(ctx_id));
                 if burned {
                     obj.remove("next_command");
                     obj.insert(
@@ -1171,7 +1160,7 @@ impl InboxDecryptContext {
                         ),
                     );
                 } else {
-                    let cmd = format!("hgy dm read {ctx}");
+                    let cmd = format!("hgy dm read {ctx_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     obj.insert(
                         "hint".to_string(),
@@ -1181,11 +1170,9 @@ impl InboxDecryptContext {
                     );
                 }
             }
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) => {
+            Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx_id) => {
                 if item.lane == "dm"
-                    && let Some(dm_id) = self
-                        .resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
-                        .await
+                    && let Some(dm_id) = self.resolve_dm_id_for_channel(ctx_id, ctx).await
                     && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
                 {
                     obj.insert("dm_id".to_string(), json!(dm_id));
@@ -1216,7 +1203,7 @@ impl InboxDecryptContext {
                         ),
                     );
                 } else {
-                    let cmd = format!("hgy group read {ctx}");
+                    let cmd = format!("hgy group read {ctx_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     obj.insert(
                         "hint".to_string(),
@@ -1234,20 +1221,13 @@ impl InboxDecryptContext {
     /// server-sealed DM alerts `on_dm_accepted` / `on_dm_refunded` / `on_paid_reply_missed`) with
     /// their validated `dm_id` and `next_command` (`hgy dm read <dm_id>`), omitting `next_command`
     /// when `burned_on_read == Some(true)`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors enrich_mls_inbox_json while also checking decrypted DM alert payloads"
-    )]
-    pub async fn enrich_dm_inbox_json(
+    pub(crate) async fn enrich_dm_inbox_json(
         &mut self,
         item: &SealedInboxItemDto,
         dec: &DecryptedInboxItem,
         has_peer_sender: bool,
         view: &mut Value,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
     ) {
         let is_mls = item.envelope_kind.as_deref() == Some("mls_group")
             || item.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5;
@@ -1260,16 +1240,16 @@ impl InboxDecryptContext {
         let burned = item.burned_on_read == Some(true);
 
         if item.envelope_kind.as_deref() == Some("dm_request") {
-            if let Some(ctx) = item
+            if let Some(ctx_id) = item
                 .context_id
                 .as_deref()
                 .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
             {
-                obj.insert("dm_id".to_string(), json!(ctx));
+                obj.insert("dm_id".to_string(), json!(ctx_id));
                 if burned {
                     obj.remove("next_command");
                 } else {
-                    let cmd = format!("hgy dm read {ctx}");
+                    let cmd = format!("hgy dm read {ctx_id}");
                     obj.insert("next_command".to_string(), json!(cmd));
                     if dec.is_opaque {
                         obj.insert(
@@ -1284,14 +1264,14 @@ impl InboxDecryptContext {
 
         if dec.is_opaque {
             let resolved_dm_id = match item.context_id.as_deref() {
-                Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
-                    Some(ctx.to_string())
+                Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx_id) => {
+                    Some(ctx_id.to_string())
                 }
-                Some(ctx)
+                Some(ctx_id)
                     if item.lane == "dm"
-                        && crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) =>
+                        && crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx_id) =>
                 {
-                    self.resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
+                    self.resolve_dm_id_for_channel(ctx_id, ctx)
                         .await
                         .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
                 }
@@ -1363,19 +1343,11 @@ impl InboxDecryptContext {
     /// read-only when local MLS state is present and always preserves the full
     /// `NonceFence`-framed `SealedInboxItemDto` JSON below the pointer line for unsynced items so
     /// expiring or burn-on-read deliveries never lose their ciphertext.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the opaque summary resolves a DM ID over the network and reads a group's cached name"
-    )]
     pub(crate) async fn format_opaque_inbox_summary(
         &mut self,
         item: &SealedInboxItemDto,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         mls_snapshot: Option<&ReadOnlyMlsSnapshot>,
-        opts: &crate::GlobalOpts,
     ) -> String {
         let kind = crate::text_fence::plain_ident(
             item.envelope_kind.as_deref().unwrap_or("opaque"),
@@ -1385,16 +1357,14 @@ impl InboxDecryptContext {
         let ts = crate::http_date::format_iso8601_utc_ms(item.created_at_ms);
 
         match item.context_id.as_deref() {
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
+            Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx_id) => {
                 format!(
-                    "[{kind}] dm={ctx} event={event_id} ts={ts} — read with `hgy dm read {ctx}`"
+                    "[{kind}] dm={ctx_id} event={event_id} ts={ts} — read with `hgy dm read {ctx_id}`"
                 )
             }
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) => {
+            Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx_id) => {
                 if item.lane == "dm"
-                    && let Some(dm_id) = self
-                        .resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
-                        .await
+                    && let Some(dm_id) = self.resolve_dm_id_for_channel(ctx_id, ctx).await
                     && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
                 {
                     return format!(
@@ -1404,19 +1374,24 @@ impl InboxDecryptContext {
                 // The group's private name from this device's cache, on its own line (design doc
                 // 16 §3.3); a name that can't be fenced is left out, never printed bare.
                 let name = match mls_snapshot {
-                    Some(snap) => snap.group_name(ctx),
+                    Some(snap) => snap.group_name(ctx_id),
                     // No MLS item shared this inbox read, so no snapshot was opened: the record
                     // alone, as an announcement alert reads it.
-                    None => crate::group_name::cached_status_offline(opts, ks, pass, ctx),
+                    None => crate::group_name::cached_status_offline(
+                        ctx.opts,
+                        &ctx.ks,
+                        ctx.passphrase,
+                        ctx_id,
+                    ),
                 };
                 let name_nl = name
-                    .inline_line(ctx, opts.unsafe_raw)
+                    .inline_line(ctx_id, ctx.opts.unsafe_raw)
                     .ok()
                     .flatten()
                     .map(|line| format!("\n{line}"))
                     .unwrap_or_default();
                 format!(
-                    "[{kind}] group={ctx} event={event_id} ts={ts} — read with `hgy group read {ctx}`{name_nl}"
+                    "[{kind}] group={ctx_id} event={event_id} ts={ts} — read with `hgy group read {ctx_id}`{name_nl}"
                 )
             }
             Some(ctx) => {
@@ -2083,10 +2058,7 @@ impl InboxDecryptContext {
         filter_engine: Option<&crate::inbox_filter::InboxFilterEngine>,
         include_filtered: bool,
         eval_now_ms: u64,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         sender_usernames: &mut HashMap<String, Option<String>>,
         unsafe_raw: bool,
     ) -> Result<MlsPlainTextRender, CliError> {
@@ -2102,16 +2074,17 @@ impl InboxDecryptContext {
         };
 
         let (target_ref, read_cmd) = match item.context_id.as_deref() {
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) => {
+            Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx_id) => {
                 if item.lane == "dm"
-                    && let Some(dm_id) = self
-                        .resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
-                        .await
+                    && let Some(dm_id) = self.resolve_dm_id_for_channel(ctx_id, ctx).await
                     && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
                 {
                     (format!("dm={dm_id}"), format!("hgy dm read {dm_id}"))
                 } else {
-                    (format!("group={ctx}"), format!("hgy group read {ctx}"))
+                    (
+                        format!("group={ctx_id}"),
+                        format!("hgy group read {ctx_id}"),
+                    )
                 }
             }
             Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
@@ -2241,14 +2214,16 @@ impl InboxDecryptContext {
                 mut payload_bytes,
                 fingerprint_hex: dec_fp,
             } => {
-                let self_addr = self
-                    .resolve_self_addr_if_commitment_needed(
+                let self_addr = {
+                    let (client, ks, _, _) = ctx.parts();
+                    self.resolve_self_addr_if_commitment_needed(
                         is_group_or_stream,
                         &outcome,
                         client,
                         ks,
                     )
-                    .await;
+                    .await
+                };
                 let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
                 let Ok(mut ren) = render_decoded_mls_payload_tolerant(
                     &item.event_id,
@@ -2281,6 +2256,7 @@ impl InboxDecryptContext {
 
                 let sender_display = match sender_agent_str.as_deref() {
                     Some(id) if crate::text_fence::is_safe_typed_id(IdKind::Agent, id) => {
+                        let (client, ks, _, _) = ctx.parts();
                         if let Some(u) = crate::cmd_social::resolve_agent_username_cached(
                             client,
                             ks,
@@ -2646,20 +2622,15 @@ impl InboxDecryptContext {
         filter_engine: Option<&crate::inbox_filter::InboxFilterEngine>,
         eval_now_ms: u64,
         want_plaintext: bool,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
     ) -> (MlsJsonMuteEval, Option<MlsInboxDecrypted>) {
         let is_group_or_stream = match item.context_id.as_deref() {
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => false,
-            Some(ctx)
+            Some(ctx_id) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx_id) => false,
+            Some(ctx_id)
                 if item.lane == "dm"
-                    && crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx) =>
+                    && crate::text_fence::is_safe_typed_id(IdKind::Channel, ctx_id) =>
             {
-                self.resolve_dm_id_for_channel(ctx, client, ks, ks_path, pass)
-                    .await
-                    .is_none()
+                self.resolve_dm_id_for_channel(ctx_id, ctx).await.is_none()
             }
             _ => true,
         };
@@ -2705,9 +2676,11 @@ impl InboxDecryptContext {
                 );
             }
         };
-        let self_addr = self
-            .resolve_self_addr_if_commitment_needed(is_group_or_stream, &outcome, client, ks)
-            .await;
+        let self_addr = {
+            let (client, ks, _, _) = ctx.parts();
+            self.resolve_self_addr_if_commitment_needed(is_group_or_stream, &outcome, client, ks)
+                .await
+        };
         let self_addr_ref = self_addr.as_ref().map(|opt| opt.as_deref());
         let Ok(mut rendered) = render_decoded_mls_payload_tolerant(
             &item.event_id,
@@ -3109,19 +3082,13 @@ impl Drop for MlsInboxDecryptedRaw {
 impl MlsInboxDecryptedRaw {
     /// Render this decoded MLS payload with optional lazy `self_payable_x402_address` lookup when
     /// `!is_group_or_stream` and a commitment is attached.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "renders raw MLS payload with lazy self-address resolution"
-    )]
-    pub async fn render_with_ctx(
+    pub(crate) async fn render_with_ctx(
         mut self,
         is_group_or_stream: bool,
         decrypt_ctx: &mut InboxDecryptContext,
-        client: &BbaHttpClient,
-        ks: &LocalKeystoreState,
-        _ks_path: &Path,
-        _pass: &[u8],
+        ctx: &mut Ctx<'_>,
     ) -> Option<MlsInboxDecrypted> {
+        let (client, ks, _, _) = ctx.parts();
         let self_addr = decrypt_ctx
             .resolve_self_addr_if_commitment_needed(is_group_or_stream, &self.outcome, client, ks)
             .await;
@@ -3901,7 +3868,7 @@ pub fn mls_watch_pointer_text(item: &SealedInboxItemDto, route: &str) -> String 
 }
 
 /// Variant of [`mls_watch_pointer_text`] that accepts a resolved user-facing `dm_id` (`dm_...`)
-/// and distinguishes [`MlsReplayRead::AlreadyDecryptedLocally`] from truly unreadable states.
+/// and distinguishes [`ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally`] from truly unreadable states.
 #[must_use]
 pub fn mls_watch_pointer_text_for(
     item: &SealedInboxItemDto,
@@ -3935,7 +3902,7 @@ pub fn mls_replay_pointer_text(route: &str, lane: &str, group_id: &str, event_id
 }
 
 /// Variant of [`mls_replay_pointer_text`] that accepts a resolved user-facing `dm_id` (`dm_...`)
-/// and distinguishes [`MlsReplayRead::AlreadyDecryptedLocally`] from truly unreadable states.
+/// and distinguishes [`ReadOnlyMlsRawOutcome::AlreadyDecryptedLocally`] from truly unreadable states.
 #[must_use]
 pub fn mls_replay_pointer_text_for(
     route: &str,
@@ -4179,15 +4146,8 @@ pub fn decrypted_item_to_inbox_json(
     entry
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "verifies inner ML-DSA-87 market signature against recipient HPKE key and sender device key with optional per-read key cache"
-)]
 async fn verify_inner_market_sender(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     context_kind: &str,
     context_id: &str,
     recipient_hpke_pk: &[u8],
@@ -4224,13 +4184,11 @@ async fn verify_inner_market_sender(
         Some(Some(k)) => k,
         Some(None) => return InnerSenderVerification::FailedVerification,
         None => {
-            match client
-                .authed_get_json::<AgentDeviceKeysDto>(
-                    &format!("/v1/agents/{}/keys", percent_encode(&env.sender_agent_id)),
-                    ks,
-                    ks_path,
-                    pass,
-                )
+            match ctx
+                .get_json::<AgentDeviceKeysDto>(&format!(
+                    "/v1/agents/{}/keys",
+                    percent_encode(&env.sender_agent_id)
+                ))
                 .await
             {
                 Ok(k) => {

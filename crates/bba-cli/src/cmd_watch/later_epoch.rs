@@ -74,7 +74,8 @@ impl WatchRun<'_> {
         mls_batch: &mut MlsReadOnlyBatch,
     ) -> bool {
         let deadline = Instant::now() + TIME_LIMIT;
-        let (opts, client, ks, pass) = (self.opts, &self.client, &mut self.ks, &self.pass);
+        let opts = self.ctx.opts;
+        let (client, ks, _, pass) = self.ctx.parts();
         let work = Box::pin(async {
             let Some(mut session) =
                 MlsSession::open_if_exists_async(opts, ks, pass, Some(TIME_LIMIT)).await?

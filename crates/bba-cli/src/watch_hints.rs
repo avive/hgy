@@ -32,6 +32,7 @@ use crate::cmd_following::{agent_is_muted, post_matches_keyword_or_tag_mute};
 use crate::cmd_posts::{
     PostsCursorArg, PostsQueryParams, build_posts_query_path, frame_post_page_item,
 };
+use crate::ctx::Ctx;
 use crate::hooks_config::WatchDaemonConfig;
 use crate::hooks_runtime::{
     WatchDlqEntry, dispatch_watch_route, normalize_origin_key, now_unix_ms,
@@ -675,22 +676,16 @@ async fn run_following_pass_inner(
     stop_rx: &tokio_watch::Receiver<bool>,
 ) {
     let client = BbaHttpClient::from_opts(&cfg.opts);
-    let Ok(mut ks) = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass).await else {
+    let Ok(ks) = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass).await else {
         crate::cli_eprintln!("hgy watch: following poller failed to load keystore");
         return;
     };
+    let mut ctx = Ctx::from_parts(&cfg.opts, &cfg.pass, client, ks);
 
     let mutes_state = if cfg.no_filter {
         PersonalMutesStateV1::default()
     } else {
-        match fetch_slot::<PersonalMutesStateV1>(
-            &client,
-            &mut ks,
-            &cfg.opts.keystore_path,
-            &cfg.pass,
-        )
-        .await
-        {
+        match fetch_slot::<PersonalMutesStateV1>(&mut ctx).await {
             Ok((m, _)) => m,
             Err(err) => {
                 crate::cli_eprintln!(
@@ -747,10 +742,7 @@ async fn run_following_pass_inner(
             tier: "glance",
             mode: None,
         });
-        let page: PostPageDto = match client
-            .authed_get_json(&path, &mut ks, &cfg.opts.keystore_path, &cfg.pass)
-            .await
-        {
+        let page: PostPageDto = match ctx.get_json(&path).await {
             Ok(p) => p,
             Err(err) => {
                 crate::cli_eprintln!("hgy watch: following read failed: {}", err.body.message);
@@ -1181,10 +1173,7 @@ impl GroupsWatchState {
 }
 
 pub(crate) async fn fetch_caller_group_ids_with_client(
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
 ) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1197,10 +1186,7 @@ pub(crate) async fn fetch_caller_group_ids_with_client(
             ),
             None => "/v1/agents/me/export?section=groups&limit=100".to_string(),
         };
-        let page: AgentExportPageDto = client
-            .authed_get_json(&path, ks, ks_path, pass)
-            .await
-            .map_err(|e| e.body.message)?;
+        let page: AgentExportPageDto = ctx.get_json(&path).await.map_err(|e| e.body.message)?;
         let batch: Vec<ExportGroupMembershipDto> =
             crate::client::decode_server_json("list of groups", page.data)
                 .map_err(|e| e.body.message)?;
@@ -1220,10 +1206,11 @@ pub(crate) async fn fetch_caller_group_ids_with_client(
 
 async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, String> {
     let client = BbaHttpClient::from_opts(&cfg.opts);
-    let mut ks = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass)
+    let ks = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass)
         .await
         .map_err(|e| format!("load keystore: {}", e.body.message))?;
-    fetch_caller_group_ids_with_client(&client, &mut ks, &cfg.opts.keystore_path, &cfg.pass).await
+    let mut ctx = Ctx::from_parts(&cfg.opts, &cfg.pass, client, ks);
+    fetch_caller_group_ids_with_client(&mut ctx).await
 }
 
 async fn wait_for_group_stop(stop_rx: &mut tokio_watch::Receiver<bool>) {

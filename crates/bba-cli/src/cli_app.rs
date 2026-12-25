@@ -7291,9 +7291,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             .filter(|item| is_mls_item(item))
             .filter_map(|item| item.context_id.clone())
             .collect();
-        let (client, ks, _, pass) = ctx.parts();
         crate::waiting_welcomes::WaitingWelcomes::default()
-            .take("hgy inbox --run-hooks", opts, client, ks, pass, &groups)
+            .take("hgy inbox --run-hooks", &mut ctx, &groups)
             .await;
     }
 
@@ -7360,17 +7359,11 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             {
                 continue;
             }
-            let dec = {
-                let (client, ks, ks_path, pass) = ctx.parts();
-                decrypt_ctx
-                    .decrypt_and_frame(item, client, ks, ks_path, pass, post_decrypt_cfg, false)
-                    .await?
-            };
+            let dec = decrypt_ctx
+                .decrypt_and_frame(item, &mut ctx, post_decrypt_cfg, false)
+                .await?;
             let decision = if let Some(ref mut engine) = filter_engine {
-                let (client, ks, ks_path, pass) = ctx.parts();
-                engine
-                    .evaluate(&dec, item, client, ks, ks_path, pass, eval_now_ms)
-                    .await
+                engine.evaluate(&dec, item, &mut ctx, eval_now_ms).await
             } else {
                 inbox_filter::FilterDecision::Pass {
                     quality_filter_status: None,
@@ -7568,7 +7561,6 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         let is_mls_env = is_mls_item(item);
                         let mut mls_mute_reason: Option<&'static str> = None;
                         if dec.is_opaque && is_mls_env {
-                            let (client, ks, ks_path, pass) = ctx.parts();
                             let (mute_eval, plain) = decrypt_ctx
                                 .evaluate_mls_channel_mute_read_only(
                                     item,
@@ -7577,10 +7569,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     filter_ref,
                                     eval_now_ms,
                                     item.burned_on_read != Some(true),
-                                    client,
-                                    ks,
-                                    ks_path,
-                                    pass,
+                                    ctx,
                                 )
                                 .await;
                             *json_mls_plain = plain;
@@ -7660,7 +7649,6 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     }
                     let is_mls_envelope = is_mls_item(item);
                     if dec.is_opaque && is_mls_envelope {
-                        let (client, ks, ks_path, pass) = ctx.parts();
                         let rendered = decrypt_ctx
                             .render_mls_channel_plain_text(
                                 item,
@@ -7671,10 +7659,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 filter_ref,
                                 include_filtered_render,
                                 eval_now_ms,
-                                client,
-                                ks,
-                                ks_path,
-                                pass,
+                                ctx,
                                 &mut inbox_sender_usernames,
                                 opts.unsafe_raw,
                             )
@@ -7739,18 +7724,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         // Plain-text mode only prints a one-line summary (`inspect with --json`) for
                         // non-MLS opaque items; keep any recovered copy retained until `--json` emits
                         // the complete envelope.
-                        let (client, ks, ks_path, pass) = ctx.parts();
                         Ok((
                             decrypt_ctx
-                                .format_opaque_inbox_summary(
-                                    item,
-                                    client,
-                                    ks,
-                                    ks_path,
-                                    pass,
-                                    read_only_mls.as_ref(),
-                                    opts,
-                                )
+                                .format_opaque_inbox_summary(item, ctx, read_only_mls.as_ref())
                                 .await,
                             None,
                             false,
@@ -7899,24 +7875,10 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         }
                         return Ok((item_deadline, false, false, InboxMlsHookMeta::empty()));
                     }
-                    {
-                        let (client, ks, ks_path, pass) = ctx.parts();
-                        decrypt_ctx
-                            .enrich_mls_inbox_json(item, view, client, ks, ks_path, pass)
-                            .await;
-                        decrypt_ctx
-                            .enrich_dm_inbox_json(
-                                item,
-                                &dec,
-                                has_peer_sender(item, &dec),
-                                view,
-                                client,
-                                ks,
-                                ks_path,
-                                pass,
-                            )
-                            .await;
-                    }
+                    decrypt_ctx.enrich_mls_inbox_json(item, view, ctx).await;
+                    decrypt_ctx
+                        .enrich_dm_inbox_json(item, &dec, has_peer_sender(item, &dec), view, ctx)
+                        .await;
                     InboxDecryptContext::enrich_listing_relay_inbox_json(item, &dec, view);
                     if !dec.quarantined_by_hook
                         && !dec.decryption_failed

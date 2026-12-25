@@ -630,14 +630,10 @@ pub(crate) async fn cmd_export(
                                     item.clone(),
                                 ) {
                                     Ok(sealed) => {
-                                        let (client, ks, ks_path, pass) = ctx.parts();
                                         let row = match inbox_decrypt_ctx
                                             .decrypt_and_frame(
                                                 &sealed,
-                                                client,
-                                                ks,
-                                                ks_path,
-                                                pass,
+                                                &mut ctx,
                                                 post_decrypt_cfg.as_ref(),
                                                 true,
                                             )

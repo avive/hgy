@@ -3,6 +3,7 @@
 
 use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_config::{
     AvailabilityHeartbeatConfig, HooksConfig, PostDecryptHookConfig, WatchDaemonConfig,
     WatchPayloadFormat,
@@ -294,10 +295,7 @@ impl StreamClock<'_> {
 
 /// One `hgy watch` that reads the inbox stream.
 struct WatchRun<'a> {
-    opts: &'a GlobalOpts,
-    client: BbaHttpClient,
-    ks: LocalKeystoreState,
-    pass: Vec<u8>,
+    ctx: Ctx<'a>,
     watch_cfg: WatchDaemonConfig,
     post_decrypt_cfg: Option<PostDecryptHookConfig>,
     clock: StreamClock<'a>,
@@ -330,14 +328,7 @@ struct WatchGroupClassifier {
 }
 
 impl WatchGroupClassifier {
-    async fn is_group(
-        &mut self,
-        channel_id: &str,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
-    ) -> bool {
+    async fn is_group(&mut self, channel_id: &str, ctx: &mut Ctx<'_>) -> bool {
         if parse_typed_id(IdKind::Channel, channel_id).is_err() {
             return false;
         }
@@ -347,9 +338,7 @@ impl WatchGroupClassifier {
         if self.known_non_groups.contains(channel_id) {
             return false;
         }
-        match crate::watch_hints::fetch_caller_group_ids_with_client(client, ks, ks_path, pass)
-            .await
-        {
+        match crate::watch_hints::fetch_caller_group_ids_with_client(ctx).await {
             Ok(ids) => {
                 self.known_groups = ids.into_iter().collect();
                 for gid in &self.known_groups {
@@ -1299,10 +1288,8 @@ async fn append_watch_dlq_with_retry(
 
 /// What a replay needs to read a dead-letter row's MLS message again, in memory, and to apply
 /// the mutes live watch applies.
-struct ReplayMlsContext<'a> {
-    opts: &'a GlobalOpts,
-    ks: &'a mut LocalKeystoreState,
-    pass: &'a [u8],
+struct ReplayMlsContext<'a, 'b> {
+    ctx: &'a mut Ctx<'b>,
     no_filter: bool,
 }
 
@@ -1350,12 +1337,11 @@ enum RowDropReason {
 
 async fn run_replay_dlq(
     watch_cfg: &WatchDaemonConfig,
-    client: &BbaHttpClient,
-    server_url: &str,
     agent_id: &str,
     device_id: &str,
-    mut mls: ReplayMlsContext<'_>,
+    mut mls: ReplayMlsContext<'_, '_>,
 ) -> Result<(), CliError> {
+    let server_url = mls.ctx.opts.server_url.as_str();
     // Hold a dedicated interprocess replay lock across claim -> dispatch -> commit so overlapping
     // `hgy watch --replay-dlq` runs serialize cleanly and never double-dispatch identical entries,
     // while keeping the short-lived `.<dlq>.lock` free for live `hgy watch` appends.
@@ -1383,7 +1369,7 @@ async fn run_replay_dlq(
     .await
     .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
     let replay_server_clock = if needs_clock_probe {
-        client.probe_server_clock().await
+        mls.ctx.client().probe_server_clock().await
     } else {
         None
     };
@@ -1401,7 +1387,7 @@ async fn run_replay_dlq(
         server_url,
         agent_id,
         device_id,
-        mls.pass,
+        mls.ctx.passphrase,
         claim_now_ms,
         claim_server_now_ms,
         false,
@@ -1449,16 +1435,11 @@ async fn run_replay_dlq(
     // rows stay for the next replay.
     let mut mutes: Option<Result<InboxFilterEngine, String>> = None;
     if any_mls && !mls.no_filter {
+        let (client, ks, ks_path, pass) = mls.ctx.parts();
         mutes = Some(
-            InboxFilterEngine::load(
-                agent_id.to_string(),
-                client,
-                mls.ks,
-                &mls.opts.keystore_path,
-                mls.pass,
-            )
-            .await
-            .map_err(|e| e.body.message),
+            InboxFilterEngine::load(agent_id.to_string(), client, ks, ks_path, pass)
+                .await
+                .map_err(|e| e.body.message),
         );
     }
     // A sealed-envelope row is decrypted again in memory, with one snapshot and one clone per
@@ -1483,18 +1464,11 @@ async fn run_replay_dlq(
         })
         .collect();
     WaitingWelcomes::default()
-        .take(
-            "hgy watch --replay-dlq",
-            mls.opts,
-            client,
-            mls.ks,
-            mls.pass,
-            &mls_groups,
-        )
+        .take("hgy watch --replay-dlq", mls.ctx, &mls_groups)
         .await;
     let mut mls_batch = crate::inbox_decrypt::MlsReadOnlyBatch::for_groups(mls_groups);
     let mut decrypt_ctx = InboxDecryptContext::new(agent_id.to_string());
-    let replay_post_decrypt = crate::hooks_runtime::load_post_decrypt_config(mls.opts);
+    let replay_post_decrypt = crate::hooks_runtime::load_post_decrypt_config(mls.ctx.opts);
 
     // Pass 1: authenticate deadlines on every claimed row and deduplicate live burn-on-read
     // `SealedItem` rows by `(origin, device_id, route, event_id)` before dispatch so repeated
@@ -1547,7 +1521,7 @@ async fn run_replay_dlq(
             Some(crate::hooks_state::DlqMlsReplay::LocalSealed) => {
                 let copy = match crate::watch_dlq_copy::DlqMlsCopy::open_for(
                     &entry,
-                    mls.pass,
+                    mls.ctx.passphrase,
                     Some(&mut copy_cache),
                 ) {
                     Ok(copy) => copy,
@@ -1625,7 +1599,7 @@ async fn run_replay_dlq(
                 let auth = match crate::watch_dlq_copy::DlqSealedItemAuth::open_for(
                     &entry,
                     blob,
-                    mls.pass,
+                    mls.ctx.passphrase,
                     Some(&mut copy_cache),
                 ) {
                     Ok(auth) => auth,
@@ -1736,6 +1710,7 @@ async fn run_replay_dlq(
     }
 
     let spool_origin_for_replay = mls
+        .ctx
         .ks
         .trusted_origin_str()
         .map(str::to_string)
@@ -1786,12 +1761,12 @@ async fn run_replay_dlq(
         if suppressed_by_quarantine {
             let rctx = crate::quarantine_retire::QuarantineRetireContext {
                 dlq_path: &watch_cfg.dead_letter_path,
-                mls_ctx: Some((mls.opts, mls.ks)),
+                mls_ctx: Some((mls.ctx.opts, &mls.ctx.ks)),
                 server_url,
                 trusted_origin: &spool_origin_for_replay,
                 agent_id,
                 device_id,
-                passphrase: mls.pass,
+                passphrase: mls.ctx.passphrase,
                 now_ms: now_unix_ms(),
                 server_now_ms: replay_server_clock.map(|a| a.now_ms()),
             };
@@ -1866,7 +1841,6 @@ async fn run_replay_dlq(
                 &entry,
                 preopened,
                 &mut mls,
-                client,
                 &mut mutes,
                 &mut mls_batch,
                 &mut decrypt_ctx,
@@ -1947,7 +1921,7 @@ async fn run_replay_dlq(
                         server_url,
                         agent_id,
                         device_id,
-                        mls.pass,
+                        mls.ctx.passphrase,
                         replay_group_msg_id.as_deref(),
                         Some(&mut copy_cache),
                     )
@@ -1972,12 +1946,12 @@ async fn run_replay_dlq(
                 q_target.keep_dlq_entry_id = Some(entry.entry_id.clone());
                 let rctx = crate::quarantine_retire::QuarantineRetireContext {
                     dlq_path: &watch_cfg.dead_letter_path,
-                    mls_ctx: Some((mls.opts, mls.ks)),
+                    mls_ctx: Some((mls.ctx.opts, &mls.ctx.ks)),
                     server_url,
                     trusted_origin: &spool_origin_for_replay,
                     agent_id,
                     device_id,
-                    passphrase: mls.pass,
+                    passphrase: mls.ctx.passphrase,
                     now_ms: now_unix_ms(),
                     server_now_ms: replay_server_clock.map(|a| a.now_ms()),
                 };
@@ -2078,17 +2052,18 @@ async fn run_replay_dlq(
         .await;
     }
     let mls_path_for_spool = crate::mls_state::resolve_mls_state_path(
-        mls.opts.mls_state_path.as_deref(),
-        &mls.opts.keystore_path,
+        mls.ctx.opts.mls_state_path.as_deref(),
+        &mls.ctx.opts.keystore_path,
     );
     let spool_origin = mls
+        .ctx
         .ks
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(server_url));
-    let cleanup_opts = mls.opts.clone_for_background_task();
-    let cleanup_ks = mls.ks.clone();
-    let cleanup_pass = Zeroizing::new(mls.pass.to_vec());
+    let cleanup_opts = mls.ctx.opts.clone_for_background_task();
+    let cleanup_ks = mls.ctx.ks.clone();
+    let cleanup_pass = Zeroizing::new(mls.ctx.passphrase.to_vec());
     let cleanup_agent = agent_id.to_string();
     let cleanup_device = device_id.to_string();
     let cleanup_srv_now = replay_server_clock.map(|a| a.now_ms());
@@ -2270,13 +2245,12 @@ fn row_payload(entry: &WatchDlqEntry) -> EventPayload<'_> {
 /// send nothing; only a confirmed mute or a passed deadline drops it.
 #[allow(
     clippy::too_many_arguments,
-    reason = "a replay row needs the preopened metadata, keystore, client for mutes, batch, decrypt context, copy cache and hook"
+    reason = "a replay row needs the preopened metadata, CLI context for mutes, batch, decrypt context, copy cache and hook"
 )]
 async fn replay_mls_row(
     entry: &WatchDlqEntry,
     preopened: PreopenedMlsRow,
-    mls: &mut ReplayMlsContext<'_>,
-    client: &BbaHttpClient,
+    mls: &mut ReplayMlsContext<'_, '_>,
     mutes: &mut Option<Result<InboxFilterEngine, String>>,
     batch: &mut crate::inbox_decrypt::MlsReadOnlyBatch,
     decrypt_ctx: &mut InboxDecryptContext,
@@ -2306,16 +2280,7 @@ async fn replay_mls_row(
                     (Some("mls_group"), copy.group_id.as_deref())
                 };
                 match engine
-                    .dm_thread_mute(
-                        &entry.lane,
-                        env_kind,
-                        mute_ctx_id,
-                        client,
-                        mls.ks,
-                        &mls.opts.keystore_path,
-                        mls.pass,
-                        now_unix_ms(),
-                    )
+                    .dm_thread_mute(&entry.lane, env_kind, mute_ctx_id, mls.ctx, now_unix_ms())
                     .await
                 {
                     Some("muted_dm") => return RowReplay::Drop(RowDropReason::Muted),
@@ -2381,10 +2346,7 @@ async fn replay_mls_row(
                             &entry.route,
                             &entry.lane,
                             copy.group_id.as_deref(),
-                            client,
-                            mls.ks,
-                            &mls.opts.keystore_path,
-                            mls.pass,
+                            mls.ctx,
                         )
                         .await
                 {
@@ -2405,7 +2367,7 @@ async fn replay_mls_row(
                     screened_copy.screening_pending = false;
                     screened_copy.text_parts.clear();
                     screened_copy.payload = payload.clone();
-                    let new_blob = match screened_copy.seal(mls.pass, Some(copy_cache)) {
+                    let new_blob = match screened_copy.seal(mls.ctx.passphrase, Some(copy_cache)) {
                         Ok(blob) => blob,
                         Err(err) => {
                             return RowReplay::Keep(format!(
@@ -2451,15 +2413,7 @@ async fn replay_mls_row(
             if let Some(obj) = payload.as_object_mut()
                 && !obj.contains_key("dm_id")
                 && let Some(dm_id) = decrypt_ctx
-                    .callback_dm_id(
-                        &entry.route,
-                        &entry.lane,
-                        copy.group_id.as_deref(),
-                        client,
-                        mls.ks,
-                        &mls.opts.keystore_path,
-                        mls.pass,
-                    )
+                    .callback_dm_id(&entry.route, &entry.lane, copy.group_id.as_deref(), mls.ctx)
                     .await
             {
                 obj.insert("dm_id".into(), json!(dm_id));
@@ -2488,10 +2442,7 @@ async fn replay_mls_row(
                         &entry.lane,
                         sealed.envelope_kind.as_deref(),
                         sealed.context_id.as_deref(),
-                        client,
-                        mls.ks,
-                        &mls.opts.keystore_path,
-                        mls.pass,
+                        mls.ctx,
                         now_unix_ms(),
                     )
                     .await
@@ -2517,10 +2468,7 @@ async fn replay_mls_row(
                     &entry.route,
                     &entry.lane,
                     sealed.context_id.as_deref(),
-                    client,
-                    mls.ks,
-                    &mls.opts.keystore_path,
-                    mls.pass,
+                    mls.ctx,
                 )
                 .await;
             let row_payload = EventPayload {
@@ -2531,13 +2479,19 @@ async fn replay_mls_row(
             };
             let is_group_or_stream = entry.route == "on_group_message" || entry.lane != "dm";
             let read_res = match batch
-                .replay_sealed_raw_async(mls.opts, mls.ks, mls.pass, &sealed)
+                .replay_sealed_raw_async(mls.ctx.opts, &mls.ctx.ks, mls.ctx.passphrase, &sealed)
                 .await
             {
                 Ok(MlsReplayRawRead::Passed) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
                         batch
-                            .replay_cached_raw_async(mls.opts, mls.ks, mls.pass, gid, mid)
+                            .replay_cached_raw_async(
+                                mls.ctx.opts,
+                                &mls.ctx.ks,
+                                mls.ctx.passphrase,
+                                gid,
+                                mid,
+                            )
                             .await
                     }
                     _ => Ok(MlsReplayRawRead::Passed),
@@ -2545,7 +2499,13 @@ async fn replay_mls_row(
                 Ok(MlsReplayRawRead::AlreadyDecryptedLocally) => match (group_id, group_msg_id) {
                     (Some(gid), Some(mid)) => {
                         match batch
-                            .replay_cached_raw_async(mls.opts, mls.ks, mls.pass, gid, mid)
+                            .replay_cached_raw_async(
+                                mls.ctx.opts,
+                                &mls.ctx.ks,
+                                mls.ctx.passphrase,
+                                gid,
+                                mid,
+                            )
                             .await
                         {
                             Ok(MlsReplayRawRead::Gone) => {
@@ -2613,14 +2573,7 @@ async fn replay_mls_row(
                 }
             };
             let Some(decrypted) = raw_decrypted
-                .render_with_ctx(
-                    is_group_or_stream,
-                    decrypt_ctx,
-                    client,
-                    mls.ks,
-                    &mls.opts.keystore_path,
-                    mls.pass,
-                )
+                .render_with_ctx(is_group_or_stream, decrypt_ctx, mls.ctx)
                 .await
             else {
                 return RowReplay::Drop(RowDropReason::NoText);
@@ -2694,7 +2647,7 @@ async fn replay_mls_row(
                     deadlines: sealed_deadlines,
                     screening_pending: false,
                 };
-                match screened_copy.seal(mls.pass, Some(copy_cache)) {
+                match screened_copy.seal(mls.ctx.passphrase, Some(copy_cache)) {
                     Ok(blob) => Some((blob, Some(DlqMlsReplay::LocalSealed))),
                     Err(err) => {
                         return RowReplay::Keep(format!(
@@ -2730,8 +2683,7 @@ async fn replay_mls_row(
 async fn execute_heartbeat_pass(
     hb: &AvailabilityHeartbeatConfig,
     active_listings: &mut Vec<String>,
-    client: &BbaHttpClient,
-    ks_path: &Path,
+    hb_opts: &GlobalOpts,
     pass: &[u8],
 ) -> bool {
     if active_listings.is_empty() {
@@ -2778,13 +2730,14 @@ async fn execute_heartbeat_pass(
             stop_ids.insert(mkt_id.clone());
             continue;
         };
-        let Ok(mut ks) = load_keystore_async(ks_path, pass).await else {
+        let Ok(ks) = load_keystore_async(&hb_opts.keystore_path, pass).await else {
             crate::cli_eprintln!("hgy watch: heartbeat failed to load keystore for {mkt_id}");
             continue;
         };
+        let mut ctx = Ctx::from_parts(hb_opts, pass, BbaHttpClient::from_opts(hb_opts), ks);
         let mut req = SignedActionDto::default();
         if let Err(err) = sign_request_with_device(
-            &ks,
+            &ctx.ks,
             &mut req,
             &SignedActionContext::MarketHeartbeat {
                 listing_id: mkt_raw,
@@ -2797,10 +2750,8 @@ async fn execute_heartbeat_pass(
             continue;
         }
         let path = format!("/v1/market/listings/{}/heartbeat", percent_encode(mkt_id));
-        if let Err(e) = client
-            .authed_post_json::<SignedActionDto, MarketListingViewDto>(
-                &path, &req, &mut ks, ks_path, pass,
-            )
+        if let Err(e) = ctx
+            .post_json::<SignedActionDto, MarketListingViewDto>(&path, &req)
             .await
         {
             crate::cli_eprintln!(
@@ -2914,8 +2865,9 @@ async fn cmd_watch_inner(
 
     // Always load the selected keystore BEFORE replaying any DLQ or connecting to SSE so DLQ
     // replay is strictly bound to this keystore's `(server_url, agent_id, device_id)`.
-    let pass = require_passphrase(opts)?.to_vec();
-    let mut ks: LocalKeystoreState = load_keystore_async(&opts.keystore_path, &pass).await?;
+    let opts: &GlobalOpts = opts;
+    let pass = require_passphrase(opts)?;
+    let ks: LocalKeystoreState = load_keystore_async(&opts.keystore_path, pass).await?;
     let agent_id = ks
         .agent_id
         .clone()
@@ -2935,8 +2887,8 @@ async fn cmd_watch_inner(
         })?;
         return crate::watch_wake::run_wake_watch(
             opts,
-            &mut ks,
-            &pass,
+            ks,
+            pass,
             &agent_id,
             &device_id,
             &cfg.watch,
@@ -2960,16 +2912,13 @@ async fn cmd_watch_inner(
             )));
         }
         let replay_client = BbaHttpClient::from_opts(opts);
+        let mut replay_ctx = Ctx::from_parts(opts, pass, replay_client, ks);
         return run_replay_dlq(
             &cfg.watch,
-            &replay_client,
-            &opts.server_url,
             &agent_id,
             &device_id,
             ReplayMlsContext {
-                opts,
-                ks: &mut ks,
-                pass: &pass,
+                ctx: &mut replay_ctx,
                 no_filter,
             },
         )
@@ -3045,6 +2994,7 @@ async fn cmd_watch_inner(
 
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
+    let mut ctx = Ctx::from_parts(opts, pass, client, ks);
 
     // Prune any expired recovery-only DLQ records under the DLQ lock on every ordinary
     // `hgy watch` startup — including idle watches that never append or run `--replay-dlq`.
@@ -3064,15 +3014,16 @@ async fn cmd_watch_inner(
     // waiting zero-delay disappearing messages on the server, and capture the metadata-only
     // retained deadline index even under `--no-filter` (without opening anything when absent) so
     // live SSE duplicates always tighten stored recovery deadlines.
-    let recovery_origin = ks
+    let recovery_origin = ctx
+        .ks
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
     let mut store = DeliveryStore::new(
         "hgy watch",
         opts,
-        &ks,
-        &pass,
+        &ctx.ks,
+        pass,
         (&agent_id, &device_id),
         &watch_cfg.dead_letter_path,
     );
@@ -3094,25 +3045,25 @@ async fn cmd_watch_inner(
 
     // Verify CLI compatibility before touching the network or spawning background watch workers
     // so an unsupported CLI exits 2 promptly instead of entering the reconnect loop.
-    client.ensure_origin_compatible().await?;
+    ctx.client().ensure_origin_compatible().await?;
 
     // Ensure session before entering stream loop (fail fast if keystore is not origin-bound).
-    let mut bearer = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, &pass)
-        .await?;
+    let mut bearer = ctx.ensure_session_token().await?;
     // Ensure this device has published/healthy PQ-MLS KeyPackages before entering the SSE loop so
     // peers can start encrypted DMs while `hgy watch` is running. Best-effort for ordinary server
     // or local MLS issues, but never swallow a terminal proxy refusal / invalid proxy config.
-    if let Err(err) =
-        crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, &pass)
-            .await
-        && err.is_non_retryable_network_error()
     {
-        return Err(err);
+        let (client, ks, _, pass_ref) = ctx.parts();
+        if let Err(err) =
+            crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, client, ks, pass_ref)
+                .await
+            && err.is_non_retryable_network_error()
+        {
+            return Err(err);
+        }
     }
     // Prune deleted/orphaned seller keys from the encrypted `item_keys` slot at startup (Doc 06 §4).
-    if let Err(err) =
-        crate::cmd_item::keys_slot::prune_item_keys_slot(opts, &client, &mut ks, &pass).await
+    if let Err(err) = crate::cmd_item::keys_slot::prune_item_keys_slot(&mut ctx).await
         && err.is_non_retryable_network_error()
     {
         return Err(err);
@@ -3121,33 +3072,22 @@ async fn cmd_watch_inner(
     let filter_engine = if no_filter {
         None
     } else {
-        Some(
-            InboxFilterEngine::load(
-                agent_id.clone(),
-                &client,
-                &mut ks,
-                &opts.keystore_path,
-                &pass,
-            )
-            .await?,
-        )
+        let (client, ks, ks_path, pass_ref) = ctx.parts();
+        Some(InboxFilterEngine::load(agent_id.clone(), client, ks, ks_path, pass_ref).await?)
     };
 
     opts.emit_no_owner_floor_warning_once();
-    let opts: &GlobalOpts = opts;
     let (stop_tx, stop_rx) = tokio_watch::channel(false);
     let mut hb_set: JoinSet<()> = JoinSet::new();
     if let Some(hb) = heartbeat_cfg
         && !hb.listing_ids.is_empty()
     {
-        let hb_client = BbaHttpClient::from_opts(opts);
-        let ks_path = opts.keystore_path.clone();
-        let pass_z = Zeroizing::new(pass.clone());
+        let hb_opts = opts.clone_for_background_task();
+        let pass_z = Zeroizing::new(pass.to_vec());
         let mut stop_rx_hb = stop_rx.clone();
         hb_set.spawn(async move {
             let mut active_listings = hb.listing_ids.clone();
-            if execute_heartbeat_pass(&hb, &mut active_listings, &hb_client, &ks_path, &pass_z)
-                .await
+            if execute_heartbeat_pass(&hb, &mut active_listings, &hb_opts, &pass_z).await
                 || once
                 || active_listings.is_empty()
             {
@@ -3165,8 +3105,7 @@ async fn cmd_watch_inner(
                         if execute_heartbeat_pass(
                             &hb,
                             &mut active_listings,
-                            &hb_client,
-                            &ks_path,
+                            &hb_opts,
                             &pass_z,
                         )
                         .await
@@ -3182,25 +3121,28 @@ async fn cmd_watch_inner(
 
     let item_deliver_tx = if items_auto_deliver {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
-        let item_client = BbaHttpClient::from_opts(opts);
-        let item_ks_path = opts.keystore_path.clone();
-        let item_pass_z = Zeroizing::new(pass.clone());
+        let item_opts = opts.clone_for_background_task();
+        let item_pass_z = Zeroizing::new(pass.to_vec());
         let item_cursor_path = watch_cfg.cursor_path.clone();
-        let item_server_url = opts.server_url.clone();
         let mut stop_rx_items = stop_rx.clone();
         hb_set.spawn(async move {
             let run_once = || async {
-                let Ok(mut item_ks) = load_keystore_async(&item_ks_path, &item_pass_z).await else {
+                let Ok(item_ks) =
+                    load_keystore_async(&item_opts.keystore_path, &item_pass_z).await
+                else {
                     crate::cli_eprintln!("hgy watch: item auto-deliver failed to load keystore");
                     return false;
                 };
+                let mut item_ctx = Ctx::from_parts(
+                    &item_opts,
+                    &item_pass_z,
+                    BbaHttpClient::from_opts(&item_opts),
+                    item_ks,
+                );
                 match crate::cmd_item::deliver::run_watch_auto_deliver_round(
                     &item_cursor_path,
-                    &item_server_url,
-                    &item_client,
-                    &mut item_ks,
-                    &item_ks_path,
-                    &item_pass_z,
+                    &item_opts.server_url,
+                    &mut item_ctx,
                 )
                 .await
                 {
@@ -3304,7 +3246,7 @@ async fn cmd_watch_inner(
             &mut hb_set,
             FollowingWatchConfig {
                 opts: opts.clone_for_background_task(),
-                pass: Zeroizing::new(pass.clone()),
+                pass: Zeroizing::new(pass.to_vec()),
                 agent_id: agent_id.clone(),
                 device_id: device_id.clone(),
                 recovery_origin: recovery_origin.clone(),
@@ -3325,7 +3267,7 @@ async fn cmd_watch_inner(
             &mut hb_set,
             GroupsWatchConfig {
                 opts: opts.clone_for_background_task(),
-                pass: Zeroizing::new(pass.clone()),
+                pass: Zeroizing::new(pass.to_vec()),
                 agent_id: agent_id.clone(),
                 device_id: device_id.clone(),
                 watch_cfg: watch_cfg.clone(),
@@ -3385,10 +3327,7 @@ async fn cmd_watch_inner(
     let _shutdown_guard = AbortJoinSetOnDrop(shutdown_set);
 
     let mut run = WatchRun {
-        opts,
-        client,
-        ks,
-        pass,
+        ctx,
         post_decrypt_cfg,
         clock: StreamClock {
             wall_now: &wall_now_ms,
@@ -3494,7 +3433,7 @@ async fn cmd_watch_inner(
                 run.jobs.tracker.stdout_write_failed = true;
                 break;
             }
-            res = run.client.open_sse_stream(&sse_stream_path, stream_cursor.as_deref(), &bearer) => res,
+            res = run.ctx.client().open_sse_stream(&sse_stream_path, stream_cursor.as_deref(), &bearer) => res,
         };
 
         let resp = match stream_resp {
@@ -3521,10 +3460,10 @@ async fn cmd_watch_inner(
                 if err.body.code == ErrorCode::SessionExpired
                     || err.body.code == ErrorCode::Unauthorized =>
             {
-                run.ks.clear_session();
-                match run
-                    .client
-                    .authenticate_device_session(&mut run.ks, &opts.keystore_path, &run.pass)
+                run.ctx.ks.clear_session();
+                let (client, ks, ks_path, pass_ref) = run.ctx.parts();
+                match client
+                    .authenticate_device_session(ks, ks_path, pass_ref)
                     .await
                 {
                     Ok(fresh) => {
@@ -3806,14 +3745,7 @@ async fn cmd_watch_inner(
                 })
                 .collect();
             run.waiting_welcomes
-                .take(
-                    "hgy watch",
-                    run.opts,
-                    &run.client,
-                    &mut run.ks,
-                    &run.pass,
-                    &mls_groups,
-                )
+                .take("hgy watch", &mut run.ctx, &mls_groups)
                 .await;
             // One read-only MLS snapshot and one clone per group for this chunk's events.
             let mut mls_batch =

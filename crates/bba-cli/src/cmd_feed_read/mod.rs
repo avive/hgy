@@ -1134,9 +1134,7 @@ pub(crate) async fn cmd_feed_read(
         })?
         .clone();
 
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (mutes_state, _) =
-        fetch_slot::<bba_proto::PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
+    let (mutes_state, _) = fetch_slot::<bba_proto::PersonalMutesStateV1>(&mut ctx).await?;
 
     // Run `[pre_send]` for the position-update write BEFORE consuming any private group/DM
     // messages so a policy denial never burns a disappearing message without saving `pos`.

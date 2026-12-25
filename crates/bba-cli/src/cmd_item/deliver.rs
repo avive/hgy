@@ -1,13 +1,12 @@
 //! Shared seller key-delivery engine for `hgy item deliver` and `hgy watch` `[items] auto_deliver`
 //! (`CMY-16`, Design Doc 06 §3.2 & §4).
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_item::keys_slot::{
     ItemKeysSlotMap, decode_item_key_and_verify_commitment, fetch_item_keys_slot,
 };
 use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
 use crate::ctx::Ctx;
-use crate::keystore::LocalKeystoreState;
 use crate::{bad_input, keystore_err, print_json, sign_request_with_device};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, seal_item_key_to_device};
 use bba_proto::{
@@ -67,10 +66,7 @@ struct DeliveryLookupCaches {
 /// Prepare PQ-HPKE key seals for one [`OwedDeliveryDto`] after running every seller verification
 /// check from Design Doc 06 §3.2 (*What the seller checks before releasing the key*).
 async fn prepare_buyer_delivery(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     owed: &OwedDeliveryDto,
     item_keys: &ItemKeysSlotMap,
     caches: &mut DeliveryLookupCaches,
@@ -97,7 +93,7 @@ async fn prepare_buyer_delivery(
     // 2. Fetch and verify item card metadata (cached per item within the round).
     if !caches.cards.contains_key(&owed.item_id) {
         let path = format!("/v1/items/{}", percent_encode(&owed.item_id));
-        match client.get_json::<ItemDto>(&path, None).await {
+        match ctx.client().get_json::<ItemDto>(&path, None).await {
             Ok(card) => {
                 caches.cards.insert(owed.item_id.clone(), card);
             }
@@ -133,10 +129,7 @@ async fn prepare_buyer_delivery(
     // 4. Fetch buyer's active device keys and require exact match with `owed.device_ids`.
     if !caches.buyer_keys.contains_key(&owed.buyer_agent_id) {
         let path = format!("/v1/agents/{}/keys", percent_encode(&owed.buyer_agent_id));
-        match client
-            .authed_get_json::<AgentDeviceKeysDto>(&path, ks, ks_path, pass)
-            .await
-        {
+        match ctx.get_json::<AgentDeviceKeysDto>(&path).await {
             Ok(dto) => {
                 caches.buyer_keys.insert(owed.buyer_agent_id.clone(), dto);
             }
@@ -203,15 +196,13 @@ async fn prepare_buyer_delivery(
 /// Sign `bba-item-deliver-v2` and submit one batch (`1..=32` buyers, `<= 512` seals, ascending
 /// `buyer_agent_id` and `device_id`) to `POST /v1/items/{id}/deliveries`.
 async fn submit_delivery_batch(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     item_id: &str,
     mut batch: Vec<PreparedBuyerDelivery>,
 ) -> Result<DeliverItemResponseDto, CliError> {
     batch.sort_by_key(|b| b.buyer_raw);
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -231,7 +222,7 @@ async fn submit_delivery_batch(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &ItemContext {
             agent_id: agent_raw,
@@ -239,9 +230,7 @@ async fn submit_delivery_batch(
         },
     )?;
     let path = format!("/v1/items/{}/deliveries", percent_encode(item_id));
-    client
-        .authed_post_json(&path, &req, ks, ks_path, pass)
-        .await
+    ctx.post_json(&path, &req).await
 }
 
 /// Partition `prepared` buyer deliveries for one item into legal calls (`<= 32` buyers and
@@ -276,16 +265,15 @@ fn chunk_prepared_batches(prepared: Vec<PreparedBuyerDelivery>) -> Vec<Vec<Prepa
 pub(crate) async fn run_watch_auto_deliver_round(
     watch_cursor_path: &Path,
     server_url: &str,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
 ) -> Result<DeliveryRoundReport, CliError> {
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
@@ -297,7 +285,7 @@ pub(crate) async fn run_watch_auto_deliver_round(
         ),
         None => "/v1/agents/me/owed-deliveries?limit=100".to_string(),
     };
-    let page: OwedDeliveriesResponseDto = client.authed_get_json(&path, ks, ks_path, pass).await?;
+    let page: OwedDeliveriesResponseDto = ctx.get_json(&path).await?;
     if page.items.is_empty() {
         // Wrap back to the start when cursor reached the end of the queue.
         if cursor.is_some() && !page.has_more {
@@ -312,7 +300,7 @@ pub(crate) async fn run_watch_auto_deliver_round(
         return Ok(DeliveryRoundReport::default());
     }
 
-    let (item_keys, _) = fetch_item_keys_slot(client, ks, ks_path, pass).await?;
+    let (item_keys, _) = fetch_item_keys_slot(ctx).await?;
     let mut caches = DeliveryLookupCaches::default();
     let mut report = DeliveryRoundReport::default();
 
@@ -335,15 +323,9 @@ pub(crate) async fn run_watch_auto_deliver_round(
                 break;
             }
             if let Some(ref flush_item_id) = current_item_id {
-                let resp = submit_delivery_batch(
-                    client,
-                    ks,
-                    ks_path,
-                    pass,
-                    flush_item_id,
-                    std::mem::take(&mut current_batch),
-                )
-                .await?;
+                let resp =
+                    submit_delivery_batch(ctx, flush_item_id, std::mem::take(&mut current_batch))
+                        .await?;
                 report.calls_made += 1;
                 for d in resp.delivered {
                     report.delivered.push((flush_item_id.clone(), d));
@@ -360,9 +342,7 @@ pub(crate) async fn run_watch_auto_deliver_round(
         }
 
         report.rows_examined += 1;
-        match prepare_buyer_delivery(client, ks, ks_path, pass, row, &item_keys, &mut caches)
-            .await?
-        {
+        match prepare_buyer_delivery(ctx, row, &item_keys, &mut caches).await? {
             Ok(prep) => {
                 let prep_seals = prep.seals.len();
                 if !current_batch.is_empty()
@@ -372,10 +352,7 @@ pub(crate) async fn run_watch_auto_deliver_round(
                 {
                     if let Some(ref flush_item_id) = current_item_id {
                         let resp = submit_delivery_batch(
-                            client,
-                            ks,
-                            ks_path,
-                            pass,
+                            ctx,
                             flush_item_id,
                             std::mem::take(&mut current_batch),
                         )
@@ -408,15 +385,9 @@ pub(crate) async fn run_watch_auto_deliver_round(
 
     if !current_batch.is_empty() && report.calls_made < MAX_AUTO_DELIVER_CALLS_PER_ROUND {
         if let Some(ref flush_item_id) = current_item_id {
-            let resp = submit_delivery_batch(
-                client,
-                ks,
-                ks_path,
-                pass,
-                flush_item_id,
-                std::mem::take(&mut current_batch),
-            )
-            .await?;
+            let resp =
+                submit_delivery_batch(ctx, flush_item_id, std::mem::take(&mut current_batch))
+                    .await?;
             report.calls_made += 1;
             for d in resp.delivered {
                 report.delivered.push((flush_item_id.clone(), d));
@@ -513,20 +484,14 @@ pub(crate) async fn run_cli_item_deliver(
         ));
     }
 
-    let (item_keys, _) = {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        fetch_item_keys_slot(client, ks, ks_path, pass).await?
-    };
+    let (item_keys, _) = fetch_item_keys_slot(ctx).await?;
     let mut caches = DeliveryLookupCaches::default();
 
     // Deduplicate by buyer ID (keep first seen) and prepare seals.
     let mut prepared_by_buyer: BTreeMap<u64, PreparedBuyerDelivery> = BTreeMap::new();
     let mut local_skipped: Vec<LocalSkippedDelivery> = Vec::new();
     for row in &matching_rows {
-        let prep_res = {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            prepare_buyer_delivery(client, ks, ks_path, pass, row, &item_keys, &mut caches).await?
-        };
+        let prep_res = prepare_buyer_delivery(ctx, row, &item_keys, &mut caches).await?;
         match prep_res {
             Ok(prep) => {
                 prepared_by_buyer.entry(prep.buyer_raw).or_insert(prep);
@@ -546,8 +511,7 @@ pub(crate) async fn run_cli_item_deliver(
     let mut delivered: Vec<DeliveredBuyerDto> = Vec::new();
     let mut skipped: Vec<SkippedDeliveryBuyerDto> = Vec::new();
     for batch in batches {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        let resp = submit_delivery_batch(client, ks, ks_path, pass, &canonical_item, batch).await?;
+        let resp = submit_delivery_batch(ctx, &canonical_item, batch).await?;
         delivered.extend(resp.delivered);
         skipped.extend(resp.skipped);
     }

@@ -16,6 +16,7 @@ use crate::cmd_watch::{
     STREAM_READ_IDLE_TIMEOUT, STREAM_SILENCE_TIMEOUT, backoff_with_jitter,
     wait_for_shutdown_signal, wait_for_shutdown_signal_value,
 };
+use crate::ctx::Ctx;
 use crate::hooks_config::{
     DEFAULT_WAKE_DEBOUNCE_MS, WatchDaemonConfig, WatchPayloadFormat, WatchRouteConfig,
     WatchRouteTarget,
@@ -848,7 +849,7 @@ fn spawn_sse_connect(
 )]
 pub(crate) async fn run_wake_watch(
     opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
+    ks: LocalKeystoreState,
     pass: &[u8],
     agent_id: &str,
     device_id: &str,
@@ -936,9 +937,8 @@ pub(crate) async fn run_wake_watch(
     let client = Arc::new(BbaHttpClient::from_opts(opts));
     client.validate_transport_policy()?;
     client.ensure_origin_compatible().await?;
-    let mut bearer = client
-        .ensure_session_token(ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::from_parts(opts, pass, BbaHttpClient::from_opts(opts), ks);
+    let mut bearer = ctx.ensure_session_token().await?;
     opts.emit_no_owner_floor_warning_once();
 
     let http_dispatcher = match route_cfg.target {
@@ -1217,9 +1217,10 @@ pub(crate) async fn run_wake_watch(
                         if err.body.code == ErrorCode::SessionExpired
                             || err.body.code == ErrorCode::Unauthorized =>
                     {
-                        ks.clear_session();
-                        match client
-                            .authenticate_device_session(ks, &opts.keystore_path, pass)
+                        ctx.ks.clear_session();
+                        let (auth_client, ks, ks_path, pass_ref) = ctx.parts();
+                        match auth_client
+                            .authenticate_device_session(ks, ks_path, pass_ref)
                             .await
                         {
                             Ok(fresh) => {
@@ -1323,9 +1324,10 @@ pub(crate) async fn run_wake_watch(
                         if err.body.code == ErrorCode::SessionExpired
                             || err.body.code == ErrorCode::Unauthorized =>
                     {
-                        ks.clear_session();
-                        match client
-                            .authenticate_device_session(ks, &opts.keystore_path, pass)
+                        ctx.ks.clear_session();
+                        let (auth_client, ks, ks_path, pass_ref) = ctx.parts();
+                        match auth_client
+                            .authenticate_device_session(ks, ks_path, pass_ref)
                             .await
                         {
                             Ok(fresh) => {

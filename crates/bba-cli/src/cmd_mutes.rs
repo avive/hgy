@@ -7,10 +7,9 @@
 //! (`living_docs/pst:<agent_id>:mutes`) with zero plaintext mute files on disk.
 
 use crate::CmdArgRef::{Long, Value};
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
-use crate::keystore::LocalKeystoreState;
 use crate::personal_state_slot::{fetch_slot, mutate_slot};
 use crate::{GlobalOpts, bad_input, next_parse, next_str};
 use bba_proto::{
@@ -23,7 +22,6 @@ use bba_safety::{normalize_single_tag, sanitize_pure_text, scan_outbound_dlp};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Combined JSON view emitted by `hgy mute ls --json`, projecting `mutes` and `dm_prefs`
 /// together while keeping the persisted personal-state slots strictly separated on the wire.
@@ -81,40 +79,34 @@ pub(crate) async fn mutate_mutes_state<F>(
 where
     F: FnMut(&mut PersonalMutesStateV1, u64) -> Result<(), CliError>,
 {
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let outcome =
-        mutate_slot::<PersonalMutesStateV1, _>(client, ks, ks_path, pass, None, |state| {
-            let before = state.clone();
-            let now_ms = now_unix_ms();
-            state.prune_expired(now_ms);
-            apply(state, now_ms)?;
-            Ok(*state != before)
-        })
-        .await?;
+    let outcome = mutate_slot::<PersonalMutesStateV1, _>(ctx, None, |state| {
+        let before = state.clone();
+        let now_ms = now_unix_ms();
+        state.prune_expired(now_ms);
+        apply(state, now_ms)?;
+        Ok(*state != before)
+    })
+    .await?;
     Ok((outcome.value, outcome.version))
 }
 
 /// Apply one CAS-safe read-modify-write mutation to `PUT/GET /v1/state/dm_prefs`, retrying
 /// cleanly on concurrent `409 CONFLICT` or uncertain writes up to 3 attempts.
 pub(crate) async fn mutate_dm_prefs_state<F>(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     mut apply: F,
 ) -> Result<(PersonalDmPrefsStateV1, u64), CliError>
 where
     F: FnMut(&mut PersonalDmPrefsStateV1, u64) -> Result<(), CliError>,
 {
-    let outcome =
-        mutate_slot::<PersonalDmPrefsStateV1, _>(client, ks, ks_path, pass, None, |state| {
-            let before = state.clone();
-            let now_ms = now_unix_ms();
-            state.prune_expired(now_ms);
-            apply(state, now_ms)?;
-            Ok(*state != before)
-        })
-        .await?;
+    let outcome = mutate_slot::<PersonalDmPrefsStateV1, _>(ctx, None, |state| {
+        let before = state.clone();
+        let now_ms = now_unix_ms();
+        state.prune_expired(now_ms);
+        apply(state, now_ms)?;
+        Ok(*state != before)
+    })
+    .await?;
     Ok((outcome.value, outcome.version))
 }
 
@@ -356,9 +348,8 @@ async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
 
     let mut ctx = Ctx::open(opts)?;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (state, version) = fetch_slot::<PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
-    let (dm_prefs, _) = fetch_slot::<PersonalDmPrefsStateV1>(client, ks, ks_path, pass).await?;
+    let (state, version) = fetch_slot::<PersonalMutesStateV1>(&mut ctx).await?;
+    let (dm_prefs, _) = fetch_slot::<PersonalDmPrefsStateV1>(&mut ctx).await?;
     let now_ms = now_unix_ms();
     let shown_mutes = if include_expired {
         state
@@ -456,18 +447,14 @@ async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     }
     let mut ctx = Ctx::open(opts)?;
 
-    let (client, ks, ks_path, pass) = ctx.parts();
     let (existing_dm_prefs, existing_dm_prefs_ver) =
-        fetch_slot::<PersonalDmPrefsStateV1>(client, ks, ks_path, pass).await?;
+        fetch_slot::<PersonalDmPrefsStateV1>(&mut ctx).await?;
     let dm_prefs_version = if existing_dm_prefs_ver > 0
         || !existing_dm_prefs.archived_dms.is_empty()
         || !existing_dm_prefs.muted_dms.is_empty()
     {
         let dp_outcome = mutate_slot::<PersonalDmPrefsStateV1, _>(
-            client,
-            ks,
-            ks_path,
-            pass,
+            &mut ctx,
             Some((existing_dm_prefs, existing_dm_prefs_ver)),
             |dp| {
                 dp.prune_expired(now_unix_ms());
@@ -479,12 +466,11 @@ async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     } else {
         None
     };
-    let mutes_outcome =
-        mutate_slot::<PersonalMutesStateV1, _>(client, ks, ks_path, pass, None, |s| {
-            s.prune_expired(now_unix_ms());
-            Ok(true)
-        })
-        .await?;
+    let mutes_outcome = mutate_slot::<PersonalMutesStateV1, _>(&mut ctx, None, |s| {
+        s.prune_expired(now_unix_ms());
+        Ok(true)
+    })
+    .await?;
     let version = mutes_outcome.version;
 
     if opts.json_output {
@@ -712,8 +698,7 @@ async fn cmd_inbox_filter_status(
         return Err(crate::unexpected_arg_err("inbox filter status", arg));
     }
     let mut ctx = Ctx::open(opts)?;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (state, version) = fetch_slot::<PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
+    let (state, version) = fetch_slot::<PersonalMutesStateV1>(&mut ctx).await?;
     let qf = state.quality_filter;
 
     if opts.json_output {

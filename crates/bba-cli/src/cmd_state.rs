@@ -417,12 +417,8 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
     };
 
-    let (client, ks, ks_path, pass) = ctx.parts();
     match put_slot_plain(
-        client,
-        ks,
-        ks_path,
-        pass,
+        &mut ctx,
         &slot,
         effective_expected_version,
         payload_text.as_bytes(),
@@ -494,8 +490,7 @@ async fn cmd_state_sync(
         let view: PersonalStateViewDto = ctx.get_json(&path).await?;
         let (plain, cur_version) =
             decrypt_slot_plain(&agent_id, &device_id, &slot, &ctx.ks, &view)?;
-        let (client, ks, ks_path, pass) = ctx.parts();
-        match put_slot_plain(client, ks, ks_path, pass, &slot, cur_version, &plain).await {
+        match put_slot_plain(&mut ctx, &slot, cur_version, &plain).await {
             Ok(resp) => {
                 emit_sync_output(opts, &resp)?;
                 return Ok(());

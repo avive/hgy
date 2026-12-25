@@ -1,7 +1,7 @@
 //! Encrypted `item_keys` personal-state slot management, seller key pruning, and crash-safe
 //! staging recovery (`items-staging.enc`) for Paid Text Items (`CMY-16`, Design Doc 06 §3.2 & §4).
 
-use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::cmd_item::staging::{
     ItemsStagingFileV1, build_signed_create_item_json, fresh_item_idempotency_key,
@@ -9,12 +9,11 @@ use crate::cmd_item::staging::{
 };
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
 use crate::personal_state_slot::{
     PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
 };
-use crate::{GlobalOpts, keystore_err, sign_request_with_device};
+use crate::{keystore_err, sign_request_with_device};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, item_key_commitment};
 use bba_proto::{
     ErrorCode, IdKind, ItemDto, ItemListResponseDto, ItemReceivedRequestDto,
@@ -23,7 +22,6 @@ use bba_proto::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 use zeroize::Zeroizing;
 
 pub(crate) const ITEM_KEYS_SLOT: &str = "item_keys";
@@ -88,12 +86,9 @@ impl PersonalStateSlot for ItemKeysSlotMap {
 
 /// Fetch and decrypt `GET /v1/state/item_keys`, returning an empty map and version `0` on `404`.
 pub(crate) async fn fetch_item_keys_slot(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
 ) -> Result<(ItemKeysSlotMap, u64), CliError> {
-    fetch_slot::<ItemKeysSlotMap>(client, ks, ks_path, pass).await
+    fetch_slot::<ItemKeysSlotMap>(ctx).await
 }
 
 /// Apply a deterministic mutation closure to the encrypted `item_keys` personal-state slot with
@@ -106,10 +101,7 @@ pub(crate) async fn commit_item_keys_mutation<F>(
 where
     F: FnMut(&mut ItemKeysSlotMap) -> bool,
 {
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let outcome =
-        mutate_slot::<ItemKeysSlotMap, _>(client, ks, ks_path, pass, None, |map| Ok(mutate(map)))
-            .await?;
+    let outcome = mutate_slot::<ItemKeysSlotMap, _>(ctx, None, |map| Ok(mutate(map))).await?;
     Ok((outcome.wrote, outcome.version, outcome.value))
 }
 
@@ -203,10 +195,7 @@ pub(crate) async fn remove_item_key_from_slot(
 /// [`bba_proto::MAX_SELLER_OWN_ITEMS_LIMIT`] rows one page scans: an item the operator removed while
 /// deliveries were owed keeps its row, and its key, until they are delivered.
 pub(crate) async fn fetch_all_seller_own_items(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
 ) -> Result<Vec<ItemDto>, CliError> {
     let mut items = Vec::new();
     let mut before: Option<String> = None;
@@ -219,7 +208,7 @@ pub(crate) async fn fetch_all_seller_own_items(
             ),
             None => "/v1/agents/me/items?limit=100".to_string(),
         };
-        let page: ItemListResponseDto = client.authed_get_json(&path, ks, ks_path, pass).await?;
+        let page: ItemListResponseDto = ctx.get_json(&path).await?;
         items.extend(page.items);
         before = super::advance_item_scan_cursor(
             &mut seen_cursors,
@@ -242,12 +231,7 @@ pub(crate) async fn fetch_all_seller_own_items(
 
 /// Fetch all item IDs currently owing a delivery to any buyer, paging through all pages so slot
 /// pruning never drops the encryption key of an item with pending deliveries past row 1,000.
-async fn fetch_owed_item_ids(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-) -> Result<HashSet<String>, CliError> {
+async fn fetch_owed_item_ids(ctx: &mut Ctx<'_>) -> Result<HashSet<String>, CliError> {
     let mut owed_items = HashSet::new();
     let mut after: Option<String> = None;
     let mut seen_cursors = HashSet::new();
@@ -259,8 +243,7 @@ async fn fetch_owed_item_ids(
             ),
             None => "/v1/agents/me/owed-deliveries?limit=100".to_string(),
         };
-        let page: OwedDeliveriesResponseDto =
-            client.authed_get_json(&path, ks, ks_path, pass).await?;
+        let page: OwedDeliveriesResponseDto = ctx.get_json(&path).await?;
         for row in &page.items {
             owed_items.insert(row.item_id.clone());
         }
@@ -295,17 +278,16 @@ async fn fetch_owed_item_ids(
 /// - Reading `items-staging.enc` before `/v1/agents/me/items` guarantees a concurrent local
 ///   create completing mid-prune is caught either in `staged_commitments` (before staging
 ///   removal) or in `own_items` (since `POST /v1/items` commits before staging removal).
-pub(crate) async fn prune_item_keys_slot(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-) -> Result<usize, CliError> {
-    let agent_id = ks
+pub(crate) async fn prune_item_keys_slot(ctx: &mut Ctx<'_>) -> Result<usize, CliError> {
+    let opts = ctx.opts;
+    let pass = ctx.passphrase;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
@@ -314,8 +296,7 @@ pub(crate) async fn prune_item_keys_slot(
 
     let mut last_err: Option<CliError> = None;
     for attempt in 0..MAX_ITEM_KEYS_CAS_ATTEMPTS {
-        let (mut map, version) =
-            fetch_item_keys_slot(client, ks, &opts.keystore_path, pass).await?;
+        let (mut map, version) = fetch_item_keys_slot(ctx).await?;
         if map.is_empty() {
             return Ok(0);
         }
@@ -337,10 +318,10 @@ pub(crate) async fn prune_item_keys_slot(
             })
             .unwrap_or_default();
 
-        let own_items = fetch_all_seller_own_items(client, ks, &opts.keystore_path, pass).await?;
+        let own_items = fetch_all_seller_own_items(ctx).await?;
         let has_any_deleted = own_items.iter().any(|it| it.state == ItemState::Deleted);
         let owed_item_ids = if has_any_deleted {
-            fetch_owed_item_ids(client, ks, &opts.keystore_path, pass).await?
+            fetch_owed_item_ids(ctx).await?
         } else {
             HashSet::new()
         };
@@ -375,7 +356,7 @@ pub(crate) async fn prune_item_keys_slot(
             return Ok(0);
         }
 
-        match put_slot(client, ks, &opts.keystore_path, pass, &map, version).await {
+        match put_slot(ctx, &map, version).await {
             Ok(_) => return Ok(removed_count),
             Err(err) => {
                 let retryable = ItemKeysSlotMap::is_retryable_cas_conflict(&err)

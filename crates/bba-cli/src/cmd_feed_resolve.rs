@@ -120,8 +120,7 @@ impl PersonalStateSlot for NamedFeedsDocV1 {
 
 /// Fetch and decrypt `GET /v1/state/feeds`, returning `(NamedFeedsDocV1::default(), 0)` on `404`.
 pub(crate) async fn fetch_feeds_doc(ctx: &mut Ctx<'_>) -> Result<(NamedFeedsDocV1, u64), CliError> {
-    let (client, ks, ks_path, pass) = ctx.parts();
-    fetch_slot::<NamedFeedsDocV1>(client, ks, ks_path, pass).await
+    fetch_slot::<NamedFeedsDocV1>(ctx).await
 }
 
 /// Returns `true` when an earlier ambiguous write attempt (`PUT /v1/state/feeds` whose HTTP
@@ -199,12 +198,10 @@ pub(crate) async fn commit_feed_mutation_after_pre_send(
     initial_snapshot: Option<(NamedFeedsDocV1, u64)>,
     op: &FeedMutationOp,
 ) -> Result<(NamedFeedsDocV1, u64, bool), CliError> {
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let outcome =
-        mutate_slot::<NamedFeedsDocV1, _>(client, ks, ks_path, pass, initial_snapshot, |doc| {
-            doc.apply_op(op).map_err(map_named_feeds_err)
-        })
-        .await?;
+    let outcome = mutate_slot::<NamedFeedsDocV1, _>(ctx, initial_snapshot, |doc| {
+        doc.apply_op(op).map_err(map_named_feeds_err)
+    })
+    .await?;
     let changed = outcome.wrote
         || (outcome.saw_ambiguous_write && op_converged_after_ambiguous_write(&outcome.value, op));
     Ok((outcome.value, outcome.version, changed))

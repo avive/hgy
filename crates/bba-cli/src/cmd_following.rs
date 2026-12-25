@@ -267,9 +267,7 @@ pub(crate) async fn run_following_read(
 ) -> Result<(), CliError> {
     let mut ctx = Ctx::open(opts)?;
 
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (mutes_state, _) =
-        fetch_slot::<bba_proto::PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
+    let (mutes_state, _) = fetch_slot::<bba_proto::PersonalMutesStateV1>(&mut ctx).await?;
     let path = build_posts_query_path(&PostsQueryParams {
         scope: "following",
         id: None,
@@ -926,9 +924,7 @@ async fn cmd_following_prefs(
         return Err(unexpected_arg_err("following prefs", arg));
     }
     let mut ctx = Ctx::open(opts)?;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (state, version) =
-        fetch_slot::<bba_proto::PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
+    let (state, version) = fetch_slot::<bba_proto::PersonalMutesStateV1>(&mut ctx).await?;
     let active = state.without_expired(now_unix_ms());
 
     if opts.json_output {

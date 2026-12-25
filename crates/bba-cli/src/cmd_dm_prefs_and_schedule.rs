@@ -81,8 +81,7 @@ pub(crate) async fn cmd_dm_archive(
     let mut ctx = Ctx::open(opts)?;
 
     let unarchive_on_new_message = !stay_archived;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, now| {
+    let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, now| {
         if !s.archived_dms.contains_key(&dm_id) && s.archived_dms.len() >= MAX_DM_PREFS {
             return Err(CliError::local(
                 ErrorCode::InvalidInput,
@@ -136,8 +135,7 @@ pub(crate) async fn cmd_dm_unarchive(
     let mut ctx = Ctx::open(opts)?;
 
     let mut removed = false;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, _now| {
+    let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, _now| {
         removed = s.archived_dms.remove(&dm_id).is_some();
         Ok(())
     })
@@ -183,8 +181,7 @@ pub(crate) async fn cmd_dm_mute(
 
     let resolved_channel_id = lookup_active_dm_channel_id(&mut ctx, &dm_id).await?;
 
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, now| {
+    let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, now| {
         if !s.muted_dms.contains_key(&dm_id) && s.muted_dms.len() >= MAX_DM_PREFS {
             return Err(CliError::local(
                 ErrorCode::InvalidInput,
@@ -242,8 +239,7 @@ pub(crate) async fn cmd_dm_unmute(
     let mut ctx = Ctx::open(opts)?;
 
     let mut removed = false;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, _now| {
+    let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, _now| {
         removed = s.muted_dms.remove(&dm_id).is_some();
         Ok(())
     })

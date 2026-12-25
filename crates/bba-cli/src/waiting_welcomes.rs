@@ -2,10 +2,8 @@
 //! takes them just before it opens the MLS state for the owner's hook, so that the hook gets the
 //! text of the first messages of a new DM or group.
 
-use crate::GlobalOpts;
 use crate::blocking_io::run_blocking;
-use crate::client::BbaHttpClient;
-use crate::keystore::LocalKeystoreState;
+use crate::ctx::Ctx;
 use crate::mls_state::{device_groups_dir, resolve_mls_state_path};
 use crate::mls_sync::MlsSession;
 use bba_proto::{IdKind, parse_typed_id};
@@ -27,18 +25,11 @@ impl WaitingWelcomes {
     /// Join each of `groups` that this device holds no keys for, if a Welcome waits for it. Nothing
     /// is taken while another `hgy` holds the MLS state, and a failure is only printed: the hook
     /// then gets the notice with the command to read the message.
-    pub(crate) async fn take(
-        &mut self,
-        command: &str,
-        opts: &GlobalOpts,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        pass: &[u8],
-        groups: &[String],
-    ) {
+    pub(crate) async fn take(&mut self, command: &str, ctx: &mut Ctx<'_>, groups: &[String]) {
         let state_path =
-            resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-        let Some(joined) = ks
+            resolve_mls_state_path(ctx.opts.mls_state_path.as_deref(), &ctx.opts.keystore_path);
+        let Some(joined) = ctx
+            .ks
             .device_id
             .as_deref()
             .and_then(|id| device_groups_dir(&state_path, id).ok())
@@ -66,12 +57,19 @@ impl WaitingWelcomes {
         if missing.is_empty() {
             return;
         }
-        let Ok(Some(mut session)) =
-            MlsSession::open_if_exists_async(opts, ks, pass, Some(Duration::ZERO)).await
+        let Ok(Some(mut session)) = MlsSession::open_if_exists_async(
+            ctx.opts,
+            &ctx.ks,
+            ctx.passphrase,
+            Some(Duration::ZERO),
+        )
+        .await
         else {
             return;
         };
         let work = async {
+            let opts = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             for group in missing {
                 self.tried.insert(group.clone(), Instant::now());
                 if let Err(err) = session

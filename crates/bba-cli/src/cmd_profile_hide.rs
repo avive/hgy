@@ -697,9 +697,7 @@ pub(crate) async fn cmd_profile_hide(
     for attempt in 0..MAX_HIDE_CAS_ATTEMPTS {
         // Read the slot before the profile so any concurrent hide that saved at `V` is observed
         // with `profile_version == V` (or already cleared at `V + 1`), never pruned mid-flight.
-        let (client, ks, ks_path, pass) = ctx.parts();
-        let (mut state, slot_ver) =
-            fetch_slot::<ProfileHiddenStateV1>(client, ks, ks_path, pass).await?;
+        let (mut state, slot_ver) = fetch_slot::<ProfileHiddenStateV1>(&mut ctx).await?;
         let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
         let orig_state = state.clone();
 
@@ -720,8 +718,7 @@ pub(crate) async fn cmd_profile_hide(
         }
 
         if state != orig_state {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            match put_slot(client, ks, ks_path, pass, &state, slot_ver).await {
+            match put_slot(&mut ctx, &state, slot_ver).await {
                 Ok(_) => {}
                 Err(err)
                     if (ProfileHiddenStateV1::is_retryable_cas_conflict(&err)
@@ -802,9 +799,7 @@ pub(crate) async fn cmd_profile_unhide(
     for attempt in 0..MAX_HIDE_CAS_ATTEMPTS {
         // Read the slot before the profile so an overlapping hide at `V` is never mistaken for a
         // completed restore left over from a lost slot-cleanup answer.
-        let (client, ks, ks_path, pass) = ctx.parts();
-        let (state, slot_ver) =
-            fetch_slot::<ProfileHiddenStateV1>(client, ks, ks_path, pass).await?;
+        let (state, slot_ver) = fetch_slot::<ProfileHiddenStateV1>(&mut ctx).await?;
         let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
 
         let mut to_restore: Vec<HideableField> = Vec::new();
@@ -849,12 +844,8 @@ pub(crate) async fn cmd_profile_unhide(
         // provably post-capture leftover entries from the encrypted slot. Re-reading through
         // `mutate_slot` retries CAS conflicts and uncertain writes cleanly without re-running
         // `PATCH /v1/agents/me`.
-        let (client, ks, ks_path, pass) = ctx.parts();
         let _ = mutate_slot::<ProfileHiddenStateV1, _>(
-            client,
-            ks,
-            ks_path,
-            pass,
+            &mut ctx,
             Some((state, slot_ver)),
             |slot_state| {
                 let before = slot_state.clone();
@@ -933,8 +924,7 @@ pub(crate) async fn cmd_profile_hidden(
     })?;
 
     let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (state, _) = fetch_slot::<ProfileHiddenStateV1>(client, ks, ks_path, pass).await?;
+    let (state, _) = fetch_slot::<ProfileHiddenStateV1>(&mut ctx).await?;
 
     let hidden: Vec<&'static str> = HideableField::ALL
         .iter()

@@ -541,10 +541,7 @@ pub(super) async fn exec_item_get(
 
     // Obtain and commitment-check `K_item`.
     let item_key: Zeroizing<[u8; ITEM_KEY_BYTES]> = if is_seller {
-        let (slot_map, _) = {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            fetch_item_keys_slot(client, ks, ks_path, pass).await?
-        };
+        let (slot_map, _) = fetch_item_keys_slot(ctx).await?;
         let entry = slot_map.get(&pinned_key_commitment_hex).ok_or_else(|| {
             bad_input(format!(
                 "item_key_missing: `item_keys` slot does not contain key for {item_id}"

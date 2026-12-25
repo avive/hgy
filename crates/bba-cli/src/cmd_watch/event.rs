@@ -281,15 +281,7 @@ impl WatchRun<'_> {
 
         let mut dec = match self
             .decrypt_ctx
-            .decrypt_and_frame(
-                item,
-                &self.client,
-                &mut self.ks,
-                &self.opts.keystore_path,
-                &self.pass,
-                self.post_decrypt_cfg.as_ref(),
-                true,
-            )
+            .decrypt_and_frame(item, &mut self.ctx, self.post_decrypt_cfg.as_ref(), true)
             .await
         {
             Ok(d) => d,
@@ -438,20 +430,9 @@ impl WatchRun<'_> {
                 quality_filter_status: None,
             };
         };
-        let ks_path = &self.opts.keystore_path;
+        engine.maybe_refresh_for_watch(&mut self.ctx).await;
         engine
-            .maybe_refresh_for_watch(&self.client, &mut self.ks, ks_path, &self.pass)
-            .await;
-        engine
-            .evaluate(
-                dec,
-                item,
-                &self.client,
-                &mut self.ks,
-                ks_path,
-                &self.pass,
-                now_unix_ms(),
-            )
+            .evaluate(dec, item, &mut self.ctx, now_unix_ms())
             .await
     }
 
@@ -489,16 +470,7 @@ impl WatchRun<'_> {
             }
         } else if item.lane == "dm"
             && let Some(gid) = item.context_id.as_deref()
-            && self
-                .group_classifier
-                .is_group(
-                    gid,
-                    &self.client,
-                    &mut self.ks,
-                    &self.opts.keystore_path,
-                    &self.pass,
-                )
-                .await
+            && self.group_classifier.is_group(gid, &mut self.ctx).await
         {
             dec.route = "on_group_message";
         }
@@ -551,10 +523,7 @@ impl WatchRun<'_> {
                 dec.route,
                 &item.lane,
                 item.context_id.as_deref(),
-                &self.client,
-                &mut self.ks,
-                &self.opts.keystore_path,
-                &self.pass,
+                &mut self.ctx,
             )
             .await;
         let mut opened = OpenedMls {
@@ -572,7 +541,14 @@ impl WatchRun<'_> {
         let raw = match claim {
             _ if crate::inbox_decrypt::in_memory_decrypt_off_for_tests() => Ok(None),
             Some((gid, mid)) => mls_batch
-                .decrypt_claimed_raw_async(self.opts, &self.ks, &self.pass, item, gid, mid)
+                .decrypt_claimed_raw_async(
+                    self.ctx.opts,
+                    &self.ctx.ks,
+                    self.ctx.passphrase,
+                    item,
+                    gid,
+                    mid,
+                )
                 .await
                 .map(|read| match read {
                     ClaimedMlsRawRead::Readable(raw) => Some(raw),
@@ -597,7 +573,7 @@ impl WatchRun<'_> {
                     ClaimedMlsRawRead::NotReadable => None,
                 }),
             None => mls_batch
-                .replay_sealed_raw_async(self.opts, &self.ks, &self.pass, item)
+                .replay_sealed_raw_async(self.ctx.opts, &self.ctx.ks, self.ctx.passphrase, item)
                 .await
                 .map(|read| match read {
                     MlsReplayRawRead::Readable(raw) => Some(raw),
@@ -623,15 +599,8 @@ impl WatchRun<'_> {
         }
         let decrypted = match raw {
             Ok(Some(raw)) => {
-                raw.render_with_ctx(
-                    is_group_or_stream,
-                    &mut self.decrypt_ctx,
-                    &self.client,
-                    &self.ks,
-                    &self.opts.keystore_path,
-                    &self.pass,
-                )
-                .await
+                raw.render_with_ctx(is_group_or_stream, &mut self.decrypt_ctx, &mut self.ctx)
+                    .await
             }
             Ok(None) => None,
             Err(e) => {

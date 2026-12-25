@@ -378,11 +378,7 @@ pub(crate) async fn cmd_item(
         _ => None,
     };
     let matched_create = recover_pending_staging_with_match(&mut ctx, create_fp).await?;
-    {
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = prune_item_keys_slot(opts_ref, client, ks, pass).await;
-    }
+    let _ = prune_item_keys_slot(&mut ctx).await;
 
     match parsed {
         ParsedItemAuthCmd::Create(args) => match matched_create {
@@ -1255,8 +1251,7 @@ async fn exec_item_update(ctx: &mut Ctx<'_>, args: ParsedItemUpdateArgs) -> Resu
 
     // If the item was just deleted, prune `item_keys` immediately (best-effort).
     if updated.state == ItemState::Deleted {
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = prune_item_keys_slot(opts, client, ks, pass).await;
+        let _ = prune_item_keys_slot(ctx).await;
     }
 
     if opts.json_output {

@@ -823,12 +823,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let dm_prefs = if no_filter && !only_archived {
         bba_proto::PersonalDmPrefsStateV1::default()
     } else {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        crate::personal_state_slot::fetch_slot::<bba_proto::PersonalDmPrefsStateV1>(
-            client, ks, ks_path, pass,
-        )
-        .await?
-        .0
+        crate::personal_state_slot::fetch_slot::<bba_proto::PersonalDmPrefsStateV1>(&mut ctx)
+            .await?
+            .0
     };
     let now_ms = now_unix_ms();
 
@@ -1295,29 +1292,25 @@ async fn cmd_dm_action(
     // suppressed immediately without waiting on `/v1/dms` refreshes.
     if action == DmRequestAction::Accept
         && let Some(ref chn_id) = resp.group_id
+        && let Ok((prefs, _)) =
+            crate::personal_state_slot::fetch_slot::<bba_proto::PersonalDmPrefsStateV1>(&mut ctx)
+                .await
+        && prefs
+            .muted_dms
+            .get(&dm_id_str)
+            .is_some_and(|e| e.group_id.is_none())
     {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        if let Ok((prefs, _)) = crate::personal_state_slot::fetch_slot::<
-            bba_proto::PersonalDmPrefsStateV1,
-        >(client, ks, ks_path, pass)
-        .await
-            && prefs
-                .muted_dms
-                .get(&dm_id_str)
-                .is_some_and(|e| e.group_id.is_none())
-        {
-            let chn_clone = chn_id.clone();
-            let dm_clone = dm_id_str.clone();
-            let _ = crate::cmd_mutes::mutate_dm_prefs_state(client, ks, ks_path, pass, |s, _| {
-                if let Some(entry) = s.muted_dms.get_mut(&dm_clone)
-                    && entry.group_id.is_none()
-                {
-                    entry.group_id = Some(chn_clone.clone());
-                }
-                Ok(())
-            })
-            .await;
-        }
+        let chn_clone = chn_id.clone();
+        let dm_clone = dm_id_str.clone();
+        let _ = crate::cmd_mutes::mutate_dm_prefs_state(&mut ctx, |s, _| {
+            if let Some(entry) = s.muted_dms.get_mut(&dm_clone)
+                && entry.group_id.is_none()
+            {
+                entry.group_id = Some(chn_clone.clone());
+            }
+            Ok(())
+        })
+        .await;
     }
     if action == DmRequestAction::Accept {
         let opts_ref = ctx.opts;

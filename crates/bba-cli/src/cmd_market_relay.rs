@@ -495,12 +495,9 @@ async fn cmd_market_relay_reply(
     // An unverified message (including legacy unsigned items or messages signed by a revoked
     // device) is refused with exit 3 (`INVALID_SIGNATURE`).
     let mut decrypt_ctx = InboxDecryptContext::new(sender_agent_id.clone());
-    let dec = {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        decrypt_ctx
-            .decrypt_and_frame(&selected, client, ks, ks_path, pass, None, false)
-            .await?
-    };
+    let dec = decrypt_ctx
+        .decrypt_and_frame(&selected, &mut ctx, None, false)
+        .await?;
     if let Some(lookup_err) = dec.sender_key_lookup_error {
         return Err(lookup_err);
     }
@@ -889,12 +886,9 @@ async fn cmd_market_relay_read(
                 continue;
             }
 
-            let dec = {
-                let (client, ks, ks_path, pass) = ctx.parts();
-                decrypt_ctx
-                    .decrypt_and_frame(item, client, ks, ks_path, pass, post_decrypt_cfg, false)
-                    .await?
-            };
+            let dec = decrypt_ctx
+                .decrypt_and_frame(item, &mut ctx, post_decrypt_cfg, false)
+                .await?;
             if let Some(lookup_err) = dec.sender_key_lookup_error {
                 // Never misclassify an item as unverified (or allow Quality Filter to hide it)
                 // when `GET /v1/agents/{id}/keys` failed due to a transient outage (429 / 5xx /
@@ -915,10 +909,7 @@ async fn cmd_market_relay_read(
                 break;
             }
             let decision = if let Some(ref mut engine) = filter_engine {
-                let (client, ks, ks_path, pass) = ctx.parts();
-                engine
-                    .evaluate(&dec, item, client, ks, ks_path, pass, eval_now_ms)
-                    .await
+                engine.evaluate(&dec, item, &mut ctx, eval_now_ms).await
             } else {
                 FilterDecision::Pass {
                     quality_filter_status: None,

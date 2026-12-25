@@ -9,8 +9,9 @@
 //! disk, logged, or interpolated into errors.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
+use crate::ctx::Ctx;
 use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
     HpkePrivateKey, PersonalStateContext, PersonalStateDeviceKey, PersonalStateError,
@@ -21,7 +22,6 @@ use bba_proto::{
     PersonalMutesStateV1, PersonalStateViewDto, PutEncryptedPersonalStateDto,
     PutPersonalStateResponseDto, b64_decode, b64_encode, parse_typed_id,
 };
-use std::path::Path;
 use zeroize::Zeroizing;
 
 /// Open one encrypted personal state slot response into RAM for `(agent_id, device_id)`.
@@ -83,28 +83,23 @@ pub(crate) fn decrypt_slot_plain(
 /// Seal `plaintext` for all currently active non-revoked devices of the authenticated agent and
 /// persist it via CAS-guarded `PUT /v1/state/<slot>` (`protocol_version = 2`).
 pub(crate) async fn put_slot_plain(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     slot: &str,
     expected_version: u64,
     plaintext: &[u8],
 ) -> Result<PutPersonalStateResponseDto, CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"))?;
+    let agent_id =
+        ctx.ks.agent_id.clone().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
+        })?;
+    let device_id =
+        ctx.ks.device_id.clone().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
+        })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
 
     let keys_path = format!("/v1/agents/{}/keys", percent_encode(&agent_id));
-    let keys_dto: AgentDeviceKeysDto = client
-        .authed_get_json(&keys_path, ks, ks_path, pass)
-        .await?;
+    let keys_dto: AgentDeviceKeysDto = ctx.get_json(&keys_path).await?;
 
     let mut owned_keys: Vec<(String, CipherSuiteId, Vec<u8>)> =
         Vec::with_capacity(keys_dto.active_devices.len());
@@ -153,7 +148,7 @@ pub(crate) async fn put_slot_plain(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &PersonalStateContext {
             agent_id: agent_raw,
@@ -161,7 +156,7 @@ pub(crate) async fn put_slot_plain(
         },
     )?;
     let path = format!("/v1/state/{slot}");
-    client.authed_put_json(&path, &req, ks, ks_path, pass).await
+    ctx.put_json(&path, &req).await
 }
 
 /// Codec and optimistic-CAS conflict policy for one typed personal state slot.
@@ -213,51 +208,36 @@ pub(crate) fn decrypt_slot_view<S: PersonalStateSlot>(
 
 /// Fetch and decrypt `GET /v1/state/<S::SLOT>` into RAM (`404` -> `(S::empty(), 0)`).
 pub(crate) async fn fetch_slot<S: PersonalStateSlot>(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
 ) -> Result<(S, u64), CliError> {
-    let agent_id = ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
-    let device_id = ks
-        .device_id
-        .clone()
-        .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"))?;
+    let agent_id =
+        ctx.ks.agent_id.clone().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
+        })?;
+    let device_id =
+        ctx.ks.device_id.clone().ok_or_else(|| {
+            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
+        })?;
 
     let path = format!("/v1/state/{}", S::SLOT);
-    let view: PersonalStateViewDto = match client.authed_get_json(&path, ks, ks_path, pass).await {
+    let view: PersonalStateViewDto = match ctx.get_json(&path).await {
         Ok(v) => v,
         Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
             return Ok((S::empty(), 0));
         }
         Err(e) => return Err(e),
     };
-    decrypt_slot_view(&agent_id, &device_id, ks, &view)
+    decrypt_slot_view(&agent_id, &device_id, &ctx.ks, &view)
 }
 
 /// Encode, seal for all active devices, and persist `value` to `PUT /v1/state/<S::SLOT>`.
 pub(crate) async fn put_slot<S: PersonalStateSlot>(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     value: &S,
     expected_version: u64,
 ) -> Result<PutPersonalStateResponseDto, CliError> {
     let plaintext = value.encode()?;
-    put_slot_plain(
-        client,
-        ks,
-        ks_path,
-        pass,
-        S::SLOT,
-        expected_version,
-        &plaintext,
-    )
-    .await
+    put_slot_plain(ctx, S::SLOT, expected_version, &plaintext).await
 }
 
 /// Result of one [`mutate_slot`] read-modify-write cycle.
@@ -283,10 +263,7 @@ pub(crate) struct MutateSlotOutcome<S> {
 /// `mutate` against the fresh state, and writes only if `mutate` still returns `Ok(true)` using
 /// the version just read.
 pub(crate) async fn mutate_slot<S, F>(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     mut initial_snapshot: Option<(S, u64)>,
     mut mutate: F,
 ) -> Result<MutateSlotOutcome<S>, CliError>
@@ -299,7 +276,7 @@ where
     for attempt in 0..S::MAX_CAS_ATTEMPTS {
         let (mut value, version) = match initial_snapshot.take() {
             Some(pair) => pair,
-            None => fetch_slot::<S>(client, ks, ks_path, pass).await?,
+            None => fetch_slot::<S>(ctx).await?,
         };
         let should_write = mutate(&mut value)?;
         if !should_write {
@@ -310,7 +287,7 @@ where
                 saw_ambiguous_write,
             });
         }
-        match put_slot(client, ks, ks_path, pass, &value, version).await {
+        match put_slot(ctx, &value, version).await {
             Ok(resp) => {
                 return Ok(MutateSlotOutcome {
                     value,
