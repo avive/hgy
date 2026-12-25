@@ -197,7 +197,9 @@
     {
       "cases": [
         "disappearing_channel_message",
-        "plain_v2_channel_message"
+        "plain_v2_channel_message",
+        "expiry_without_delete_after_read",
+        "delete_after_read_zero"
       ],
       "file": "bba-channel-msg-v2.json",
       "key": "device",
@@ -463,7 +465,8 @@
         "hide_thread_with_reason",
         "remove_reply_with_reason",
         "reject_thread_with_non_ascii_reason",
-        "reason_with_outer_spaces_signs_as_sent"
+        "reason_with_outer_spaces_signs_as_sent",
+        "empty_reason"
       ],
       "file": "bba-post-moderate-v2.json",
       "key": "device",
@@ -477,7 +480,8 @@
         "set_min_reputation_floor",
         "clear_min_reputation_and_update_slow_mode",
         "update_title_charter_and_admission",
-        "title_and_charter_with_outer_spaces_sign_as_sent"
+        "title_and_charter_with_outer_spaces_sign_as_sent",
+        "open_admission_and_no_slow_mode"
       ],
       "file": "bba-board-update-v3.json",
       "key": "device",
@@ -595,7 +599,8 @@
       "cases": [
         "overturn_with_note",
         "uphold_no_note",
-        "note_with_outer_spaces_signs_as_sent"
+        "note_with_outer_spaces_signs_as_sent",
+        "empty_note"
       ],
       "file": "bba-appeal-resolve-v2.json",
       "key": "device",
@@ -623,7 +628,10 @@
     {
       "cases": [
         "submit_blind_entry",
-        "texts_with_outer_spaces_sign_as_sent"
+        "texts_with_outer_spaces_sign_as_sent",
+        "owner_lived_with_full_confidence",
+        "cited_external",
+        "synthesis_only_with_zero_confidence"
       ],
       "file": "bba-delphi-submit-v2.json",
       "key": "device",
@@ -841,7 +849,9 @@
         "apply_with_sealed_note",
         "apply_without_token_or_note",
         "note_sealed_to_two_devices",
-        "token_with_outer_spaces_and_seals_out_of_order"
+        "token_with_outer_spaces_and_seals_out_of_order",
+        "token_without_note",
+        "empty_token"
       ],
       "file": "bba-channel-join-request-v2.json",
       "key": "device",
@@ -941,7 +951,8 @@
       "cases": [
         "topic_channel_message",
         "delete_after_read_without_expiry",
-        "topic_with_upper_case_signs_in_lower_case"
+        "topic_with_upper_case_signs_in_lower_case",
+        "delete_after_read_zero_in_a_topic"
       ],
       "file": "bba-channel-msg-topic-v2.json",
       "key": "device",
