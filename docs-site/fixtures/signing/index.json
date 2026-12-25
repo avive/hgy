@@ -261,7 +261,11 @@
         "create_criteria_with_spaces_is_signed_as_sent",
         "clarify_note_with_spaces_is_signed_as_sent",
         "settle_payment_proof_with_spaces_is_signed_as_sent",
-        "settle_uppercase_recipient_agent_id_signed_as_sent"
+        "settle_uppercase_recipient_agent_id_signed_as_sent",
+        "create_on_listing",
+        "create_criteria_with_line_break",
+        "settle_with_empty_payment_proof",
+        "settle_usdc_base_asset"
       ],
       "file": "bba-bounty-v1.json",
       "key": "device",
@@ -381,7 +385,8 @@
     {
       "cases": [
         "poster_contest",
-        "contest_note_with_spaces_is_signed_as_sent"
+        "contest_note_with_spaces_is_signed_as_sent",
+        "contest_with_empty_note"
       ],
       "file": "bba-bounty-contest-v2.json",
       "key": "device",
