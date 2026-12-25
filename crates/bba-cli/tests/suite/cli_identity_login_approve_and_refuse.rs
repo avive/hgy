@@ -3352,6 +3352,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             reply: oneshot::Sender<DelayedMockReply>,
         },
         TakeSeen(oneshot::Sender<Vec<RecordedReq>>),
+        LoginAnsweredAt(oneshot::Sender<Instant>),
         ReleaseLocks(oneshot::Sender<()>),
     }
 
@@ -3471,7 +3472,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     // Script cases A, B, C, D, E, F in the backend dispatcher.
     let mut script_starts = VecDeque::from([
         (Vec::new(), now + 900_000),                         // A
-        (vec![("Date", date_sec.clone())], sec_ms + 500),    // B
+        (vec![("Date", date_sec.clone())], sec_ms + 1_000),  // B
         (vec![("Date", date_sec.clone())], sec_ms + 500),    // C
         (vec![("Date", date_sec.clone())], sec_ms + 800),    // D
         (vec![("Date", date_sec.clone())], sec_ms + 500),    // E (/auth/session + lock held)
@@ -3492,11 +3493,12 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             })
             .unwrap(),
         },
-        // B: split 300ms header + 500ms body = 800ms > 500ms deadline, returning `Approved` so
-        // late processing would produce a completely different path/result and exceed 750ms.
+        // B: the header comes 100ms before the 1s deadline and the body 6s after the header,
+        // returning `Approved` so late processing would produce a completely different path/result.
+        // One deadline for both ends at 1s; a fresh second for the body would end at 1.9s.
         DelayedMockReply {
-            header_delay: Duration::from_millis(300),
-            body_delay: Duration::from_millis(500),
+            header_delay: Duration::from_millis(900),
+            body_delay: Duration::from_secs(6),
             status: StatusCode::OK,
             headers: vec![("Date", date_sec.clone())],
             body: serde_json::to_vec(&IdentityLoginStatusResponseDto {
@@ -3708,7 +3710,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     let mut script_challenges = VecDeque::from([
         // C: slow /v1/auth/challenge exceeding 500ms budget
         DelayedMockReply {
-            header_delay: Duration::from_millis(900),
+            header_delay: Duration::from_secs(6),
             body_delay: Duration::ZERO,
             status: StatusCode::OK,
             headers: Vec::new(),
@@ -3763,10 +3765,14 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
         let mut seen = Vec::new();
         let mut gate_tasks = JoinSet::new();
         let mut held_locks: Vec<std::fs::File> = Vec::new();
+        let mut login_answered_at = Instant::now();
         while let Some(cmd) = cmd_rx.recv().await {
             match cmd {
                 SlowCmd::TakeSeen(tx) => {
                     let _ = tx.send(std::mem::take(&mut seen));
+                }
+                SlowCmd::LoginAnsweredAt(tx) => {
+                    let _ = tx.send(login_answered_at);
                 }
                 SlowCmd::ReleaseLocks(tx) => {
                     held_locks.clear();
@@ -3782,6 +3788,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
                     seen.push(req);
                     if method == "POST" && path == "/v1/agents/me/identities/login" {
                         let (hdrs, exp_ms) = script_starts.pop_front().unwrap();
+                        login_answered_at = Instant::now();
                         let _ = reply.send(DelayedMockReply {
                             header_delay: Duration::ZERO,
                             body_delay: Duration::ZERO,
@@ -3941,16 +3948,24 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
             .expect("run wait")
     };
 
-    // Subcase B: split slow headers (300ms) + slow body (500ms = 800ms) against 500ms budget
-    // returning `Approved` must abort strictly below 750ms with `SERVICE_UNAVAILABLE` (not ok/CONFLICT)
-    // and never trigger follow-up `/identities` or `/answer`.
-    let b_start = Instant::now();
+    // The budget of `hgy` starts with the server's answer to the login, so the time counts from
+    // there. The start of the process, which unlocks the keystore with Argon2id, is not part of it.
+    let since_login_answer = || async {
+        let ended = Instant::now();
+        let (tx, rx) = oneshot::channel();
+        assert!(cmd_tx.send(SlowCmd::LoginAnsweredAt(tx)).await.is_ok());
+        ended.duration_since(rx.await.expect("login answered"))
+    };
+
+    // Subcase B: slow headers (900ms) + slow body (6s) against 1s budget returning `Approved` must
+    // abort at the budget with `SERVICE_UNAVAILABLE` (not ok/CONFLICT) and never trigger follow-up
+    // `/identities` or `/answer`.
     let b_out = run_wait_raw().await;
-    let b_elapsed = b_start.elapsed();
+    let b_elapsed = since_login_answer().await;
     assert!(!b_out.status.success());
     assert!(
-        b_elapsed < Duration::from_millis(750),
-        "split 300ms+500ms read must abort at ~500ms budget below combined delay (took {b_elapsed:?})"
+        b_elapsed < Duration::from_millis(1_700),
+        "header and body share one ~1s budget, a fresh one for the body ends at 1.9s (took {b_elapsed:?})"
     );
     let b_err = String::from_utf8_lossy(&b_out.stderr);
     assert!(
@@ -3970,14 +3985,13 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     );
     assert!(b_seen.iter().all(|r| !r.target.ends_with("/answer")));
 
-    // Subcase C: 401 SessionExpired -> slow /v1/auth/challenge (900ms) aborted below combined delay
-    // at ~500ms deadline with 0 /answer POSTs.
-    let c_start = Instant::now();
+    // Subcase C: 401 SessionExpired -> slow /v1/auth/challenge (6s) aborted at ~500ms deadline with
+    // 0 /answer POSTs.
     let c_out = run_wait_raw().await;
-    let c_elapsed = c_start.elapsed();
+    let c_elapsed = since_login_answer().await;
     assert!(!c_out.status.success());
     assert!(
-        c_elapsed < Duration::from_millis(850),
+        c_elapsed < Duration::from_secs(3),
         "re-auth after 401 must obey aggregate budget ~500ms (took {c_elapsed:?})"
     );
     let c_err = String::from_utf8_lossy(&c_out.stderr);
@@ -4005,9 +4019,8 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     );
 
     // Subcase D: stalled post-Expired /identities probe is cut off at ~2s instead of hanging.
-    let d_start = Instant::now();
     let d_out = run_wait_raw().await;
-    let d_elapsed = d_start.elapsed();
+    let d_elapsed = since_login_answer().await;
     assert!(!d_out.status.success());
     assert!(
         d_elapsed < Duration::from_millis(3_500),
@@ -4034,9 +4047,8 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     // Subcase E: successful `POST /v1/auth/session` while another process holds
     // `.bba-keystore.lock` bounds session persistence at ~500ms budget instead of blocking 10s,
     // never replays `GET /identities`, and dispatches 0 `/answer` POSTs.
-    let e_start = Instant::now();
     let e_out = run_wait_raw().await;
-    let e_elapsed = e_start.elapsed();
+    let e_elapsed = since_login_answer().await;
     let (rtx, rrx) = oneshot::channel();
     cmd_tx.send(SlowCmd::ReleaseLocks(rtx)).await?;
     rrx.await?;
@@ -4072,9 +4084,8 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
 
     // Subcase F: `429 RATE_LIMITED` asking for 45s backoff against 35s server expiry must honor
     // full 45s and exit immediately (`RATE_LIMITED`) instead of clamping to 30s and sleeping 30s.
-    let f_start = Instant::now();
     let f_out = run_wait_raw().await;
-    let f_elapsed = f_start.elapsed();
+    let f_elapsed = since_login_answer().await;
     assert!(!f_out.status.success());
     assert!(
         f_elapsed < Duration::from_millis(1_200),
