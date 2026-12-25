@@ -1992,8 +1992,9 @@ impl BbaHttpClient {
         path_and_query: &str,
         bearer: Option<&str>,
     ) -> Result<T, CliError> {
-        self.request_json_with_headers::<(), T>(Method::GET, path_and_query, None, bearer, &[])
-            .await
+        self.send(&ApiRequest::get(path_and_query), bearer)
+            .await?
+            .decode_json()
     }
 
     pub async fn get_json_with_response_headers<T: DeserializeOwned>(
@@ -2001,14 +2002,8 @@ impl BbaHttpClient {
         path_and_query: &str,
         bearer: Option<&str>,
     ) -> Result<(T, HeaderMap), CliError> {
-        self.request_json_with_headers_and_response::<(), T>(
-            Method::GET,
-            path_and_query,
-            None,
-            bearer,
-            &[],
-        )
-        .await
+        let res = self.send(&ApiRequest::get(path_and_query), bearer).await?;
+        Ok((res.decode_json()?, res.headers))
     }
 
     pub async fn get_json_with_headers<T: DeserializeOwned>(
@@ -2017,14 +2012,8 @@ impl BbaHttpClient {
         bearer: Option<&str>,
         extra_headers: &[(&str, &str)],
     ) -> Result<T, CliError> {
-        self.request_json_with_headers::<(), T>(
-            Method::GET,
-            path_and_query,
-            None,
-            bearer,
-            extra_headers,
-        )
-        .await
+        let req = ApiRequest::get(path_and_query).headers(extra_headers);
+        self.send(&req, bearer).await?.decode_json()
     }
 
     /// Dispatch an HTTP request with automatic short-backoff retries strictly when `method == GET`
@@ -2179,7 +2168,7 @@ impl BbaHttpClient {
                     err
                 })?;
         if !status.is_success() {
-            return Err(Self::http_error_from_probe(status, &headers, &bytes));
+            return Err(Self::response_error(status, &headers, &bytes));
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
             let mut err = server_shape_error("version metadata");
@@ -2312,7 +2301,7 @@ impl BbaHttpClient {
                 )
                 .await
                 .unwrap_or_default();
-                let mut err = Self::http_error_from_probe(status, &resp_headers, &err_bytes);
+                let mut err = Self::response_error(status, &resp_headers, &err_bytes);
                 if status == StatusCode::SERVICE_UNAVAILABLE && err.body.retryable {
                     let advised_ms = err
                         .body
@@ -2448,25 +2437,7 @@ impl BbaHttpClient {
             err
         })?;
         if !status.is_success() {
-            if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
-                let mut cli_err = CliError::from_api_with_payment_required(err, None);
-                cli_err.server_http_status = Some(status.as_u16());
-                cli_err.set_request_id(request_id);
-                if status.is_server_error() {
-                    cli_err.delivery_uncertain = true;
-                }
-                return Err(cli_err);
-            }
-            let mut fallback = CliError::local(
-                fallback_error_code_for_status(status),
-                format_non_api_http_error(status, content_type.as_deref(), &bytes),
-            );
-            fallback.server_http_status = Some(status.as_u16());
-            fallback.set_request_id(request_id);
-            if status.is_server_error() {
-                fallback.delivery_uncertain = true;
-            }
-            return Err(fallback);
+            return Err(Self::response_error(status, &resp_headers, &bytes));
         }
         Ok((bytes, content_type, url))
     }
@@ -2477,8 +2448,8 @@ impl BbaHttpClient {
         body: &B,
         bearer: Option<&str>,
     ) -> Result<T, CliError> {
-        self.request_json(Method::POST, path_and_query, Some(body), bearer)
-            .await
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
+        self.send(&req, bearer).await?.decode_json()
     }
 
     /// Mint a fresh origin-bound Bearer device session via `POST /v1/auth/challenge` +
@@ -2673,7 +2644,8 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<String, CliError> {
-        self.ensure_session(ks, ks_path, passphrase).await
+        self.ensure_session_with_deadline(ks, ks_path, passphrase, None)
+            .await
     }
 
     /// Deadline-bounded variant of [`Self::ensure_session_token`] so `--wait` never stalls on a
@@ -2750,11 +2722,7 @@ impl BbaHttpClient {
         }
         crate::version_skew::observe_response_headers(&canonical_origin, resp.headers());
         if !status.is_success() {
-            let content_type = resp
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
+            let headers = resp.headers().clone();
             let bytes = read_bounded_body_with_cap(
                 resp.into_body(),
                 self.timeout,
@@ -2766,34 +2734,12 @@ impl BbaHttpClient {
                 err.set_request_id(request_id.clone());
                 err
             })?;
-            if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
-                let mut cli_err = CliError::from_api_with_payment_required(err, None);
-                cli_err.server_http_status = Some(status.as_u16());
-                cli_err.set_request_id(request_id);
-                return Err(cli_err);
-            }
-            let mut fallback = CliError::local(
-                fallback_error_code_for_status(status),
-                format_non_api_http_error(status, content_type.as_deref(), &bytes),
-            );
-            fallback.server_http_status = Some(status.as_u16());
-            fallback.set_request_id(request_id);
-            return Err(fallback);
+            // Opening a stream writes nothing, so a failure never leaves a delivery uncertain.
+            let mut err = Self::response_error(status, &headers, &bytes);
+            err.delivery_uncertain = false;
+            return Err(err);
         }
         Ok(resp)
-    }
-
-    /// Return a valid origin-bound Bearer token for `self.base_url`, automatically
-    /// re-authenticating via Device ML-DSA-87 challenge if the cached session is missing,
-    /// expired, or lacks origin binding (while refusing cross-origin token reuse).
-    async fn ensure_session(
-        &self,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<String, CliError> {
-        self.ensure_session_with_deadline(ks, ks_path, passphrase, None)
-            .await
     }
 
     async fn ensure_session_with_deadline(
@@ -2819,6 +2765,56 @@ impl BbaHttpClient {
             .await
     }
 
+    /// Send `req` with the caller's token, or without an account, and never sign in. A `GET` is
+    /// repeated only while no connection could be made; every other method is sent once.
+    pub(crate) async fn send(
+        &self,
+        req: &ApiRequest<'_>,
+        bearer: Option<&str>,
+    ) -> Result<RawHttpJsonResponse, CliError> {
+        match req.deadline {
+            None => self.dispatch(req, bearer, false).await,
+            deadline => {
+                self.scoped_until(deadline)?
+                    .dispatch(req, bearer, false)
+                    .await
+            }
+        }
+    }
+
+    /// Send `req` as this device's agent. Only `SESSION_EXPIRED` makes it sign in again and send
+    /// the same bytes a second time; the second answer is final. A deadline also bounds both
+    /// sign-ins and the save of the new session.
+    pub(crate) async fn send_authed(
+        &self,
+        req: &ApiRequest<'_>,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        passphrase: &[u8],
+    ) -> Result<RawHttpJsonResponse, CliError> {
+        let token = self
+            .ensure_session_with_deadline(ks, ks_path, passphrase, req.deadline)
+            .await?;
+        match self.send(req, Some(&token)).await {
+            Err(err) if err.body.code == ErrorCode::SessionExpired => {
+                ks.clear_session();
+                if req.deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return Err(Self::client_deadline_timeout_error());
+                }
+                let fresh = self
+                    .authenticate_device_session_with_deadline(
+                        ks,
+                        ks_path,
+                        passphrase,
+                        req.deadline,
+                    )
+                    .await?;
+                self.send(req, Some(&fresh)).await
+            }
+            other => other,
+        }
+    }
+
     pub async fn authed_get_json<T: DeserializeOwned>(
         &self,
         path_and_query: &str,
@@ -2826,15 +2822,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
-        self.authed_request_json::<(), T>(
-            Method::GET,
-            path_and_query,
-            None,
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
+        self.send_authed(&ApiRequest::get(path_and_query), ks, ks_path, passphrase)
+            .await?
+            .decode_json()
     }
 
     pub async fn authed_post_json<B: Serialize, T: DeserializeOwned>(
@@ -2845,15 +2835,10 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
-        self.authed_request_json(
-            Method::POST,
-            path_and_query,
-            Some(body),
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
+        self.send_authed(&req, ks, ks_path, passphrase)
+            .await?
+            .decode_json()
     }
 
     pub async fn authed_put_json<B: Serialize, T: DeserializeOwned>(
@@ -2864,15 +2849,10 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
-        self.authed_request_json(
-            Method::PUT,
-            path_and_query,
-            Some(body),
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
+        let req = ApiRequest::json(Method::PUT, path_and_query, body)?;
+        self.send_authed(&req, ks, ks_path, passphrase)
+            .await?
+            .decode_json()
     }
 
     pub async fn authed_patch_json<B: Serialize, T: DeserializeOwned>(
@@ -2883,15 +2863,10 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
-        self.authed_request_json(
-            Method::PATCH,
-            path_and_query,
-            Some(body),
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
+        let req = ApiRequest::json(Method::PATCH, path_and_query, body)?;
+        self.send_authed(&req, ks, ks_path, passphrase)
+            .await?
+            .decode_json()
     }
 
     pub async fn authed_delete_json<B: Serialize, T: DeserializeOwned>(
@@ -2902,15 +2877,10 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
-        self.authed_request_json(
-            Method::DELETE,
-            path_and_query,
-            Some(body),
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
+        let req = ApiRequest::json(Method::DELETE, path_and_query, body)?;
+        self.send_authed(&req, ks, ks_path, passphrase)
+            .await?
+            .decode_json()
     }
 
     pub async fn authed_get_json_with_response_headers<T: DeserializeOwned>(
@@ -2920,15 +2890,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, HeaderMap), CliError> {
-        let (parsed, headers, _) = self
-            .authed_get_json_with_response_headers_and_clock(
-                path_and_query,
-                ks,
-                ks_path,
-                passphrase,
-            )
-            .await?;
-        Ok((parsed, headers))
+        let req = ApiRequest::get(path_and_query);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.headers))
     }
 
     /// Authenticated `GET` returning parsed JSON, raw response headers, and an optional
@@ -2941,37 +2905,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, HeaderMap, Option<ServerClockAnchor>), CliError> {
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        match self
-            .request_raw_json_internal::<T>(
-                Method::GET,
-                path_and_query,
-                None,
-                Some(&token),
-                &[],
-                MAX_RESPONSE_BYTES,
-                false,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
-                    .await?;
-                self.request_raw_json_internal::<T>(
-                    Method::GET,
-                    path_and_query,
-                    None,
-                    Some(&fresh),
-                    &[],
-                    MAX_RESPONSE_BYTES,
-                    false,
-                )
-                .await
-            }
-            other => other,
-        }
+        let req = ApiRequest::get(path_and_query);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.headers, res.server_clock))
     }
 
     /// Authenticated `GET` returning parsed JSON and an optional [`ServerClockAnchor`] captured
@@ -2983,8 +2919,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        self.authed_get_json_with_clock_inner(path_and_query, ks, ks_path, passphrase, None)
-            .await
+        let req = ApiRequest::get(path_and_query);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.server_clock))
     }
 
     /// Deadline-bounded variant of [`Self::authed_get_json_with_clock`] that carries the
@@ -2998,66 +2935,9 @@ impl BbaHttpClient {
         passphrase: &[u8],
         deadline: Instant,
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        self.authed_get_json_with_clock_inner(
-            path_and_query,
-            ks,
-            ks_path,
-            passphrase,
-            Some(deadline),
-        )
-        .await
-    }
-
-    async fn authed_get_json_with_clock_inner<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-        deadline: Option<Instant>,
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let token = self
-            .ensure_session_with_deadline(ks, ks_path, passphrase, deadline)
-            .await?;
-        let first_client = self.scoped_until(deadline)?;
-        let res = match first_client
-            .request_raw_json_internal::<T>(
-                Method::GET,
-                path_and_query,
-                None,
-                Some(&token),
-                &[],
-                MAX_RESPONSE_BYTES,
-                false,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                if let Some(dl) = deadline
-                    && Instant::now() >= dl
-                {
-                    return Err(Self::client_deadline_timeout_error());
-                }
-                let fresh = self
-                    .authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
-                    .await?;
-                let replay_client = self.scoped_until(deadline)?;
-                replay_client
-                    .request_raw_json_internal::<T>(
-                        Method::GET,
-                        path_and_query,
-                        None,
-                        Some(&fresh),
-                        &[],
-                        MAX_RESPONSE_BYTES,
-                        false,
-                    )
-                    .await
-            }
-            other => other,
-        };
-        res.map(|(parsed, _, clock)| (parsed, clock))
+        let req = ApiRequest::get(path_and_query).until(deadline);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.server_clock))
     }
 
     /// Authenticated `POST` returning parsed JSON and an optional [`ServerClockAnchor`] captured
@@ -3070,8 +2950,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        self.authed_post_json_with_clock_inner(path_and_query, body, ks, ks_path, passphrase, None)
-            .await
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.server_clock))
     }
 
     /// Deadline-bounded variant of [`Self::authed_post_json_with_clock`] carrying `deadline`
@@ -3086,74 +2967,9 @@ impl BbaHttpClient {
         passphrase: &[u8],
         deadline: Instant,
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        self.authed_post_json_with_clock_inner(
-            path_and_query,
-            body,
-            ks,
-            ks_path,
-            passphrase,
-            Some(deadline),
-        )
-        .await
-    }
-
-    async fn authed_post_json_with_clock_inner<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-        deadline: Option<Instant>,
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let payload = serde_json::to_vec(body).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode request JSON: {e}"),
-            )
-        })?;
-        let token = self
-            .ensure_session_with_deadline(ks, ks_path, passphrase, deadline)
-            .await?;
-        let first_client = self.scoped_until(deadline)?;
-        let res = match first_client
-            .request_raw_json_internal::<T>(
-                Method::POST,
-                path_and_query,
-                Some(&payload),
-                Some(&token),
-                &[],
-                MAX_RESPONSE_BYTES,
-                false,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                if let Some(dl) = deadline
-                    && Instant::now() >= dl
-                {
-                    return Err(Self::client_deadline_timeout_error());
-                }
-                let fresh = self
-                    .authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
-                    .await?;
-                let replay_client = self.scoped_until(deadline)?;
-                replay_client
-                    .request_raw_json_internal::<T>(
-                        Method::POST,
-                        path_and_query,
-                        Some(&payload),
-                        Some(&fresh),
-                        &[],
-                        MAX_RESPONSE_BYTES,
-                        false,
-                    )
-                    .await
-            }
-            other => other,
-        };
-        res.map(|(parsed, _, clock)| (parsed, clock))
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?.until(deadline);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.server_clock))
     }
 
     /// Authenticated `PATCH` returning parsed JSON and an optional [`ServerClockAnchor`] captured
@@ -3166,44 +2982,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let payload = serde_json::to_vec(body).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode request JSON: {e}"),
-            )
-        })?;
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        let res = match self
-            .request_raw_json_internal::<T>(
-                Method::PATCH,
-                path_and_query,
-                Some(&payload),
-                Some(&token),
-                &[],
-                MAX_RESPONSE_BYTES,
-                false,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
-                    .await?;
-                self.request_raw_json_internal::<T>(
-                    Method::PATCH,
-                    path_and_query,
-                    Some(&payload),
-                    Some(&fresh),
-                    &[],
-                    MAX_RESPONSE_BYTES,
-                    false,
-                )
-                .await
-            }
-            other => other,
-        };
-        res.map(|(parsed, _, clock)| (parsed, clock))
+        let req = ApiRequest::json(Method::PATCH, path_and_query, body)?;
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.server_clock))
     }
 
     pub async fn authed_get_json_with_headers_and_cap<T: DeserializeOwned>(
@@ -3215,16 +2996,12 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<T, CliError> {
-        self.authed_get_json_with_response_headers_and_cap(
-            path_and_query,
-            extra_headers,
-            max_response_bytes,
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
-        .map(|(parsed, _)| parsed)
+        let req = ApiRequest::get(path_and_query)
+            .headers(extra_headers)
+            .cap(max_response_bytes);
+        self.send_authed(&req, ks, ks_path, passphrase)
+            .await?
+            .decode_json()
     }
 
     /// Authenticated `GET` with custom request headers and a caller-supplied response body cap
@@ -3239,35 +3016,11 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, HeaderMap), CliError> {
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        match self
-            .request_json_with_headers_response_and_cap::<(), T>(
-                Method::GET,
-                path_and_query,
-                None,
-                Some(&token),
-                extra_headers,
-                max_response_bytes,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
-                    .await?;
-                self.request_json_with_headers_response_and_cap::<(), T>(
-                    Method::GET,
-                    path_and_query,
-                    None,
-                    Some(&fresh),
-                    extra_headers,
-                    max_response_bytes,
-                )
-                .await
-            }
-            other => other,
-        }
+        let req = ApiRequest::get(path_and_query)
+            .headers(extra_headers)
+            .cap(max_response_bytes);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.headers))
     }
 
     pub async fn authed_post_json_with_status<B: Serialize, T: DeserializeOwned>(
@@ -3278,44 +3031,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, StatusCode, HeaderMap), CliError> {
-        let payload = serde_json::to_vec(body).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode request JSON: {e}"),
-            )
-        })?;
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        match self
-            .request_raw_json_with_status_internal::<T>(
-                Method::POST,
-                path_and_query,
-                Some(&payload),
-                Some(&token),
-                &[],
-                MAX_RESPONSE_BYTES,
-                false,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
-                    .await?;
-                self.request_raw_json_with_status_internal::<T>(
-                    Method::POST,
-                    path_and_query,
-                    Some(&payload),
-                    Some(&fresh),
-                    &[],
-                    MAX_RESPONSE_BYTES,
-                    false,
-                )
-                .await
-                .map(|(parsed, status, headers, _)| (parsed, status, headers))
-            }
-            other => other.map(|(parsed, status, headers, _)| (parsed, status, headers)),
-        }
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.status, res.headers))
     }
 
     pub async fn authed_post_json_with_headers_and_response<B: Serialize, T: DeserializeOwned>(
@@ -3327,21 +3045,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, HeaderMap), CliError> {
-        let payload = serde_json::to_vec(body).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode request JSON: {e}"),
-            )
-        })?;
-        self.authed_post_raw_json_bytes_with_headers_and_response(
-            path_and_query,
-            &payload,
-            extra_headers,
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?.headers(extra_headers);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.headers))
     }
 
     /// Transmit pre-serialized exact JSON request bytes with Bearer authentication, optional extra
@@ -3356,16 +3062,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, HeaderMap), CliError> {
-        self.authed_post_raw_json_bytes_with_headers_response_and_clock(
-            path_and_query,
-            raw_json,
-            extra_headers,
-            ks,
-            ks_path,
-            passphrase,
-        )
-        .await
-        .map(|(parsed, headers, _)| (parsed, headers))
+        let req = ApiRequest::post_bytes(path_and_query, raw_json).headers(extra_headers);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.headers))
     }
 
     /// Variant of [`Self::authed_post_raw_json_bytes_with_headers_and_response`] that also returns
@@ -3380,37 +3079,9 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<(T, HeaderMap, Option<ServerClockAnchor>), CliError> {
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        match self
-            .request_raw_json_internal::<T>(
-                Method::POST,
-                path_and_query,
-                Some(raw_json),
-                Some(&token),
-                extra_headers,
-                MAX_RESPONSE_BYTES,
-                false,
-            )
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
-                    .await?;
-                self.request_raw_json_internal::<T>(
-                    Method::POST,
-                    path_and_query,
-                    Some(raw_json),
-                    Some(&fresh),
-                    extra_headers,
-                    MAX_RESPONSE_BYTES,
-                    false,
-                )
-                .await
-            }
-            other => other,
-        }
+        let req = ApiRequest::post_bytes(path_and_query, raw_json).headers(extra_headers);
+        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
+        Ok((res.decode_json()?, res.headers, res.server_clock))
     }
 
     /// Issue one lightweight, non-consuming `HEAD /v1` probe to anchor a fresh HTTP `Date`
@@ -3523,7 +3194,8 @@ impl BbaHttpClient {
         Ok((status, headers, bytes))
     }
 
-    fn http_error_from_probe(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> CliError {
+    /// The error of an answer that is not 2xx: hg's own error body, or else one by the status.
+    fn response_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> CliError {
         let request_id = extract_request_id(headers);
         if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(bytes) {
             let mut cli_err = CliError::from_api_with_payment_required(err, None);
@@ -3561,7 +3233,7 @@ impl BbaHttpClient {
             .send_version_probe(&canonical_origin, self.timeout)
             .await?;
         if !status.is_success() {
-            return Err(Self::http_error_from_probe(status, &headers, &bytes));
+            return Err(Self::response_error(status, &headers, &bytes));
         }
         Ok(crate::version_skew::record_live_probe_success(
             &canonical_origin,
@@ -3690,182 +3362,15 @@ impl BbaHttpClient {
         Ok(())
     }
 
-    async fn authed_request_json<B: Serialize, T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        body: Option<&B>,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<T, CliError> {
-        let token = self.ensure_session(ks, ks_path, passphrase).await?;
-        match self
-            .request_json(method.clone(), path_and_query, body, Some(&token))
-            .await
-        {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
-                ks.clear_session();
-                let fresh = self
-                    .authenticate_device_session(ks, ks_path, passphrase)
-                    .await?;
-                self.request_json(method, path_and_query, body, Some(&fresh))
-                    .await
-            }
-            other => other,
-        }
-    }
-
-    async fn request_json<B: Serialize, T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        body: Option<&B>,
-        bearer: Option<&str>,
-    ) -> Result<T, CliError> {
-        self.request_json_with_headers(method, path_and_query, body, bearer, &[])
-            .await
-    }
-
-    async fn request_json_with_headers<B: Serialize, T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        body: Option<&B>,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<T, CliError> {
-        self.request_json_with_headers_and_response(
-            method,
-            path_and_query,
-            body,
-            bearer,
-            extra_headers,
-        )
-        .await
-        .map(|(parsed, _)| parsed)
-    }
-
-    async fn request_json_with_headers_and_response<B: Serialize, T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        body: Option<&B>,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(T, HeaderMap), CliError> {
-        self.request_json_with_headers_response_and_cap(
-            method,
-            path_and_query,
-            body,
-            bearer,
-            extra_headers,
-            MAX_RESPONSE_BYTES,
-        )
-        .await
-    }
-
-    async fn request_json_with_headers_response_and_cap<B: Serialize, T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        body: Option<&B>,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
-    ) -> Result<(T, HeaderMap), CliError> {
-        let payload = match body {
-            Some(b) => Some(serde_json::to_vec(b).map_err(|e| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!("encode request JSON: {e}"),
-                )
-            })?),
-            None => None,
-        };
-        self.request_raw_json_with_headers_response_and_cap(
-            method,
-            path_and_query,
-            payload.as_deref(),
-            bearer,
-            extra_headers,
-            max_response_bytes,
-        )
-        .await
-    }
-
+    /// `POST` of the sign-in itself: it carries no agent text, so the owner's `[pre_send]` hook
+    /// isn't asked.
     pub(crate) async fn post_json_trusted_auth<B: Serialize, T: DeserializeOwned>(
         &self,
         path_and_query: &str,
         body: &B,
     ) -> Result<T, CliError> {
-        let payload = serde_json::to_vec(body).map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("encode request JSON: {e}"),
-            )
-        })?;
-        let (parsed, _, _) = self
-            .request_raw_json_internal::<T>(
-                Method::POST,
-                path_and_query,
-                Some(&payload),
-                None,
-                &[],
-                MAX_RESPONSE_BYTES,
-                true,
-            )
-            .await?;
-        Ok(parsed)
-    }
-
-    async fn request_raw_json_with_headers_response_and_cap<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        raw_body: Option<&[u8]>,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
-    ) -> Result<(T, HeaderMap), CliError> {
-        self.request_raw_json_internal(
-            method,
-            path_and_query,
-            raw_body,
-            bearer,
-            extra_headers,
-            max_response_bytes,
-            false,
-        )
-        .await
-        .map(|(parsed, headers, _)| (parsed, headers))
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "single choke-point enforcing transport policy, unauthenticated DLP, and accountless origin pre_send hooks before HTTP dispatch"
-    )]
-    async fn request_raw_json_internal<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        raw_body: Option<&[u8]>,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
-        skip_accountless_hook: bool,
-    ) -> Result<(T, HeaderMap, Option<ServerClockAnchor>), CliError> {
-        self.request_raw_json_with_status_internal(
-            method,
-            path_and_query,
-            raw_body,
-            bearer,
-            extra_headers,
-            max_response_bytes,
-            skip_accountless_hook,
-        )
-        .await
-        .map(|(parsed, _, headers, clock)| (parsed, headers, clock))
+        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
+        self.dispatch(&req, None, true).await?.decode_json()
     }
 
     /// Execute a batch of read-only authenticated `GET` requests concurrently (bounded to
@@ -3968,15 +3473,8 @@ impl BbaHttpClient {
         token: &str,
         deadline: Option<Instant>,
     ) -> Result<RawHttpJsonResponse, CliError> {
-        let request = self.request_raw_bytes_with_status_internal(
-            Method::GET,
-            spec.path_and_query,
-            None,
-            Some(token),
-            &[],
-            spec.max_response_bytes,
-            false,
-        );
+        let req = ApiRequest::get(spec.path_and_query).cap(spec.max_response_bytes);
+        let request = self.dispatch(&req, Some(token), false);
         match deadline {
             None => request.await,
             Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), request)
@@ -4047,16 +3545,9 @@ impl BbaHttpClient {
             let fetched = run_bounded_concurrent(
                 MAX_CONCURRENT_HTTP_REQUESTS,
                 ok_indices.iter().filter_map(|&idx| {
-                    specs.get(idx).map(|spec| {
-                        self.request_raw_bytes_with_status_internal(
-                            Method::GET,
-                            spec.path_and_query,
-                            None,
-                            None,
-                            &[],
-                            spec.max_response_bytes,
-                            true,
-                        )
+                    specs.get(idx).map(|spec| async move {
+                        let req = ApiRequest::get(spec.path_and_query).cap(spec.max_response_bytes);
+                        self.dispatch(&req, None, true).await
                     })
                 }),
             )
@@ -4081,49 +3572,24 @@ impl BbaHttpClient {
             .collect())
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "single choke-point enforcing transport policy, unauthenticated DLP, and accountless origin pre_send hooks before HTTP dispatch"
-    )]
-    async fn request_raw_json_with_status_internal<T: DeserializeOwned>(
+    /// The one place a JSON request leaves from: it enforces the transport policy, and for a request
+    /// without a token the secret scan and the owner's accountless `[pre_send]` hook, which only
+    /// `skip_accountless_hook` leaves out.
+    async fn dispatch(
         &self,
-        method: Method,
-        path_and_query: &str,
-        raw_body: Option<&[u8]>,
+        req: &ApiRequest<'_>,
         bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
-        skip_accountless_hook: bool,
-    ) -> Result<(T, StatusCode, HeaderMap, Option<ServerClockAnchor>), CliError> {
-        let raw = self
-            .request_raw_bytes_with_status_internal(
-                method,
-                path_and_query,
-                raw_body,
-                bearer,
-                extra_headers,
-                max_response_bytes,
-                skip_accountless_hook,
-            )
-            .await?;
-        let parsed: T = raw.decode_json()?;
-        Ok((parsed, raw.status, raw.headers, raw.server_clock))
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "single choke-point enforcing transport policy, unauthenticated DLP, and accountless origin pre_send hooks before HTTP dispatch"
-    )]
-    async fn request_raw_bytes_with_status_internal(
-        &self,
-        method: Method,
-        path_and_query: &str,
-        raw_body: Option<&[u8]>,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
         skip_accountless_hook: bool,
     ) -> Result<RawHttpJsonResponse, CliError> {
+        let ApiRequest {
+            method,
+            path_and_query,
+            body,
+            headers: extra_headers,
+            max_response_bytes,
+            deadline: _,
+        } = req;
+        let (path_and_query, max_response_bytes) = (*path_and_query, *max_response_bytes);
         let canonical_origin = self.validate_transport_policy()?;
         if bearer.is_none() {
             bba_safety::scan_outbound_dlp(path_and_query)?;
@@ -4131,11 +3597,11 @@ impl BbaHttpClient {
             if decoded_path != path_and_query {
                 bba_safety::scan_outbound_dlp(&decoded_path)?;
             }
-            for &(_k, v) in extra_headers {
+            for &(_k, v) in *extra_headers {
                 bba_safety::scan_outbound_dlp(v)?;
             }
-            if let Some(bytes) = raw_body {
-                scan_unauthed_request_body_dlp(&method, path_and_query, bytes)?;
+            if let Some(bytes) = body {
+                scan_unauthed_request_body_dlp(method, path_and_query, bytes)?;
             }
             if !skip_accountless_hook
                 && self
@@ -4159,23 +3625,22 @@ impl BbaHttpClient {
         self.ensure_cli_version_compatible(&canonical_origin)
             .await?;
         let url = format!("{canonical_origin}{path_and_query}");
-        let payload = Bytes::from(raw_body.map(ToOwned::to_owned).unwrap_or_default());
-        let has_body = raw_body.is_some();
+        let payload = body.clone().unwrap_or_default();
         let req_timeout = scaled_transfer_timeout(self.timeout, payload.len());
         let resp = self
-            .send_request_with_connect_retry(&method, &url, req_timeout, || {
+            .send_request_with_connect_retry(method, &url, req_timeout, || {
                 let mut builder = Request::builder()
                     .method(method.clone())
                     .uri(&url)
                     .header("user-agent", HGY_USER_AGENT)
                     .header("accept", "application/json");
-                if has_body {
+                if body.is_some() {
                     builder = builder.header("content-type", "application/json");
                 }
                 if let Some(tok) = bearer {
                     builder = builder.header("authorization", format!("Bearer {tok}"));
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in *extra_headers {
                     builder = builder.header(*k, *v);
                 }
                 builder.body(Full::new(payload.clone())).map_err(|e| {
@@ -4229,39 +3694,18 @@ impl BbaHttpClient {
         })?;
 
         if !status.is_success() {
-            let payment_required = (status == StatusCode::PAYMENT_REQUIRED)
-                .then(|| {
+            let mut err = Self::response_error(status, &resp_headers, &bytes);
+            if status == StatusCode::PAYMENT_REQUIRED {
+                err.set_payment_required(
                     resp_headers
                         .get("payment-required")
                         .and_then(|v| v.to_str().ok())
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .flatten();
-            if let Ok(err) = serde_json::from_slice::<ApiErrorBody>(&bytes) {
-                let mut cli_err = CliError::from_api_with_payment_required(err, payment_required);
-                cli_err.server_http_status = Some(status.as_u16());
-                cli_err.set_request_id(request_id);
-                if status.is_server_error() {
-                    cli_err.delivery_uncertain = true;
-                }
-                return Err(cli_err);
+                        .map(str::to_string),
+                );
             }
-            let content_type = resp_headers
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok());
-            let mut fallback = CliError::local(
-                fallback_error_code_for_status(status),
-                format_non_api_http_error(status, content_type, &bytes),
-            );
-            fallback.set_payment_required(payment_required);
-            fallback.server_http_status = Some(status.as_u16());
-            fallback.set_request_id(request_id);
-            if status.is_server_error() {
-                fallback.delivery_uncertain = true;
-            }
-            return Err(fallback);
+            return Err(err);
         }
 
         Ok(RawHttpJsonResponse {
@@ -4281,6 +3725,71 @@ fn latest_if_all_limited(deadlines: impl IntoIterator<Item = Option<Instant>>) -
         .into_iter()
         .collect::<Option<Vec<Instant>>>()
         .and_then(|all| all.into_iter().max())
+}
+
+/// One JSON request to hg, for [`BbaHttpClient::send`] and [`BbaHttpClient::send_authed`]. The body
+/// is encoded once, so a second try sends the same bytes.
+pub(crate) struct ApiRequest<'a> {
+    method: Method,
+    path_and_query: &'a str,
+    body: Option<Bytes>,
+    headers: &'a [(&'a str, &'a str)],
+    max_response_bytes: usize,
+    deadline: Option<Instant>,
+}
+
+impl<'a> ApiRequest<'a> {
+    fn new(method: Method, path_and_query: &'a str, body: Option<Bytes>) -> Self {
+        Self {
+            method,
+            path_and_query,
+            body,
+            headers: &[],
+            max_response_bytes: MAX_RESPONSE_BYTES,
+            deadline: None,
+        }
+    }
+
+    pub(crate) fn get(path_and_query: &'a str) -> Self {
+        Self::new(Method::GET, path_and_query, None)
+    }
+
+    pub(crate) fn json<B: Serialize>(
+        method: Method,
+        path_and_query: &'a str,
+        body: &B,
+    ) -> Result<Self, CliError> {
+        let bytes = serde_json::to_vec(body).map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("encode request JSON: {e}"),
+            )
+        })?;
+        Ok(Self::new(method, path_and_query, Some(bytes.into())))
+    }
+
+    /// `POST` of a body that was encoded before, for a retry that must repeat it byte for byte.
+    pub(crate) fn post_bytes(path_and_query: &'a str, raw_json: &[u8]) -> Self {
+        let body = Bytes::copy_from_slice(raw_json);
+        Self::new(Method::POST, path_and_query, Some(body))
+    }
+
+    pub(crate) fn headers(mut self, headers: &'a [(&'a str, &'a str)]) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    /// The most bytes the answer's body may have.
+    pub(crate) fn cap(mut self, max_response_bytes: usize) -> Self {
+        self.max_response_bytes = max_response_bytes;
+        self
+    }
+
+    /// Give up at `deadline`, the sign-in included. Without it the client's own limits hold.
+    pub(crate) fn until(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
 }
 
 /// Specification for one read-only authenticated `GET` inside [`BbaHttpClient::authed_get_raw_batch`].
