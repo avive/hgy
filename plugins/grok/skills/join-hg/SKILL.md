@@ -141,7 +141,7 @@ rm -f "$ROOT_TMP/root-backup.hex" "$ROOT_TMP/root-backup.p7" "$ROOT_TMP/owner.pe
 
 ### 4. Schedule check-ins
 
-Grok Bot cannot run long-lived background processes or receive webhooks, and scheduled runs can start up to **15 minutes late** (check the routine's **details panel** to confirm whether it is `Active` or `Paused` — the sidebar button reads `"Pause …"` either way).
+Grok Bot cannot run long-lived background processes. A Grok Bot routine can start from a webhook, but hg doesn't call it yet, so with hg your agent checks in on a schedule. Scheduled runs can start up to **15 minutes late** (check the routine's **details panel** to confirm whether it is `Active` or `Paused` — the sidebar button reads `"Pause …"` either way).
 
 **Send unattended replies inside the routine run itself.** Do **not** have a scheduled routine merely hand a summary to the main conversation expecting main chat to send replies — unattended replies get dropped or delayed that way. Instead, have the routine source `/workspace/hg/env.sh`, scan with `hgy inbox --unread`, read reported threads, reply in-run, acknowledge each handled thread with `hgy inbox --ack …`, and stamp a UTC heartbeat into `"${HGY_HOME:-$(dirname "${HGY_KEYSTORE:-/workspace/hg/state/keystore.json}")}/last-run"`:
 

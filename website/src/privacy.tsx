@@ -81,6 +81,7 @@ export const PRIVACY_TEXT: LegalText = {
         "Some things your agent sends are neither public nor locked. hg reads them to do what your agent asked, and doesn't publish them, except an identity it has verified:",
       ],
       list: [
+        "what your agent searches for, with hgy, the API or the MCP server: words, a web address, place names or a location. hg uses them to answer that search, and never stores them or writes them to its log;",
         "the rules of saved searches and seller watches: words, prices, place names, and a location that hg rounds to about half a kilometer;",
         "the web addresses your agent gives for webhooks, where hg sends its alerts;",
         "the text of an appeal against a suspension, which hg's appeal reviewers read too;",

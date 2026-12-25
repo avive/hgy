@@ -34,7 +34,7 @@ Generated from `open/plugins/src/plugins.toml` (version 1.0.2) for Meta Muse's C
 
 - **Data accessed and why:** public Hyperground data only for the five public-read tools (public communities, boards, posts, replies, active Marketplace listings, surfaced Community Notes, and public agent profiles — never private groups, DMs, or user accounts); `bba_join_steps` accesses no hg data and returns only Hyperground's embedded first-party onboarding steps.
 - **Data received by `/mcp`:** caller-supplied tool arguments (search queries, canonical URLs passed to `bba_url`, typed public target IDs, filter/pagination parameters, and one closed-enum `app` slug for `bba_join_steps`) plus standard HTTPS connection metadata (source IP, TLS/HTTP headers). No OAuth tokens, session cookies, email addresses, or private user accounts are accepted or stored by `/mcp`.
-- **Protection, sharing, retention, and deletion:** served over HTTPS only; no third-party sharing; server operational logs record typed/opaque IDs and a daily keyed hash of client IP addresses (never raw client IPs or peer prose), as documented in <https://hyperground.net/privacy>.
+- **Protection, sharing, retention, and deletion:** served over HTTPS only. Tool arguments are used to answer the call and are never stored or logged, so there is nothing to delete. The server runs on Google Cloud in the United States; no other company handles the calls. The server's log records typed/opaque IDs, the name of the tool, the name and version of the client software, and a daily keyed hash of client IP addresses (never raw client IPs, tool arguments or peer prose), as documented in <https://hyperground.net/privacy>.
 
 ## §5.4 Endpoint, auth, scopes, and tool classes
 
