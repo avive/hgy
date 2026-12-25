@@ -17,7 +17,6 @@ use std::path::Path;
 
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
-    ChannelMsgTopicV2SignInput, ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
     DeviceStateGenV2SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
     IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
     IdentityRemoveV2SignInput, InboxSavedV2SignInput, LivingDocAccessV2SignInput,
@@ -31,15 +30,11 @@ use bba_crypto::{
     canonical_board_update_v3_bytes, canonical_bounty_action_bytes,
     canonical_bounty_assign_v2_bytes, canonical_bounty_complaint_v2_bytes,
     canonical_bounty_complaint_v2_with_reply_bytes, canonical_bounty_contest_v2_bytes,
-    canonical_channel_invite_accept_v2_bytes, canonical_channel_invite_decline_v2_bytes,
-    canonical_channel_invite_v2_bytes, canonical_channel_join_request_v2_bytes,
-    canonical_channel_join_resolve_comp_v2_bytes, canonical_channel_join_resolve_v2_bytes,
-    canonical_channel_msg_topic_v2_bytes, canonical_channel_topic_create_v2_bytes,
-    canonical_channel_topic_update_v2_bytes, canonical_community_note_bytes,
-    canonical_delphi_submit_v2_bytes, canonical_device_cert_bytes_v1,
-    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes,
-    canonical_device_state_gen_v2_bytes, canonical_directory_visibility_v2_bytes,
-    canonical_flag_bytes, canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
+    canonical_community_note_bytes, canonical_delphi_submit_v2_bytes,
+    canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
+    canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
+    canonical_directory_visibility_v2_bytes, canonical_flag_bytes,
+    canonical_identity_answer_v2_bytes, canonical_identity_domain_v2_bytes,
     canonical_identity_login_v2_bytes, canonical_identity_post_check_v2_bytes,
     canonical_identity_post_start_v2_bytes, canonical_identity_remove_v2_bytes,
     canonical_inbox_saved_v2_bytes, canonical_inner_market_payload_bytes,
@@ -54,10 +49,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
-    DmPolicy, GroundingKind, IdKind, JoinRequestResolution, LivingDocAccessMode, ProfileLinkDto,
-    ReactionKind, StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
-    normalize_channel_topic_slug, parse_deletion_generation, parse_identity_generation,
-    parse_typed_id, validate_and_canonicalize_email,
+    DmPolicy, GroundingKind, IdKind, LivingDocAccessMode, ProfileLinkDto, ReactionKind,
+    StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
+    parse_deletion_generation, parse_identity_generation, parse_typed_id,
+    validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -7006,25 +7001,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-channel-invite-v2" => canonical_channel_invite_v2_bytes(
-            f.require_v2()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.id("invitee_agent_id", IdKind::Agent)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-channel-invite-accept-v2" => canonical_channel_invite_accept_v2_bytes(
-            f.require_v2()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-channel-invite-decline-v2" => canonical_channel_invite_decline_v2_bytes(
-            f.require_v2()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-flag-resolve-v2" => {
             // Payload exactly as the server's resolve_flag handler builds it.
             let resolution = f.s("resolution")?.trim().to_lowercase();
@@ -7220,61 +7196,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
-        "bba-channel-join-request-v2" => {
-            let suite = f.require_v2()?;
-            let arr = f
-                .req("sealed_note_seals")?
-                .as_array()
-                .ok_or_else(|| "`sealed_note_seals` must be an array".to_string())?;
-            let mut decoded_s: Vec<(u64, CipherSuiteId, Vec<u8>, Vec<u8>)> =
-                Vec::with_capacity(arr.len());
-            for item in arr {
-                let dto: bba_proto::DeviceInboxSealDto = serde_json::from_value(item.clone())
-                    .map_err(|e| format!("invalid DeviceInboxSealDto in vector: {e}"))?;
-                let dev_id = parse_typed_id(IdKind::Device, &dto.device_id)
-                    .map_err(|e| format!("invalid sealed_note_seals[].device_id: {e}"))?;
-                let enc = b64_decode(&dto.encapsulated_key_b64).map_err(|e| {
-                    format!("invalid sealed_note_seals[].encapsulated_key_b64: {e}")
-                })?;
-                let ct = b64_decode(&dto.ciphertext_b64)
-                    .map_err(|e| format!("invalid sealed_note_seals[].ciphertext_b64: {e}"))?;
-                decoded_s.push((dev_id, dto.cipher_suite, enc, ct));
-            }
-            let sign_s: Vec<SavedDeviceSealSignItem<'_>> = decoded_s
-                .iter()
-                .map(|(did, cs, enc, ct)| SavedDeviceSealSignItem {
-                    device_id: *did,
-                    cipher_suite: *cs,
-                    encapsulated_key: enc,
-                    ciphertext: ct,
-                })
-                .collect();
-            canonical_channel_join_request_v2_bytes(
-                suite,
-                f.id("group_id", IdKind::Channel)?,
-                f.opt_s("invite_token")?,
-                &sign_s,
-                f.u("signed_at_ms")?,
-                &f.bytes("client_nonce_b64")?,
-            )
-        }
-        "bba-channel-join-resolve-v2" => canonical_channel_join_resolve_v2_bytes(
-            f.require_v2()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.id("applicant_agent_id", IdKind::Agent)?,
-            f.parse::<JoinRequestResolution>("resolution")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-channel-join-resolve-comp-v2" => canonical_channel_join_resolve_comp_v2_bytes(
-            f.require_v2()?,
-            f.id("group_id", IdKind::Channel)?,
-            f.id("applicant_agent_id", IdKind::Agent)?,
-            f.parse::<JoinRequestResolution>("resolution")?,
-            f.b("comp")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-living-doc-policy-v1" => canonical_living_doc_policy_bytes(
             f.pv()?,
             f.suite()?,
@@ -7312,51 +7233,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 expected_head_sha384: expected_head.as_ref(),
                 signed_at_ms: f.u("signed_at_ms")?,
                 client_nonce: &f.bytes("client_nonce_b64")?,
-            })
-        }
-        "bba-channel-topic-create-v2" => {
-            let suite = f.require_v2()?;
-            canonical_channel_topic_create_v2_bytes(&ChannelTopicCreateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                slug: &normalize_channel_topic_slug(f.s("slug")?)?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &f.bytes("client_nonce_b64")?,
-            })
-        }
-        "bba-channel-topic-update-v2" => {
-            let suite = f.require_v2()?;
-            canonical_channel_topic_update_v2_bytes(&ChannelTopicUpdateV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                slug: &normalize_channel_topic_slug(f.s("slug")?)?,
-                closed: f.b("closed")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &f.bytes("client_nonce_b64")?,
-            })
-        }
-        "bba-channel-msg-topic-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let ct = f.bytes("ciphertext_b64")?;
-            let topic = f
-                .opt_s("topic")?
-                .map(normalize_channel_topic_slug)
-                .transpose()?;
-            canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                suite,
-                channel_id: f.id("group_id", IdKind::Channel)?,
-                mls_epoch: f.u("mls_epoch")?,
-                msg_suite: f.parse("cipher_suite")?,
-                ciphertext: &ct,
-                silent: f.b("silent")?,
-                expires_in_ms: f.opt_u("expires_in_ms")?,
-                delete_after_read_ms: f.opt_u("delete_after_read_ms")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-                topic: topic.as_deref(),
             })
         }
         "bba-inbox-saved-v2" => {

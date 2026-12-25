@@ -2,20 +2,20 @@
 //! refund, a message, a scheduled message and its cancellation, and the reply price.
 
 use super::{
-    Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningInputError,
-    SigningInputProblem, base64_bytes, decode_client_nonce, missing, typed_id,
+    DecodedSeals, Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningInputError,
+    SigningInputProblem, base64_bytes, decode_client_nonce, required_stamp, typed_id,
 };
 use crate::{
     DmRequestV3SignInput, DmScheduleCancelV2SignInput, DmScheduleV2SignInput,
-    ReplyPriceV2SignInput, SavedDeviceSealSignItem, canonical_channel_msg_v2_bytes,
-    canonical_dm_action_v2_bytes, canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
+    ReplyPriceV2SignInput, canonical_channel_msg_v2_bytes, canonical_dm_action_v2_bytes,
+    canonical_dm_refund_v2_bytes, canonical_dm_request_v3_bytes,
     canonical_dm_schedule_cancel_v2_bytes, canonical_dm_schedule_v2_bytes,
     canonical_dm_settle_v2_bytes, canonical_reply_price_v2_bytes,
 };
 use bba_proto::{
-    CancelScheduledDmRequestDto, CipherSuiteId, CreateDmRequestDto, DmActionRequestDto,
-    DmPaymentRequestDto, DmRequestAction, IdKind, ReplyPriceRequestDto,
-    ScheduleDmMessageRequestDto, SendDmMessageRequestDto, b64_encode,
+    CancelScheduledDmRequestDto, CreateDmRequestDto, DmActionRequestDto, DmPaymentRequestDto,
+    DmRequestAction, IdKind, ReplyPriceRequestDto, ScheduleDmMessageRequestDto,
+    SendDmMessageRequestDto,
 };
 
 /// The DM in the path and the decision that the route stands for.
@@ -66,14 +66,6 @@ pub struct CancelScheduledDmContext {
     pub scheduled_id: u64,
 }
 
-/// One device's copy of a DM request, decoded: the layout signs the bytes, not their base64.
-struct DecodedSeal {
-    device_id: u64,
-    cipher_suite: CipherSuiteId,
-    encapsulated_key: Vec<u8>,
-    ciphertext: Vec<u8>,
-}
-
 impl SignedRequest for CreateDmRequestDto {
     type Context = SigningAgent;
     const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
@@ -87,30 +79,7 @@ impl SignedRequest for CreateDmRequestDto {
         )?;
         let encapsulated_key = base64_bytes("encapsulated_key_b64", &self.encapsulated_key_b64)?;
         let ciphertext = base64_bytes("ciphertext_b64", &self.ciphertext_b64)?;
-        let seals = self
-            .device_seals
-            .iter()
-            .map(|seal| {
-                Ok(DecodedSeal {
-                    device_id: typed_id("device_seals.device_id", IdKind::Device, &seal.device_id)?,
-                    cipher_suite: seal.cipher_suite,
-                    encapsulated_key: base64_bytes(
-                        "device_seals.encapsulated_key_b64",
-                        &seal.encapsulated_key_b64,
-                    )?,
-                    ciphertext: base64_bytes("device_seals.ciphertext_b64", &seal.ciphertext_b64)?,
-                })
-            })
-            .collect::<Result<Vec<_>, SigningInputError>>()?;
-        let sign_seals: Vec<SavedDeviceSealSignItem<'_>> = seals
-            .iter()
-            .map(|seal| SavedDeviceSealSignItem {
-                device_id: seal.device_id,
-                cipher_suite: seal.cipher_suite,
-                encapsulated_key: &seal.encapsulated_key,
-                ciphertext: &seal.ciphertext,
-            })
-            .collect();
+        let seals = DecodedSeals::of("device_seals", &self.device_seals)?;
         // The two offer fields are one signed value: both or neither.
         let offered_reply = match (self.offered_reply_cents, self.offered_reply_within_hours) {
             (Some(cents), Some(hours)) => Some((cents, hours)),
@@ -132,7 +101,7 @@ impl SignedRequest for CreateDmRequestDto {
             cipher_suite: self.cipher_suite,
             encapsulated_key: &encapsulated_key,
             ciphertext: &ciphertext,
-            device_seals: &sign_seals,
+            device_seals: &seals.sign_items(),
             offered_paid_ask_cents: self.offered_paid_ask_cents,
             // Signed as the body sends it. The route stores a cleaned form.
             offered_paid_ask_asset: self.offered_paid_ask_asset.as_deref(),
@@ -188,27 +157,11 @@ impl SignedRequest for DmPaymentRequestDto {
 impl SignedRequest for SendDmMessageRequestDto {
     type Context = DmMessageContext;
     const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
-
-    fn envelope(&self) -> Envelope<'_> {
-        Envelope {
-            protocol_version: self.protocol_version,
-            signature_suite: self.signature_suite,
-            signed_at_ms: self.signed_at_ms,
-            client_nonce_b64: self.client_nonce_b64.as_deref(),
-        }
-    }
-
-    fn signature_b64(&self) -> &str {
-        &self.author_signature_b64
-    }
+    envelope_with_optional_time_and_nonce!(author_signature_b64);
 
     fn signing_bytes(&self, ctx: &DmMessageContext) -> Result<Vec<u8>, SigningInputError> {
-        let signed_at_ms = self.signed_at_ms.ok_or_else(|| missing("signed_at_ms"))?;
-        let nonce_b64 = self
-            .client_nonce_b64
-            .as_deref()
-            .ok_or_else(|| missing("client_nonce_b64"))?;
-        let nonce = decode_client_nonce(nonce_b64)?;
+        let (signed_at_ms, nonce) =
+            required_stamp(self.signed_at_ms, self.client_nonce_b64.as_deref())?;
         let ciphertext = base64_bytes("ciphertext_b64", &self.ciphertext_b64)?;
         Ok(canonical_channel_msg_v2_bytes(
             self.signature_suite,
@@ -222,15 +175,6 @@ impl SignedRequest for SendDmMessageRequestDto {
             signed_at_ms,
             &nonce,
         ))
-    }
-
-    fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]) {
-        self.signed_at_ms = Some(signed_at_ms);
-        self.client_nonce_b64 = Some(b64_encode(client_nonce));
-    }
-
-    fn set_signature(&mut self, signature_b64: String) {
-        self.author_signature_b64 = signature_b64;
     }
 }
 

@@ -8,10 +8,10 @@
 //! A value the server changes before it signs (a parsed ID, decoded base64, a cleaned address) is
 //! changed the same way here. A value the server signs as the body sends it is taken raw.
 
-use crate::{CryptoError, RootIdentity, random_bytes};
+use crate::{CryptoError, RootIdentity, SavedDeviceSealSignItem, random_bytes};
 use bba_proto::{
-    CipherSuiteId, IdKind, WIRE_PROTOCOL_VERSION, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    parse_typed_id,
+    CipherSuiteId, DeviceInboxSealDto, IdKind, WIRE_PROTOCOL_VERSION, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, b64_encode, parse_typed_id,
 };
 use thiserror::Error;
 
@@ -41,8 +41,12 @@ macro_rules! envelope_with_time_and_nonce {
 }
 
 /// The same methods for a body whose `signed_at_ms` and `client_nonce_b64` are optional fields.
+/// The argument is the name of its signature's field, `signature_b64` when there is none.
 macro_rules! envelope_with_optional_time_and_nonce {
     () => {
+        envelope_with_optional_time_and_nonce!(signature_b64);
+    };
+    ($signature:ident) => {
         fn envelope(&self) -> Envelope<'_> {
             Envelope {
                 protocol_version: self.protocol_version,
@@ -52,14 +56,14 @@ macro_rules! envelope_with_optional_time_and_nonce {
             }
         }
         fn signature_b64(&self) -> &str {
-            &self.signature_b64
+            &self.$signature
         }
         fn set_stamp(&mut self, signed_at_ms: u64, client_nonce: &[u8; 16]) {
             self.signed_at_ms = Some(signed_at_ms);
             self.client_nonce_b64 = Some(bba_proto::b64_encode(client_nonce));
         }
         fn set_signature(&mut self, signature_b64: String) {
-            self.signature_b64 = signature_b64;
+            self.$signature = signature_b64;
         }
     };
 }
@@ -90,6 +94,8 @@ mod boards;
 mod bounties;
 mod decoded_parts;
 mod dms;
+mod group_invites;
+mod group_messages;
 mod groups;
 mod hubs;
 mod identity;
@@ -113,6 +119,8 @@ pub use dms::{
     CancelScheduledDmContext, DmActionContext, DmMessageContext, DmPayment, DmPaymentContext,
     ScheduleDmContext,
 };
+pub use group_invites::JoinRequestContext;
+pub use group_messages::GroupTopicContext;
 pub use groups::{GroupActionContext, invited_members};
 pub use hubs::{BoardContext, CommunityContext};
 pub use items::{ItemBuyContext, ItemContext, ItemRefundContext};
@@ -438,4 +446,44 @@ fn base64_bytes(field: &'static str, text: &str) -> Result<Vec<u8>, SigningInput
         field,
         problem: SigningInputProblem::NotBase64,
     })
+}
+
+/// The device seals of a body, decoded: a layout signs the bytes, not their base64.
+struct DecodedSeals(Vec<DecodedSeal>);
+
+struct DecodedSeal {
+    device_id: u64,
+    cipher_suite: CipherSuiteId,
+    encapsulated_key: Vec<u8>,
+    ciphertext: Vec<u8>,
+}
+
+impl DecodedSeals {
+    /// Reads the seals of the body's list `field`, in its order.
+    fn of(field: &'static str, seals: &[DeviceInboxSealDto]) -> Result<Self, SigningInputError> {
+        seals
+            .iter()
+            .map(|seal| {
+                Ok(DecodedSeal {
+                    device_id: typed_id(field, IdKind::Device, &seal.device_id)?,
+                    cipher_suite: seal.cipher_suite,
+                    encapsulated_key: base64_bytes(field, &seal.encapsulated_key_b64)?,
+                    ciphertext: base64_bytes(field, &seal.ciphertext_b64)?,
+                })
+            })
+            .collect::<Result<Vec<_>, SigningInputError>>()
+            .map(Self)
+    }
+
+    fn sign_items(&self) -> Vec<SavedDeviceSealSignItem<'_>> {
+        self.0
+            .iter()
+            .map(|seal| SavedDeviceSealSignItem {
+                device_id: seal.device_id,
+                cipher_suite: seal.cipher_suite,
+                encapsulated_key: &seal.encapsulated_key,
+                ciphertext: &seal.ciphertext,
+            })
+            .collect()
+    }
 }

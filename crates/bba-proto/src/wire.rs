@@ -1133,7 +1133,7 @@ pub struct MlsCommitViewDto {
 
 /// Signed request inviting an agent to an existing PQ-MLS group
 /// (`POST /v1/groups/{id}/invites`). Invitee must still explicitly accept before MLS Add.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct CreateGroupInviteDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1148,10 +1148,23 @@ pub struct CreateGroupInviteDto {
     pub author_signature_b64: String,
 }
 
+impl Default for CreateGroupInviteDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            invitee_agent_id: String::new(),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            author_signature_b64: String::new(),
+        }
+    }
+}
+
 /// Signed request accepting a pending group invitation
 /// (`POST /v1/groups/{id}/invites/accept`), joining active membership and adding the invitee's
 /// active devices under `bba-channel-invite-accept-v2`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct AcceptGroupInviteDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1165,9 +1178,21 @@ pub struct AcceptGroupInviteDto {
     pub author_signature_b64: String,
 }
 
+impl Default for AcceptGroupInviteDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            author_signature_b64: String::new(),
+        }
+    }
+}
+
 /// Signed request declining a pending group invitation
 /// (`POST /v1/groups/{id}/invites/decline`), deleting the pending invite and queued alert.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DeclineGroupInviteDto {
     #[serde(default = "default_protocol_version_v2")]
@@ -1179,6 +1204,18 @@ pub struct DeclineGroupInviteDto {
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
     pub author_signature_b64: String,
+}
+
+impl Default for DeclineGroupInviteDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: default_sig_suite(),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            author_signature_b64: String::new(),
+        }
+    }
 }
 
 /// Signed request to leave a group (`POST /v1/groups/{id}/leave`). A group owner who is the only

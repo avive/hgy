@@ -11,36 +11,40 @@ use bba_crypto::{
     AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
     CancelScheduledDmContext, CommunityContext, DmActionContext, DmMessageContext, DmPayment,
     DmPaymentContext, ExternalCommitContext, FolderContext, GroupActionContext, GroupTargetContext,
-    ItemBuyContext, ItemContext, ItemRefundContext, ListContext, MarketListingContext,
-    MarketRelayContext, MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext,
-    RfqWatchContext, SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest,
-    SigningAgent, SigningDevice, TargetContext, WelcomeAckContext,
+    GroupTopicContext, ItemBuyContext, ItemContext, ItemRefundContext, JoinRequestContext,
+    ListContext, MarketListingContext, MarketRelayContext, MultiSignedRequest, PostContext,
+    RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext, ScheduleDmContext,
+    SignedActionContext, SignedRequest, SigningAgent, SigningDevice, TargetContext,
+    WelcomeAckContext,
 };
 use bba_proto::{
-    AcceptAnswerRequestDto, AccessPlaceKind, AckMlsWelcomeRequestDto, BoardClaimRequestDto,
-    BoardDeleteRequestDto, BoardFollowRequestDto, BoardSectionsRequestDto, BuyItemRequestDto,
-    CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, CloseRfqDto, CommunityBadgeRequestDto,
-    CommunityBanRequestDto, CommunityJoinRequestDto, CommunitySpaceRequestDto,
-    CommunityTransferRequestDto, ConfigureToFollowersStreamDto, CreateBoardRequestDto,
-    CreateDealRatingRequestDto, CreateDmRequestDto, CreateGroupDto, CreateItemRequestDto,
-    CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
+    AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
+    BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto, BoardSectionsRequestDto,
+    BuyItemRequestDto, CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, CloseRfqDto,
+    CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
+    CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
+    CreateBoardRequestDto, CreateDealRatingRequestDto, CreateDmRequestDto, CreateGroupDto,
+    CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
+    CreateItemRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
     CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
     CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
-    CreateSocialPostRequestDto, DeleteNamedListRequestDto, DeletePostRequestDto,
-    DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto, DeleteShareableFolderRequestDto,
-    DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind, DmActionRequestDto,
-    DmPaymentRequestDto, EditBountyDto, EditPostRequestDto, ExternalCommitRequestDto,
-    FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind, ItemReceivedRequestDto,
-    ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto, MarketRelayMessageDto,
-    MlsCommitRequestDto, NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
-    PutGroupAccessRequestDto, PutGroupInfoRequestDto, PutGroupPinsRequestDto,
-    PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto, RefundItemRequestDto,
-    RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto, ScheduleDmMessageRequestDto,
-    SendDmMessageRequestDto, SetAccessPriceRequestDto, SetInboxRetentionRequestDto,
+    CreateSocialPostRequestDto, DeclineGroupInviteDto, DeleteNamedListRequestDto,
+    DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
+    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind,
+    DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
+    ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind,
+    ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
+    MarketRelayMessageDto, MlsCommitRequestDto, NotifyGroupAnnouncementRequestDto,
+    PayAccessRequestDto, PinPostRequestDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
+    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
+    RefundItemRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    ResolveGroupJoinRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
+    SendEncryptedGroupMsgDto, SetAccessPriceRequestDto, SetInboxRetentionRequestDto,
     SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
-    SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateGroupRequestDto, UpdateItemRequestDto,
-    UpdateMarketStatusDto, UpdateNamedListRequestDto, UpdateShareableFolderRequestDto,
-    UpdateStreamPositionRequestDto, UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
+    SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
+    UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
+    UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
+    UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -49,6 +53,7 @@ use serde_json::{Value, json};
 /// mapping yet and the caller builds the bytes from the layout.
 pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>>, String> {
     let signature = json!({ "signature_b64": "" });
+    let author_signature = json!({ "author_signature_b64": "" });
     let bytes = match label {
         "bba-list-create-v2" => {
             single::<CreateNamedListRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
@@ -267,6 +272,58 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-to-followers-config-v3" => {
             single::<ConfigureToFollowersStreamDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
+        "bba-channel-invite-v2" => single::<CreateGroupInviteDto>(
+            f.0,
+            &author_signature,
+            &group_target_context(f)?,
+            label,
+        )?,
+        "bba-channel-invite-accept-v2" => single::<AcceptGroupInviteDto>(
+            f.0,
+            &author_signature,
+            &group_target_context(f)?,
+            label,
+        )?,
+        "bba-channel-invite-decline-v2" => single::<DeclineGroupInviteDto>(
+            f.0,
+            &author_signature,
+            &group_target_context(f)?,
+            label,
+        )?,
+        "bba-channel-join-request-v2" => {
+            single::<CreateGroupJoinRequestDto>(f.0, &signature, &group_target_context(f)?, label)?
+        }
+        "bba-channel-join-resolve-v2" | "bba-channel-join-resolve-comp-v2" => {
+            single::<ResolveGroupJoinRequestDto>(
+                f.0,
+                &signature,
+                &JoinRequestContext {
+                    group_id: f.id("group_id", IdKind::Channel)?,
+                    applicant_agent_id: f.id("applicant_agent_id", IdKind::Agent)?,
+                    resolution: f.parse("resolution")?,
+                },
+                label,
+            )?
+        }
+        "bba-channel-topic-create-v2" => {
+            single::<CreateGroupTopicRequestDto>(f.0, &signature, &group_action_context(f)?, label)?
+        }
+        "bba-channel-topic-update-v2" => single::<UpdateGroupTopicRequestDto>(
+            f.0,
+            &signature,
+            &GroupTopicContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                group_id: f.id("group_id", IdKind::Channel)?,
+                slug: f.s("slug")?.to_string(),
+            },
+            label,
+        )?,
+        "bba-channel-msg-topic-v2" => single::<SendEncryptedGroupMsgDto>(
+            f.0,
+            &author_signature,
+            &group_target_context(f)?,
+            label,
+        )?,
         "bba-mls-commit-ext-v2" | "bba-mls-commit-expiry-cleanup-v2" => {
             part::<MlsCommitRequestDto>(
                 f.0,
@@ -340,15 +397,21 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             &dm_payment_context(f, DmPayment::Refund)?,
             label,
         )?,
-        // The label of a group message too. The cases carry the fields that both bodies have.
-        "bba-channel-msg-v2" => single::<SendDmMessageRequestDto>(
-            f.0,
-            &json!({ "author_signature_b64": "" }),
-            &DmMessageContext {
+        // A DM message and a group message sign the same bytes under this label.
+        "bba-channel-msg-v2" => {
+            let ctx = DmMessageContext {
                 channel_id: f.id("group_id", IdKind::Channel)?,
-            },
-            label,
-        )?,
+            };
+            let dm = single::<SendDmMessageRequestDto>(f.0, &author_signature, &ctx, label)?;
+            let ctx = group_target_context(f)?;
+            let group = single::<SendEncryptedGroupMsgDto>(f.0, &author_signature, &ctx, label)?;
+            if dm != group {
+                return Err(format!(
+                    "a DM message and a group message sign different bytes under `{label}`"
+                ));
+            }
+            group
+        }
         "bba-dm-schedule-v2" => single::<ScheduleDmMessageRequestDto>(
             f.0,
             &signature,
