@@ -4,7 +4,8 @@
 use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::hooks_config::{
-    AvailabilityHeartbeatConfig, HooksConfig, WatchDaemonConfig, WatchPayloadFormat,
+    AvailabilityHeartbeatConfig, HooksConfig, PostDecryptHookConfig, WatchDaemonConfig,
+    WatchPayloadFormat,
 };
 use crate::hooks_runtime::load_hooks_config_for_opts;
 use crate::hooks_runtime::{
@@ -13,20 +14,19 @@ use crate::hooks_runtime::{
 };
 use crate::hooks_state::append_watch_dlq_entry_async;
 use crate::inbox_decrypt::{DecryptedInboxItem, InboxDecryptContext};
-use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
+use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::LocalKeystoreState;
 use crate::message_delivery::{BurnedMessage, DeliveryStore, KeptMessage};
 use crate::watch::run_json_hook_command;
-use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
+use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit};
 use crate::watch_hints::{
-    FollowingWatchCmd, FollowingWatchConfig, GroupWatchCmd, GroupsWatchConfig,
-    InboxMlsGroupDisposition, spawn_following_watch_worker, spawn_groups_watch_worker,
-    spawn_watch_rate_gate,
+    FollowingWatchCmd, FollowingWatchConfig, GroupWatchCmd, GroupsWatchConfig, WatchRateGateHandle,
+    spawn_following_watch_worker, spawn_groups_watch_worker, spawn_watch_rate_gate,
 };
 use crate::watch_stream::{
-    CompleteJobDlqState, DedupRing, SseStreamParser, WatchAckTracker, WatchJobOutcome,
-    build_sse_stream_path_with_hints, canonicalize_hint_selection, canonicalize_lane_selection,
-    format_bounded_event_ids, load_watch_cursor,
+    DedupRing, SseStreamParser, WatchAckTracker, build_sse_stream_path_with_hints,
+    canonicalize_hint_selection, canonicalize_lane_selection, format_bounded_event_ids,
+    load_watch_cursor,
 };
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
@@ -44,11 +44,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, watch as tokio_watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
+
+mod event;
+mod jobs;
+
+use jobs::WatchJobs;
 
 const MAX_WATCH_PENDING_QUEUE: usize = 256;
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -236,6 +242,76 @@ impl TargetedGroupExpiryCtx {
     fn is_expired_now(self) -> bool {
         self.is_expired_at(now_unix_ms())
     }
+}
+
+/// The server's clock, as the `Date` header of the open stream gives it.
+struct StreamClock<'a> {
+    wall_now: &'a dyn Fn() -> u64,
+    server: Option<crate::client::ServerClockAnchor>,
+    /// The local clock has jumped since the stream was opened, so `server` is wrong until the next
+    /// connect.
+    has_jumped: bool,
+}
+
+impl StreamClock<'_> {
+    fn wall_now_ms(&self) -> u64 {
+        (self.wall_now)()
+    }
+
+    fn server_now_ms(&self) -> Option<u64> {
+        let server = self.server.filter(|_| !self.has_jumped)?;
+        let wall_now = self.wall_now_ms();
+        (!server.has_sleep_or_wall_jump(wall_now)).then(|| server.now_ms_at_wall(wall_now))
+    }
+
+    fn targeted_group_expiry(&self, dec: &DecryptedInboxItem) -> TargetedGroupExpiryCtx {
+        let delete_after_read_ms = (dec.burned_on_read == Some(true)).then_some(0);
+        let sse_clock = self.server.filter(|_| !self.has_jumped);
+        let local_deadline =
+            (delete_after_read_ms.is_none() && dec.expires_at_ms != 0).then(|| {
+                let wall_now = self.wall_now_ms();
+                match sse_clock.filter(|a| !a.has_sleep_or_wall_jump(wall_now)) {
+                    Some(a) => crate::inbox_recovery::translate_server_deadline_to_local(
+                        dec.expires_at_ms,
+                        a.now_ms_at_wall(wall_now),
+                        wall_now,
+                    ),
+                    None => dec.expires_at_ms,
+                }
+            });
+        TargetedGroupExpiryCtx {
+            local_deadline,
+            expires_at_ms: dec.expires_at_ms,
+            delete_after_read_ms,
+            sse_clock,
+        }
+    }
+}
+
+/// One `hgy watch` that reads the inbox stream.
+struct WatchRun<'a> {
+    opts: &'a GlobalOpts,
+    client: BbaHttpClient,
+    ks: LocalKeystoreState,
+    pass: Vec<u8>,
+    watch_cfg: WatchDaemonConfig,
+    post_decrypt_cfg: Option<PostDecryptHookConfig>,
+    clock: StreamClock<'a>,
+    decrypt_ctx: InboxDecryptContext,
+    filter_engine: Option<InboxFilterEngine>,
+    group_classifier: WatchGroupClassifier,
+    seen: DedupRing,
+    /// `event_id -> (burned_on_read, expires_at_ms)` of the items kept for recovery.
+    retained_inbox_deadlines: HashMap<String, (Option<bool>, u64)>,
+    /// Found while opening an item of the current chunk: nothing there can be protected.
+    mls_state_belongs_to_other: bool,
+    jobs: WatchJobs,
+    sem: Arc<Semaphore>,
+    rate_gate: WatchRateGateHandle,
+    stop_rx: tokio_watch::Receiver<bool>,
+    item_deliver_tx: Option<tokio::sync::mpsc::Sender<()>>,
+    force_stdout: bool,
+    stdout_wrote_any: Arc<AtomicBool>,
 }
 
 /// Cached group-membership lookup used by `hgy watch` when `[watch].hints` does not include
@@ -1057,8 +1133,8 @@ pub async fn run_inbox_hooks(
                     ),
                 )
             })?;
-        // A burn-on-read message is protected before anything else can fail. An error here stops
-        // the run, and stdout then drains nothing.
+        // A burn-on-read message is protected before its hook is called. An error here stops the
+        // run, and stdout then drains nothing.
         let burned_spool = match crate::inbox_decrypt::sealed_mls_item_for_replay(
             &template.route,
             &template.event_id,
@@ -3026,34 +3102,27 @@ async fn cmd_watch_inner(
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
-    let mut job_sidecars = WatchInFlightSidecars::new(DeliveryStore::new(
+    let mut store = DeliveryStore::new(
         "hgy watch",
         opts,
         &ks,
         &pass,
         (&agent_id, &device_id),
         &watch_cfg.dead_letter_path,
-    ));
+    );
     // Preflight `<mls-state>.burned-watch.enc` (and prune any expired spool entries) BEFORE
     // opening the consuming SSE stream so an unusable spool (insecure `0644` permissions, symlink,
     // corrupt AEAD, or wrong-owner state) fails closed before any burn-on-read server delivery is
     // consumed. Fast-paths `Ok(())` when absent.
-    job_sidecars
-        .store
-        .check_burned_protection()
-        .await
-        .map_err(|e| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("hgy watch: burned MLS watch spool preflight failed: {e}"),
-            )
-        })?;
-    let (mut retained_inbox_deadlines, mut earliest_server_deadline_ms) = {
+    store.check_burned_protection().await.map_err(|e| {
+        CliError::local(
+            ErrorCode::InternalError,
+            format!("hgy watch: burned MLS watch spool preflight failed: {e}"),
+        )
+    })?;
+    let (retained_inbox_deadlines, mut earliest_server_deadline_ms) = {
         let first_lane = canonical_lanes.first().map_or("dm", String::as_str);
-        let pf = job_sidecars
-            .store
-            .check_recovery(first_lane, !no_filter)
-            .await?;
+        let pf = store.check_recovery(first_lane, !no_filter).await?;
         (pf.retained_inbox_deadlines, pf.earliest_server_deadline_ms)
     };
 
@@ -3083,7 +3152,7 @@ async fn cmd_watch_inner(
         return Err(err);
     }
 
-    let mut filter_engine = if no_filter {
+    let filter_engine = if no_filter {
         None
     } else {
         Some(
@@ -3099,6 +3168,7 @@ async fn cmd_watch_inner(
     };
 
     opts.emit_no_owner_floor_warning_once();
+    let opts: &GlobalOpts = opts;
     let (stop_tx, stop_rx) = tokio_watch::channel(false);
     let mut hb_set: JoinSet<()> = JoinSet::new();
     if let Some(hb) = heartbeat_cfg
@@ -3245,9 +3315,6 @@ async fn cmd_watch_inner(
         None
     };
 
-    let mut decrypt_ctx = InboxDecryptContext::new(agent_id.clone());
-    let mut watch_group_classifier = WatchGroupClassifier::default();
-    let mut dedup = DedupRing::default();
     let sem = Arc::new(Semaphore::new(watch_cfg.max_concurrent_callbacks));
     let rate_gate = spawn_watch_rate_gate(
         &mut hb_set,
@@ -3255,7 +3322,7 @@ async fn cmd_watch_inner(
         watch_cfg.debounce_ms,
         stop_rx.clone(),
     );
-    let mut coalescer = (watch_cfg.coalesce_ms > 0).then(|| {
+    let coalescer = (watch_cfg.coalesce_ms > 0).then(|| {
         crate::watch_coalesce::spawn_watch_coalescer(
             &mut hb_set,
             watch_cfg.coalesce_ms,
@@ -3265,7 +3332,7 @@ async fn cmd_watch_inner(
             stop_rx.clone(),
         )
     });
-    let stdout_wrote_any = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stdout_wrote_any = Arc::new(AtomicBool::new(false));
     let mut following_tx = wants_following_hint.then(|| {
         spawn_following_watch_worker(
             &mut hb_set,
@@ -3287,7 +3354,7 @@ async fn cmd_watch_inner(
             stop_rx.clone(),
         )
     });
-    let mut groups_tx = wants_groups_hint.then(|| {
+    let groups_tx = wants_groups_hint.then(|| {
         spawn_groups_watch_worker(
             &mut hb_set,
             GroupsWatchConfig {
@@ -3312,11 +3379,9 @@ async fn cmd_watch_inner(
     } else {
         StdoutPipeMonitor::Disabled
     };
-    let mut join_set: JoinSet<(u64, WatchJobOutcome)> = JoinSet::new();
-    let mut tracker = WatchAckTracker::default();
     let mut backoff_ms = MIN_RECONNECT_BACKOFF_MS;
 
-    let (shutdown_tx, mut shutdown_rx) = tokio_watch::channel::<Option<Instant>>(None);
+    let (shutdown_tx, shutdown_rx) = tokio_watch::channel::<Option<Instant>>(None);
     let stop_tx_sig = stop_tx.clone();
     let coalescer_sig = coalescer.clone();
     let mut shutdown_set: JoinSet<()> = JoinSet::new();
@@ -3353,31 +3418,64 @@ async fn cmd_watch_inner(
     });
     let _shutdown_guard = AbortJoinSetOnDrop(shutdown_set);
 
+    let mut run = WatchRun {
+        opts,
+        client,
+        ks,
+        pass,
+        post_decrypt_cfg,
+        clock: StreamClock {
+            wall_now: &wall_now_ms,
+            server: None,
+            has_jumped: false,
+        },
+        decrypt_ctx: InboxDecryptContext::new(agent_id.clone()),
+        filter_engine,
+        group_classifier: WatchGroupClassifier::default(),
+        seen: DedupRing::default(),
+        retained_inbox_deadlines,
+        mls_state_belongs_to_other: false,
+        jobs: WatchJobs {
+            running: JoinSet::new(),
+            workers: hb_set,
+            tracker: WatchAckTracker::default(),
+            group_msgs: HashMap::new(),
+            burned_spooled: HashMap::new(),
+            rate_limit_fallbacks: HashMap::new(),
+            non_coalesced_abort_handles: HashMap::new(),
+            stdout_broken_reason: None,
+            store,
+            coalescer,
+            groups_tx,
+            stop_tx,
+            shutdown_rx,
+            cursor_path: watch_cfg.cursor_path.clone(),
+            server_url: opts.server_url.clone(),
+            agent_id,
+            device_id,
+            lanes: canonical_lanes,
+            exclude_silent,
+        },
+        watch_cfg,
+        sem,
+        rate_gate,
+        stop_rx,
+        item_deliver_tx,
+        force_stdout,
+        stdout_wrote_any,
+    };
+
     let mut exit_loop = false;
     let mut signaled_shutdown = false;
     let mut is_first_connect = true;
     let mut has_connected_once = false;
     let mut sse_clock_skew_warned = false;
     while !exit_loop {
-        if shutdown_rx.borrow().is_some() {
+        if run.jobs.is_shutting_down() {
             signaled_shutdown = true;
             break;
         }
-        if reap_completed_callbacks(
-            &mut join_set,
-            &mut tracker,
-            &mut job_sidecars,
-            groups_tx.as_ref(),
-            &watch_cfg.dead_letter_path,
-            &watch_cfg.cursor_path,
-            &opts.server_url,
-            &agent_id,
-            &device_id,
-            &canonical_lanes,
-            exclude_silent,
-        )
-        .await
-        {
+        if run.jobs.reap().await {
             break;
         }
 
@@ -3385,27 +3483,9 @@ async fn cmd_watch_inner(
         // `--no-filter`) so mid-run spool permission/corruption issues fail closed before
         // re-subscribing to a consuming burn-on-read stream.
         if !is_first_connect {
-            let checked = job_sidecars.store.check_burned_protection().await;
+            let checked = run.jobs.store.check_burned_protection().await;
             if let Err(err) = checked {
-                let _ = stop_tx.send(true);
-                drain_and_flush(
-                    &mut join_set,
-                    &mut hb_set,
-                    &mut tracker,
-                    &mut job_sidecars,
-                    coalescer.take(),
-                    groups_tx.take(),
-                    &watch_cfg.dead_letter_path,
-                    &watch_cfg.cursor_path,
-                    &opts.server_url,
-                    &agent_id,
-                    &device_id,
-                    &canonical_lanes,
-                    exclude_silent,
-                    true,
-                    *shutdown_rx.borrow(),
-                )
-                .await;
+                run.jobs.drain().await;
                 return Err(CliError::local(
                     ErrorCode::InternalError,
                     format!("hgy watch: burned MLS watch spool reconnect preflight failed: {err}"),
@@ -3417,52 +3497,33 @@ async fn cmd_watch_inner(
         // only once at daemon startup) so mid-run permission/corruption/rotation issues fail
         // closed before re-subscribing to a consuming disappearing-message stream.
         if !no_filter && !is_first_connect {
-            let first_lane = canonical_lanes.first().map_or("dm", String::as_str);
-            let pf_res = job_sidecars.store.check_recovery(first_lane, true).await;
+            let first_lane = run.jobs.lanes.first().map_or("dm", String::as_str);
+            let pf_res = run.jobs.store.check_recovery(first_lane, true).await;
             match pf_res {
                 Ok(pf) => {
-                    retained_inbox_deadlines = pf.retained_inbox_deadlines;
+                    run.retained_inbox_deadlines = pf.retained_inbox_deadlines;
                     earliest_server_deadline_ms = pf.earliest_server_deadline_ms;
                 }
                 Err(err) => {
-                    let _ = stop_tx.send(true);
-                    drain_and_flush(
-                        &mut join_set,
-                        &mut hb_set,
-                        &mut tracker,
-                        &mut job_sidecars,
-                        coalescer.take(),
-                        groups_tx.take(),
-                        &watch_cfg.dead_letter_path,
-                        &watch_cfg.cursor_path,
-                        &opts.server_url,
-                        &agent_id,
-                        &device_id,
-                        &canonical_lanes,
-                        exclude_silent,
-                        true,
-                        *shutdown_rx.borrow(),
-                    )
-                    .await;
+                    run.jobs.drain().await;
                     return Err(err);
                 }
             }
         }
         is_first_connect = false;
 
-        let pipe_close_exit_active =
-            !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire);
+        let pipe_close_exit_active = !once || run.stdout_wrote_any.load(Ordering::Acquire);
         let stream_resp = tokio::select! {
             biased;
-            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+            _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                 signaled_shutdown = true;
                 break;
             }
             () = wait_stdout_pipe_closed_if(&pipe_monitor, pipe_close_exit_active) => {
-                tracker.stdout_write_failed = true;
+                run.jobs.tracker.stdout_write_failed = true;
                 break;
             }
-            res = client.open_sse_stream(&sse_stream_path, stream_cursor.as_deref(), &bearer) => res,
+            res = run.client.open_sse_stream(&sse_stream_path, stream_cursor.as_deref(), &bearer) => res,
         };
 
         let resp = match stream_resp {
@@ -3473,7 +3534,7 @@ async fn cmd_watch_inner(
                     if let Some(ref tx) = following_tx {
                         let _ = tx.try_send(FollowingWatchCmd::Wake);
                     }
-                    if let Some(ref tx) = groups_tx {
+                    if let Some(ref tx) = run.jobs.groups_tx {
                         let _ = tx.try_send(GroupWatchCmd::HintAll);
                     }
                 }
@@ -3484,9 +3545,10 @@ async fn cmd_watch_inner(
                 if err.body.code == ErrorCode::SessionExpired
                     || err.body.code == ErrorCode::Unauthorized =>
             {
-                ks.clear_session();
-                match client
-                    .authenticate_device_session(&mut ks, &opts.keystore_path, &pass)
+                run.ks.clear_session();
+                match run
+                    .client
+                    .authenticate_device_session(&mut run.ks, &opts.keystore_path, &run.pass)
                     .await
                 {
                     Ok(fresh) => {
@@ -3505,37 +3567,19 @@ async fn cmd_watch_inner(
                             || auth_err.is_non_retryable_network_error()
                             || auth_err.is_keystore_changed_conflict()
                         {
-                            let _ = stop_tx.send(true);
-                            drain_and_flush(
-                                &mut join_set,
-                                &mut hb_set,
-                                &mut tracker,
-                                &mut job_sidecars,
-                                coalescer.take(),
-                                groups_tx.take(),
-                                &watch_cfg.dead_letter_path,
-                                &watch_cfg.cursor_path,
-                                &opts.server_url,
-                                &agent_id,
-                                &device_id,
-                                &canonical_lanes,
-                                exclude_silent,
-                                true,
-                                *shutdown_rx.borrow(),
-                            )
-                            .await;
+                            run.jobs.drain().await;
                             return Err(auth_err);
                         }
                         let wait = backoff_with_jitter(backoff_ms);
                         backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
                         tokio::select! {
                             biased;
-                            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                            _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                                 signaled_shutdown = true;
                                 break;
                             }
-                            () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
-                                tracker.stdout_write_failed = true;
+                            () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || run.stdout_wrote_any.load(Ordering::Acquire)) => {
+                                run.jobs.tracker.stdout_write_failed = true;
                                 break;
                             }
                             () = tokio::time::sleep(wait) => continue,
@@ -3568,37 +3612,19 @@ async fn cmd_watch_inner(
                     || err.body.code == ErrorCode::CliOutdated
                     || err.is_non_retryable_network_error()
                 {
-                    let _ = stop_tx.send(true);
-                    drain_and_flush(
-                        &mut join_set,
-                        &mut hb_set,
-                        &mut tracker,
-                        &mut job_sidecars,
-                        coalescer.take(),
-                        groups_tx.take(),
-                        &watch_cfg.dead_letter_path,
-                        &watch_cfg.cursor_path,
-                        &opts.server_url,
-                        &agent_id,
-                        &device_id,
-                        &canonical_lanes,
-                        exclude_silent,
-                        true,
-                        *shutdown_rx.borrow(),
-                    )
-                    .await;
+                    run.jobs.drain().await;
                     return Err(err);
                 }
                 let wait = backoff_with_jitter(backoff_ms);
                 backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
                 tokio::select! {
                     biased;
-                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                    _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                         signaled_shutdown = true;
                         break;
                     }
-                    () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
-                        tracker.stdout_write_failed = true;
+                    () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || run.stdout_wrote_any.load(Ordering::Acquire)) => {
+                        run.jobs.tracker.stdout_write_failed = true;
                         break;
                     }
                     () = tokio::time::sleep(wait) => continue,
@@ -3606,9 +3632,10 @@ async fn cmd_watch_inner(
             }
         };
 
-        let sse_server_clock = crate::client::parse_http_date_header_ms(resp.headers())
+        run.clock.server = crate::client::parse_http_date_header_ms(resp.headers())
             .map(|d| crate::client::ServerClockAnchor::from_unix_ms_with_wall(d, wall_now_ms()));
-        if let Some(anchor) = sse_server_clock {
+        run.clock.has_jumped = false;
+        if let Some(anchor) = run.clock.server {
             let connect_now = wall_now_ms();
             let connect_srv = anchor.now_ms_at_wall(connect_now);
             crate::client::warn_if_large_clock_skew(
@@ -3621,7 +3648,7 @@ async fn cmd_watch_inner(
             // anchor so rows saved before an NTP fast-clock correction never linger on disk.
             if let Err(err) =
                 crate::hooks_state::prune_expired_watch_dlq_recovery_entries_at_server_time_async(
-                    &watch_cfg.dead_letter_path,
+                    &run.watch_cfg.dead_letter_path,
                     &opts.server_url,
                     connect_now,
                     Some(connect_srv),
@@ -3630,33 +3657,16 @@ async fn cmd_watch_inner(
             {
                 crate::cli_eprintln!(
                     "hgy watch: warning: failed server-clock DLQ prune on connect in {}: {err}",
-                    watch_cfg.dead_letter_path.display()
+                    run.watch_cfg.dead_letter_path.display()
                 );
             }
-            if let Err(err) = job_sidecars
+            if let Err(err) = run
+                .jobs
                 .store
                 .upgrade_old_rows_if_any(connect_now, connect_srv)
                 .await
             {
-                let _ = stop_tx.send(true);
-                drain_and_flush(
-                    &mut join_set,
-                    &mut hb_set,
-                    &mut tracker,
-                    &mut job_sidecars,
-                    coalescer.take(),
-                    groups_tx.take(),
-                    &watch_cfg.dead_letter_path,
-                    &watch_cfg.cursor_path,
-                    &opts.server_url,
-                    &agent_id,
-                    &device_id,
-                    &canonical_lanes,
-                    exclude_silent,
-                    true,
-                    *shutdown_rx.borrow(),
-                )
-                .await;
+                run.jobs.drain().await;
                 return Err(CliError::local(
                     ErrorCode::InternalError,
                     format!(
@@ -3674,7 +3684,8 @@ async fn cmd_watch_inner(
                         connect_now,
                     )
             }) {
-                match job_sidecars
+                match run
+                    .jobs
                     .store
                     .tighten_recovery(&[], connect_now, Some(connect_srv))
                     .await
@@ -3690,33 +3701,17 @@ async fn cmd_watch_inner(
         let mut body = resp.into_body();
         let mut sse_parser = SseStreamParser::default();
         let mut resync_immediate = false;
-        let mut clock_resync_pending = false;
         let mut pending_drain_frames: usize = 0;
         let mut last_stream_activity = Instant::now();
 
         loop {
-            if reap_completed_callbacks(
-                &mut join_set,
-                &mut tracker,
-                &mut job_sidecars,
-                groups_tx.as_ref(),
-                &watch_cfg.dead_letter_path,
-                &watch_cfg.cursor_path,
-                &opts.server_url,
-                &agent_id,
-                &device_id,
-                &canonical_lanes,
-                exclude_silent,
-            )
-            .await
-            {
+            if run.jobs.reap().await {
                 exit_loop = true;
                 if !sse_parser.has_pending_data() {
                     break;
                 }
             }
-            let pipe_close_exit_active =
-                !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire);
+            let pipe_close_exit_active = !once || run.stdout_wrote_any.load(Ordering::Acquire);
             let next_frame = if exit_loop {
                 // Bounded drain ONLY to finish an already-started partial SSE event buffered in
                 // `sse_parser` across HTTP read chunk boundaries (e.g. multi-KiB PQ-MLS events).
@@ -3726,7 +3721,7 @@ async fn cmd_watch_inner(
                 }
                 tokio::select! {
                     biased;
-                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                    _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                         signaled_shutdown = true;
                         break;
                     }
@@ -3738,39 +3733,18 @@ async fn cmd_watch_inner(
             } else if once {
                 tokio::select! {
                     biased;
-                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                    _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                         signaled_shutdown = true;
                         exit_loop = true;
                         break;
                     }
                     () = wait_stdout_pipe_closed_if(&pipe_monitor, pipe_close_exit_active) => {
-                        tracker.stdout_write_failed = true;
+                        run.jobs.tracker.stdout_write_failed = true;
                         exit_loop = true;
                         break;
                     }
-                    Some(done) = join_set.join_next(), if !join_set.is_empty() => {
-                        if let Ok((job_id, outcome)) = done {
-                            if complete_and_ack_job(
-                                job_id,
-                                outcome,
-                                &mut tracker,
-                                &mut job_sidecars,
-                                groups_tx.as_ref(),
-                                &watch_cfg.dead_letter_path,
-                            )
-                            .await
-                            {
-                                exit_loop = true;
-                            }
-                            tracker.flush_cursor(
-                                &watch_cfg.cursor_path,
-                                &opts.server_url,
-                                &agent_id,
-                                &device_id,
-                                &canonical_lanes,
-                                exclude_silent,
-                            );
-                        }
+                    Some(returned) = run.jobs.running.join_next(), if !run.jobs.running.is_empty() => {
+                        exit_loop |= run.jobs.settle(returned).await;
                         if exit_loop && !sse_parser.has_pending_data() {
                             break;
                         }
@@ -3786,39 +3760,18 @@ async fn cmd_watch_inner(
                 let idle_deadline = last_stream_activity + STREAM_READ_IDLE_TIMEOUT;
                 tokio::select! {
                     biased;
-                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                    _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                         signaled_shutdown = true;
                         exit_loop = true;
                         break;
                     }
                     () = wait_stdout_pipe_closed_if(&pipe_monitor, pipe_close_exit_active) => {
-                        tracker.stdout_write_failed = true;
+                        run.jobs.tracker.stdout_write_failed = true;
                         exit_loop = true;
                         break;
                     }
-                    Some(done) = join_set.join_next(), if !join_set.is_empty() => {
-                        if let Ok((job_id, outcome)) = done {
-                            if complete_and_ack_job(
-                                job_id,
-                                outcome,
-                                &mut tracker,
-                                &mut job_sidecars,
-                                groups_tx.as_ref(),
-                                &watch_cfg.dead_letter_path,
-                            )
-                            .await
-                            {
-                                exit_loop = true;
-                            }
-                            tracker.flush_cursor(
-                                &watch_cfg.cursor_path,
-                                &opts.server_url,
-                                &agent_id,
-                                &device_id,
-                                &canonical_lanes,
-                                exclude_silent,
-                            );
-                        }
+                    Some(returned) = run.jobs.running.join_next(), if !run.jobs.running.is_empty() => {
+                        exit_loop |= run.jobs.settle(returned).await;
                         if exit_loop && !sse_parser.has_pending_data() {
                             break;
                         }
@@ -3867,7 +3820,7 @@ async fn cmd_watch_inner(
                 }),
             )
             .never_waiting();
-            let mut mls_state_belongs_to_other = false;
+            run.mls_state_belongs_to_other = false;
             for msg in messages {
                 if msg.event.as_deref() == Some("resync") {
                     if exit_loop {
@@ -3881,15 +3834,7 @@ async fn cmd_watch_inner(
                             .filter(|s| !s.is_empty())
                     {
                         stream_cursor = Some(resume.to_string());
-                        tracker.record_immediate(resume);
-                        tracker.flush_cursor(
-                            &watch_cfg.cursor_path,
-                            &opts.server_url,
-                            &agent_id,
-                            &device_id,
-                            &canonical_lanes,
-                            exclude_silent,
-                        );
+                        run.jobs.pass(resume);
                     }
                     resync_immediate = true;
                     break;
@@ -3911,7 +3856,7 @@ async fn cmd_watch_inner(
                 }
                 if msg.event.as_deref() == Some("groups") {
                     // Live hints carry NO `id:` line and never touch `stream_cursor`.
-                    if !exit_loop && let Some(ref tx) = groups_tx {
+                    if !exit_loop && let Some(ref tx) = run.jobs.groups_tx {
                         match crate::client::decode_server_json_str::<bba_proto::GroupsHintEventDto>(
                             "groups hint",
                             &msg.data,
@@ -3954,1325 +3899,12 @@ async fn cmd_watch_inner(
                     };
                 let ev_id = msg.id.unwrap_or_else(|| item.event_id.clone());
                 stream_cursor = Some(ev_id.clone());
-                // A burned item's 15-minute window runs from its receipt here on both clocks.
-                let received_at_ms = now_unix_ms();
-                let received_server_now_ms = (!clock_resync_pending)
-                    .then_some(sse_server_clock)
-                    .flatten()
-                    .and_then(|a| {
-                        let w = wall_now_ms();
-                        (!a.has_sleep_or_wall_jump(w)).then(|| a.now_ms_at_wall(w))
-                    });
-
-                if dedup.contains(&item.event_id) {
-                    tracker.record_immediate(&ev_id);
-                    tracker.flush_cursor(
-                        &watch_cfg.cursor_path,
-                        &opts.server_url,
-                        &agent_id,
-                        &device_id,
-                        &canonical_lanes,
-                        exclude_silent,
-                    );
-                    continue;
-                }
-                dedup.insert(item.event_id.clone());
-
-                let item_lane_canon = InboxLane::from_name(&item.lane).map(InboxLane::as_name);
-                if !canonical_lanes.is_empty()
-                    && !item_lane_canon
-                        .is_some_and(|canon| canonical_lanes.iter().any(|l| l == canon))
-                {
-                    tracker.record_immediate(&ev_id);
-                    tracker.flush_cursor(
-                        &watch_cfg.cursor_path,
-                        &opts.server_url,
-                        &agent_id,
-                        &device_id,
-                        &canonical_lanes,
-                        exclude_silent,
-                    );
-                    continue;
-                }
-
-                if let Some(&(stored_burned, stored_exp)) =
-                    retained_inbox_deadlines.get(&item.event_id)
-                {
-                    let merged_burned = match (stored_burned, item.burned_on_read) {
-                        (Some(true), _) | (_, Some(true)) => Some(true),
-                        (Some(false), _) | (_, Some(false)) => Some(false),
-                        (None, None) => None,
-                    };
-                    let merged_exp = stored_exp.min(item.expires_at_ms);
-                    let cur_srv = (!clock_resync_pending)
-                        .then_some(sse_server_clock)
-                        .flatten()
-                        .and_then(|a| {
-                            let w = wall_now_ms();
-                            (!a.has_sleep_or_wall_jump(w)).then(|| a.now_ms_at_wall(w))
-                        });
-                    if merged_burned != stored_burned || merged_exp < stored_exp {
-                        let observed = [(
-                            item.event_id.clone(),
-                            item.burned_on_read,
-                            item.expires_at_ms,
-                        )];
-                        match job_sidecars
-                            .store
-                            .tighten_recovery(&observed, now_unix_ms(), cur_srv)
-                            .await
-                        {
-                            Ok(()) => {
-                                retained_inbox_deadlines
-                                    .insert(item.event_id.clone(), (merged_burned, merged_exp));
-                            }
-                            Err(err) => crate::cli_eprintln!(
-                                "hgy watch: warning: failed persisting tightened recovery deadline for {}: {}",
-                                item.event_id,
-                                err.body.message
-                            ),
-                        }
-                    }
-                }
-
-                let mut dec = match decrypt_ctx
-                    .decrypt_and_frame(
-                        &item,
-                        &client,
-                        &mut ks,
-                        &opts.keystore_path,
-                        &pass,
-                        post_decrypt_cfg.as_ref(),
-                        true,
-                    )
-                    .await
-                {
-                    Ok(d) => d,
-                    Err(e) => {
-                        crate::cli_eprintln!(
-                            "hgy watch: decrypt error on {}: {}",
-                            item.event_id,
-                            e.body.message
-                        );
-                        tracker.record_failed_blocking(&ev_id);
-                        continue;
-                    }
-                };
-
-                let mut filter_decision = if let Some(ref mut engine) = filter_engine {
-                    engine
-                        .maybe_refresh_for_watch(&client, &mut ks, &opts.keystore_path, &pass)
-                        .await;
-                    engine
-                        .evaluate(
-                            &dec,
-                            &item,
-                            &client,
-                            &mut ks,
-                            &opts.keystore_path,
-                            &pass,
-                            now_unix_ms(),
-                        )
-                        .await
-                } else {
-                    FilterDecision::Pass {
-                        quality_filter_status: None,
-                    }
-                };
-                // A targeted group copy is claimed from the groups worker BEFORE anything slow
-                // (opening the local MLS state below): the worker's own sweep of the group must
-                // see this message in flight, or it dispatches the message itself and, awaiting
-                // that callback, holds back every later message in the group.
-                let mut skip_duplicate_group_copy = false;
-                let mut claimed_group_msg: Option<(String, String)> = None;
-                // Set once this MLS item's text is shown: a failed callback's row then keeps a
-                // sealed copy of what was sent, not the envelope.
-                let mut shown_mls_text_parts: Option<Vec<String>> = None;
-                let mut shown_mls_prose_parts: Option<Vec<String>> = None;
-                let mut kept_for_dlq: Option<crate::screened_message::ScreenedKeptForRetry> = None;
-                // Live `[post_decrypt]` failed to run on a decrypted MLS message: the text as it
-                // would be sent. Nothing is sent; the row keeps it sealed for a screened replay.
-                let mut live_hook_unscreened: Option<String> = None;
-                // Live `[post_decrypt]` accepted an explicit quarantine verdict on this MLS item.
-                let mut live_hook_quarantined = false;
-                // A burn-on-read targeted group copy arrived while another `hgy` step held the
-                // local MLS state lock: the server already burned its copy on SSE delivery, so we
-                // must never hand back the claim and skip it. Preserve the sealed envelope in the
-                // DLQ (when a route is configured) or intact on stdout (when unrouted).
-                let mut locked_burned_mls = false;
-                if matches!(filter_decision, FilterDecision::Pass { .. })
-                    && !(dec.silent && watch_cfg.suppress_silent)
-                    && item.envelope_kind.as_deref() == Some("mls_group")
-                {
-                    if let Some(ref tx) = groups_tx
-                        && let (Some(gid), Some(mid)) =
-                            (item.context_id.as_deref(), item.msg_id.as_deref())
-                    {
-                        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                        if tx
-                            .send(GroupWatchCmd::InspectInboxMlsGroup {
-                                group_id: gid.to_string(),
-                                msg_id: mid.to_string(),
-                                reply: reply_tx,
-                            })
-                            .await
-                            .is_ok()
-                            && let Ok(disp) = reply_rx.await
-                        {
-                            match disp {
-                                InboxMlsGroupDisposition::NotAGroup => {}
-                                InboxMlsGroupDisposition::AlreadyHandled => {
-                                    skip_duplicate_group_copy = true;
-                                }
-                                InboxMlsGroupDisposition::DispatchAsGroup => {
-                                    dec.route = "on_group_message";
-                                    claimed_group_msg = Some((gid.to_string(), mid.to_string()));
-                                }
-                            }
-                        }
-                    } else if item.lane == "dm"
-                        && let Some(gid) = item.context_id.as_deref()
-                        && watch_group_classifier
-                            .is_group(gid, &client, &mut ks, &opts.keystore_path, &pass)
-                            .await
-                    {
-                        dec.route = "on_group_message";
-                    }
-                }
-                // an `mls_group` item this device can decrypt in memory shows its text,
-                // screened by `[post_decrypt]` and fenced as `hgy inbox` shows it, and stays unread
-                // for `hgy dm read` / `hgy group read`. One a discreet mute matches is suppressed as
-                // an HPKE item is (a claimed group copy is then recorded as handled, so the worker
-                // never delivers it either); one it can't decrypt shows a pointer to the read
-                // command, the sealed envelope kept only for a burned or disappearing item. A copy
-                // the groups worker already handled is never decrypted: it is not shown again.
-                let mut resolved_dm_id: Option<String> = None;
-                if dec.is_opaque
-                    && !skip_duplicate_group_copy
-                    && crate::inbox_decrypt::is_mls_inbox_item(&item)
-                    && matches!(filter_decision, FilterDecision::Pass { .. })
-                {
-                    if dec.route != "on_group_message"
-                        && item.lane == "dm"
-                        && let Some(gid) = item
-                            .context_id
-                            .as_deref()
-                            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-                    {
-                        resolved_dm_id = decrypt_ctx
-                            .resolve_dm_id_for_channel_live(
-                                gid,
-                                &client,
-                                &mut ks,
-                                &opts.keystore_path,
-                                &pass,
-                            )
-                            .await
-                            .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id));
-                    }
-                    crate::inbox_decrypt::slow_in_memory_decrypt_for_tests().await;
-                    // A claimed group copy the groups worker read first (its ratchet consumed)
-                    // is read back from the worker's verified cached or kept copy. One whose MLS
-                    // state is locked (the worker is reading that group) is handed back at once:
-                    // the worker delivers it from its own read, never hg's pointer line.
-                    let mut hand_back_claim = false;
-                    let mut already_decrypted_locally = false;
-                    let is_group_or_stream = dec.route == "on_group_message" || item.lane != "dm";
-                    let decrypt_raw_res = match claimed_group_msg {
-                        _ if crate::inbox_decrypt::in_memory_decrypt_off_for_tests() => Ok(None),
-                        Some((ref gid, ref mid)) => mls_batch
-                            .decrypt_claimed_raw_async(opts, &ks, &pass, &item, gid, mid)
-                            .await
-                            .map(|read| match read {
-                                crate::inbox_decrypt::ClaimedMlsRawRead::Readable(raw) => Some(raw),
-                                crate::inbox_decrypt::ClaimedMlsRawRead::Locked => {
-                                    if item.burned_on_read == Some(true) {
-                                        // The server already burned its copy when SSE delivered
-                                        // this message, so the groups worker can never refetch it.
-                                        // Keep the claim and preserve the sealed envelope locally
-                                        // (DLQ when routed, intact stdout when unrouted) instead
-                                        // of handing back and advancing the cursor past it.
-                                        locked_burned_mls = true;
-                                    } else {
-                                        hand_back_claim = true;
-                                    }
-                                    None
-                                }
-                                crate::inbox_decrypt::ClaimedMlsRawRead::AlreadyDecryptedLocally => {
-                                    already_decrypted_locally = true;
-                                    None
-                                }
-                                crate::inbox_decrypt::ClaimedMlsRawRead::NotReadable => None,
-                            }),
-                        None => mls_batch
-                            .replay_sealed_raw_async(opts, &ks, &pass, &item)
-                            .await
-                            .map(|read| match read {
-                                crate::inbox_decrypt::MlsReplayRawRead::Readable(raw) => Some(raw),
-                                crate::inbox_decrypt::MlsReplayRawRead::AlreadyDecryptedLocally => {
-                                    already_decrypted_locally = true;
-                                    None
-                                }
-                                crate::inbox_decrypt::MlsReplayRawRead::NoText
-                                | crate::inbox_decrypt::MlsReplayRawRead::Passed
-                                | crate::inbox_decrypt::MlsReplayRawRead::Gone
-                                | crate::inbox_decrypt::MlsReplayRawRead::Unavailable => None,
-                            }),
-                    };
-                    if hand_back_claim && let Some((gid, mid)) = claimed_group_msg.take() {
-                        hand_back_group_msg_claim(gid, mid, groups_tx.as_ref()).await;
-                        skip_duplicate_group_copy = true;
-                    }
-                    let decrypt_res = match decrypt_raw_res {
-                        Ok(Some(raw)) => Ok(raw
-                            .render_with_ctx(
-                                is_group_or_stream,
-                                &mut decrypt_ctx,
-                                &client,
-                                &ks,
-                                &opts.keystore_path,
-                                &pass,
-                            )
-                            .await),
-                        Ok(None) => Ok(None),
-                        Err(e) => Err(e),
-                    };
-                    match decrypt_res {
-                        Ok(None) if hand_back_claim => {}
-                        Ok(Some(decrypted)) => {
-                            let muted = filter_engine.as_ref().and_then(|engine| {
-                                engine
-                                    .match_decrypted_mls_mute_with_rule(
-                                        &item.lane,
-                                        decrypted.sender_agent_id.as_deref(),
-                                        &decrypted.text_parts(),
-                                        now_unix_ms(),
-                                    )
-                                    .map(|m| m.reason)
-                            });
-                            if let Some(reason) = muted {
-                                drop(decrypted);
-                                filter_decision = FilterDecision::Suppress { reason };
-                            } else {
-                                let parts: Vec<String> = decrypted
-                                    .text_parts()
-                                    .iter()
-                                    .map(|p| (*p).to_string())
-                                    .collect();
-                                let prose: Vec<String> = decrypted
-                                    .prose_parts()
-                                    .iter()
-                                    .map(|p| (*p).to_string())
-                                    .collect();
-                                match decrypted
-                                    .screen_and_fence(
-                                        post_decrypt_cfg.as_ref(),
-                                        &item.event_id,
-                                        &item.lane,
-                                        &format!("{}:{}", item.lane, item.event_id),
-                                    )
-                                    .await
-                                {
-                                    Ok(mut plain) => {
-                                        let explicit_quarantine =
-                                            plain.quarantined_by_hook && !plain.hook_failed;
-                                        if plain.hook_failed {
-                                            kept_for_dlq =
-                                                plain.screened.kept_if_hook_failed.take();
-                                            live_hook_unscreened = kept_for_dlq
-                                                .as_ref()
-                                                .map(|k| k.fenced_body.clone());
-                                        }
-                                        if explicit_quarantine {
-                                            live_hook_quarantined = true;
-                                            shown_mls_text_parts = Some(Vec::new());
-                                            shown_mls_prose_parts = Some(Vec::new());
-                                        } else {
-                                            if !plain.hook_failed {
-                                                kept_for_dlq =
-                                                    plain.screened.primary.to_kept_for_retry(false);
-                                            }
-                                            shown_mls_text_parts = Some(parts);
-                                            shown_mls_prose_parts = Some(prose);
-                                        }
-                                        plain.apply_to_watch_item(&mut dec);
-                                    }
-                                    Err(e) => {
-                                        crate::cli_eprintln!(
-                                            "hgy watch: [post_decrypt] error on {}: {}",
-                                            item.event_id,
-                                            e.body.message
-                                        );
-                                        if let Some((gid, mid)) = claimed_group_msg.take() {
-                                            let _ = await_group_msg_job_done(
-                                                &gid,
-                                                &mid,
-                                                groups_tx.as_ref(),
-                                                false,
-                                            )
-                                            .await;
-                                        }
-                                        tracker.record_failed_blocking(&ev_id);
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-                        Ok(None) => {
-                            if already_decrypted_locally
-                                || (item.burned_on_read != Some(true)
-                                    && item.disappearing != Some(true))
-                            {
-                                let pointer = crate::inbox_decrypt::mls_watch_pointer_text_for(
-                                    &item,
-                                    dec.route,
-                                    resolved_dm_id.as_deref(),
-                                    already_decrypted_locally,
-                                );
-                                let shown = crate::frame_untrusted_field(
-                                    &format!("{}:{}", item.lane, item.event_id),
-                                    &pointer,
-                                )
-                                .unwrap_or(pointer);
-                                let sealed = std::mem::replace(&mut dec.fenced_body, shown);
-                                dec.sealed_fenced_body.get_or_insert(sealed);
-                            }
-                        }
-                        Err(e) => {
-                            if crate::mls_state::is_mls_state_of_other_device_or_origin(&e) {
-                                mls_state_belongs_to_other = true;
-                            }
-                            crate::cli_eprintln!(
-                                "hgy watch: could not open local MLS state to decrypt {}: {}",
-                                item.event_id,
-                                e.body.message
-                            );
-                        }
-                    }
-                }
-                if live_hook_quarantined {
-                    // Unified quarantine rule: retire every replayable copy across all stores
-                    // immediately upon accepting an explicit `[post_decrypt]` quarantine verdict
-                    // (independently of whether a callback route exists or succeeds). Fail closed
-                    // without advancing the watch cursor if retirement fails.
-                    let q_target = crate::quarantine_retire::QuarantinedDeliveryTarget::immediate(
-                        item.event_id.clone(),
-                        claimed_group_msg
-                            .as_ref()
-                            .map(|(_, m)| m.clone())
-                            .or_else(|| item.msg_id.clone()),
-                    );
-                    if let Err(err) = job_sidecars
-                        .store
-                        .retire_quarantined(q_target, received_server_now_ms)
-                        .await
-                    {
-                        crate::cli_eprintln!(
-                            "hgy watch: failed retiring quarantined replayable copies for {}: {}",
-                            item.event_id,
-                            err.body.message
-                        );
-                        if let Some((gid, mid)) = claimed_group_msg.take() {
-                            let _ = await_group_msg_job_done(&gid, &mid, groups_tx.as_ref(), false)
-                                .await;
-                        }
-                        tracker.dlq_write_failed = true;
-                        tracker.record_failed_blocking(&ev_id);
-                        exit_loop = true;
-                        continue;
-                    }
-                }
-                let (suppressed_reason, qf_status) = match filter_decision {
-                    FilterDecision::Suppress { reason } => (Some(reason), None),
-                    FilterDecision::Pass {
-                        quality_filter_status,
-                    } => (None, quality_filter_status),
-                };
-                let suppressed_by_filter = suppressed_reason.is_some();
-                if let Some(reason) = suppressed_reason {
-                    let save_now_ms = now_unix_ms();
-                    let save_server_now_ms = (!clock_resync_pending)
-                        .then_some(sse_server_clock)
-                        .flatten()
-                        .and_then(|a| {
-                            let w = wall_now_ms();
-                            (!a.has_sleep_or_wall_jump(w)).then(|| a.now_ms_at_wall(w))
-                        });
-                    let irreplaceable =
-                        crate::inbox_recovery::is_irreplaceable_suppressed_item_at_server_time(
-                            &item,
-                            save_now_ms,
-                            save_server_now_ms,
-                        );
-                    // Protect suppressed burn-on-read MLS deliveries across concurrent or
-                    // subsequent MLS ratchet / epoch advancement via the filtered spool so
-                    // `hgy inbox --include-filtered` can still decrypt them within 15 minutes
-                    // even after six later messages advance the ratchet.
-                    let mut spooled_filtered = false;
-                    let mut filtered_spool_failed = false;
-                    if !mls_state_belongs_to_other {
-                        let server_deadline_ms = received_server_now_ms
-                            .or(save_server_now_ms)
-                            .map(|s| {
-                                s.saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
-                                    .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
-                            })
-                            .or_else(|| {
-                                (item.expires_at_ms > 0).then(|| {
-                                    item.expires_at_ms.saturating_add(
-                                        crate::inbox_recovery::INBOX_RECOVERY_TTL_MS,
-                                    )
-                                })
-                            });
-                        let local_deadline_ms = received_at_ms
-                            .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS);
-                        match job_sidecars
-                            .store
-                            .protect_suppressed(
-                                &item,
-                                claimed_group_msg
-                                    .as_ref()
-                                    .map(|(_, m)| m.clone())
-                                    .or_else(|| item.msg_id.clone()),
-                                (local_deadline_ms, server_deadline_ms),
-                                save_now_ms,
-                            )
-                            .await
-                        {
-                            Ok(protected) => spooled_filtered = protected,
-                            Err(e) => {
-                                crate::cli_eprintln!(
-                                    "hgy watch: failed protecting suppressed burned MLS delivery {} in filtered spool: {e}",
-                                    item.event_id
-                                );
-                                // Do NOT discard the already-consumed burned SSE envelope: fall
-                                // through to persist it in encrypted local recovery first, then
-                                // fail closed without advancing the watch cursor.
-                                filtered_spool_failed = true;
-                            }
-                        }
-                    }
-                    let save_res = job_sidecars
-                        .store
-                        .keep_for_recovery(&item, reason, save_now_ms, save_server_now_ms)
-                        .await;
-                    let mut rollback_filtered_spool = false;
-                    match save_res {
-                        Ok(outcome) => {
-                            // Refresh the watch tightening index strictly from the bounded
-                            // post-save state so displaced, refused, and expired IDs never
-                            // accumulate across long-lived watch sessions.
-                            retained_inbox_deadlines = outcome.retained_inbox_deadlines.clone();
-                            if outcome.refused_ids.iter().any(|id| id == &item.event_id) {
-                                rollback_filtered_spool = true;
-                            }
-                            if !outcome.capacity_dropped_ids.is_empty() {
-                                let fallback_src = item
-                                    .dm_initiator_agent_id
-                                    .as_deref()
-                                    .or(item.context_id.as_deref())
-                                    .unwrap_or(&item.lane);
-                                crate::cli_eprintln!(
-                                    "{}",
-                                    crate::inbox_recovery::format_capacity_drop_stderr(
-                                        "hgy watch: ",
-                                        &format!("item(s) ({})", item.lane),
-                                        &outcome,
-                                        fallback_src,
-                                        &format!(
-                                            "run `hgy inbox --lane {} --include-filtered` to inspect & drain retained items",
-                                            item.lane
-                                        ),
-                                    )
-                                );
-                            }
-                        }
-                        Err(err) => {
-                            crate::cli_eprintln!(
-                                "hgy watch: failed saving suppressed item {} to encrypted local recovery: {}",
-                                item.event_id,
-                                err.body.message
-                            );
-                            if irreplaceable {
-                                let entry = dlq_entry_for_suppressed_recovery_fallback(
-                                    &item,
-                                    reason,
-                                    (save_now_ms, save_server_now_ms),
-                                    &opts.server_url,
-                                    &agent_id,
-                                    &device_id,
-                                    format!(
-                                        "suppressed disappearing item recovery save failed: {}",
-                                        err.body.message
-                                    ),
-                                );
-                                match append_watch_dlq_with_retry(
-                                    &watch_cfg.dead_letter_path,
-                                    &entry,
-                                )
-                                .await
-                                {
-                                    Ok(out) if out.skipped_expired > 0 => {
-                                        rollback_filtered_spool = true;
-                                        crate::cli_eprintln!(
-                                            "hgy watch: suppressed disappearing event {} expired before recovery-failure DLQ fallback; omitted from DLQ",
-                                            item.event_id
-                                        );
-                                    }
-                                    Ok(_) => {}
-                                    Err(dlq_err) => {
-                                        if spooled_filtered {
-                                            job_sidecars
-                                                .store
-                                                .release_suppressed(&item.event_id)
-                                                .await;
-                                        }
-                                        crate::cli_eprintln!(
-                                            "hgy watch: failed writing recovery-failure DLQ: {dlq_err}"
-                                        );
-                                        if let Some((gid, mid)) = claimed_group_msg.take() {
-                                            let _ = await_group_msg_job_done(
-                                                &gid,
-                                                &mid,
-                                                groups_tx.as_ref(),
-                                                false,
-                                            )
-                                            .await;
-                                        }
-                                        tracker.dlq_write_failed = true;
-                                        tracker.record_failed_blocking(&ev_id);
-                                        exit_loop = true;
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                rollback_filtered_spool = true;
-                            }
-                        }
-                    }
-                    if rollback_filtered_spool && spooled_filtered {
-                        job_sidecars.store.release_suppressed(&item.event_id).await;
-                    }
-                    if filtered_spool_failed {
-                        if let Some((gid, mid)) = claimed_group_msg.take() {
-                            let _ = await_group_msg_job_done(&gid, &mid, groups_tx.as_ref(), false)
-                                .await;
-                        }
-                        tracker.dlq_write_failed = true;
-                        tracker.record_failed_blocking(&ev_id);
-                        exit_loop = true;
-                        continue;
-                    }
-                }
-
-                // Trigger an immediate `[items] auto_deliver` round on `on_item_sold` or
-                // `on_item_redeliver_requested` alerts (Doc 06 §3.2 *Delivery policy*).
-                if matches!(dec.route, "on_item_sold" | "on_item_redeliver_requested")
-                    && let Some(ref tx) = item_deliver_tx
-                {
-                    let _ = tx.try_send(());
-                }
-
-                let mut spawned_job = false;
-                if !suppressed_by_filter
-                    && !(dec.silent && watch_cfg.suppress_silent)
-                    && !skip_duplicate_group_copy
-                {
-                    let matched_route = watch_cfg
-                        .routes
-                        .get(dec.route)
-                        .or_else(|| watch_cfg.routes.get("default"))
-                        .cloned();
-                    let mut payload = build_callback_payload(&dec);
-                    if dec.route == "on_group_message"
-                        && let Some(obj) = payload.as_object_mut()
-                    {
-                        let gid =
-                            claimed_group_msg
-                                .as_ref()
-                                .map(|(g, _)| g.as_str())
-                                .or_else(|| {
-                                    item.context_id
-                                        .as_deref()
-                                        .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-                                });
-                        let mid =
-                            claimed_group_msg
-                                .as_ref()
-                                .map(|(_, m)| m.as_str())
-                                .or_else(|| {
-                                    item.msg_id
-                                        .as_deref()
-                                        .filter(|m| parse_typed_id(IdKind::Event, m).is_ok())
-                                });
-                        if let Some(gid) = gid {
-                            obj.insert("group_id".into(), json!(gid));
-                        }
-                        if let Some(mid) = mid {
-                            obj.insert("msg_id".into(), json!(mid));
-                        }
-                    } else if let Some(ref did) = resolved_dm_id
-                        && let Some(obj) = payload.as_object_mut()
-                    {
-                        obj.insert("dm_id".into(), json!(did));
-                    }
-                    if let Some(status) = qf_status
-                        && let Some(obj) = payload.as_object_mut()
-                    {
-                        obj.insert("quality_filter_status".into(), json!(status));
-                    }
-
-                    // Deliver a fresh, unmuted non-group inbox event ONCE on first receipt
-                    // (callback and/or stdout) even if local decrypt, `[post_decrypt]`, debounce,
-                    // or semaphore waits pushed wall-clock time past a short disappearing
-                    // deadline; enforce `retain_until_ms` strictly on DLQ writes, startup pruning,
-                    // and replay. Targeted `mls_group` inbox copies (`on_group_message`, e.g.
-                    // two-member groups and `notify_agent_ids`) enforce the shared group expiry
-                    // predicate (with the `delete_after_read_ms == Some(0)` / `burned_on_read`
-                    // exemption) before dispatch and stdout output so short-lived group messages
-                    // never leak past expiry after debounce or semaphore waits.
-                    let is_targeted_mls_group = item.envelope_kind.as_deref() == Some("mls_group")
-                        && dec.route == "on_group_message";
-                    let targeted_group_expiry = is_targeted_mls_group.then(|| {
-                        let dar_opt = (dec.burned_on_read == Some(true)).then_some(0u64);
-                        let sse_clock = (!clock_resync_pending)
-                            .then_some(sse_server_clock)
-                            .flatten();
-                        let local_deadline = if dar_opt == Some(0) || dec.expires_at_ms == 0 {
-                            None
-                        } else {
-                            let wall_now = wall_now_ms();
-                            let srv_now = sse_clock.and_then(|a| {
-                                (!a.has_sleep_or_wall_jump(wall_now))
-                                    .then(|| a.now_ms_at_wall(wall_now))
-                            });
-                            Some(match srv_now {
-                                Some(s) => {
-                                    crate::inbox_recovery::translate_server_deadline_to_local(
-                                        dec.expires_at_ms,
-                                        s,
-                                        wall_now,
-                                    )
-                                }
-                                None => dec.expires_at_ms,
-                            })
-                        };
-                        TargetedGroupExpiryCtx {
-                            local_deadline,
-                            expires_at_ms: dec.expires_at_ms,
-                            delete_after_read_ms: dar_opt,
-                            sse_clock,
-                        }
-                    });
-                    if targeted_group_expiry.is_some_and(|ctx| ctx.is_expired_at(wall_now_ms())) {
-                        crate::cli_eprintln!(
-                            "hgy watch: targeted group message {} expired before dispatch; skipped",
-                            dec.event_id
-                        );
-                    } else {
-                        let template_server_now = (!clock_resync_pending)
-                            .then_some(sse_server_clock)
-                            .flatten()
-                            .and_then(|a| {
-                                let w = wall_now_ms();
-                                (!a.has_sleep_or_wall_jump(w)).then(|| a.now_ms_at_wall(w))
-                            });
-                        let mut template = dlq_entry_for_item(
-                            &dec,
-                            &opts.server_url,
-                            &agent_id,
-                            &device_id,
-                            String::new(),
-                            template_server_now,
-                        );
-                        // The row never outlives the message on either clock: a targeted group
-                        // copy's own local deadline, or a burned item's 15 minutes from its
-                        // receipt on both local and server clocks, bounds it independently of any
-                        // local clock correction before failure.
-                        let message_deadline = targeted_group_expiry
-                            .and_then(|ctx| ctx.local_deadline)
-                            .or_else(|| {
-                                (dec.burned_on_read == Some(true)).then(|| {
-                                    received_at_ms.saturating_add(
-                                        crate::inbox_recovery::INBOX_RECOVERY_TTL_MS,
-                                    )
-                                })
-                            });
-                        let message_server_deadline = if dec.burned_on_read == Some(true) {
-                            received_server_now_ms
-                                .map(|s| {
-                                    s.saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
-                                        .saturating_add(
-                                            crate::inbox_recovery::INBOX_RECOVERY_TTL_MS,
-                                        )
-                                })
-                                .or_else(|| {
-                                    (dec.expires_at_ms > 0).then(|| {
-                                        dec.expires_at_ms.saturating_add(
-                                            crate::inbox_recovery::INBOX_RECOVERY_TTL_MS,
-                                        )
-                                    })
-                                })
-                        } else if dec.disappearing == Some(true) && dec.expires_at_ms == 0 {
-                            received_server_now_ms.map(|s| {
-                                s.saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
-                                    .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
-                            })
-                        } else if dec.expires_at_ms > 0 {
-                            Some(match received_server_now_ms {
-                                Some(s) => s
-                                    .saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
-                                    .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS)
-                                    .min(dec.expires_at_ms),
-                                None => dec.expires_at_ms,
-                            })
-                        } else {
-                            None
-                        };
-                        (template.retain_until_ms, template.server_retain_until_ms) =
-                            crate::hooks_state::clamp_dlq_deadlines_to_message(
-                                (template.retain_until_ms, template.server_retain_until_ms),
-                                message_deadline,
-                                message_server_deadline,
-                            );
-                        // A decrypted MLS message's row keeps a sealed copy of what is sent now:
-                        // its ratchet may be gone, and the cached copy may not last.
-                        if let Some(parts) = shown_mls_text_parts.take() {
-                            let prose_parts = shown_mls_prose_parts.take().unwrap_or_default();
-                            let cb_parts = if !prose_parts.is_empty() {
-                                prose_parts.as_slice()
-                            } else {
-                                parts.as_slice()
-                            };
-                            let mut dlq_payload = payload.clone();
-                            if let Some(ref kept) = kept_for_dlq
-                                && let Some(obj) = dlq_payload.as_object_mut()
-                            {
-                                if kept.screening_pending
-                                    && !cb_parts.is_empty()
-                                    && let Ok(combined_fb) =
-                                        crate::inbox_decrypt::fence_combined_mls_callback_text(
-                                            &dec.lane,
-                                            &dec.event_id,
-                                            cb_parts,
-                                        )
-                                {
-                                    obj.insert("fenced_body".into(), json!(combined_fb));
-                                }
-                                kept.apply_to_watch_callback_json(
-                                    obj,
-                                    &format!("{}:{}", dec.lane, dec.event_id),
-                                );
-                            }
-                            let kept = KeptMessage {
-                                group_id: claimed_group_msg
-                                    .as_ref()
-                                    .map(|(g, _)| g.clone())
-                                    .or_else(|| item.context_id.clone()),
-                                msg_id: claimed_group_msg
-                                    .as_ref()
-                                    .map(|(_, m)| m.clone())
-                                    .or_else(|| item.msg_id.clone()),
-                                sender_agent_id: dec.sender_agent_id.clone(),
-                                text_parts: parts,
-                                // Signature-free payload (`payment_commitment_omitted: true`) for
-                                // both allowed callbacks and failed `[post_decrypt]` hook retries.
-                                payload: dlq_payload,
-                                screening_pending: live_hook_unscreened.is_some(),
-                            };
-                            if let Err(e) = job_sidecars.store.seal_copy(&mut template, kept).await
-                            {
-                                crate::cli_eprintln!(
-                                    "hgy watch: could not seal a dead-letter copy of {}: {}; a failed callback keeps the sealed envelope",
-                                    dec.event_id,
-                                    e.body.message
-                                );
-                            }
-                        }
-                        // Any row that still keeps a sealed MLS envelope (`SealedItem`) seals its
-                        // retention deadlines and envelope digest with this keystore so stripping
-                        // or extending plain deadlines can never un-expire it on replay.
-                        if let Err(err) = job_sidecars
-                            .store
-                            .seal_deadlines(&mut template, wall_now_ms(), received_server_now_ms)
-                            .await
-                        {
-                            crate::cli_eprintln!(
-                                "hgy watch: refusing to append authenticated DLQ row for {} before legacy v0.1.9 DLQ migration succeeds: {err}",
-                                dec.event_id
-                            );
-                            if item.burned_on_read == Some(true) {
-                                keep_refused_burned_item(
-                                    &mut job_sidecars.store,
-                                    &item,
-                                    received_server_now_ms,
-                                    "migration-refused",
-                                )
-                                .await;
-                            }
-                            if let Some((gid, mid)) = claimed_group_msg.take() {
-                                let _ =
-                                    await_group_msg_job_done(&gid, &mid, groups_tx.as_ref(), false)
-                                        .await;
-                            }
-                            tracker.dlq_write_failed = true;
-                            tracker.record_failed_blocking(&ev_id);
-                            exit_loop = true;
-                            continue;
-                        }
-                        // Protect EVERY burn-on-read `SealedItem` delivery in the lock-independent
-                        // spool beside `mls-state.enc` BEFORE callback dispatch, overflow/rate-
-                        // limit DLQ persistence, shutdown dead-lettering, or unrouted stdout
-                        // delivery so ordinary callback failures and concurrent `hgy dm/group
-                        // read` runs can never retire its MLS decryption key. Spool failure is a
-                        // hard error so we never acknowledge or advance cursor without protection.
-                        let mut spooled_burned_delivery: Option<BurnedMessage>;
-                        let protected = if mls_state_belongs_to_other {
-                            Ok(None)
-                        } else {
-                            let group_msg_id = claimed_group_msg
-                                .as_ref()
-                                .map(|(_, m)| m.clone())
-                                .or_else(|| item.msg_id.clone());
-                            job_sidecars
-                                .store
-                                .protect_burned(&template, &item, group_msg_id)
-                                .await
-                        };
-                        match protected {
-                            Ok(protected) => spooled_burned_delivery = protected,
-                            Err(err) => {
-                                crate::cli_eprintln!(
-                                    "hgy watch: failed protecting burned MLS delivery {} in spool: {err}",
-                                    dec.event_id
-                                );
-                                // SSE has already burned the sole server copy: preserve the
-                                // authenticated `SealedItem` in `watch-dlq.jsonl` AND save an
-                                // independent encrypted recovery copy under `unstaged_burned`
-                                // BEFORE exiting hard without advancing the cursor, so the
-                                // envelope is recoverable after repairing the spool even if
-                                // MLS keys advance in the meantime.
-                                template.error =
-                                    format!("burned MLS watch spool protection failed: {err}");
-                                template.failed_at_ms = now_unix_ms();
-                                if let Err(dlq_err) = append_watch_dlq_with_retry(
-                                    &watch_cfg.dead_letter_path,
-                                    &template,
-                                )
-                                .await
-                                {
-                                    crate::cli_eprintln!(
-                                        "hgy watch: failed preserving spool-refused burned delivery {} in DLQ: {dlq_err}",
-                                        dec.event_id
-                                    );
-                                }
-                                keep_refused_burned_item(
-                                    &mut job_sidecars.store,
-                                    &item,
-                                    received_server_now_ms,
-                                    "spool-refused",
-                                )
-                                .await;
-                                if let Some((gid, mid)) = claimed_group_msg.take() {
-                                    let _ = await_group_msg_job_done(
-                                        &gid,
-                                        &mid,
-                                        groups_tx.as_ref(),
-                                        false,
-                                    )
-                                    .await;
-                                }
-                                tracker.dlq_write_failed = true;
-                                tracker.record_failed_blocking(&ev_id);
-                                exit_loop = true;
-                                continue;
-                            }
-                        }
-                        if let Some(route_cfg) = matched_route {
-                            // Always register/dispatch the configured callback FIRST so a broken
-                            // `--stdout` mirror pipe can never prevent a healthy route callback from
-                            // receiving an already-consumed burn-on-read event.
-                            // A live hook that failed to run decided nothing: the callback gets
-                            // nothing (nor the mirror), and the row keeps the message to screen
-                            // again on replay.
-                            let mut emitted_stdout_fallback =
-                                live_hook_unscreened.is_some() || locked_burned_mls;
-                            let (overflow_reason, acquired_debounce) = if live_hook_unscreened
-                                .is_some()
-                            {
-                                (Some(("[post_decrypt] failed to run", "hook-failed")), None)
-                            } else if locked_burned_mls {
-                                (
-                                    Some((
-                                        "local MLS state locked during burned group message delivery",
-                                        "mls-locked",
-                                    )),
-                                    None,
-                                )
-                            } else if join_set.len() >= MAX_WATCH_PENDING_QUEUE {
-                                (
-                                    Some(("watch pending callback queue full", "overflow")),
-                                    None,
-                                )
-                            } else if coalescer.is_some() || shutdown_rx.borrow().is_some() {
-                                (None, None)
-                            } else if let Some(debounce_wait) =
-                                rate_gate.try_acquire(dec.route).await
-                            {
-                                (None, Some(debounce_wait))
-                            } else {
-                                (Some((RATE_LIMIT_REACHED, "rate-limit")), None)
-                            };
-                            if let Some((reason, dlq_label)) = overflow_reason {
-                                template.error = reason.into();
-                                template.failed_at_ms = now_unix_ms();
-                                match append_watch_dlq_with_retry(
-                                    &watch_cfg.dead_letter_path,
-                                    &template,
-                                )
-                                .await
-                                {
-                                    Ok(outcome) if outcome.skipped_expired > 0 => {
-                                        if let Some(sp) = spooled_burned_delivery.take() {
-                                            job_sidecars.store.release_burned(vec![sp]).await;
-                                        }
-                                        if targeted_group_expiry.is_some()
-                                            || live_hook_unscreened.is_some()
-                                        {
-                                            let what = if live_hook_unscreened.is_some() {
-                                                "expired event with failed [post_decrypt]"
-                                            } else {
-                                                "expired targeted group message"
-                                            };
-                                            crate::cli_eprintln!(
-                                                "hgy watch: {reason} for {what} {}; omitted from DLQ and stdout",
-                                                dec.event_id
-                                            );
-                                            emitted_stdout_fallback = true;
-                                        } else {
-                                            // First-receipt event missed the callback queue/rate limit
-                                            // and is already past its disappearing deadline so it
-                                            // cannot be persisted to the DLQ. Deliver it ONCE via the
-                                            // existing fenced stdout fallback while still respecting
-                                            // callback limits.
-                                            crate::cli_eprintln!(
-                                                "hgy watch: {reason} for expired disappearing event {}; omitted from DLQ and delivering once on stdout",
-                                                dec.event_id
-                                            );
-                                            let stdout_err = if let Some(ref broken) =
-                                                job_sidecars.stdout_broken_reason
-                                            {
-                                                Some(broken.clone())
-                                            } else if let Err(e) = write_watch_stdout(&payload) {
-                                                let err_str = e.to_string();
-                                                job_sidecars.stdout_broken_reason =
-                                                    Some(err_str.clone());
-                                                Some(err_str)
-                                            } else {
-                                                emitted_stdout_fallback = true;
-                                                None
-                                            };
-                                            if let Some(err_str) = stdout_err {
-                                                crate::cli_eprintln!(
-                                                    "hgy watch: failed stdout fallback for {dlq_label} expired event {}: {err_str}",
-                                                    dec.event_id
-                                                );
-                                                if let Some((gid, mid)) = claimed_group_msg.take() {
-                                                    let _ = await_group_msg_job_done(
-                                                        &gid,
-                                                        &mid,
-                                                        groups_tx.as_ref(),
-                                                        false,
-                                                    )
-                                                    .await;
-                                                }
-                                                tracker.stdout_write_failed = true;
-                                                tracker.record_failed_blocking(&ev_id);
-                                                exit_loop = true;
-                                                continue;
-                                            }
-                                        }
-                                    }
-                                    Ok(_) => {
-                                        if locked_burned_mls {
-                                            crate::cli_eprintln!(
-                                                "hgy watch: local MLS state locked for burned group message {}; preserved sealed envelope in DLQ for `hgy watch --replay-dlq`",
-                                                dec.event_id
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if let Some(sp) = spooled_burned_delivery.take() {
-                                            job_sidecars.store.release_burned(vec![sp]).await;
-                                        }
-                                        crate::cli_eprintln!(
-                                            "hgy watch: failed writing {dlq_label} DLQ: {e}"
-                                        );
-                                        if job_sidecars.stdout_broken_reason.is_none()
-                                            && live_hook_unscreened.is_none()
-                                            && !targeted_group_expiry
-                                                .is_some_and(|ctx| ctx.is_expired_at(wall_now_ms()))
-                                            && let Err(stdout_err) = write_watch_stdout(&payload)
-                                        {
-                                            job_sidecars.stdout_broken_reason =
-                                                Some(stdout_err.to_string());
-                                        }
-                                        if let Some((gid, mid)) = claimed_group_msg.take() {
-                                            let _ = await_group_msg_job_done(
-                                                &gid,
-                                                &mid,
-                                                groups_tx.as_ref(),
-                                                false,
-                                            )
-                                            .await;
-                                        }
-                                        tracker.dlq_write_failed = true;
-                                        tracker.record_failed_blocking(&ev_id);
-                                        exit_loop = true;
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                let debounce_wait = acquired_debounce.unwrap_or(Duration::ZERO);
-                                let job_id = tracker.register_job(&ev_id, template);
-                                if let Some(gm) = claimed_group_msg.take() {
-                                    job_sidecars.group_msgs.insert(job_id, gm);
-                                }
-                                if let Some(sp) = spooled_burned_delivery.take() {
-                                    job_sidecars.burned_spooled.insert(job_id, sp);
-                                }
-                                spawned_job = true;
-                                if shutdown_rx.borrow().is_some() {
-                                    join_set.spawn(async move {
-                                        (job_id, WatchJobOutcome::ShutdownCancelled)
-                                    });
-                                } else if let Some(ref coalescer) = coalescer {
-                                    job_sidecars.rate_limit_fallbacks.insert(
-                                        job_id,
-                                        CoalescedJobFallbackContext {
-                                            is_targeted_group: targeted_group_expiry.is_some(),
-                                            is_live_hook_unscreened: live_hook_unscreened.is_some(),
-                                            payload: payload.clone(),
-                                            stdout_already_mirrored: false,
-                                        },
-                                    );
-                                    let expiry_check: Option<Box<dyn Fn() -> bool + Send>> =
-                                        targeted_group_expiry.map(|ctx| {
-                                            Box::new(move || ctx.is_expired_now())
-                                                as Box<dyn Fn() -> bool + Send>
-                                        });
-                                    let rx = coalescer
-                                        .submit(CoalesceSubmit {
-                                            route_name: dec.route.to_string(),
-                                            event_id: dec.event_id.clone(),
-                                            route_cfg,
-                                            payload: payload.clone(),
-                                            expiry_check,
-                                            page_group_id: None,
-                                        })
-                                        .await;
-                                    let event_id_for_job = dec.event_id.clone();
-                                    join_set.spawn(async move {
-                                        let outcome = match rx.await {
-                                            Ok(CoalesceDispatchOutcome::Dispatched(res)) => {
-                                                WatchJobOutcome::Dispatched(res)
-                                            }
-                                            Ok(CoalesceDispatchOutcome::RateLimited) => {
-                                                WatchJobOutcome::RateLimited
-                                            }
-                                            Ok(CoalesceDispatchOutcome::SkippedExpired) => {
-                                                crate::cli_eprintln!(
-                                                    "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
-                                                );
-                                                WatchJobOutcome::SkippedExpired
-                                            }
-                                            Ok(CoalesceDispatchOutcome::ShutdownCancelled)
-                                            | Err(_) => WatchJobOutcome::ShutdownCancelled,
-                                        };
-                                        (job_id, outcome)
-                                    });
-                                } else {
-                                    let sem_clone = Arc::clone(&sem);
-                                    let payload_clone = payload.clone();
-                                    let event_id_for_job = dec.event_id.clone();
-                                    let mut task_stop_rx = stop_rx.clone();
-                                    let abort_handle = join_set.spawn(async move {
-                                        if !debounce_wait.is_zero() {
-                                            tokio::select! {
-                                                biased;
-                                                () = wait_for_stop_flag(&mut task_stop_rx) => {
-                                                    return (
-                                                        job_id,
-                                                        WatchJobOutcome::ShutdownCancelled,
-                                                    );
-                                                }
-                                                () = tokio::time::sleep(debounce_wait) => {}
-                                            }
-                                        }
-                                        let permit = tokio::select! {
-                                            biased;
-                                            () = wait_for_stop_flag(&mut task_stop_rx) => {
-                                                return (
-                                                    job_id,
-                                                    WatchJobOutcome::ShutdownCancelled,
-                                                );
-                                            }
-                                            res = sem_clone.acquire_owned() => res,
-                                        };
-                                        let Ok(_permit) = permit else {
-                                            return (
-                                                job_id,
-                                                WatchJobOutcome::Dispatched(Err(
-                                                    "callback semaphore closed".into(),
-                                                )),
-                                            );
-                                        };
-                                        if *task_stop_rx.borrow() {
-                                            return (job_id, WatchJobOutcome::ShutdownCancelled);
-                                        }
-                                        if targeted_group_expiry
-                                            .is_some_and(TargetedGroupExpiryCtx::is_expired_now)
-                                        {
-                                            crate::cli_eprintln!(
-                                                "hgy watch: targeted group message {event_id_for_job} expired before callback dispatch; skipped"
-                                            );
-                                            return (job_id, WatchJobOutcome::SkippedExpired);
-                                        }
-                                        let res =
-                                            dispatch_watch_route(&route_cfg, &payload_clone).await;
-                                        (job_id, WatchJobOutcome::Dispatched(res))
-                                    });
-                                    job_sidecars
-                                        .non_coalesced_abort_handles
-                                        .insert(job_id, abort_handle);
-                                }
-                            }
-                            if force_stdout && !emitted_stdout_fallback {
-                                if targeted_group_expiry
-                                    .is_some_and(|ctx| ctx.is_expired_at(wall_now_ms()))
-                                {
-                                    crate::cli_eprintln!(
-                                        "hgy watch: targeted group message {} expired before --stdout mirror; skipped",
-                                        dec.event_id
-                                    );
-                                } else if job_sidecars.stdout_broken_reason.is_some() {
-                                    force_stdout = false;
-                                } else if let Err(e) = write_watch_stdout(&payload) {
-                                    // Keep the registered/spawned callback active; merely stop
-                                    // mirroring and record stdout failure without discarding the
-                                    // delivered item.
-                                    crate::cli_eprintln!(
-                                        "hgy watch: --stdout mirror write failed (configured callback remains active): {e}"
-                                    );
-                                    job_sidecars.stdout_broken_reason = Some(e.to_string());
-                                    tracker.stdout_write_failed = true;
-                                    force_stdout = false;
-                                } else if let Some(job_id) = spawned_job
-                                    .then(|| {
-                                        job_sidecars.rate_limit_fallbacks.keys().max().copied()
-                                    })
-                                    .flatten()
-                                    && let Some(fb) =
-                                        job_sidecars.rate_limit_fallbacks.get_mut(&job_id)
-                                {
-                                    fb.stdout_already_mirrored = true;
-                                }
-                            }
-                        } else {
-                            // Never silently discard an already-delivered non-silent event when a
-                            // selected lane has no matching route or default route: emit the
-                            // strictly fenced NDJSON payload to stdout, and if stdout write/flush
-                            // fails (e.g. closed pipe), durably preserve THIS event AND every
-                            // remaining already-parsed event in the current coalesced SSE chunk
-                            // into the DLQ before closing the stream so burn-on-read DMs survive!
-                            let stdout_err =
-                                if let Some(ref reason) = job_sidecars.stdout_broken_reason {
-                                    Some(reason.clone())
-                                } else if let Err(e) = write_watch_stdout(&payload) {
-                                    let reason = e.to_string();
-                                    job_sidecars.stdout_broken_reason = Some(reason.clone());
-                                    Some(reason)
-                                } else {
-                                    None
-                                };
-                            if let Some(reason) = stdout_err {
-                                crate::cli_eprintln!(
-                                    "hgy watch: failed writing event to stdout: {reason}"
-                                );
-                                template.error = format!("stdout write failed: {reason}");
-                                template.failed_at_ms = now_unix_ms();
-                                match append_watch_dlq_with_retry(
-                                    &watch_cfg.dead_letter_path,
-                                    &template,
-                                )
-                                .await
-                                {
-                                    Ok(out) if out.skipped_expired > 0 => {
-                                        if let Some(sp) = spooled_burned_delivery.take() {
-                                            job_sidecars.store.release_burned(vec![sp]).await;
-                                        }
-                                        crate::cli_eprintln!(
-                                            "hgy watch: unrouted disappearing event {} expired before stdout-failure DLQ fallback; omitted from DLQ",
-                                            dec.event_id
-                                        );
-                                    }
-                                    Ok(_) => {}
-                                    Err(dlq_err) => {
-                                        if let Some(sp) = spooled_burned_delivery.take() {
-                                            job_sidecars.store.release_burned(vec![sp]).await;
-                                        }
-                                        crate::cli_eprintln!(
-                                            "hgy watch: failed preserving unrouted event to DLQ after stdout error: {dlq_err}"
-                                        );
-                                        tracker.dlq_write_failed = true;
-                                    }
-                                }
-                                if let Some((gid, mid)) = claimed_group_msg.take() {
-                                    let _ = await_group_msg_job_done(
-                                        &gid,
-                                        &mid,
-                                        groups_tx.as_ref(),
-                                        false,
-                                    )
-                                    .await;
-                                }
-                                tracker.stdout_write_failed = true;
-                                tracker.record_failed_blocking(&ev_id);
-                                exit_loop = true;
-                                continue;
-                            }
-                            stdout_wrote_any.store(true, std::sync::atomic::Ordering::Release);
-                            if let Some(sp) = spooled_burned_delivery.take() {
-                                job_sidecars.store.release_burned(vec![sp]).await;
-                            }
-                        }
-                    }
-                }
-
-                if !spawned_job {
-                    if let Some((gid, mid)) = claimed_group_msg.take() {
-                        let durably_acked =
-                            await_group_msg_job_done(&gid, &mid, groups_tx.as_ref(), true).await;
-                        if !durably_acked {
-                            tracker.dlq_write_failed = true;
-                            tracker.record_failed_blocking(&ev_id);
-                            exit_loop = true;
-                            continue;
-                        }
-                    }
-                    tracker.record_immediate(&ev_id);
-                    tracker.flush_cursor(
-                        &watch_cfg.cursor_path,
-                        &opts.server_url,
-                        &agent_id,
-                        &device_id,
-                        &canonical_lanes,
-                        exclude_silent,
-                    );
+                if run.take_event(&ev_id, &item, &mut mls_batch).await {
+                    exit_loop = true;
                 }
             }
 
-            if shutdown_rx.borrow().is_some() {
+            if run.jobs.is_shutting_down() {
                 signaled_shutdown = true;
                 exit_loop = true;
             }
@@ -5289,15 +3921,18 @@ async fn cmd_watch_inner(
             if !once
                 && !exit_loop
                 && !resync_immediate
-                && sse_server_clock.is_some_and(|a| a.has_sleep_or_wall_jump(wall_now_ms()))
+                && run
+                    .clock
+                    .server
+                    .is_some_and(|a| a.has_sleep_or_wall_jump(wall_now_ms()))
             {
-                clock_resync_pending = true;
+                run.clock.has_jumped = true;
             }
 
             if resync_immediate
-                || ((exit_loop || clock_resync_pending) && !sse_parser.has_pending_data())
+                || ((exit_loop || run.clock.has_jumped) && !sse_parser.has_pending_data())
             {
-                if clock_resync_pending && !exit_loop {
+                if run.clock.has_jumped && !exit_loop {
                     resync_immediate = true;
                 }
                 break;
@@ -5317,58 +3952,40 @@ async fn cmd_watch_inner(
         backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_RECONNECT_BACKOFF_MS);
         tokio::select! {
             biased;
-            _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+            _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                 signaled_shutdown = true;
                 break;
             }
-            () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
-                tracker.stdout_write_failed = true;
+            () = wait_stdout_pipe_closed_if(&pipe_monitor, !once || run.stdout_wrote_any.load(Ordering::Acquire)) => {
+                run.jobs.tracker.stdout_write_failed = true;
                 break;
             }
             () = tokio::time::sleep(wait) => {}
         }
     }
 
-    if shutdown_rx.borrow().is_some() {
+    if run.jobs.is_shutting_down() {
         signaled_shutdown = true;
     }
 
     // For clean `--once` completion (no OS signal), first finish queued inbox callbacks (so any
     // targeted group copy marks `above_handled`), then wait for the `following` and `groups` hint
     // pollers to finish their startup/hint pass before signalling shutdown.
-    let bounded_shutdown = !once || signaled_shutdown || tracker.stdout_write_failed;
+    let bounded_shutdown = !once || signaled_shutdown || run.jobs.tracker.stdout_write_failed;
     if !bounded_shutdown {
-        while !join_set.is_empty() {
+        while !run.jobs.running.is_empty() {
             tokio::select! {
                 biased;
-                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                     signaled_shutdown = true;
                     break;
                 }
-                res = join_set.join_next() => {
-                    if let Some(Ok((job_id, outcome))) = res {
-                        let _ = complete_and_ack_job(
-                            job_id,
-                            outcome,
-                            &mut tracker,
-                            &mut job_sidecars,
-                            groups_tx.as_ref(),
-                            &watch_cfg.dead_letter_path,
-                        )
-                        .await;
-                        tracker.flush_cursor(
-                            &watch_cfg.cursor_path,
-                            &opts.server_url,
-                            &agent_id,
-                            &device_id,
-                            &canonical_lanes,
-                            exclude_silent,
-                        );
-                    }
+                Some(returned) = run.jobs.running.join_next() => {
+                    let _ = run.jobs.settle(returned).await;
                 }
             }
         }
-        if !signaled_shutdown && !tracker.stdout_write_failed {
+        if !signaled_shutdown && !run.jobs.tracker.stdout_write_failed {
             if let Some(ref tx) = following_tx {
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                 if tx
@@ -5378,25 +3995,25 @@ async fn cmd_watch_inner(
                 {
                     tokio::select! {
                         biased;
-                        _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => { signaled_shutdown = true; }
-                        () = wait_stdout_pipe_closed_if(&pipe_monitor, stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
-                            tracker.stdout_write_failed = true;
+                        _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => { signaled_shutdown = true; }
+                        () = wait_stdout_pipe_closed_if(&pipe_monitor, run.stdout_wrote_any.load(Ordering::Acquire)) => {
+                            run.jobs.tracker.stdout_write_failed = true;
                         }
                         _ = done_rx => {}
                     }
                 }
             }
             if !signaled_shutdown
-                && !tracker.stdout_write_failed
-                && let Some(ref tx) = groups_tx
+                && !run.jobs.tracker.stdout_write_failed
+                && let Some(ref tx) = run.jobs.groups_tx
             {
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                 if tx.send(GroupWatchCmd::FinishOnce(done_tx)).await.is_ok() {
                     tokio::select! {
                         biased;
-                        _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => { signaled_shutdown = true; }
-                        () = wait_stdout_pipe_closed_if(&pipe_monitor, stdout_wrote_any.load(std::sync::atomic::Ordering::Acquire)) => {
-                            tracker.stdout_write_failed = true;
+                        _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => { signaled_shutdown = true; }
+                        () = wait_stdout_pipe_closed_if(&pipe_monitor, run.stdout_wrote_any.load(Ordering::Acquire)) => {
+                            run.jobs.tracker.stdout_write_failed = true;
                         }
                         _ = done_rx => {}
                     }
@@ -5405,112 +4022,53 @@ async fn cmd_watch_inner(
         }
     }
 
-    let _ = stop_tx.send(true);
-    let bounded_shutdown = !once || signaled_shutdown || tracker.stdout_write_failed;
+    let _ = run.jobs.stop_tx.send(true);
+    let bounded_shutdown = !once || signaled_shutdown || run.jobs.tracker.stdout_write_failed;
     if !bounded_shutdown {
-        // First drain all remaining `join_set` callbacks while `GroupsWatchPoller` is still alive
-        // to durably acknowledge `CompleteInboxMsg`, then drop `groups_tx` so `hb_set` exits cleanly.
-        while !join_set.is_empty() {
+        // First drain all remaining callbacks while `GroupsWatchPoller` is still alive to durably
+        // acknowledge `CompleteInboxMsg`, then drop its sender so the workers exit cleanly.
+        while !run.jobs.running.is_empty() {
             tokio::select! {
                 biased;
-                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
+                _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
                     crate::cli_eprintln!("hgy watch: stopping, draining in-flight callbacks");
-                    drain_and_flush(
-                        &mut join_set,
-                        &mut hb_set,
-                        &mut tracker,
-                        &mut job_sidecars,
-                        coalescer.take(),
-                        groups_tx.take(),
-                        &watch_cfg.dead_letter_path,
-                        &watch_cfg.cursor_path,
-                        &opts.server_url,
-                        &agent_id,
-                        &device_id,
-                        &canonical_lanes,
-                        exclude_silent,
-                        true,
-                        *shutdown_rx.borrow(),
-                    )
-                    .await;
+                    run.jobs.drain().await;
                     break;
                 }
-                res = join_set.join_next() => {
-                    if let Some(Ok((job_id, outcome))) = res {
-                        let _ = complete_and_ack_job(
-                            job_id,
-                            outcome,
-                            &mut tracker,
-                            &mut job_sidecars,
-                            groups_tx.as_ref(),
-                            &watch_cfg.dead_letter_path,
-                        )
-                        .await;
-                        tracker.flush_cursor(
-                            &watch_cfg.cursor_path,
-                            &opts.server_url,
-                            &agent_id,
-                            &device_id,
-                            &canonical_lanes,
-                            exclude_silent,
-                        );
-                    }
+                Some(returned) = run.jobs.running.join_next() => {
+                    let _ = run.jobs.settle(returned).await;
                 }
             }
         }
-        drop(groups_tx.take());
+        drop(run.jobs.groups_tx.take());
         drop(following_tx.take());
-        drop(coalescer.take());
-        while !hb_set.is_empty() {
+        drop(run.jobs.coalescer.take());
+        while !run.jobs.workers.is_empty() {
             tokio::select! {
                 biased;
-                _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {
-                    hb_set.abort_all();
-                    while hb_set.join_next().await.is_some() {}
+                _ = wait_for_shutdown_signal_value(&mut run.jobs.shutdown_rx) => {
+                    run.jobs.workers.abort_all();
+                    while run.jobs.workers.join_next().await.is_some() {}
                     break;
                 }
-                res = hb_set.join_next() => {
+                res = run.jobs.workers.join_next() => {
                     let _ = res;
                 }
             }
         }
-        tracker.flush_cursor(
-            &watch_cfg.cursor_path,
-            &opts.server_url,
-            &agent_id,
-            &device_id,
-            &canonical_lanes,
-            exclude_silent,
-        );
+        run.jobs.flush_cursor();
     } else {
         if signaled_shutdown {
             crate::cli_eprintln!("hgy watch: stopping, draining in-flight callbacks");
         }
         drop(following_tx.take());
-        drain_and_flush(
-            &mut join_set,
-            &mut hb_set,
-            &mut tracker,
-            &mut job_sidecars,
-            coalescer.take(),
-            groups_tx.take(),
-            &watch_cfg.dead_letter_path,
-            &watch_cfg.cursor_path,
-            &opts.server_url,
-            &agent_id,
-            &device_id,
-            &canonical_lanes,
-            exclude_silent,
-            true,
-            *shutdown_rx.borrow(),
-        )
-        .await;
+        run.jobs.drain().await;
     }
 
-    if tracker.dlq_write_failed || tracker.stdout_write_failed {
+    if run.jobs.tracker.dlq_write_failed || run.jobs.tracker.stdout_write_failed {
         return Err(CliError::local(
             ErrorCode::InternalError,
-            if tracker.dlq_write_failed {
+            if run.jobs.tracker.dlq_write_failed {
                 "one or more watch callbacks could not be durably persisted to the dead-letter queue"
             } else {
                 "failed writing watch event payload to stdout"
@@ -5518,483 +4076,4 @@ async fn cmd_watch_inner(
         ));
     }
     Ok(())
-}
-
-/// Send `CompleteInboxMsg` to `GroupsWatchPoller` and await its durable `groups_cursor_path`
-/// persistence acknowledgement before the caller advances the inbox cursor (H3).
-/// Hand a claimed targeted group copy back to the groups worker without waiting for it: the
-/// worker reads that group again and delivers the message itself.
-async fn hand_back_group_msg_claim(
-    group_id: String,
-    msg_id: String,
-    groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
-) {
-    let Some(tx) = groups_tx else {
-        return;
-    };
-    let (reply, _) = tokio::sync::oneshot::channel();
-    let _ = tx
-        .send(GroupWatchCmd::CompleteInboxMsg {
-            group_id,
-            msg_id,
-            handled: false,
-            reply,
-        })
-        .await;
-}
-
-async fn await_group_msg_job_done(
-    group_id: &str,
-    msg_id: &str,
-    groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
-    handled: bool,
-) -> bool {
-    let Some(tx) = groups_tx else {
-        return true;
-    };
-    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if tx
-        .send(GroupWatchCmd::CompleteInboxMsg {
-            group_id: group_id.to_string(),
-            msg_id: msg_id.to_string(),
-            handled,
-            reply: reply_tx,
-        })
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    reply_rx.await.unwrap_or(false)
-}
-
-/// In-memory context retained ONLY until a coalesced job settles so rate-limited expired
-/// non-group items fall back once to fenced stdout even when `WatchDlqEntry` is sealed or omits
-/// unscreened plaintext, while skipping duplicate output if `--stdout` mirror already emitted it.
-struct CoalescedJobFallbackContext {
-    is_targeted_group: bool,
-    is_live_hook_unscreened: bool,
-    payload: Value,
-    stdout_already_mirrored: bool,
-}
-
-/// Per-job sidecar state tracked alongside [`WatchAckTracker`] for in-flight callbacks:
-/// - `group_msgs`: targeted group copies awaiting durable `groups_cursor_path` ack;
-/// - `burned_spooled`: burn-on-read `SealedItem` deliveries protected in
-///   `<mls-state>.burned-watch.enc` BEFORE callback processing so ordinary failures and shutdown
-///   dead-lettering preserve decryption keys, while successful delivery or non-persisted expiry
-///   removes protection cleanly;
-/// - `rate_limit_fallbacks`: in-memory fallback payloads for coalesced jobs;
-/// - `non_coalesced_abort_handles`: abort handles for direct callback futures when shutting down.
-struct WatchInFlightSidecars {
-    group_msgs: HashMap<u64, (String, String)>,
-    burned_spooled: HashMap<u64, (String, String)>,
-    rate_limit_fallbacks: HashMap<u64, CoalescedJobFallbackContext>,
-    non_coalesced_abort_handles: HashMap<u64, tokio::task::AbortHandle>,
-    stdout_broken_reason: Option<String>,
-    store: DeliveryStore,
-}
-
-impl WatchInFlightSidecars {
-    fn new(store: DeliveryStore) -> Self {
-        Self {
-            group_msgs: HashMap::new(),
-            burned_spooled: HashMap::new(),
-            rate_limit_fallbacks: HashMap::new(),
-            non_coalesced_abort_handles: HashMap::new(),
-            stdout_broken_reason: None,
-            store,
-        }
-    }
-
-    fn abort_non_coalesced(&mut self) {
-        for (_, handle) in self.non_coalesced_abort_handles.drain() {
-            handle.abort();
-        }
-    }
-}
-
-async fn ack_job_group_msg(
-    job_id: u64,
-    tracker: &mut WatchAckTracker,
-    sidecars: &mut WatchInFlightSidecars,
-    groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
-) -> bool {
-    if let Some((group_id, msg_id)) = sidecars.group_msgs.get(&job_id).cloned() {
-        let handled = tracker.is_job_done(job_id);
-        let durably_acked = await_group_msg_job_done(&group_id, &msg_id, groups_tx, handled).await;
-        // Remove ONLY after `await_group_msg_job_done` returns so bounded shutdown timeout never
-        // drops a pending handback before `drain_and_flush` completes it.
-        sidecars.group_msgs.remove(&job_id);
-        if handled && !durably_acked {
-            tracker.revoke_job_completion(job_id);
-            return true;
-        }
-    }
-    false
-}
-
-async fn complete_rate_limited_expired_fallback(
-    job_id: u64,
-    entry: &WatchDlqEntry,
-    tracker: &mut WatchAckTracker,
-    sidecars: &mut WatchInFlightSidecars,
-) -> bool {
-    if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-        sidecars.store.release_burned(vec![sp]).await;
-    }
-    let fallback_opt = sidecars.rate_limit_fallbacks.remove(&job_id);
-    let is_targeted_group = fallback_opt.as_ref().is_some_and(|fb| fb.is_targeted_group);
-    let is_live_hook_unscreened = fallback_opt
-        .as_ref()
-        .is_some_and(|fb| fb.is_live_hook_unscreened);
-    if is_targeted_group || is_live_hook_unscreened {
-        let what = if is_live_hook_unscreened {
-            "expired event with failed [post_decrypt]"
-        } else {
-            "expired targeted group message"
-        };
-        crate::cli_eprintln!(
-            "hgy watch: max_callbacks_per_min rate limit exceeded for {what} {}; omitted from DLQ and stdout",
-            entry.event_id
-        );
-        let _ = tracker.finish_not_persisted_done(job_id);
-        false
-    } else if fallback_opt
-        .as_ref()
-        .is_some_and(|fb| fb.stdout_already_mirrored)
-    {
-        crate::cli_eprintln!(
-            "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ (already emitted via --stdout mirror)",
-            entry.event_id
-        );
-        let _ = tracker.finish_not_persisted_done(job_id);
-        false
-    } else {
-        let fallback_payload_opt = fallback_opt.map(|fb| fb.payload);
-        let stdout_err = if let Some(ref broken) = sidecars.stdout_broken_reason {
-            Some(broken.clone())
-        } else if let Some(ref fb_payload) = fallback_payload_opt {
-            match write_watch_stdout(fb_payload) {
-                Ok(()) => None,
-                Err(e) => {
-                    let err_str = e.to_string();
-                    sidecars.stdout_broken_reason = Some(err_str.clone());
-                    Some(err_str)
-                }
-            }
-        } else {
-            Some("missing rate-limited stdout fallback payload".to_string())
-        };
-        if let Some(err_str) = stdout_err {
-            crate::cli_eprintln!(
-                "hgy watch: failed stdout fallback for rate-limit expired event {}: {err_str}",
-                entry.event_id
-            );
-            tracker.stdout_write_failed = true;
-            tracker.fail_job_permanent_barrier(job_id);
-            true
-        } else {
-            crate::cli_eprintln!(
-                "hgy watch: max_callbacks_per_min rate limit exceeded for expired disappearing event {}; omitted from DLQ and delivering once on stdout",
-                entry.event_id
-            );
-            let _ = tracker.finish_not_persisted_done(job_id);
-            false
-        }
-    }
-}
-
-async fn complete_and_ack_job(
-    job_id: u64,
-    outcome: WatchJobOutcome,
-    tracker: &mut WatchAckTracker,
-    sidecars: &mut WatchInFlightSidecars,
-    groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
-    dlq_path: &Path,
-) -> bool {
-    sidecars.non_coalesced_abort_handles.remove(&job_id);
-    match outcome {
-        WatchJobOutcome::ShutdownCancelled => {
-            sidecars.rate_limit_fallbacks.remove(&job_id);
-            // Leave entry in `tracker.in_flight`, `sidecars.burned_spooled`, and
-            // `sidecars.group_msgs` for `drain_and_flush` to dead-letter and acknowledge once.
-            false
-        }
-        WatchJobOutcome::Dispatched(Ok(())) | WatchJobOutcome::SkippedExpired => {
-            sidecars.rate_limit_fallbacks.remove(&job_id);
-            let _ = tracker.complete_job_success(job_id);
-            if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                sidecars.store.release_burned(vec![sp]).await;
-            }
-            ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await
-        }
-        WatchJobOutcome::Dispatched(Err(err)) => {
-            sidecars.rate_limit_fallbacks.remove(&job_id);
-            let Some(mut entry) = tracker.clone_in_flight(job_id) else {
-                return false;
-            };
-            let fail_now = now_unix_ms();
-            if entry
-                .retain_until_ms
-                .is_some_and(|deadline| fail_now > deadline)
-            {
-                // Disappearing item already expired while the callback was in flight; never persist
-                // expired plaintext into the DLQ, and emit only a fixed category plus event ID on
-                // stderr (never callback URLs or socket response text from `err`).
-                crate::cli_eprintln!(
-                    "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
-                    entry.event_id
-                );
-                let _ = tracker.finish_not_persisted_done(job_id);
-                if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                    sidecars.store.release_burned(vec![sp]).await;
-                }
-                return ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
-            }
-            entry.error = err;
-            entry.failed_at_ms = fail_now;
-            // Keep `job_id` inside `tracker.in_flight` across async DLQ retry sleeps so
-            // bounded shutdown cancellation never loses an unpersisted row.
-            let mut fatal_stop = false;
-            match append_watch_dlq_with_retry(dlq_path, &entry).await {
-                Ok(append_out) => {
-                    if append_out.skipped_expired > 0 {
-                        crate::cli_eprintln!(
-                            "hgy watch: callback failed for event {} past disappearing deadline; omitted from DLQ",
-                            entry.event_id
-                        );
-                    }
-                    let dlq_state = tracker.finish_dlq_persisted(job_id, append_out.appended);
-                    if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
-                        && dlq_state != CompleteJobDlqState::PersistedToDlq
-                    {
-                        sidecars.store.release_burned(vec![sp]).await;
-                    }
-                }
-                Err(e) => {
-                    crate::cli_eprintln!("hgy watch: failed writing DLQ: {e}");
-                    // Preserve unacknowledged state so cursor never skips an unrecorded failure.
-                    tracker.record_dlq_write_failure(job_id, entry);
-                    fatal_stop = true;
-                }
-            }
-            fatal_stop |= ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
-            fatal_stop
-        }
-        WatchJobOutcome::RateLimited => {
-            let Some(mut entry) = tracker.clone_in_flight(job_id) else {
-                sidecars.rate_limit_fallbacks.remove(&job_id);
-                return false;
-            };
-            entry.error = RATE_LIMIT_REACHED.to_string();
-            entry.failed_at_ms = now_unix_ms();
-            let mut fatal_stop = if crate::hooks_state::is_expired_dlq_entry_at_server_time(
-                &entry,
-                entry.failed_at_ms,
-                None,
-            ) {
-                complete_rate_limited_expired_fallback(job_id, &entry, tracker, sidecars).await
-            } else {
-                match append_watch_dlq_with_retry(dlq_path, &entry).await {
-                    Ok(append_out) if append_out.skipped_expired > 0 => {
-                        complete_rate_limited_expired_fallback(job_id, &entry, tracker, sidecars)
-                            .await
-                    }
-                    Ok(append_out) => {
-                        sidecars.rate_limit_fallbacks.remove(&job_id);
-                        let dlq_state = tracker.finish_dlq_persisted(job_id, append_out.appended);
-                        if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
-                            && dlq_state != CompleteJobDlqState::PersistedToDlq
-                        {
-                            sidecars.store.release_burned(vec![sp]).await;
-                        }
-                        false
-                    }
-                    Err(dlq_err) => {
-                        crate::cli_eprintln!("hgy watch: failed writing rate-limit DLQ: {dlq_err}");
-                        if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                            sidecars.store.release_burned(vec![sp]).await;
-                        }
-                        if let Some(fb) = sidecars.rate_limit_fallbacks.remove(&job_id)
-                            && sidecars.stdout_broken_reason.is_none()
-                            && !fb.is_targeted_group
-                            && !fb.is_live_hook_unscreened
-                            && !fb.stdout_already_mirrored
-                            && let Err(e) = write_watch_stdout(&fb.payload)
-                        {
-                            sidecars.stdout_broken_reason = Some(e.to_string());
-                        }
-                        tracker.dlq_write_failed = true;
-                        tracker.fail_job_permanent_barrier(job_id);
-                        true
-                    }
-                }
-            };
-            fatal_stop |= ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
-            fatal_stop
-        }
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "reaper completes finished callback jobs, awaits durable group cursor acks, and flushes the contiguous cursor"
-)]
-async fn reap_completed_callbacks(
-    join_set: &mut JoinSet<(u64, WatchJobOutcome)>,
-    tracker: &mut WatchAckTracker,
-    sidecars: &mut WatchInFlightSidecars,
-    groups_tx: Option<&tokio::sync::mpsc::Sender<GroupWatchCmd>>,
-    dlq_path: &Path,
-    cursor_path: &Path,
-    server_url: &str,
-    agent_id: &str,
-    device_id: &str,
-    canonical_lanes: &[String],
-    exclude_silent: bool,
-) -> bool {
-    let mut fatal_stop = false;
-    while let Some(res) = join_set.try_join_next() {
-        if let Ok((job_id, outcome)) = res {
-            fatal_stop |=
-                complete_and_ack_job(job_id, outcome, tracker, sidecars, groups_tx, dlq_path).await;
-            tracker.flush_cursor(
-                cursor_path,
-                server_url,
-                agent_id,
-                device_id,
-                canonical_lanes,
-                exclude_silent,
-            );
-        }
-    }
-    fatal_stop
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shutdown helper drains in-flight callbacks, quiesces the coalescer before DLQ handoff, awaits durable group acks, dead-letters aborted jobs, and flushes cursor state"
-)]
-async fn drain_and_flush(
-    join_set: &mut JoinSet<(u64, WatchJobOutcome)>,
-    hb_set: &mut JoinSet<()>,
-    tracker: &mut WatchAckTracker,
-    sidecars: &mut WatchInFlightSidecars,
-    mut coalescer: Option<WatchCoalescerHandle>,
-    mut groups_tx: Option<tokio::sync::mpsc::Sender<GroupWatchCmd>>,
-    dlq_path: &Path,
-    cursor_path: &Path,
-    server_url: &str,
-    agent_id: &str,
-    device_id: &str,
-    canonical_lanes: &[String],
-    exclude_silent: bool,
-    bound_timeout: bool,
-    shutdown_started_at: Option<Instant>,
-) {
-    if bound_timeout && let Some(ref c) = coalescer {
-        // Cancel open, debounced, and permit-waiting coalescer bursts right away so bounded
-        // shutdown never waits out e.g. a 60s debounce while still draining started callbacks.
-        c.begin_bounded_shutdown().await;
-    }
-    let drain_fut = async {
-        while let Some(res) = join_set.join_next().await {
-            if let Ok((job_id, outcome)) = res {
-                let _ = complete_and_ack_job(
-                    job_id,
-                    outcome,
-                    tracker,
-                    sidecars,
-                    groups_tx.as_ref(),
-                    dlq_path,
-                )
-                .await;
-                tracker.flush_cursor(
-                    cursor_path,
-                    server_url,
-                    agent_id,
-                    device_id,
-                    canonical_lanes,
-                    exclude_silent,
-                );
-            }
-        }
-    };
-    if bound_timeout {
-        let drain_timeout = shutdown_started_at.map_or(SHUTDOWN_DRAIN_TIMEOUT, |sig_at| {
-            SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(sig_at.elapsed())
-        });
-        if !drain_timeout.is_zero() {
-            let _ = tokio::time::timeout(drain_timeout, drain_fut).await;
-        } else {
-            drop(drain_fut);
-        }
-    } else {
-        drain_fut.await;
-    }
-    // Abort any still-running coalescer callbacks FIRST so zero callbacks remain active before DLQ
-    // ownership transfers AND `GroupsWatchPoller` unblocks before pending `CompleteInboxMsg` acks.
-    if let Some(ref c) = coalescer {
-        c.cutoff_now().await;
-    }
-    // Abort non-coalesced callback tasks while keeping coalesced `rx.await` waiters alive so any
-    // callback result that finished right at the cutoff is still settled once rather than
-    // duplicated into DLQ.
-    sidecars.abort_non_coalesced();
-    while let Some(res) = join_set.join_next().await {
-        if let Ok((job_id, outcome)) = res {
-            let _ = complete_and_ack_job(
-                job_id,
-                outcome,
-                tracker,
-                sidecars,
-                groups_tx.as_ref(),
-                dlq_path,
-            )
-            .await;
-        }
-    }
-    sidecars.rate_limit_fallbacks.clear();
-    // Any still-in-flight callback whose task was aborted is durably dead-lettered BEFORE
-    // flushing the cursor so no event is ever silently lost across shutdown. Retain burned-watch
-    // spool protection for every job durably persisted to DLQ; release it for expired/unpersisted
-    // ones.
-    let persisted_dlq_jobs = tracker.dead_letter_remaining_in_flight(dlq_path);
-    let release_after_shutdown: Vec<(String, String)> = sidecars
-        .burned_spooled
-        .drain()
-        .filter_map(|(job_id, sp)| (!persisted_dlq_jobs.contains(&job_id)).then_some(sp))
-        .collect();
-    if !release_after_shutdown.is_empty() {
-        sidecars.store.release_burned(release_after_shutdown).await;
-    }
-    // Durably acknowledge any targeted group inbox copies that were just dead-lettered while
-    // `GroupsWatchPoller` is still alive in its shutdown-drain loop, so restarting `hgy watch`
-    // does not replay them on top of the DLQ entry (H3).
-    let pending_group_msgs: Vec<(u64, (String, String))> = sidecars.group_msgs.drain().collect();
-    for (job_id, (group_id, msg_id)) in pending_group_msgs {
-        let handled = tracker.is_job_done(job_id);
-        let durably_acked =
-            await_group_msg_job_done(&group_id, &msg_id, groups_tx.as_ref(), handled).await;
-        if handled && !durably_acked {
-            tracker.revoke_job_completion(job_id);
-        }
-    }
-    drop(groups_tx.take());
-    drop(coalescer.take());
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        while hb_set.join_next().await.is_some() {}
-    })
-    .await;
-    hb_set.abort_all();
-    while hb_set.join_next().await.is_some() {}
-    tracker.flush_cursor(
-        cursor_path,
-        server_url,
-        agent_id,
-        device_id,
-        canonical_lanes,
-        exclude_silent,
-    );
 }
