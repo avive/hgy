@@ -4,14 +4,14 @@
 
 use super::{frame_own_verified_identity, fresh_v2_nonce, now_unix_ms, push_own_identity_text};
 use crate::cli_app::{format_signup_next_command_globals, next_guarded_option_value};
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
 use crate::cmd_social::screen_outbound_arg;
 use crate::http_date::format_iso8601_utc_ms;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, parse_arg_err, require_passphrase, unexpected_arg_err,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    print_json, require_passphrase, unexpected_arg_err,
 };
 use bba_crypto::{
     IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
@@ -27,7 +27,6 @@ use bba_safety::{
     is_valid_linkedin_name, normalize_identity_domain, normalize_x_username,
     parse_identity_post_url,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -180,13 +179,8 @@ pub(super) async fn cmd_identity_post(
     let mut check = false;
     let mut raw_url: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("account") => {
                 if raw_account.is_some() {
                     return Err(bad_input("duplicate `--account` flag"));
@@ -325,9 +319,7 @@ pub(super) async fn cmd_identity_post(
             client_nonce: &nonce,
         });
         let dev = ks.device_signer().map_err(keystore_err)?;
-        let sig = dev
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
         let req = CheckIdentityPostRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: CipherSuiteId::MlDsa87,
@@ -365,7 +357,7 @@ pub(super) async fn cmd_identity_post(
                         );
                     }
                     if err.body.hint.is_none() {
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "start again for a new code: {start_cmd}{omitted_suffix}"
                         ));
                     }
@@ -373,7 +365,7 @@ pub(super) async fn cmd_identity_post(
                     let list_cmd = format!("hgy {global_flags}identity list");
                     err.body.retryable = true;
                     if err.body.hint.is_none() {
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "the check timed out or lost connection; run `{list_cmd}` or safely repeat `{recheck_cmd}`{omitted_suffix}"
                         ));
                     }
@@ -409,10 +401,7 @@ pub(super) async fn cmd_identity_post(
                     seen_name,
                 }
             };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&out_resp).unwrap_or_default()
-            );
+            print_json(&out_resp)?;
             return Ok(());
         }
 
@@ -619,9 +608,7 @@ pub(super) async fn cmd_identity_post(
         client_nonce: &nonce,
     });
     let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
     let req = StartIdentityPostRequestDto {
         protocol_version: WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -649,7 +636,7 @@ pub(super) async fn cmd_identity_post(
             if err.delivery_uncertain && !err.parsed_from_api_error {
                 err.body.retryable = true;
                 if err.body.hint.is_none() {
-                    err.body = err.body.with_hint(format!(
+                    err = err.with_hint(format!(
                         "re-run `{start_cmd}` for a fresh verification code{omitted_suffix}"
                     ));
                 }
@@ -675,19 +662,13 @@ pub(super) async fn cmd_identity_post(
             "home_page_url": format!("https://{account_name}/"),
             "placement": "Put meta_tag directly inside <head> on the public home page (not in body text, HTML comments, or scripts).",
         });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out_json).unwrap_or_default()
-        );
+        print_json(&out_json)?;
     } else if opts.json_output {
         let out_dto = StartIdentityPostResponseDto {
             code: display_code,
             expires_at_ms: resp.expires_at_ms,
         };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out_dto).unwrap_or_default()
-        );
+        print_json(&out_dto)?;
     } else if is_website {
         let expires_iso = format_iso8601_utc_ms(resp.expires_at_ms);
         let tag_or_unexpected = if opts.unsafe_raw || code_ok {

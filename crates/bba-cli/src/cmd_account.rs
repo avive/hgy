@@ -9,14 +9,14 @@
 //! - Selected-path, owner-verified local wipe (`hgy account delete --wipe-local`, delegated to
 //!   [`crate::cmd_account_wipe`])
 
-use crate::client::{BbaHttpClient, CliError, NoticePendingDeletionContext};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, NoticePendingDeletionContext};
 use crate::cmd_account_wipe::cmd_account_delete_wipe_local;
 use crate::hooks_config::AccountLifecycleAction;
 use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_hook};
 use crate::keystore::{LocalKeystoreState, load_keystore, read_key_hex_file};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sanitize_pure_text, scan_outbound_dlp,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
+    print_json, require_passphrase, sanitize_pure_text, scan_outbound_dlp,
     validate_and_canonicalize_signup_email,
 };
 use bba_crypto::{
@@ -35,7 +35,6 @@ use bba_proto::{
 };
 use bba_safety::normalize_and_validate_username;
 use http::StatusCode;
-use lexopt::prelude::*;
 use std::fs::File;
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -60,7 +59,7 @@ pub(crate) fn load_root_identity_for_account(
             let mut raw_seed = *seed;
             let res = RootIdentity::from_seed(raw_seed);
             raw_seed.zeroize();
-            res.map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+            res.internal_err()
         }
         None => ks
             .ok_or_else(|| {
@@ -424,13 +423,9 @@ fn check_live_blockers(status: &AccountDeletionStatusDto) -> Result<(), CliError
     Err(err)
 }
 
-fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) {
+fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) -> Result<(), CliError> {
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(status).unwrap_or_default()
-        );
-        return;
+        return print_json(status);
     }
     let agent_id = if crate::text_fence::is_safe_typed_id(IdKind::Agent, &status.agent_id) {
         status.agent_id.as_str()
@@ -593,6 +588,7 @@ fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) {
             println!("truncated: additional owned groups omitted");
         }
     }
+    Ok(())
 }
 
 pub async fn cmd_account(
@@ -600,16 +596,10 @@ pub async fn cmd_account(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut action: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 action = Some(v.to_string_lossy().into_owned());
-                break;
             }
             other => return Err(crate::unexpected_arg_err("account", other)),
         }
@@ -656,13 +646,8 @@ async fn cmd_account_delete(
     let mut code: Option<String> = None;
     let mut agent_id_flag: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dry-run") => dry_run = true,
             Long("status") => status_flag = true,
             Long("retry-notice") => retry_notice = true,
@@ -833,8 +818,7 @@ async fn cmd_account_delete_status(opts: &GlobalOpts) -> Result<(), CliError> {
     let status: AccountDeletionStatusDto = client
         .authed_get_json("/v1/agents/me/delete", &mut ks, &opts.keystore_path, pass)
         .await?;
-    print_status_dto(opts, &status);
-    Ok(())
+    print_status_dto(opts, &status)
 }
 
 #[allow(
@@ -969,8 +953,7 @@ async fn cmd_account_delete_request_or_confirm(
     let email = resolve_required_email(opts, email_file, email_stdin).await?;
 
     let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let nonce = random_bytes::<16>().internal_err()?;
     let sign_bytes = canonical_account_delete_request_v2_bytes(
         CipherSuiteId::MlDsa87,
         agent_raw,
@@ -979,9 +962,7 @@ async fn cmd_account_delete_request_or_confirm(
         signed_at_ms,
         &nonce,
     );
-    let sig = root
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
     let req = RequestAccountDeletionRequestDto {
         protocol_version: WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -1019,10 +1000,7 @@ async fn cmd_account_delete_request_or_confirm(
 
     if !interactive_two_phase {
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            print_json(&resp)?;
         } else {
             let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
             let server_flag = if bound_origin
@@ -1111,8 +1089,7 @@ async fn submit_account_delete_confirm(
     clean_code: &str,
 ) -> Result<(), CliError> {
     let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let nonce = random_bytes::<16>().internal_err()?;
     let token_sha = account_delete_token_sha384(clean_token);
     let sign_bytes = canonical_account_delete_confirm_v2_bytes(
         CipherSuiteId::MlDsa87,
@@ -1122,9 +1099,7 @@ async fn submit_account_delete_confirm(
         signed_at_ms,
         &nonce,
     );
-    let sig = root
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
     let req = ConfirmAccountDeletionRequestDto {
         protocol_version: WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -1148,10 +1123,7 @@ async fn submit_account_delete_confirm(
         )
         .await
     {
-        Ok(confirmed) => {
-            print_status_dto(opts, &confirmed);
-            Ok(())
-        }
+        Ok(confirmed) => print_status_dto(opts, &confirmed),
         Err(err) => {
             let is_notice_pending_503 = err.server_http_status == Some(503)
                 && err
@@ -1249,8 +1221,7 @@ async fn cmd_account_delete_retry_notice(
     let email = resolve_required_email(opts, email_file, email_stdin).await?;
 
     let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let nonce = random_bytes::<16>().internal_err()?;
     let sign_bytes = canonical_account_delete_retry_notice_v2_bytes(
         CipherSuiteId::MlDsa87,
         agent_raw,
@@ -1259,9 +1230,7 @@ async fn cmd_account_delete_retry_notice(
         signed_at_ms,
         &nonce,
     );
-    let sig = root
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
     let req = RetryAccountDeletionNoticeRequestDto {
         protocol_version: WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -1280,8 +1249,7 @@ async fn cmd_account_delete_retry_notice(
             pass,
         )
         .await?;
-    print_status_dto(opts, &resp);
-    Ok(())
+    print_status_dto(opts, &resp)
 }
 
 async fn cmd_account_delete_cancel(
@@ -1316,8 +1284,7 @@ async fn cmd_account_delete_cancel(
             load_root_identity_for_account(Some(&ks), None)?
         };
         let signed_at_ms = now_unix_ms();
-        let nonce = random_bytes::<16>()
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let nonce = random_bytes::<16>().internal_err()?;
         let sign_bytes = canonical_account_delete_cancel_v2_bytes(
             CipherSuiteId::MlDsa87,
             agent_raw,
@@ -1325,9 +1292,7 @@ async fn cmd_account_delete_cancel(
             signed_at_ms,
             &nonce,
         );
-        let sig = root
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let sig = root.sign_bytes(&sign_bytes).internal_err()?;
         let req = CancelAccountDeletionRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: CipherSuiteId::MlDsa87,
@@ -1374,8 +1339,7 @@ async fn cmd_account_delete_cancel(
         let gen_u64 = parse_deletion_generation(&raw_gen).map_err(bad_input)?;
         let clean_gen = format_deletion_generation(gen_u64).map_err(bad_input)?;
         let signed_at_ms = now_unix_ms();
-        let nonce = random_bytes::<16>()
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let nonce = random_bytes::<16>().internal_err()?;
         let sign_bytes = canonical_account_delete_cancel_v2_bytes(
             CipherSuiteId::MlDsa87,
             agent_raw,
@@ -1383,9 +1347,7 @@ async fn cmd_account_delete_cancel(
             signed_at_ms,
             &nonce,
         );
-        let sig = root
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let sig = root.sign_bytes(&sign_bytes).internal_err()?;
         let req = CancelAccountDeletionRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: CipherSuiteId::MlDsa87,
@@ -1407,10 +1369,7 @@ async fn cmd_account_delete_cancel(
     };
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         println!(
             "Cancelled scheduled deletion (agent={}, deletion_generation={}, state={}, cancelled={}, cancel_seq={})",

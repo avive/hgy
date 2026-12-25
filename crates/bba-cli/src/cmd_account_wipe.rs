@@ -15,7 +15,7 @@
 //! agent_id)` lines, reports foreign files under `skipped_foreign`, and preserves
 //! `spend-ledger.json` and `hooks.toml`.
 
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
 use crate::cmd_account::{load_root_identity_for_account, normalize_confirm_username, now_unix_ms};
 use crate::cmd_item::staging::{wipe_items_deliver_cursor_if_owned, wipe_items_staging_if_owned};
 use crate::hooks_config::{
@@ -39,7 +39,7 @@ use crate::watch_stream::{
     wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned,
     wipe_watch_cursor_if_owned,
 };
-use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
+use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase};
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, PROTOCOL_VERSION,
     canonical_account_deletion_receipt_request_v1_bytes, random_bytes,
@@ -173,17 +173,14 @@ async fn fetch_and_verify_deletion_receipt(
 ) -> Result<AccountDeletionReceiptDto, CliError> {
     let root = load_root_identity_for_account(Some(ks), root_seed_file)?;
     let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let nonce = random_bytes::<16>().internal_err()?;
     let sign_bytes = canonical_account_deletion_receipt_request_v1_bytes(
         CipherSuiteId::MlDsa87,
         agent_raw,
         signed_at_ms,
         &nonce,
     );
-    let sig = root
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
     let req = AccountDeletionReceiptRequestDto {
         protocol_version: PROTOCOL_VERSION,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -487,7 +484,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
     }
 
     match wipe_watch_cursor_if_owned(&watch_cursor_path, &canonical_origin, &agent_id, &device_id)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?
+        .internal_err()?
     {
         LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &watch_cursor_path),
         LocalFileWipeOutcome::SkippedForeign => {
@@ -502,7 +499,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         &agent_id,
         &device_id,
     )
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?
+    .internal_err()?
     {
         LocalFileWipeOutcome::Removed => {
             push_unique_path(&mut removed_paths, &watch_following_cursor_path)
@@ -519,7 +516,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         &agent_id,
         &device_id,
     )
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?
+    .internal_err()?
     {
         LocalFileWipeOutcome::Removed => {
             push_unique_path(&mut removed_paths, &watch_groups_cursor_path)
@@ -536,7 +533,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         &agent_id,
         &device_id,
     )
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?
+    .internal_err()?
     {
         LocalFileWipeOutcome::Removed => {
             push_unique_path(&mut removed_paths, &watch_wake_cursor_path)
@@ -607,8 +604,8 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         LocalFileWipeOutcome::NotPresent => {}
     }
 
-    let dlq_outcome = wipe_watch_dlq_for_account(&watch_dlq_path, &canonical_origin, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let dlq_outcome =
+        wipe_watch_dlq_for_account(&watch_dlq_path, &canonical_origin, &agent_id).internal_err()?;
     let dlq_lines_removed = dlq_outcome.lines_removed;
     if dlq_outcome.removed_file {
         push_unique_path(&mut removed_paths, &watch_dlq_path);
@@ -631,7 +628,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         &canonical_origin,
         &OsKeychainBackend,
     )
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    .internal_err()?;
     let mut keychain_removed = false;
     match ks_outcome {
         LocalFileWipeOutcome::Removed => {
@@ -677,10 +674,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
     };
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&result).unwrap_or_default()
-        );
+        print_json(&result)?;
     } else {
         println!(
             "Local wipe complete (mode={}, agent={}, device={}, removed={}, dlq_lines_removed={}, keychain_removed={}, skipped_foreign={}, preserved={})",

@@ -10,14 +10,14 @@
 mod login;
 mod post;
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
 use crate::keystore::{load_keystore, normalize_server_origin};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, parse_cli_id_arg, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_str, parse_cli_id_arg, print_json, require_passphrase,
 };
 use bba_crypto::{
     IdentityDomainV2SignInput, IdentityRemoveV2SignInput, canonical_identity_domain_v2_bytes,
@@ -31,7 +31,6 @@ use bba_proto::{
     parse_identity_generation, parse_typed_id,
 };
 use bba_safety::normalize_identity_domain;
-use lexopt::prelude::*;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -46,7 +45,7 @@ pub(super) fn now_unix_ms() -> u64 {
 }
 
 pub(super) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    random_bytes::<16>().internal_err()
 }
 
 pub(super) fn login_wait_timings(
@@ -292,23 +291,23 @@ fn domain_wait_timeout_error(
             format!(
                 "domain verification for `{domain}` timed out while a check request was in flight; it may already have completed on the server — inspect `hgy identity list` before retrying"
             ),
-        );
-        err.body.retryable = false;
-        err.delivery_uncertain = true;
-        err.body = err.body.with_hint(format!(
+        )
+        .with_hint(format!(
             "run `hgy identity list`; if `{domain}` is not listed, retry `hgy identity domain {domain} --check`"
         ));
+        err.body.retryable = false;
+        err.delivery_uncertain = true;
         err
     } else {
         let res_word = last_result.map_or("pending", check_result_wire);
         let mut err = CliError::local(
             ErrorCode::ServiceUnavailable,
             format!("domain verification for `{domain}` timed out with result `{res_word}`"),
-        );
-        err.body.retryable = true;
-        err.body = err.body.with_hint(format!(
+        )
+        .with_hint(format!(
             "ensure `{record_line}` is published and run `hgy identity domain {domain} --check`"
         ));
+        err.body.retryable = true;
         err
     }
 }
@@ -321,13 +320,8 @@ async fn cmd_identity_domain(
     let mut check = false;
     let mut wait = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("check") => check = true,
             Long("wait") => wait = true,
             Value(v) if raw_domain.is_none() => {
@@ -363,20 +357,16 @@ async fn cmd_identity_domain(
 
     if !check {
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "kind": "domain",
-                    "domain": domain,
-                    "agent_id": agent_id,
-                    "record_name": record_name,
-                    "record_type": "TXT",
-                    "record_value": record_value,
-                    "record": record_line,
-                    "checked": false,
-                }))
-                .unwrap_or_default()
-            );
+            print_json(&json!({
+                "kind": "domain",
+                "domain": domain,
+                "agent_id": agent_id,
+                "record_name": record_name,
+                "record_type": "TXT",
+                "record_value": record_value,
+                "record": record_line,
+                "checked": false,
+            }))?;
         } else {
             println!(
                 "Publish this DNS TXT record for {domain}, then run `hgy identity domain {domain} --check`:\n\n\
@@ -415,9 +405,7 @@ async fn cmd_identity_domain(
             client_nonce: &nonce,
         });
         let dev = ks.device_signer().map_err(keystore_err)?;
-        let sig = dev
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
         Ok(CheckIdentityRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: CipherSuiteId::MlDsa87,
@@ -448,7 +436,7 @@ async fn cmd_identity_domain(
                 if err.delivery_uncertain && !err.parsed_from_api_error {
                     err.body.retryable = false;
                     if err.body.hint.is_none() {
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "domain check request for `{domain}` timed out or lost connection in flight; inspect `hgy identity list` before retrying"
                         ));
                     }
@@ -620,7 +608,7 @@ async fn cmd_identity_domain(
                     if err.delivery_uncertain && !err.parsed_from_api_error {
                         err.body.retryable = false;
                         if err.body.hint.is_none() {
-                            err.body = err.body.with_hint(format!(
+                            err = err.with_hint(format!(
                                 "domain check request for `{domain}` timed out or lost connection in flight; inspect `hgy identity list` before retrying"
                             ));
                         }
@@ -641,10 +629,7 @@ async fn cmd_identity_domain(
                 other => other,
             },
         };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out_resp).unwrap_or_default()
-        );
+        print_json(&out_resp)?;
     } else {
         match resp.result {
             IdentityCheckResult::Verified => {
@@ -687,12 +672,7 @@ async fn cmd_identity_list(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("identity list", arg));
     }
 
@@ -727,7 +707,7 @@ async fn cmd_identity_list(
             }
             OwnVerifiedIdentitiesDto { items: framed }
         };
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if dto.items.is_empty() {
@@ -816,13 +796,8 @@ async fn cmd_identity_remove(
 ) -> Result<(), CliError> {
     let mut raw_target: Option<String> = None;
     let mut expected_generation: Option<(String, u64)> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("generation") => {
                 if expected_generation.is_some() {
                     return Err(bad_input("duplicate `--generation` flag"));
@@ -884,7 +859,7 @@ async fn cmd_identity_remove(
                                 .unwrap_or_else(|| item.name.clone())
                         })
                         .map_or_else(String::new, |s| format!(" (`{s}`)"));
-                let mut e = CliError::local(
+                CliError::local(
                     ErrorCode::InvalidInput,
                     if is_website {
                         format!(
@@ -898,11 +873,8 @@ async fn cmd_identity_remove(
                             kind.as_str(),
                         )
                     },
-                );
-                e.body = e
-                    .body
-                    .with_hint(format!("run `hgy identity remove {exact}`"));
-                e
+                )
+                .with_hint(format!("run `hgy identity remove {exact}`"))
             }
             Some(_) => CliError::local(
                 ErrorCode::InvalidInput,
@@ -914,31 +886,28 @@ async fn cmd_identity_remove(
                     kind.as_str(),
                 ),
             ),
-            None => {
-                let mut e = CliError::local(
-                    ErrorCode::InvalidInput,
-                    if is_website {
-                        "removing a website requires its host (`name.github.io` or `website:name.github.io`), not bare `website`; this agent currently has no website verified (no removal request sent)".to_string()
-                    } else {
-                        format!(
-                            "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; this agent currently has no {} account verified (no removal request sent)",
-                            kind.as_str(),
-                            kind.as_str(),
-                            kind.as_str(),
-                            kind.as_str(),
-                        )
-                    },
-                );
-                e.body = e.body.with_hint(if is_website {
-                    "run `hgy identity list` to inspect verified identities, then `hgy identity remove website:<host>`".to_string()
+            None => CliError::local(
+                ErrorCode::InvalidInput,
+                if is_website {
+                    "removing a website requires its host (`name.github.io` or `website:name.github.io`), not bare `website`; this agent currently has no website verified (no removal request sent)".to_string()
                 } else {
                     format!(
-                        "run `hgy identity list` to inspect verified identities, then `hgy identity remove {}:<id>`",
-                        kind.as_str()
+                        "removing a {} account requires its exact ID (`{}:<id>`), not bare `{}`; this agent currently has no {} account verified (no removal request sent)",
+                        kind.as_str(),
+                        kind.as_str(),
+                        kind.as_str(),
+                        kind.as_str(),
                     )
-                });
-                e
-            }
+                },
+            )
+            .with_hint(if is_website {
+                "run `hgy identity list` to inspect verified identities, then `hgy identity remove website:<host>`".to_string()
+            } else {
+                format!(
+                    "run `hgy identity list` to inspect verified identities, then `hgy identity remove {}:<id>`",
+                    kind.as_str()
+                )
+            }),
         };
         err.body.retryable = false;
         return Err(err);
@@ -977,22 +946,21 @@ async fn cmd_identity_remove(
                 let req_exact = format!("{}:{subject_id}", kind.as_str());
                 let mut err = if is_valid_subject_id_for_kind(kind.as_str(), &other.subject_id) {
                     let other_exact = format!("{}:{}", kind.as_str(), other.subject_id);
-                    let mut e = CliError::local(
+                    CliError::local(
                         ErrorCode::NotFound,
                         format!(
                             "verified identity `{req_exact}` is not on this agent (slot `{}` currently holds `{other_exact}`)",
                             kind.as_str()
                         ),
-                    );
-                    e.body = e.body.with_hint(format!(
+                    )
+                    .with_hint(format!(
                         "run `hgy identity remove {other_exact}` to remove the current {}",
                         if *kind == VerifiedIdentityKind::Website {
                             "website"
                         } else {
                             "account"
                         }
-                    ));
-                    e
+                    ))
                 } else {
                     CliError::local(
                         ErrorCode::NotFound,
@@ -1022,10 +990,7 @@ async fn cmd_identity_remove(
     if matches.is_empty() {
         let resp = RemoveIdentityResponseDto { removed: false };
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            print_json(&resp)?;
         } else {
             let display = match &target {
                 RemoveTarget::Host(d) => d.clone(),
@@ -1106,9 +1071,7 @@ async fn cmd_identity_remove(
             client_nonce: &nonce,
         });
         let dev = ks.device_signer().map_err(keystore_err)?;
-        let sig = dev
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
         let req = RemoveIdentityRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: CipherSuiteId::MlDsa87,
@@ -1155,18 +1118,12 @@ async fn cmd_identity_remove(
                 "removed": !removed_kinds.is_empty(),
                 "removed_kinds": removed_kinds,
             });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&out_json).unwrap_or_default()
-            );
+            print_json(&out_json)?;
         } else {
             let resp = RemoveIdentityResponseDto {
                 removed: !removed_items.is_empty(),
             };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            print_json(&resp)?;
         }
     } else if !removed_items.is_empty() {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -1243,13 +1200,8 @@ async fn cmd_identity_find(
     let mut after_raw: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => after_raw = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             Value(v) if raw_domain.is_none() => {
@@ -1300,10 +1252,7 @@ async fn cmd_identity_find(
 
     if opts.json_output {
         let framed = frame_identity_lookup(dto, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         out.header()

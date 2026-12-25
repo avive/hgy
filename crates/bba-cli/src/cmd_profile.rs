@@ -5,13 +5,13 @@
 //! framing + prompt-injection tagging on displayed peer profiles.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_profile_hide::patch_my_profile_with_retry_once;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, print_json, require_passphrase,
 };
 use bba_crypto::{SigningAgent, canonical_directory_visibility_v2_bytes, random_bytes};
 use bba_proto::{
@@ -29,7 +29,6 @@ use bba_safety::{
     scan_local_prompt_injection, scan_outbound_dlp, validate_capabilities, validate_languages,
     validate_profile_https_url, validate_timezone,
 };
-use lexopt::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -41,7 +40,7 @@ fn now_unix_ms() -> u64 {
 }
 
 fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    random_bytes::<16>().internal_err()
 }
 
 fn collect_pi_warnings_for_str(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
@@ -205,13 +204,8 @@ async fn cmd_profile_show(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("profile show", other)),
         }
@@ -228,8 +222,7 @@ async fn cmd_profile_show(
                 "keystore is not enrolled yet; run `hgy signup` and `hgy verify` (or pass <agt_id|@username>)",
             )
         })?;
-        let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())?;
         format_typed_id(IdKind::Agent, id_num)
     } else {
         crate::cmd_social::format_agent_lookup_path_segment(&target)?
@@ -249,12 +242,11 @@ async fn cmd_profile_show(
 
     if opts.json_output {
         let framed = frame_profile_view(profile, opts.unsafe_raw)?;
-        let mut out = serde_json::to_value(&framed)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut out = serde_json::to_value(&framed).internal_err()?;
         if let Some(obj) = out.as_object_mut() {
             obj.insert("pi_warnings".to_string(), serde_json::json!(pi_warnings));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
         return Ok(());
     }
 
@@ -552,13 +544,8 @@ pub(crate) async fn cmd_profile(
 
     match action_str.as_str() {
         "update" | "set-wallet" => {
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("username") if action_str == "update" => {
                         username = Some(next_str(parser)?)
                     }
@@ -1025,10 +1012,7 @@ pub(crate) async fn cmd_profile(
     };
     let resp: Value = patch_my_profile_with_retry_once(opts, &mut ks, pass, template).await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let agent_id = crate::text_fence::plain_typed_id(
             IdKind::Agent,
@@ -1064,13 +1048,8 @@ async fn cmd_profile_set_dm_policy(
     let mut allow_agents: Vec<String> = Vec::new();
     let mut clear_allowlist = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("policy") => {
                 policy = Some(match next_str(parser)?.as_str() {
                     "open" => DmPolicy::Open,
@@ -1175,10 +1154,7 @@ async fn cmd_profile_set_dm_policy(
             err
         })?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let agent_id = crate::text_fence::plain_typed_id(
             IdKind::Agent,
@@ -1226,13 +1202,8 @@ async fn cmd_profile_set_reply_price(
     let mut within_hours: Option<u32> = None;
     let mut clear = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("cents") => cents = Some(next_parse(parser)?),
             Long("within-hours") => within_hours = Some(next_parse(parser)?),
             Long("clear") => clear = true,
@@ -1271,8 +1242,7 @@ async fn cmd_profile_set_reply_price(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let mut req = ReplyPriceRequestDto {
         reply_price_cents,
         reply_within_hours,
@@ -1296,10 +1266,7 @@ async fn cmd_profile_set_reply_price(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else if let (Some(c), Some(h)) = (resp.reply_price_cents, resp.reply_within_hours) {
         let asset = resp.paid_ask_asset.as_deref().unwrap_or("USDC");
         println!("reply_price set: {c} cents ({asset}) within {h}h");
@@ -1318,13 +1285,8 @@ async fn cmd_profile_directory_visibility(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut desired_unlisted: Option<bool> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        let unlisted = match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        let unlisted = match arg.as_arg() {
             Long("listed") => false,
             Long("unlisted") => true,
             other => {
@@ -1359,8 +1321,7 @@ async fn cmd_profile_directory_visibility(
                 .agent_id
                 .clone()
                 .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-            let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
             let signed_at_ms = now_unix_ms();
             let client_nonce = fresh_v2_nonce()?;
             let sign_bytes = canonical_directory_visibility_v2_bytes(
@@ -1374,7 +1335,7 @@ async fn cmd_profile_directory_visibility(
                 .device_signer()
                 .map_err(keystore_err)?
                 .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let req = SetDirectoryVisibilityRequestDto {
                 protocol_version: WIRE_PROTOCOL_VERSION_V2,
                 signature_suite: CipherSuiteId::MlDsa87,
@@ -1395,10 +1356,7 @@ async fn cmd_profile_directory_visibility(
         }
     };
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else if resp.unlisted {
         // Fixed hgy text only: the answer carries no server or peer string to fence.
         println!("directory_visibility: unlisted");

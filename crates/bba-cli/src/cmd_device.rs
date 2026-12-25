@@ -8,7 +8,7 @@
 //! - `hgy device recover` (`POST /v1/devices/recover/challenge` + `POST /v1/devices/recover` —
 //!   accountless offline Root recovery with optional atomic `protocol_version = 2` replacement)
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
 use crate::keystore::{
@@ -17,8 +17,8 @@ use crate::keystore::{
     save_keystore, update_keystore,
 };
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase, sanitize_pure_text,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, parse_arg_err, print_json, require_passphrase, sanitize_pure_text,
     scan_outbound_dlp,
 };
 use bba_crypto::{
@@ -34,7 +34,6 @@ use bba_proto::{
     RevokeDeviceResponseDto, RootRevokeDeviceRequestDto, SignupVerifyResponseDto,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
@@ -116,7 +115,7 @@ fn load_root_identity(
             let mut raw_seed = *seed;
             let res = RootIdentity::from_seed(raw_seed);
             raw_seed.zeroize();
-            res.map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+            res.internal_err()
         }
         None => ks
             .ok_or_else(|| {
@@ -229,16 +228,10 @@ pub async fn cmd_device(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut action: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 action = Some(v.to_string_lossy().into_owned());
-                break;
             }
             other => return Err(crate::unexpected_arg_err("device", other)),
         }
@@ -256,12 +249,7 @@ async fn cmd_device_list(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("device list", arg));
     }
 
@@ -276,10 +264,7 @@ async fn cmd_device_list(
         for dev in devices {
             framed.push(frame_device_summary(dev, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if devices.is_empty() {
@@ -327,13 +312,8 @@ async fn cmd_device_add(
     let mut out_passphrase_fd: Option<i32> = None;
     let mut root_backup_file: Option<PathBuf> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("label") => label = Some(next_str(parser)?),
             Long("device-signing-pubkey-b64") => signing_pubkey_b64 = Some(next_str(parser)?),
             Long("device-hpke-pubkey-b64") => hpke_pubkey_b64 = Some(next_str(parser)?),
@@ -396,11 +376,10 @@ async fn cmd_device_add(
             ));
         }
         ensure_new_keystore_path_available(out_path)?;
-        let device = DeviceKeyMaterial::generate(&clean_label, suite)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let device = DeviceKeyMaterial::generate(&clean_label, suite).internal_err()?;
         let sig_pk = device
             .signing_identity()
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
+            .internal_err()?
             .public_key_bytes()
             .to_vec();
         let hpke_pk = device.hpke_public_key.clone();
@@ -468,8 +447,7 @@ async fn cmd_device_add(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ks), root_backup_file.as_deref())?;
 
     let cert = root
@@ -483,7 +461,7 @@ async fn cmd_device_add(
             device_hpke_pubkey: dev_hpke_pk,
             issued_at_ms: now_unix_ms(),
         })
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        .internal_err()?;
 
     let client = BbaHttpClient::from_opts(opts);
     let resp: DeviceSummaryDto = client
@@ -510,16 +488,15 @@ async fn cmd_device_add(
             let msg = match err {
                 CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m) => m,
             };
-            let mut e = keystore_err(format!(
+            return Err(keystore_err(format!(
                 "device authorized on server as {}, but writing new keystore {} failed: {msg}",
                 resp.device_id,
                 out_path.display()
-            ));
-            e.body = e.body.with_hint(format!(
+            ))
+            .with_hint(format!(
                 "agent_id={agent_id_str};device_id={}; revoke with `hgy device revoke {}` if needed",
                 resp.device_id, resp.device_id
-            ));
-            return Err(e);
+            )));
         }
     }
 
@@ -529,28 +506,21 @@ async fn cmd_device_add(
     }
     let framed = frame_device_summary(resp, opts.unsafe_raw)?;
     if let Some(ref out_path) = out_keystore {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "device": framed,
-                "agent_id": agent_id_str,
-                "out_keystore": out_path.display().to_string(),
-                "device_only": true,
-                "device_signing_pubkey_sha384": sig_fp,
-                "device_hpke_pubkey_sha384": hpke_fp,
-            }))
-            .unwrap_or_default()
-        );
+        print_json(&json!({
+            "device": framed,
+            "agent_id": agent_id_str,
+            "out_keystore": out_path.display().to_string(),
+            "device_only": true,
+            "device_signing_pubkey_sha384": sig_fp,
+            "device_hpke_pubkey_sha384": hpke_fp,
+        }))?;
     } else {
         let mut out_val = serde_json::to_value(&framed).unwrap_or_else(|_| json!({}));
         if let Some(obj) = out_val.as_object_mut() {
             obj.insert("device_signing_pubkey_sha384".into(), json!(sig_fp));
             obj.insert("device_hpke_pubkey_sha384".into(), json!(hpke_fp));
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out_val).unwrap_or_default()
-        );
+        print_json(&out_val)?;
     }
     Ok(())
 }
@@ -564,13 +534,8 @@ async fn cmd_device_bind(
     let mut device_only = false;
     let mut root_backup_file: Option<PathBuf> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("agent") => agent_id = Some(next_str(parser)?),
             Long("device") => device_id = Some(next_str(parser)?),
             Long("device-only") => device_only = true,
@@ -591,10 +556,8 @@ async fn cmd_device_bind(
 
     let raw_agent = agent_id.ok_or_else(|| bad_input("--agent <agt_id> is required"))?;
     let raw_device = device_id.ok_or_else(|| bad_input("--device <dev_id> is required"))?;
-    let agent_raw = crate::parse_cli_typed_id(IdKind::Agent, &raw_agent)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let device_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_device)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = crate::parse_cli_typed_id(IdKind::Agent, &raw_agent)?;
+    let device_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_device)?;
     let canonical_agent = format_typed_id(IdKind::Agent, agent_raw);
     let canonical_device = format_typed_id(IdKind::Device, device_raw);
 
@@ -665,9 +628,7 @@ async fn cmd_device_bind(
         &chal.challenge_id,
         &chal_bytes,
     );
-    let sig = dev_signer
-        .sign_bytes(&canonical_chal)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = dev_signer.sign_bytes(&canonical_chal).internal_err()?;
     let sess: AuthSessionResponseDto = client
         .post_json(
             "/v1/auth/session",
@@ -709,19 +670,15 @@ async fn cmd_device_bind(
     .map_err(keystore_err)?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "bound": true,
-                "agent_id": canonical_agent,
-                "device_id": canonical_device,
-                "trusted_origin": normalize_server_origin(&opts.server_url),
-                "device_only": device_only,
-                "session_expires_at_ms": expires_at_ms,
-                "session_stored": true,
-            }))
-            .unwrap_or_default()
-        );
+        print_json(&json!({
+            "bound": true,
+            "agent_id": canonical_agent,
+            "device_id": canonical_device,
+            "trusted_origin": normalize_server_origin(&opts.server_url),
+            "device_only": device_only,
+            "session_expires_at_ms": expires_at_ms,
+            "session_stored": true,
+        }))?;
     } else {
         let origin = normalize_server_origin(&opts.server_url);
         let expires = crate::http_date::format_iso8601_utc_ms_or_never(expires_at_ms);
@@ -802,13 +759,8 @@ async fn cmd_device_revoke(
     let mut device_id: Option<String> = None;
     let mut root_backup_file: Option<PathBuf> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
                     parser.value().map_err(parse_arg_err)?,
@@ -826,8 +778,7 @@ async fn cmd_device_revoke(
     let raw_device = device_id.ok_or_else(|| {
         bad_input("usage: hgy device revoke <dev_id> [--root-backup-file <0600-path>]")
     })?;
-    let target_device_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_device)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let target_device_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_device)?;
     let canonical_device = format_typed_id(IdKind::Device, target_device_raw);
 
     let canonical_origin = crate::client::validate_server_origin_url(&opts.server_url)?;
@@ -847,8 +798,7 @@ async fn cmd_device_revoke(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ks), root_backup_file.as_deref())?;
 
     let revoked_at_ms = now_unix_ms();
@@ -859,9 +809,7 @@ async fn cmd_device_revoke(
         target_device_raw,
         revoked_at_ms,
     );
-    let sig = root
-        .sign_bytes(&revoke_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = root.sign_bytes(&revoke_bytes).internal_err()?;
 
     let req = RootRevokeDeviceRequestDto {
         protocol_version: PROTOCOL_VERSION,
@@ -915,12 +863,9 @@ async fn cmd_device_revoke(
                     "hint": "this keystore's device was revoked on the server, but clearing its local cached session failed; run `hgy device recover` or switch --keystore",
                 })
             };
-            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            print_json(&out)?;
         } else {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&resp).unwrap_or_default()
-            );
+            print_json(&resp)?;
         }
     } else {
         println!(
@@ -955,8 +900,7 @@ fn recovery_staging_keystore_path(target_keystore: &Path) -> Result<PathBuf, Cli
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let rand = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let rand = random_bytes::<8>().internal_err()?;
     let mut hex = String::with_capacity(16);
     for b in rand {
         use std::fmt::Write as _;
@@ -982,13 +926,8 @@ async fn cmd_device_recover(
     let mut keep_root_seed = false;
     let mut keep_device_key = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("agent") => agent_id = Some(next_str(parser)?),
             Long("label") => label = Some(next_str(parser)?),
             Long("device-hpke-suite") => {
@@ -1071,16 +1010,14 @@ async fn cmd_device_recover(
 
     let explicit_agent = match agent_id {
         Some(raw) => {
-            let id = crate::parse_cli_typed_id(IdKind::Agent, &raw)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id = crate::parse_cli_typed_id(IdKind::Agent, &raw)?;
             Some(format_typed_id(IdKind::Agent, id))
         }
         None => None,
     };
     let revoke_device_parsed = match revoke_device {
         Some(raw) => {
-            let id = crate::parse_cli_typed_id(IdKind::Device, &raw)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id = crate::parse_cli_typed_id(IdKind::Device, &raw)?;
             Some((id, format_typed_id(IdKind::Device, id)))
         }
         None => None,
@@ -1292,8 +1229,7 @@ async fn cmd_device_recover(
         Some(pair) => Some(pair),
         None if replacing_previous_device && !keep_old_device => {
             if let Some(old_dev_str) = existing_ks.as_ref().and_then(|ks| ks.device_id.as_deref()) {
-                let old_raw = parse_typed_id(IdKind::Device, old_dev_str)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let old_raw = parse_typed_id(IdKind::Device, old_dev_str)?;
                 auto_revoked_previous = true;
                 Some((old_raw, format_typed_id(IdKind::Device, old_raw)))
             } else {
@@ -1316,13 +1252,12 @@ async fn cmd_device_recover(
                 dev.label = effective_label.clone();
                 dev
             }
-            _ => DeviceKeyMaterial::generate(&effective_label, effective_suite)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?,
+            _ => DeviceKeyMaterial::generate(&effective_label, effective_suite).internal_err()?,
         }
     };
     let dev_sig_pk = target_device
         .signing_identity()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
+        .internal_err()?
         .public_key_bytes()
         .to_vec();
     let dev_hpke_pk = target_device.hpke_public_key.clone();
@@ -1373,8 +1308,7 @@ async fn cmd_device_recover(
                 "recovery challenge response did not include agent_id",
             )
         })?;
-    let resolved_agent_raw = parse_typed_id(IdKind::Agent, &resolved_agent_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let resolved_agent_raw = parse_typed_id(IdKind::Agent, &resolved_agent_str)?;
     let canonical_agent = format_typed_id(IdKind::Agent, resolved_agent_raw);
 
     let chal_bytes: [u8; 32] = b64_decode(&chal.challenge_b64)
@@ -1406,9 +1340,7 @@ async fn cmd_device_recover(
             &dev_hpke_pk,
             revoke_id_raw,
         );
-        let sig = root
-            .sign_bytes(&recover_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let sig = root.sign_bytes(&recover_bytes).internal_err()?;
         Ok(RecoverDeviceRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: CipherSuiteId::MlDsa87,
@@ -1645,7 +1577,7 @@ async fn cmd_device_recover(
                     if is_definitive_non_commit_error(&err) {
                         let _ = std::fs::remove_file(&target_keystore_path);
                     } else if had_existing_ks && out_keystore.is_some() {
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed (or before), retry idempotently with `hgy device recover --keep-device-key --keystore {} --out-keystore {}{out_pass_hint}{keep_old_flag_hint}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
                             target_keystore_path.display(),
                             opts.keystore_path.display(),
@@ -1654,7 +1586,7 @@ async fn cmd_device_recover(
                             target_keystore_path.display()
                         ));
                     } else {
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "recovery device keypair was durably staged at {}; if the reply was lost after the server committed, retry idempotently with `hgy device recover --keep-device-key --keystore {}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
                             target_keystore_path.display(),
                             target_keystore_path.display(),
@@ -1663,7 +1595,7 @@ async fn cmd_device_recover(
                     }
                 }
                 PrePostPersistence::ResumedStagedOutTarget(_) => {
-                    err.body = err.body.with_hint(format!(
+                    err = err.with_hint(format!(
                         "staged recovery device keypair remains preserved at {}; retry idempotently with `hgy device recover --keep-device-key --keystore {} --out-keystore {}{out_pass_hint}{keep_old_flag_hint}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
                         target_keystore_path.display(),
                         opts.keystore_path.display(),
@@ -1679,7 +1611,7 @@ async fn cmd_device_recover(
                             .as_deref()
                             .map(|id| format!(" --revoke-device {id}"))
                             .unwrap_or_default();
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed, retry idempotently with `hgy device recover --keep-device-key --keystore {}{overwrite_revoke_hint}{root_flag_hint}` and replace {} once bound, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
                             staging_path.display(),
                             target_keystore_path.display(),
@@ -1800,11 +1732,10 @@ async fn cmd_device_recover(
         }
     };
     if let Err(err) = persisted_res {
-        let mut e = keystore_err(format!(
+        return Err(keystore_err(format!(
             "device recovered on server, but saving keystore failed: {err}"
-        ));
-        e.body = e.body.with_hint(backup_key_hint);
-        return Err(e);
+        ))
+        .with_hint(backup_key_hint));
     }
 
     // When an in-place recovery rotated an existing enrolled device (`prev_device_id = Some(old)`)
@@ -1896,7 +1827,7 @@ async fn cmd_device_recover(
                     mls_state_note = Some(note);
                 }
                 Err(rot_err) => {
-                    let mut e = CliError::local(
+                    return Err(CliError::local(
                         rot_err.code,
                         format!(
                             "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device MLS state {} failed: {}",
@@ -1904,12 +1835,11 @@ async fn cmd_device_recover(
                             mls_path.display(),
                             rot_err.message
                         ),
-                    );
-                    e.body = e.body.with_hint(format!(
+                    )
+                    .with_hint(format!(
                         "close any process holding .bba-mls-state.lock, move {} aside (or pass --mls-state PATH), then run `hgy group sync-mls` for each prior group",
                         mls_path.display()
-                    ));
-                    return Err(e);
+                    )));
                 }
             }
         } else {
@@ -1979,7 +1909,7 @@ async fn cmd_device_recover(
                     inbox_recovery_note = Some(note);
                 }
                 Err(rot_err) => {
-                    let mut e = CliError::local(
+                    return Err(CliError::local(
                         rot_err.body.code,
                         format!(
                             "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device inbox recovery store {} failed: {}",
@@ -1987,12 +1917,11 @@ async fn cmd_device_recover(
                             inbox_rec_path.display(),
                             rot_err.body.message
                         ),
-                    );
-                    e.body = e.body.with_hint(format!(
+                    )
+                    .with_hint(format!(
                         "close any process holding the inbox-recovery lock and move {} aside before running `hgy inbox`",
                         inbox_rec_path.display()
-                    ));
-                    return Err(e);
+                    )));
                 }
             }
         } else {
@@ -2032,18 +1961,17 @@ async fn cmd_device_recover(
             }
             Ok(None) => {}
             Err(rot_err) => {
-                let mut e = CliError::local(
+                return Err(CliError::local(
                     rot_err.body.code,
                     format!(
                         "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device group-join-epochs.json failed: {}",
                         target_keystore_path.display(),
                         rot_err.body.message
                     ),
-                );
-                e.body = e.body.with_hint(
+                )
+                .with_hint(
                     "close any process holding .group-join-epochs.json.lock and move group-join-epochs.json aside",
-                );
-                return Err(e);
+                ));
             }
         }
     }
@@ -2098,7 +2026,7 @@ async fn cmd_device_recover(
         obj.insert("inbox_recovery_note".into(), json!(note));
     }
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         println!(
             "{}",

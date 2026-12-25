@@ -8,7 +8,7 @@ use super::{
     now_unix_ms, push_own_identity_text,
 };
 use crate::cli_app::next_guarded_option_value;
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook_with_timeout_cap_timed;
 use crate::hooks_state::canonicalize_server_origin;
@@ -22,7 +22,7 @@ use crate::stderr_out::{
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
     require_passphrase, unexpected_arg_err,
 };
 use bba_crypto::{
@@ -38,7 +38,6 @@ use bba_proto::{
     is_valid_identity_hex_token, parse_typed_id,
 };
 use bba_safety::is_valid_identity_name;
-use lexopt::prelude::*;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -317,9 +316,7 @@ fn sign_answer_request(
         client_nonce: &nonce,
     });
     let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
     Ok(AnswerIdentityLoginRequestDto {
         protocol_version: WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -398,26 +395,18 @@ fn status_terminal_error(
                     "site sign-in could not complete cleanly; start a new attempt".to_string(),
                 ),
             };
-            let mut err = CliError::local(code, msg);
-            err.body = err.body.with_hint(reason_word);
-            err
+            CliError::local(code, msg).with_hint(reason_word)
         }
-        IdentityLoginState::Replaced => {
-            let mut err = CliError::local(
-                ErrorCode::Conflict,
-                format!("login attempt `{attempt_id}` was replaced by a newer login start"),
-            );
-            err.body = err.body.with_hint("replaced");
-            err
-        }
-        IdentityLoginState::Expired => {
-            let mut err = CliError::local(
-                ErrorCode::NotFound,
-                format!("login attempt `{attempt_id}` expired before completion"),
-            );
-            err.body = err.body.with_hint("expired");
-            err
-        }
+        IdentityLoginState::Replaced => CliError::local(
+            ErrorCode::Conflict,
+            format!("login attempt `{attempt_id}` was replaced by a newer login start"),
+        )
+        .with_hint("replaced"),
+        IdentityLoginState::Expired => CliError::local(
+            ErrorCode::NotFound,
+            format!("login attempt `{attempt_id}` expired before completion"),
+        )
+        .with_hint("expired"),
         IdentityLoginState::Waiting => {
             let msg = if approve {
                 format!(
@@ -428,28 +417,24 @@ fn status_terminal_error(
                     "login attempt `{attempt_id}` is still waiting for browser confirmation; turn it down with `hgy identity refuse {attempt_id}` once confirmed, or let it expire after 15 minutes"
                 )
             };
-            let mut err = CliError::local(ErrorCode::Conflict, msg);
+            let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint("waiting");
             err.body.retryable = true;
-            err.body = err.body.with_hint("waiting");
             err
         }
         IdentityLoginState::Answering => {
             let mut err = CliError::local(
                 ErrorCode::Conflict,
                 format!("login attempt `{attempt_id}` already has an answer in progress"),
-            );
+            )
+            .with_hint("answering");
             err.body.retryable = true;
-            err.body = err.body.with_hint("answering");
             err
         }
-        IdentityLoginState::Approved => {
-            let mut err = CliError::local(
-                ErrorCode::Conflict,
-                format!("login attempt `{attempt_id}` was already approved"),
-            );
-            err.body = err.body.with_hint("approved");
-            err
-        }
+        IdentityLoginState::Approved => CliError::local(
+            ErrorCode::Conflict,
+            format!("login attempt `{attempt_id}` was already approved"),
+        )
+        .with_hint("approved"),
         IdentityLoginState::Confirmed => CliError::local(
             ErrorCode::Conflict,
             "login attempt confirmed without account metadata",
@@ -495,25 +480,23 @@ fn validate_confirmed_account(
 
     if let Some(exp) = expected {
         if kind != exp.kind {
-            let mut err = CliError::local(
+            return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
                     "confirmed account provider did not match requested `{}` for `{attempt_id}`; refusing automatic approval",
                     exp.kind.as_str()
                 ),
-            );
-            err.body = err.body.with_hint("other_account");
-            return Err(err);
+            )
+            .with_hint("other_account"));
         }
         if !account.name.eq_ignore_ascii_case(exp.name) {
-            let mut err = CliError::local(
+            return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
                     "confirmed account handle did not match requested account for `{attempt_id}`; refusing automatic approval"
                 ),
-            );
-            err.body = err.body.with_hint("other_account");
-            return Err(err);
+            )
+            .with_hint("other_account"));
         }
     }
 
@@ -684,28 +667,32 @@ fn budget_timeout_error(ctx: AttemptTimeoutCtx<'_>) -> CliError {
             }
         }
     };
-    let mut err = CliError::local(ErrorCode::ServiceUnavailable, msg);
+    let mut err =
+        CliError::local(ErrorCode::ServiceUnavailable, msg).with_hint(if delivery_uncertain {
+            match (approve, attempt_id) {
+                (true, Some(id)) => {
+                    format!("run `hgy identity list` or `hgy identity approve {id}`")
+                }
+                (true, None) => "run `hgy identity list` before starting a new attempt".to_string(),
+                (false, Some(id)) => format!("re-run `hgy identity refuse {id}`"),
+                (false, None) => "re-run `hgy identity refuse <attempt_id>`".to_string(),
+            }
+        } else {
+            match (approve, attempt_id) {
+                (true, Some(id)) => {
+                    format!(
+                        "if your owner confirmed in the browser, run `hgy identity approve {id}`"
+                    )
+                }
+                (true, None) => "retry `hgy identity login` with a fresh wait budget".to_string(),
+                (false, Some(id)) => {
+                    format!("retry turning down this attempt with `hgy identity refuse {id}`")
+                }
+                (false, None) => "retry with `hgy identity refuse <attempt_id>`".to_string(),
+            }
+        });
     err.body.retryable = true;
     err.delivery_uncertain = delivery_uncertain;
-    err.body = err.body.with_hint(if delivery_uncertain {
-        match (approve, attempt_id) {
-            (true, Some(id)) => format!("run `hgy identity list` or `hgy identity approve {id}`"),
-            (true, None) => "run `hgy identity list` before starting a new attempt".to_string(),
-            (false, Some(id)) => format!("re-run `hgy identity refuse {id}`"),
-            (false, None) => "re-run `hgy identity refuse <attempt_id>`".to_string(),
-        }
-    } else {
-        match (approve, attempt_id) {
-            (true, Some(id)) => {
-                format!("if your owner confirmed in the browser, run `hgy identity approve {id}`")
-            }
-            (true, None) => "retry `hgy identity login` with a fresh wait budget".to_string(),
-            (false, Some(id)) => {
-                format!("retry turning down this attempt with `hgy identity refuse {id}`")
-            }
-            (false, None) => "retry with `hgy identity refuse <attempt_id>`".to_string(),
-        }
-    });
     err
 }
 
@@ -874,11 +861,7 @@ fn print_answer_output(
                 serde_json::to_value(prior).unwrap_or(json!(null)),
             );
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_default()
-        );
-        return Ok(());
+        return print_json(&serde_json::Value::Object(obj));
     }
 
     if !approve {
@@ -987,15 +970,14 @@ async fn recover_approved_identity(
     if let Some(exp) = expected
         && (target.kind != exp.kind.as_str() || !target.name.eq_ignore_ascii_case(exp.name))
     {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::Conflict,
             format!(
                 "approved account did not match requested `{}` account for `{attempt_id}`",
                 exp.kind.as_str()
             ),
-        );
-        err.body = err.body.with_hint("other_account");
-        return Err(err);
+        )
+        .with_hint("other_account"));
     }
 
     let remaining = budget.remaining();
@@ -1030,15 +1012,14 @@ async fn recover_approved_identity(
         .into_iter()
         .find(|item| item.kind == target.kind && item.subject_id == target.subject_id)
     else {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::Conflict,
             format!(
                 "attempt `{attempt_id}` was approved, but that exact confirmed account (id {}) is no longer shown on this agent (removed or replaced meanwhile)",
                 target.subject_id
             ),
-        );
-        err.body = err.body.with_hint("replaced_or_removed");
-        return Err(err);
+        )
+        .with_hint("replaced_or_removed"));
     };
 
     Ok((matched, target))
@@ -1054,12 +1035,12 @@ fn expired_inconclusive_error(
         format!(
             "login attempt `{attempt_id}` reached `expired` after an approval request was sent ({detail}); inspect `hgy identity list` before starting again"
         ),
+    )
+    .with_hint(
+        "run `hgy identity list` to verify whether this identity updated before starting a new attempt",
     );
     err.body.retryable = false;
     err.delivery_uncertain = delivery_uncertain;
-    err.body = err.body.with_hint(
-        "run `hgy identity list` to verify whether this identity updated before starting a new attempt",
-    );
     err
 }
 
@@ -1617,13 +1598,8 @@ pub(super) async fn cmd_identity_login(
     let mut raw_account: Option<String> = None;
     let mut wait = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("account") => {
                 if raw_account.is_some() {
                     return Err(bad_input("duplicate `--account` flag"));
@@ -1717,9 +1693,7 @@ pub(super) async fn cmd_identity_login(
         client_nonce: &nonce,
     });
     let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
     let req = StartIdentityLoginRequestDto {
         protocol_version: WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -1800,10 +1774,7 @@ pub(super) async fn cmd_identity_login(
                 login_url: canonical_login_url,
                 expires_at_ms: start_resp.expires_at_ms,
             };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&out_dto).unwrap_or_default()
-            );
+            print_json(&out_dto)?;
         } else {
             println!(
                 "Send this sign-in link to your owner for {shown_target} (expires at {expires_iso}):\n\
@@ -1905,13 +1876,8 @@ pub(super) async fn cmd_identity_answer(
     };
     let mut raw_attempt: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if raw_attempt.is_none() => {
                 raw_attempt = Some(v.to_string_lossy().into_owned());
             }

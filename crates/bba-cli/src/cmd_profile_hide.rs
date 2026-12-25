@@ -5,14 +5,14 @@
 //! `profile_hidden` (`PUT/GET /v1/state/profile_hidden`); the server holds only the public
 //! fields that remain visible on the profile.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::personal_state_slot::{
     PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
 };
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
     require_passphrase, unexpected_arg_err,
 };
 use bba_crypto::{ProfileUpdateV3SignInput, canonical_profile_update_v3_bytes, random_bytes};
@@ -27,7 +27,6 @@ use bba_safety::{
     sanitize_profile_single_line, sanitize_pure_text, scan_outbound_dlp, validate_capabilities,
     validate_languages, validate_profile_https_url, validate_timezone,
 };
-use lexopt::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -155,7 +154,7 @@ fn now_unix_ms() -> u64 {
 }
 
 fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    random_bytes::<16>().internal_err()
 }
 
 fn is_stale_version_err(err: &CliError) -> bool {
@@ -600,8 +599,7 @@ impl PersonalStateSlot for ProfileHiddenStateV1 {
     }
 
     fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CliError> {
-        let bytes = serde_json::to_vec(self)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let bytes = serde_json::to_vec(self).internal_err()?;
         Ok(Zeroizing::new(bytes))
     }
 }
@@ -626,10 +624,7 @@ pub(crate) fn sign_profile_update_v3_dto(
         .as_ref()
         .map(|list| {
             list.iter()
-                .map(|raw| {
-                    crate::parse_cli_typed_id(IdKind::Agent, raw)
-                        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))
-                })
+                .map(|raw| crate::parse_cli_typed_id(IdKind::Agent, raw).map_err(CliError::from))
                 .collect::<Result<Vec<u64>, CliError>>()
         })
         .transpose()?;
@@ -669,7 +664,7 @@ pub(crate) fn sign_profile_update_v3_dto(
         .device_signer()
         .map_err(keystore_err)?
         .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        .internal_err()?;
     dto.protocol_version = WIRE_PROTOCOL_VERSION_V2;
     dto.signature_suite = CipherSuiteId::MlDsa87;
     dto.expected_profile_version = expected_profile_version;
@@ -690,8 +685,7 @@ pub(crate) async fn patch_my_profile_with_retry_once(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let client = BbaHttpClient::from_opts(opts);
 
     for attempt in 0..2 {
@@ -720,13 +714,8 @@ fn parse_field_list(
 ) -> Result<Vec<HideableField>, CliError> {
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 let f = HideableField::parse(&v.to_string_lossy())?;
                 if seen.insert(f) {
@@ -764,8 +753,7 @@ pub(crate) async fn cmd_profile_hide(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let client = BbaHttpClient::from_opts(opts);
     let named_set: HashSet<HideableField> = fields.iter().copied().collect();
 
@@ -843,16 +831,12 @@ pub(crate) async fn cmd_profile_hide(
 
         let hidden_names: Vec<&'static str> = to_clear.iter().map(|f| f.as_str()).collect();
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "hidden": hidden_names,
-                    "already_hidden": already_hidden,
-                    "already_empty": already_empty,
-                    "profile_version": final_version,
-                }))
-                .unwrap_or_default()
-            );
+            print_json(&json!({
+                "hidden": hidden_names,
+                "already_hidden": already_hidden,
+                "already_empty": already_empty,
+                "profile_version": final_version,
+            }))?;
         } else {
             if !hidden_names.is_empty() {
                 println!("Hidden: {}", hidden_names.join(", "));
@@ -888,8 +872,7 @@ pub(crate) async fn cmd_profile_unhide(
     let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let client = BbaHttpClient::from_opts(opts);
     let named_set: HashSet<HideableField> = fields.iter().copied().collect();
 
@@ -979,17 +962,13 @@ pub(crate) async fn cmd_profile_unhide(
         let already_visible_names: Vec<&'static str> =
             already_visible.iter().map(|f| f.as_str()).collect();
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "restored": restored_names,
-                    "already_visible": already_visible_names,
-                    "skipped_modified": skipped_modified,
-                    "not_hidden": not_hidden,
-                    "profile_version": final_version,
-                }))
-                .unwrap_or_default()
-            );
+            print_json(&json!({
+                "restored": restored_names,
+                "already_visible": already_visible_names,
+                "skipped_modified": skipped_modified,
+                "not_hidden": not_hidden,
+                "profile_version": final_version,
+            }))?;
         } else {
             if !restored_names.is_empty() {
                 println!("Restored: {}", restored_names.join(", "));
@@ -1024,12 +1003,7 @@ pub(crate) async fn cmd_profile_hidden(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("profile hidden", arg));
     }
 
@@ -1052,14 +1026,10 @@ pub(crate) async fn cmd_profile_hidden(
         .collect();
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "hidden": hidden,
-                "profile_version": profile.profile_version,
-            }))
-            .unwrap_or_default()
-        );
+        print_json(&json!({
+            "hidden": hidden,
+            "profile_version": profile.profile_version,
+        }))?;
     } else if hidden.is_empty() {
         println!("No hidden profile fields.");
     } else {
