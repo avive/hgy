@@ -20,9 +20,8 @@ use crate::hooks_runtime::{
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, sign_request_with_device,
-    unexpected_arg_err,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, print_json, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{
     ITEM_KEY_BYTES, ItemBuyContext, ItemContext, item_key_commitment, open_item_content,
@@ -36,7 +35,6 @@ use bba_proto::{
 use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, sanitize_pure_text_capped_for_read, scan_local_prompt_injection,
 };
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -80,26 +78,21 @@ pub(super) fn parse_item_buy_args(
     let mut expect_price_cents: Option<u64> = None;
     let mut proof: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("expect-price-cents") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("expect-price-cents") => {
                 if expect_price_cents.is_some() {
                     return Err(bad_input("--expect-price-cents specified more than once"));
                 }
                 expect_price_cents = Some(next_parse::<u64>(parser)?);
             }
-            Long("proof") => {
+            CmdArgRef::Long("proof") => {
                 if proof.is_some() {
                     return Err(bad_input("--proof specified more than once"));
                 }
                 proof = Some(next_str(parser)?);
             }
-            Value(v) if item_id_arg.is_none() => {
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item buy", other)),
@@ -112,8 +105,7 @@ pub(super) fn parse_item_buy_args(
     let expect_price_cents = expect_price_cents
         .ok_or_else(|| bad_input("--expect-price-cents <n> is required for `hgy item buy`"))?;
     screen_outbound_arg(&raw_item_id)?;
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())?;
     let item_id = format_typed_id(IdKind::Item, item_raw);
 
     Ok(ParsedItemBuyArgs {
@@ -200,8 +192,8 @@ pub(super) async fn exec_item_buy(
                 "item {item_id} price is {} cents {}, which differs from --expect-price-cents {expect_price_cents}",
                 card.price_cents, card.asset
             ),
-        );
-        err.body = err.body.with_hint("item_terms");
+        )
+        .with_hint("item_terms");
         if opts.json_output {
             err.set_item_card_preview(Some(card_preview));
         }
@@ -215,8 +207,7 @@ pub(super) async fn exec_item_buy(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
 
     let pre_pay_receipt = if !effective_proof.is_empty() {
         let resolved_pay = resolve_authoritative_payment_details(
@@ -331,7 +322,7 @@ pub(super) async fn exec_item_buy(
     }
 
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else if resp.receipt_only {
         let reason = resp
             .terminal_receipt_reason
@@ -441,22 +432,17 @@ pub(super) fn parse_item_get_args(
     let mut force = false;
     let mut print_body = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("out") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("out") => {
                 if out_path.is_some() {
                     return Err(bad_input("--out specified more than once"));
                 }
                 out_path = Some(crate::expand_user_path(next_str(parser)?));
             }
-            Long("force") => force = true,
-            Long("print") => print_body = true,
-            Value(v) if item_id_arg.is_none() => {
+            CmdArgRef::Long("force") => force = true,
+            CmdArgRef::Long("print") => print_body = true,
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item get", other)),
@@ -469,8 +455,7 @@ pub(super) fn parse_item_get_args(
     let out_path =
         out_path.ok_or_else(|| bad_input("--out <path> is required for `hgy item get`"))?;
     screen_outbound_arg(&raw_item_id)?;
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())?;
     let item_id = format_typed_id(IdKind::Item, item_raw);
 
     // Refuse overwriting an existing `--out` path without `--force` (and refuse symlinks always).
@@ -531,15 +516,11 @@ pub(super) async fn exec_item_get(
         )
         .await?;
     let is_seller = content.seller_agent_id == agent_id;
-    let seller_raw = parse_typed_id(IdKind::Agent, &content.seller_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let seller_raw = parse_typed_id(IdKind::Agent, &content.seller_agent_id)?;
 
     let redeliver_err = |msg: String| {
-        let mut err = CliError::local(ErrorCode::Conflict, msg);
-        err.body = err
-            .body
-            .with_hint(format!("run `hgy item redeliver {item_id}`"));
-        err
+        CliError::local(ErrorCode::Conflict, msg)
+            .with_hint(format!("run `hgy item redeliver {item_id}`"))
     };
 
     // Pin expected hashes from the buyer's purchase record (when caller is a buyer).
@@ -773,7 +754,7 @@ pub(super) async fn exec_item_get(
                 Value::String(pd_outcome.fenced_body),
             );
         }
-        println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
+        print_json(&obj)?;
     } else {
         use crate::text_fence::{PeerFieldLabel, SanitizedPeerText};
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -811,14 +792,9 @@ pub(super) fn parse_item_redeliver_args(
     parser: &mut lexopt::Parser,
 ) -> Result<ParsedItemRedeliverArgs, CliError> {
     let mut item_id_arg: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if item_id_arg.is_none() => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item redeliver", other)),
@@ -826,8 +802,7 @@ pub(super) fn parse_item_redeliver_args(
     }
     let raw_item_id = item_id_arg.ok_or_else(|| bad_input("usage: hgy item redeliver <itm_id>"))?;
     screen_outbound_arg(&raw_item_id)?;
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())?;
     let item_id = format_typed_id(IdKind::Item, item_raw);
     Ok(ParsedItemRedeliverArgs { item_raw, item_id })
 }
@@ -846,8 +821,7 @@ pub(super) async fn exec_item_redeliver(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
     let mut req = ItemRedeliverRequestDto::default();
     sign_request_with_device(
         ks,
@@ -867,10 +841,7 @@ pub(super) async fn exec_item_redeliver(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         println!(
             "Requested redelivery for {} (generation={}, owed_by={}, redeliveries_used={}/3)",
@@ -897,20 +868,15 @@ pub(super) fn parse_item_purchases_args(
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("before") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("before") => {
                 if before.is_some() {
                     return Err(bad_input("--before specified more than once"));
                 }
                 before = Some(next_str(parser)?);
             }
-            Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
             other => return Err(unexpected_arg_err("item purchases", other)),
         }
     }
@@ -918,8 +884,7 @@ pub(super) fn parse_item_purchases_args(
     let before = match before {
         Some(b) => {
             screen_outbound_arg(&b)?;
-            let raw = crate::parse_cli_typed_id(IdKind::Item, b.trim())
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Item, b.trim())?;
             Some(format_typed_id(IdKind::Item, raw))
         }
         None => None,
@@ -953,10 +918,7 @@ pub(super) async fn exec_item_purchases(
         .authed_get_json(&path, ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        print_json(&page)?;
     } else if page.items.is_empty() {
         println!("No paid item purchases.");
     } else {

@@ -7,7 +7,7 @@ use crate::cmd_item::keys_slot::{
 };
 use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
 use crate::keystore::LocalKeystoreState;
-use crate::{GlobalOpts, bad_input, keystore_err, sign_request_with_device};
+use crate::{GlobalOpts, bad_input, keystore_err, print_json, sign_request_with_device};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, seal_item_key_to_device};
 use bba_proto::{
     AgentDeviceKeysDto, DeliverItemBuyerEntryDto, DeliverItemRequestDto, DeliverItemResponseDto,
@@ -214,10 +214,8 @@ async fn submit_delivery_batch(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let item_raw = parse_typed_id(IdKind::Item, item_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
+    let item_raw = parse_typed_id(IdKind::Item, item_id)?;
 
     let deliveries: Vec<DeliverItemBuyerEntryDto> = batch
         .into_iter()
@@ -456,8 +454,7 @@ pub(crate) async fn run_cli_item_deliver(
     item_id: &str,
     buyer_filters: &[String],
 ) -> Result<(), CliError> {
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, item_id.trim())?;
     let canonical_item = format_typed_id(IdKind::Item, item_raw);
 
     let mut allowed_buyers: Option<HashSet<String>> = None;
@@ -575,7 +572,7 @@ pub(crate) async fn run_cli_item_deliver(
         "local_skipped": local_skipped,
     });
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         println!(
             "Delivered {canonical_item}: {} buyer(s) delivered, {} server-skipped, {} locally skipped",

@@ -435,10 +435,8 @@ pub(crate) async fn send_item_received(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let item_raw = parse_typed_id(IdKind::Item, item_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
+    let item_raw = parse_typed_id(IdKind::Item, item_id)?;
     let mut req = ItemReceivedRequestDto {
         content_sha384_hex: content_sha384_hex.to_ascii_lowercase(),
         ..Default::default()

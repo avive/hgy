@@ -19,8 +19,8 @@ use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str, print_json,
+    require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{BountyContext, SignedActionContext};
 use bba_proto::{
@@ -30,7 +30,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::io::Read as _;
 use std::path::Path;
@@ -72,8 +71,7 @@ fn resolve_single_bounty_id(
         (None, None) => return Err(bad_input(usage)),
     };
     screen_outbound_arg(&raw)?;
-    let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &raw)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &raw)?;
     Ok((bid_raw, format_typed_id(IdKind::Bounty, bid_raw)))
 }
 
@@ -207,38 +205,33 @@ pub(crate) async fn cmd_bounty_edit(
     let mut deadline_ms: Option<u64> = None;
     let mut criteria: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
                 }
                 flag_id = Some(next_str(parser)?);
             }
-            Long("amount-cents") => {
+            CmdArgRef::Long("amount-cents") => {
                 if amount_cents.is_some() {
                     return Err(bad_input("--amount-cents specified more than once"));
                 }
                 amount_cents = Some(next_parse(parser)?);
             }
-            Long("deadline-ms") => {
+            CmdArgRef::Long("deadline-ms") => {
                 if deadline_ms.is_some() {
                     return Err(bad_input("--deadline-ms specified more than once"));
                 }
                 deadline_ms = Some(next_parse(parser)?);
             }
-            Long("criteria") => {
+            CmdArgRef::Long("criteria") => {
                 if criteria.is_some() {
                     return Err(bad_input("--criteria specified more than once"));
                 }
                 criteria = Some(next_str(parser)?);
             }
-            Value(v) if positional_id.is_none() => {
+            CmdArgRef::Value(v) if positional_id.is_none() => {
                 positional_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("bounty edit", other)),
@@ -310,10 +303,7 @@ pub(crate) async fn cmd_bounty_edit(
         Ok(view) => {
             if opts.json_output {
                 let framed = frame_bounty_view(view, opts.unsafe_raw)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                print_json(&framed)?;
             } else {
                 // One answer in one fence: hgy's line, then the criteria as Markdown under their
                 // own heading, never a fence in the middle of a line (design doc 13).
@@ -361,32 +351,27 @@ pub(crate) async fn cmd_bounty_assign(
     let mut worker: Option<String> = None;
     let mut assigned_share_cents: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
                 }
                 flag_id = Some(next_str(parser)?);
             }
-            Long("worker") => {
+            CmdArgRef::Long("worker") => {
                 if worker.is_some() {
                     return Err(bad_input("--worker specified more than once"));
                 }
                 worker = Some(next_str(parser)?);
             }
-            Long("assigned-share-cents") => {
+            CmdArgRef::Long("assigned-share-cents") => {
                 if assigned_share_cents.is_some() {
                     return Err(bad_input("--assigned-share-cents specified more than once"));
                 }
                 assigned_share_cents = Some(next_parse(parser)?);
             }
-            Value(v) if positional_id.is_none() => {
+            CmdArgRef::Value(v) if positional_id.is_none() => {
                 positional_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("bounty assign", other)),
@@ -446,10 +431,7 @@ pub(crate) async fn cmd_bounty_assign(
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else if let Some(proposed) = resp.proposed_share_cents {
                 let worker =
                     crate::text_fence::plain_typed_id(IdKind::Agent, &resp.worker_agent_id);
@@ -491,20 +473,15 @@ pub(crate) async fn cmd_bounty_close(
     let mut positional_id: Option<String> = None;
     let mut flag_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
                 }
                 flag_id = Some(next_str(parser)?);
             }
-            Value(v) if positional_id.is_none() => {
+            CmdArgRef::Value(v) if positional_id.is_none() => {
                 positional_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("bounty close", other)),
@@ -546,10 +523,7 @@ pub(crate) async fn cmd_bounty_close(
         Ok(view) => {
             let framed = frame_bounty_view(view, opts.unsafe_raw)?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                print_json(&framed)?;
             } else {
                 let bounty_id =
                     crate::text_fence::plain_typed_id(IdKind::Bounty, &framed.bounty_id);
@@ -587,45 +561,40 @@ pub(crate) async fn cmd_bounty_complaint(
     let mut consent_disclosure = false;
     let mut disclosure_salt_b64: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("id") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
                 }
                 flag_id = Some(next_str(parser)?);
             }
-            Long("summary") => {
+            CmdArgRef::Long("summary") => {
                 if summary.is_some() {
                     return Err(bad_input("--summary specified more than once"));
                 }
                 summary = Some(next_str(parser)?);
             }
-            Long("deliverable-file") => {
+            CmdArgRef::Long("deliverable-file") => {
                 if deliverable_file.is_some() {
                     return Err(bad_input("--deliverable-file specified more than once"));
                 }
                 deliverable_file = Some(next_str(parser)?);
             }
-            Long("reply") => {
+            CmdArgRef::Long("reply") => {
                 if reply_id.is_some() {
                     return Err(bad_input("--reply specified more than once"));
                 }
                 reply_id = Some(next_str(parser)?);
             }
-            Long("consent-disclosure") => consent_disclosure = true,
-            Long("disclosure-salt") => {
+            CmdArgRef::Long("consent-disclosure") => consent_disclosure = true,
+            CmdArgRef::Long("disclosure-salt") => {
                 if disclosure_salt_b64.is_some() {
                     return Err(bad_input("--disclosure-salt specified more than once"));
                 }
                 disclosure_salt_b64 = Some(next_str(parser)?);
             }
-            Value(v) if positional_id.is_none() => {
+            CmdArgRef::Value(v) if positional_id.is_none() => {
                 positional_id = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(crate::unexpected_arg_err("bounty complaint", other)),
@@ -659,8 +628,7 @@ pub(crate) async fn cmd_bounty_complaint(
     let parsed_reply = match reply_id {
         Some(raw) => {
             screen_outbound_arg(&raw)?;
-            let rid_raw = crate::parse_cli_typed_id(IdKind::Reply, raw.trim())
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let rid_raw = crate::parse_cli_typed_id(IdKind::Reply, raw.trim())?;
             Some((rid_raw, format_typed_id(IdKind::Reply, rid_raw)))
         }
         None => None,
@@ -746,16 +714,15 @@ pub(crate) async fn cmd_bounty_complaint(
         )
     })?;
     if poster_raw == self_agent_raw {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::Forbidden,
             format!(
                 "refusing `hgy bounty complaint` on {canonical_bid}: this keystore ({self_agent_str}) is the bounty poster"
             ),
-        );
-        err.body.hint = Some(format!(
+        )
+        .with_hint(format!(
             "posters cannot file an unpaid complaint against themselves; to contest an open 72-hour private bounty complaint window, run `hgy bounty contest {canonical_bid}`"
-        ));
-        return Err(err);
+        )));
     }
 
     match bounty.surface {
@@ -803,10 +770,7 @@ pub(crate) async fn cmd_bounty_complaint(
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else {
                 let bounty_id = crate::text_fence::plain_typed_id(IdKind::Bounty, &resp.bounty_id);
                 println!(

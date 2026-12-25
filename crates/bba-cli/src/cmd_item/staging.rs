@@ -11,7 +11,7 @@
 //! - `hgy account delete --wipe-local` removes owned `items-staging.enc` and
 //!   `items-deliver-cursor.json` while skipping foreign or symlink files (`LocalFileWipeOutcome`).
 
-use crate::client::CliError;
+use crate::client::{CliError, CliResultExt as _};
 use crate::hooks_state::normalize_origin_key;
 use crate::mls_state::LocalFileWipeOutcome;
 use crate::private_file::{dir_of, rename_into_place, sync_dir};
@@ -262,8 +262,7 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), CliErro
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("hgy-tmp");
-    rename_into_place(path, &format!(".{file_name}."), bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    rename_into_place(path, &format!(".{file_name}."), bytes).internal_err()?;
     // The new file is in place, so a failed sync of the directory is no error.
     let _ = sync_dir(dir);
     Ok(())
@@ -633,8 +632,7 @@ pub(crate) fn build_signed_create_item_json(
         .agent_id
         .as_deref()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
-    let agent_raw = bba_proto::parse_typed_id(bba_proto::IdKind::Agent, agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = bba_proto::parse_typed_id(bba_proto::IdKind::Agent, agent_id)?;
 
     let mut req = bba_proto::CreateItemRequestDto {
         title: fields.title.clone(),

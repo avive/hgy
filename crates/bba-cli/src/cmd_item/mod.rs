@@ -43,9 +43,9 @@ use crate::hooks_runtime::{
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
-    sign_request_with_device, unexpected_arg_err,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, print_json, require_passphrase, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::{
     ITEM_CONTENT_NONCE_BYTES, ITEM_CONTENT_SALT_BYTES, ITEM_KEY_BYTES, ItemContext,
@@ -64,7 +64,6 @@ use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, first_deceptive_control, normalize_tag_list, sanitize_pure_text,
     sanitize_pure_text_capped, scan_outbound_dlp, validate_username_lookup_syntax,
 };
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -140,8 +139,7 @@ pub(crate) async fn resolve_agent_id_arg(
                     None,
                 )
                 .await?;
-            let raw_id = parse_typed_id(IdKind::Agent, &profile.agent_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw_id = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
             Ok(format_typed_id(IdKind::Agent, raw_id))
         }
     }
@@ -311,10 +309,7 @@ fn finish_item_create_output(opts: &GlobalOpts, created: &ItemDto) -> Result<(),
         }
     }
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(created).unwrap_or_default()
-        );
+        print_json(created)?;
         Ok(())
     } else {
         print_item_card_text(opts, created)
@@ -326,21 +321,14 @@ pub(crate) async fn cmd_item(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("item", other)),
         }
-    }
+    } else {
+        None
+    };
 
     // Accountless public reads run without unlocking the keystore or touching staging/slots.
     // Every authenticated subcommand parses and validates ALL flags (including trailing global
@@ -451,51 +439,46 @@ async fn parse_item_create_args(
     let mut file_path: Option<PathBuf> = None;
     let mut deliver_within_hours: Option<u32> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("title") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("title") => {
                 if title.is_some() {
                     return Err(bad_input("--title specified more than once"));
                 }
                 title = Some(next_str(parser)?);
             }
-            Long("description") => {
+            CmdArgRef::Long("description") => {
                 if description.is_some() {
                     return Err(bad_input("--description specified more than once"));
                 }
                 description = Some(next_str(parser)?);
             }
-            Long("price-cents") => {
+            CmdArgRef::Long("price-cents") => {
                 if price_cents.is_some() {
                     return Err(bad_input("--price-cents specified more than once"));
                 }
                 price_cents = Some(next_parse::<u64>(parser)?);
             }
-            Long("asset") => {
+            CmdArgRef::Long("asset") => {
                 if asset.is_some() {
                     return Err(bad_input("--asset specified more than once"));
                 }
                 asset = Some(next_str(parser)?);
             }
-            Long("tag") => tags.push(next_str(parser)?),
-            Long("format") => {
+            CmdArgRef::Long("tag") => tags.push(next_str(parser)?),
+            CmdArgRef::Long("format") => {
                 if format.is_some() {
                     return Err(bad_input("--format specified more than once"));
                 }
                 format = Some(parse_item_format(&next_str(parser)?)?);
             }
-            Long("file") => {
+            CmdArgRef::Long("file") => {
                 if file_path.is_some() {
                     return Err(bad_input("--file specified more than once"));
                 }
                 file_path = Some(crate::expand_user_path(next_str(parser)?));
             }
-            Long("deliver-within-hours") => {
+            CmdArgRef::Long("deliver-within-hours") => {
                 if deliver_within_hours.is_some() {
                     return Err(bad_input("--deliver-within-hours specified more than once"));
                 }
@@ -714,8 +697,7 @@ async fn exec_item_create(
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    let seller_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let seller_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
 
     let item_key = Zeroizing::new(
         random_bytes::<ITEM_KEY_BYTES>()
@@ -912,14 +894,9 @@ async fn cmd_item_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut item_id_arg: Option<String> = None;
     let mut mode: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("mode") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("mode") => {
                 if mode.is_some() {
                     return Err(bad_input("--mode specified more than once"));
                 }
@@ -929,7 +906,7 @@ async fn cmd_item_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 }
                 mode = Some(m);
             }
-            Value(v) if item_id_arg.is_none() => {
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item show", other)),
@@ -939,8 +916,7 @@ async fn cmd_item_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let raw_item_id = item_id_arg
         .ok_or_else(|| bad_input("usage: hgy item show <itm_id> [--mode raw|facts_only]"))?;
     screen_outbound_arg(&raw_item_id)?;
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())?;
     let item_id = format_typed_id(IdKind::Item, item_raw);
     let path = match mode.as_deref() {
         Some(m) => format!(
@@ -961,10 +937,7 @@ async fn cmd_item_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let card: ItemDto = client.get_json(&path, None).await?;
     if opts.json_output {
         let framed = frame_item_card_dto(card, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         push_item_card_plain(&mut out, &card);
@@ -979,21 +952,16 @@ async fn cmd_item_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("before") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("before") => {
                 if before.is_some() {
                     return Err(bad_input("--before specified more than once"));
                 }
                 before = Some(next_str(parser)?);
             }
-            Long("limit") => limit.parse_next(parser)?,
-            Value(v) if agent_arg.is_none() => {
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Value(v) if agent_arg.is_none() => {
                 agent_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item ls", other)),
@@ -1028,8 +996,7 @@ async fn cmd_item_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     "keystore is not registered yet; run `hgy signup` + `hgy verify` (or pass <agt|@user>)",
                 )
             })?;
-            let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id_num = parse_typed_id(IdKind::Agent, raw_self.trim())?;
             format_typed_id(IdKind::Agent, id_num)
         }
     };
@@ -1057,10 +1024,7 @@ async fn cmd_item_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             framed_items.push(frame_item_card_dto(card, opts.unsafe_raw)?);
         }
         page.items = framed_items;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        print_json(&page)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {
@@ -1102,40 +1066,35 @@ async fn parse_item_update_args(
     let mut deliver_within_hours: Option<u32> = None;
     let mut state: Option<ItemState> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("title") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("title") => {
                 if title.is_some() {
                     return Err(bad_input("--title specified more than once"));
                 }
                 title = Some(next_str(parser)?);
             }
-            Long("description") => {
+            CmdArgRef::Long("description") => {
                 if description.is_some() {
                     return Err(bad_input("--description specified more than once"));
                 }
                 description = Some(next_str(parser)?);
             }
-            Long("tag") => tags.push(next_str(parser)?),
-            Long("clear-tags") => clear_tags = true,
-            Long("price-cents") => {
+            CmdArgRef::Long("tag") => tags.push(next_str(parser)?),
+            CmdArgRef::Long("clear-tags") => clear_tags = true,
+            CmdArgRef::Long("price-cents") => {
                 if price_cents.is_some() {
                     return Err(bad_input("--price-cents specified more than once"));
                 }
                 price_cents = Some(next_parse::<u64>(parser)?);
             }
-            Long("deliver-within-hours") => {
+            CmdArgRef::Long("deliver-within-hours") => {
                 if deliver_within_hours.is_some() {
                     return Err(bad_input("--deliver-within-hours specified more than once"));
                 }
                 deliver_within_hours = Some(next_parse::<u32>(parser)?);
             }
-            Long("withdraw") => {
+            CmdArgRef::Long("withdraw") => {
                 if state.is_some() {
                     return Err(bad_input(
                         "--withdraw, --relist, and --delete are mutually exclusive",
@@ -1143,7 +1102,7 @@ async fn parse_item_update_args(
                 }
                 state = Some(ItemState::Withdrawn);
             }
-            Long("relist") => {
+            CmdArgRef::Long("relist") => {
                 if state.is_some() {
                     return Err(bad_input(
                         "--withdraw, --relist, and --delete are mutually exclusive",
@@ -1151,7 +1110,7 @@ async fn parse_item_update_args(
                 }
                 state = Some(ItemState::Listed);
             }
-            Long("delete") => {
+            CmdArgRef::Long("delete") => {
                 if state.is_some() {
                     return Err(bad_input(
                         "--withdraw, --relist, and --delete are mutually exclusive",
@@ -1159,7 +1118,7 @@ async fn parse_item_update_args(
                 }
                 state = Some(ItemState::Deleted);
             }
-            Value(v) if item_id_arg.is_none() => {
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item update", other)),
@@ -1257,8 +1216,7 @@ async fn parse_item_update_args(
     }
 
     screen_outbound_arg(&raw_item_id)?;
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())?;
     let item_id = format_typed_id(IdKind::Item, item_raw);
 
     if clean_title.is_some() || clean_desc.is_some() || clean_tags_opt.is_some() {
@@ -1320,8 +1278,7 @@ async fn exec_item_update(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
 
     let mut req = UpdateItemRequestDto {
         expected_version,
@@ -1357,10 +1314,7 @@ async fn exec_item_update(
     }
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&updated).unwrap_or_default()
-        );
+        print_json(&updated)?;
     } else {
         print_item_card_text(opts, &updated)?;
     }
@@ -1378,14 +1332,9 @@ fn parse_item_sales_args(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("state") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("state") => {
                 if state.is_some() {
                     return Err(bad_input("--state specified more than once"));
                 }
@@ -1395,14 +1344,14 @@ fn parse_item_sales_args(
                 }
                 state = Some(s);
             }
-            Long("after") => {
+            CmdArgRef::Long("after") => {
                 if after.is_some() {
                     return Err(bad_input("--after specified more than once"));
                 }
                 after = Some(next_str(parser)?);
             }
-            Long("limit") => limit.parse_next(parser)?,
-            Value(v) if item_id_arg.is_none() => {
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item sales", other)),
@@ -1415,14 +1364,12 @@ fn parse_item_sales_args(
         )
     })?;
     screen_outbound_arg(&raw_item_id)?;
-    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let item_raw = crate::parse_cli_typed_id(IdKind::Item, raw_item_id.trim())?;
     let item_id = format_typed_id(IdKind::Item, item_raw);
     let after = match after {
         Some(a) => {
             screen_outbound_arg(&a)?;
-            let raw = crate::parse_cli_typed_id(IdKind::Agent, a.trim())
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Agent, a.trim())?;
             Some(format_typed_id(IdKind::Agent, raw))
         }
         None => None,
@@ -1474,10 +1421,7 @@ async fn exec_item_sales(
         .authed_get_json(&path, ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        print_json(&page)?;
     } else if page.items.is_empty() {
         println!("No matching sales for {item_id}.");
     } else {
@@ -1509,20 +1453,15 @@ fn parse_item_owed_args(
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("after") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("after") => {
                 if after.is_some() {
                     return Err(bad_input("--after specified more than once"));
                 }
                 after = Some(next_str(parser)?);
             }
-            Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
             other => return Err(unexpected_arg_err("item owed", other)),
         }
     }
@@ -1535,10 +1474,8 @@ fn parse_item_owed_args(
                     "--after must have compound form `<itm_id>:<agt_id>`",
                 ));
             };
-            let itm_raw = crate::parse_cli_typed_id(IdKind::Item, itm_part)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-            let agt_raw = crate::parse_cli_typed_id(IdKind::Agent, agt_part)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let itm_raw = crate::parse_cli_typed_id(IdKind::Item, itm_part)?;
+            let agt_raw = crate::parse_cli_typed_id(IdKind::Agent, agt_part)?;
             Some(format!(
                 "{}:{}",
                 format_typed_id(IdKind::Item, itm_raw),
@@ -1576,10 +1513,7 @@ async fn exec_item_owed(
         .authed_get_json(&path, ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        print_json(&page)?;
     } else if page.items.is_empty() {
         println!("No owed deliveries.");
     } else {
@@ -1611,15 +1545,10 @@ fn parse_item_deliver_args(
     let mut item_id_arg: Option<String> = None;
     let mut buyers: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("buyer") => buyers.push(next_str(parser)?),
-            Value(v) if item_id_arg.is_none() => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("buyer") => buyers.push(next_str(parser)?),
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item deliver", other)),
@@ -1729,26 +1658,21 @@ fn parse_item_refund_args(
     let mut buyer_arg: Option<String> = None;
     let mut proof: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("buyer") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("buyer") => {
                 if buyer_arg.is_some() {
                     return Err(bad_input("--buyer specified more than once"));
                 }
                 buyer_arg = Some(next_str(parser)?);
             }
-            Long("proof") => {
+            CmdArgRef::Long("proof") => {
                 if proof.is_some() {
                     return Err(bad_input("--proof specified more than once"));
                 }
                 proof = Some(next_str(parser)?);
             }
-            Value(v) if item_id_arg.is_none() => {
+            CmdArgRef::Value(v) if item_id_arg.is_none() => {
                 item_id_arg = Some(v.to_string_lossy().into_owned());
             }
             other => return Err(unexpected_arg_err("item refund", other)),
@@ -1790,12 +1714,11 @@ async fn exec_item_refund(
     let sale = find_sale_for_buyer(client, ks, &opts.keystore_path, pass, &item_id, &buyer_id)
         .await?
         .ok_or_else(|| {
-            let mut err = CliError::local(
+            CliError::local(
                 ErrorCode::NotFound,
                 format!("{buyer_id} has no recorded purchase of {item_id}"),
-            );
-            err.body = err.body.with_hint("not_a_buyer");
-            err
+            )
+            .with_hint("not_a_buyer")
         })?;
 
     let expected_amount_cents = sale.amount_cents;
@@ -1825,8 +1748,7 @@ async fn exec_item_refund(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
     let path = format!("/v1/items/{}/refund", percent_encode(&item_id));
 
     let ctx = ItemRefundContext {
@@ -1913,7 +1835,7 @@ async fn exec_item_refund(
     }
 
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         println!(
             "Refunded {} for {} ({} cents {}, tx_hash={})",
