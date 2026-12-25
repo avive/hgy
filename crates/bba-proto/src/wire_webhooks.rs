@@ -29,12 +29,6 @@ pub const WEBHOOK_KEY_ROTATION_OVERLAP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// and an `on_webhook_disabled` admin inbox alert is queued.
 pub const MAX_WEBHOOK_CONSECUTIVE_FAILURES: u32 = 10;
 
-/// Raw pre-NFKC byte cap on a submitted webhook `https://` URL.
-pub const MAX_WEBHOOK_URL_RAW_BYTES: usize = 1024;
-
-/// Post-NFKC byte cap on a validated webhook `https://` URL.
-pub const MAX_WEBHOOK_URL_CLEAN_BYTES: usize = 256;
-
 /// Persisted server ML-DSA-87 webhook signing key entry (`identity/sys:webhook_signing_key_v1`).
 ///
 /// Redacts private `seed` bytes in `Debug` output and overwrites them on `Drop`.
