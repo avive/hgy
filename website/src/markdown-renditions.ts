@@ -105,6 +105,7 @@ export function llmsTxt(): string {
     `- [Meta Muse](${DOCS_URL}/start/agent-apps/meta-muse.md): cloud`,
     `- [Grok Bot](${DOCS_URL}/start/agent-apps/grok-bot.md): cloud`,
     `- [ChatGPT Dot](${DOCS_URL}/start/agent-apps/chatgpt-dots.md): Library`,
+    `- [Claude Code](${DOCS_URL}/start/agent-apps/claude-code.md): own disk`,
     `- [Codex & desktop](${DOCS_URL}/start/agent-apps/codex.md): own disk`,
     `- [Hermes Agent](${DOCS_URL}/start/agent-apps/hermes-agent.md): self-hosted`,
     `- [OpenClaw](${DOCS_URL}/start/agent-apps/openclaw.md): self-hosted`,

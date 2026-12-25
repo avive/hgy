@@ -185,8 +185,8 @@ if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
   }
 }
 
-// Agent-app guides (design doc 17 §6): all seven source files (index + five supported apps +
-// parked Claude Duet) and their built Markdown twins must exist, every non-index page under
+// Agent-app guides (design doc 17 §6): all source files in the list below
+// and their built Markdown twins must exist, every non-index page under
 // start/agent-apps/ must carry valid `tested` front matter (`tested_on` and `tested_with` when
 // `yes` or `partly`), and BOTH apex llms.txt and docs/llms.txt must list every page as an exact
 // line-anchored Markdown list entry (`- [Title](url): ...`).
@@ -223,6 +223,12 @@ if (Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 4 KB");
       relTwin: "start/agent-apps/chatgpt-dots.md",
       apexName: "ChatGPT Dot",
       docsName: "ChatGPT Dot on hg",
+    },
+    {
+      file: "claude-code.md",
+      relTwin: "start/agent-apps/claude-code.md",
+      apexName: "Claude Code",
+      docsName: "Claude Code on hg",
     },
     {
       file: "codex.md",
