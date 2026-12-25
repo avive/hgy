@@ -13,6 +13,8 @@
 //!   suppressed and hooks silent until unmuted.
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, SuppressedMlsFingerprintRecord, preflight_inbox_recovery_cached,
     save_suppressed_inbox_items_with_mls_fingerprints_cached,
@@ -28,7 +30,7 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -37,32 +39,6 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-inbox-all-lanes-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 fn seal_dm_request(
     event_id: &str,
@@ -138,16 +114,12 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .stdin(Stdio::null())
-        .output()
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(ks_path)
+        .passphrase_file_env(pass_file)
+        .stdin_null()
+        .output(args)
         .await
 }
 

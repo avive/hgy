@@ -22,6 +22,9 @@
     reason = "CLI E2E test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, write_mode};
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::hgy_bin;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{CachedMlsMessage, acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::personal_state::{
@@ -43,8 +46,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
@@ -85,27 +87,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
 }
 
 fn seal_feeds_for_both(
@@ -159,38 +140,6 @@ fn open_feeds_doc(
     let plain =
         open_multi_device_personal_state(agent_id, "feeds", view.version, device_id, &sk, &ct)?;
     Ok(NamedFeedsDocV1::parse_slot_bytes(&plain)?)
-}
-
-async fn read_http(stream: &mut tokio::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).await.ok()? == 0 {
-        return None;
-    }
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h).await.ok()? == 0 {
-            break;
-        }
-        let t = h.trim();
-        if t.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = t.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).await.ok()?;
-    }
-    Some((method, target, body))
 }
 
 async fn write_http(stream: &mut tokio::net::TcpStream, status: &str, body: &[u8]) {
@@ -327,7 +276,7 @@ impl TwoDeviceFixture {
             return Err("dev_b failed to join welcome".into());
         };
 
-        let now = now_ms();
+        let now = now_unix_ms();
         let mut queue: VecDeque<EncryptedGroupMessageViewDto> = VecDeque::new();
         for spec in &seed.messages {
             let ct = alice_mls.encrypt_mls_app_payload_v2(
@@ -573,7 +522,13 @@ impl TwoDeviceFixture {
                         Err(_) => break,
                     }
                 };
-                let Some((method, target, body)) = read_http(&mut stream).await else {
+                let Some(HttpRequest {
+                    method,
+                    target,
+                    body,
+                    ..
+                }) = read_http_request(&mut stream).await
+                else {
                     continue;
                 };
                 let ok = |v: Vec<u8>| ("200 OK", v);
@@ -1405,7 +1360,7 @@ async fn stale_pins_on_synced_or_local_shown_timers_never_stall_hold_positions_b
             &fx.dev_b_id,
             &fx.base_url,
             &fx.dev_b_ks.device_signer()?,
-            now_ms(),
+            now_unix_ms(),
             &lock,
         )?;
         let evt_901 = format_typed_id(IdKind::Event, 901);

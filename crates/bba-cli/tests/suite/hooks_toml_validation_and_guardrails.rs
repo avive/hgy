@@ -2,8 +2,10 @@
 //! fail-closed `[pre_send]` / `[pre_pay]` guardrails, environment allowlist scrubbing, and
 //! Unix process-group termination on timeout using the real compiled `bba` binary.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,29 +14,6 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-hooks-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 fn utc_year_month_now() -> String {
     let secs = SystemTime::now()
@@ -59,18 +38,14 @@ async fn run_bba(
     extra_env: &[(&str, &str)],
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", home.join("keystore.json"));
+    let mut run = HgyRun::new(home)
+        .no_connect_retries()
+        .server_env(server_url)
+        .keystore_env(home.join("keystore.json"));
     for &(k, v) in extra_env {
-        cmd.env(k, v);
+        run = run.env(k, v);
     }
-    cmd.output().await
+    run.output(args).await
 }
 
 /// Start an async loopback TCP listener counting every inbound connection attempt so we can prove

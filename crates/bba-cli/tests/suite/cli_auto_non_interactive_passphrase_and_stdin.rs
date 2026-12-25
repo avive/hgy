@@ -4,32 +4,22 @@
 //! `--non-interactive` working (including failing closed on a real PTY when no passphrase source
 //! is configured).
 
+use crate::common::files::temp_dir;
+use crate::common::http1::read_http_request;
+use crate::common::run::HgyRun;
 use bba_proto::{
     IdKind, SignupRequestResponseDto, SignupVerifyResponseDto, StandingTier,
     UploadKeyPackagesResponseDto, format_typed_id,
 };
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-auto-noninteractive-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
 
 fn write_pass_file(path: &Path, secret: &str) -> std::io::Result<()> {
     fs::write(path, format!("{secret}\n"))?;
@@ -39,39 +29,6 @@ fn write_pass_file(path: &Path, secret: &str) -> std::io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> std::io::Result<String> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let mut header_end: Option<usize> = None;
-    let mut content_len: usize = 0;
-    loop {
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if header_end.is_none()
-            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos + 4);
-            let hdr_text = String::from_utf8_lossy(&buf[..pos]);
-            for line in hdr_text.lines() {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse::<usize>().unwrap_or(0);
-                }
-            }
-        }
-        if let Some(end) = header_end
-            && buf.len() >= end + content_len
-        {
-            break;
-        }
-    }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn spawn_signup_verify_mock() -> std::io::Result<(String, oneshot::Sender<()>, JoinSet<()>)> {
@@ -88,13 +45,9 @@ async fn spawn_signup_verify_mock() -> std::io::Result<(String, oneshot::Sender<
                 _ = &mut stop_rx => break,
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
-                    let Ok(req) = read_http_request(&mut stream).await else { continue };
-                    let first_line = req.lines().next().unwrap_or("");
-                    let mut parts = first_line.split_whitespace();
-                    let method = parts.next().unwrap_or("");
-                    let path = parts.next().unwrap_or("");
+                    let Some(request) = read_http_request(&mut stream).await else { continue };
                     seq = seq.saturating_add(1);
-                    let (status, body) = match (method, path) {
+                    let (status, body) = match (request.method.as_str(), request.target.as_str()) {
                         ("POST", "/v1/signup/request") => {
                             let dto = SignupRequestResponseDto {
                                 signup_token: format!("tok_{seq:016x}abcdef01"),
@@ -149,20 +102,14 @@ async fn run_hgy_non_tty(
     extra_envs: &[(&str, String)],
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", keystore)
+    let mut run = HgyRun::new(home)
+        .stdin_null()
+        .keystore_env(keystore)
         .env("HGY_MLS_STATE", mls_state);
     for (k, v) in extra_envs {
-        cmd.env(k, v);
+        run = run.env(k, v);
     }
-    cmd.args(args);
-    tokio::time::timeout(Duration::from_secs(15), cmd.output())
+    tokio::time::timeout(Duration::from_secs(15), run.output(args))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "hgy timed out"))?
 }

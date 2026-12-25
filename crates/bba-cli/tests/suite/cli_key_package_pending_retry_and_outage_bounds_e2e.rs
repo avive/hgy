@@ -21,6 +21,8 @@
 //! 6. Best-effort KeyPackage top-ups on read paths (`hgy group read`) never fail the command when
 //!    `POST /v1/mls/key-packages` returns `503`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use crate::common::signed_rows::login_is_signed;
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state, save_mls_state_locked};
@@ -34,12 +36,11 @@ use http::StatusCode;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -79,29 +80,6 @@ enum ControlMsg {
     Shutdown,
 }
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-kp-pending-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
 async fn run_bba(
     home: &Path,
     server_url: &str,
@@ -109,15 +87,12 @@ async fn run_bba(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .output(args)
+        .await
 }
 
 fn json_resp(status: StatusCode, body: &impl serde::Serialize) -> (StatusCode, Vec<u8>) {

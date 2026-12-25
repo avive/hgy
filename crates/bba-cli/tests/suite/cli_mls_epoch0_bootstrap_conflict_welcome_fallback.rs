@@ -23,6 +23,8 @@
 //!    Welcome before staging with ZERO `PUT`s and ZERO External Commit POSTs, and decrypts
 //!    Alice's epoch-1 message.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
@@ -38,37 +40,12 @@ use bba_proto::{
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-epoch0-welcome-fallback-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 async fn run_hgy(
     home: &Path,
@@ -77,22 +54,12 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .output(args)
+        .await
 }
 
 fn sign_group_info_view(
@@ -104,7 +71,7 @@ fn sign_group_info_view(
     gi_bytes: &[u8],
     tree_bytes: &[u8],
 ) -> Result<GroupInfoViewDto, Box<dyn std::error::Error>> {
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let nonce = [0x11u8.wrapping_add(epoch as u8); 16];
     stored_group_info(
         pub_signer,
@@ -219,7 +186,7 @@ fn publish_alice_epoch1_add_and_message(
         )
         && let Some(w_bytes) = staged_add.per_target_welcomes.first()
     {
-        let now = now_ms();
+        let now = now_unix_ms();
         state.current_epoch = 1;
         state.gi1_view = Some(v1);
         state.pending_welcome = Some(MlsWelcomeViewDto {
@@ -417,7 +384,7 @@ async fn spawn_timing3_mock(
             let mut extra_headers = String::new();
             let (status, resp_body) = match (method.as_str(), path) {
                 ("GET", "/v1/dms") => {
-                    let now = now_ms();
+                    let now = now_unix_ms();
                     let dm = DmViewDto {
                         dm_id: dm_id.clone(),
                         initiator_agent_id: alice_agent_id.clone(),

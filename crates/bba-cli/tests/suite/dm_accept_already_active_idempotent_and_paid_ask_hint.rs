@@ -8,6 +8,8 @@
 //!    the recipient to `hgy dm read` / `hgy dm waive` and the initiator to `hgy dm settle` /
 //!    `hgy dm read`, never suggesting `hgy dm accept`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     AgentDeviceKeysDto, DmListResponseDto, DmStatus, DmViewDto, IdKind, PublicDeviceKeyDto,
@@ -15,37 +17,13 @@ use bba_proto::{
 };
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-dm-accept-idempotent-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 fn setup_enrolled_keystore(
     ks_path: &Path,
@@ -131,17 +109,13 @@ async fn run_hgy(
     base_url: &str,
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .env("HGY_SERVER", base_url)
-        .env("HGY_CONNECT_RETRIES", "0")
+    HgyRun::new(home)
+        .keystore_env(ks_path)
+        .passphrase_file_env(pass_file)
+        .server_env(base_url)
+        .no_connect_retries()
         .current_dir(home)
-        .output()
+        .output(args)
         .await
 }
 

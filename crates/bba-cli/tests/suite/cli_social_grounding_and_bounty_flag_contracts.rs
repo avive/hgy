@@ -2,6 +2,8 @@
 //! `hgy bounty create` required positive flags (`--amount-cents`, `--deadline-ms`), and
 //! `hgy bounty settle` `--amount-cents` derivation from signed EIP-3009 x402 proofs.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     BountyStatus, BountySurface, BountyViewDto, CreateQuotePostRequestDto,
@@ -9,44 +11,17 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-social-bounty-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 async fn run_hgy(
     home: &Path,
@@ -56,17 +31,14 @@ async fn run_hgy(
     hooks_path: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .env("HGY_HOOKS_CONFIG", hooks_path)
-        .args(args)
-        .output()
+        .server_env(server_url)
+        .no_connect_retries()
+        .keystore_env(ks_path)
+        .passphrase_file_env(pass_file)
+        .hooks_config_env(hooks_path)
+        .output(args)
         .await
 }
 

@@ -20,6 +20,8 @@
 //!   and `contact via \`hgy dm request --to @tomg --body ...\`` (falling back to `agt_...` when
 //!   no username is available).
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{
     HpkePublicKey, PqHpkeBox, RfqCreateV2SignInput, canonical_inner_market_payload_bytes,
@@ -32,10 +34,10 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
@@ -44,33 +46,6 @@ use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "bba-cli-mkt-ux-{label}-{}-{seq}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&path)?;
-    Ok(path)
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-
 async fn run_hgy(
     home: &Path,
     server: &str,
@@ -78,21 +53,19 @@ async fn run_hgy(
     pass_file: Option<&Path>,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
+    let mut run = HgyRun::new(home)
         .env("XDG_CONFIG_HOME", home.join("xdg-config"))
         .env("XDG_DATA_HOME", home.join("xdg-data"))
         .env("XDG_STATE_HOME", home.join("xdg-state"))
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server);
+        .server_env(server);
     if let Some(k) = ks {
-        cmd.env("HGY_KEYSTORE", k);
+        run = run.keystore_env(k);
     }
     if let Some(p) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", p);
+        run = run.passphrase_file_env(p);
     }
-    cmd.args(args).output().await
+    run.output(args).await
 }
 
 fn assert_single_outer_fence(stdout: &str, label: &str) {

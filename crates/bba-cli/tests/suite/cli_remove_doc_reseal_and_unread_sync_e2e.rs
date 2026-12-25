@@ -10,6 +10,8 @@
 //! - `retry_pending_living_doc_rewraps` surfacing non-404 live GET errors and refusing to settle
 //!   on non-JSON proxy `403` responses
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use crate::common::signed_rows::{login_is_signed, signed_by, stored_living_doc, stored_message};
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
@@ -61,37 +63,13 @@ use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-reseal-unread-e2e-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
 
 // A cold executable can take over 250 ms to enter its shell on macOS.
 // Leave enough time to write the hit marker while keeping the deliberate
 // two-second sleeps comfortably past the timeout.
 const HOOK_TIMEOUT_MS: u64 = 750;
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 async fn run_bba(
     home: &Path,
@@ -100,15 +78,12 @@ async fn run_bba(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .output(args)
+        .await
 }
 
 type HttpResp = (StatusCode, Vec<(&'static str, String)>, Vec<u8>);

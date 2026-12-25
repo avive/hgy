@@ -17,6 +17,8 @@
 //!   `dm_id`; hostile or peer-sender-spoofed `on_dm_accepted` alerts emit neither `dm_id` nor
 //!   `next_command`.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{seal_dm_request, seal_ephemeral_inbox_alert};
 use bba_proto::{
@@ -26,21 +28,12 @@ use bba_proto::{
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 fn iso8601_utc_ms(ms: u64) -> String {
     let secs = ms / 1_000;
@@ -63,29 +56,6 @@ fn iso8601_utc_ms(ms: u64) -> String {
     )
 }
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-inbox-dm-next-cmd-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
 async fn run_hgy(
     home: &Path,
     server_url: &str,
@@ -93,15 +63,12 @@ async fn run_hgy(
     pass_file: &Path,
     extra_args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(extra_args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
-    cmd.output().await
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .output(extra_args)
+        .await
 }
 
 struct MockFixtures {

@@ -13,47 +13,26 @@
 
 #![allow(clippy::panic, reason = "test assertions")]
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state, resolve_mls_state_path};
-use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, random_bytes};
+use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity};
 use bba_proto::{
     GroupDto, IdKind, LivingDocEditPolicy, SendGroupMessageResponseDto, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(tag: &str) -> TestResult<PathBuf> {
-    let salt = random_bytes::<8>()?;
-    let mut hex = String::with_capacity(16);
-    for b in salt {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    let dir = std::env::temp_dir().join(format!("hg-{tag}-{hex}"));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn write_mode_0600(path: &Path, bytes: &[u8]) -> TestResult {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
 
 async fn run_hgy(
     home: &Path,
@@ -62,22 +41,12 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> TestResult<std::process::Output> {
-    let out = Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args([
-            "--server",
-            server_url,
-            "--keystore",
-            ks_path.to_str().unwrap_or_default(),
-            "--passphrase-file",
-            pass_file.to_str().unwrap_or_default(),
-        ])
-        .args(args)
-        .output()
-        .await?;
-    Ok(out)
+    Ok(HgyRun::new(home)
+        .server_flag(server_url)
+        .keystore_flag(ks_path)
+        .passphrase_file_flag(pass_file)
+        .output(args)
+        .await?)
 }
 
 #[tokio::test]
@@ -87,7 +56,7 @@ async fn group_send_notify_warns_on_stderr_for_non_members_and_self() -> TestRes
     fs::create_dir_all(&home)?;
     let pass = "notify-warn-passphrase";
     let pass_file = dir.join("pass.txt");
-    write_mode_0600(&pass_file, pass.as_bytes())?;
+    write_mode(&pass_file, pass.as_bytes(), 0o600)?;
 
     let self_raw = 71_001u64;
     let self_dev_raw = 72_001u64;

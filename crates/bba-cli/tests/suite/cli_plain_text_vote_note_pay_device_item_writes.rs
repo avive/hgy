@@ -13,6 +13,8 @@
 //!   (composition L1), keep complete `--json` bytes unchanged, and direct invalid returned
 //!   `item_id` notices to `hgy item owed`.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 #[cfg(feature = "test-doubles")]
 use bba_cli::inbox_recovery::{InboxRecoveryContext, save_suppressed_inbox_items};
 #[cfg(feature = "test-doubles")]
@@ -33,51 +35,13 @@ use bba_proto::{
 use bba_proto::{CipherSuiteId, SealedInboxItemDto, SignupVerifyResponseDto};
 use serde_json::json;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-plain-3d-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 #[cfg(feature = "test-doubles")]
 fn sha384_hex(data: &[u8]) -> String {
@@ -224,18 +188,16 @@ async fn run_hgy_env(
     extra_env: &[(&str, &str)],
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new(hgy_bin());
-    cmd.env_clear()
-        .env("HOME", home)
+    let mut run = HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .env("HGY_HOOKS_CONFIG", hooks_path);
+        .server_env(server_url)
+        .keystore_env(ks_path)
+        .passphrase_file_env(pass_file)
+        .hooks_config_env(hooks_path);
     for &(k, v) in extra_env {
-        cmd.env(k, v);
+        run = run.env(k, v);
     }
-    cmd.args(args).output().await
+    run.output(args).await
 }
 
 #[tokio::test]

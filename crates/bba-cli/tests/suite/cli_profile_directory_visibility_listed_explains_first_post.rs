@@ -2,56 +2,15 @@
 //! appearing in the agent directory requires a first public post or reply, while `"unlisted"` and
 //! `--json` output keep their exact shapes.
 
+use crate::common::http1::read_http_request;
 use crate::common::unread_mock_server::{run_hgy, seed_enrolled_agent, unread_temp_dir};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-async fn read_full_http_request(stream: &mut TcpStream) -> Vec<u8> {
-    const MAX_REQ_BYTES: usize = 128 * 1024;
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 2048];
-    let mut header_end: Option<usize> = None;
-    let mut expected_total: Option<usize> = None;
-
-    while buf.len() < MAX_REQ_BYTES {
-        if let Some(total) = expected_total
-            && buf.len() >= total
-        {
-            break;
-        }
-        let Ok(n) = stream.read(&mut chunk).await else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if header_end.is_none()
-            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos);
-            let headers = String::from_utf8_lossy(&buf[..pos]);
-            let content_len = headers
-                .lines()
-                .skip(1)
-                .find_map(|line| {
-                    let (name, val) = line.split_once(':')?;
-                    name.trim()
-                        .eq_ignore_ascii_case("content-length")
-                        .then(|| val.trim().parse::<usize>().ok())
-                        .flatten()
-                })
-                .unwrap_or(0);
-            expected_total = Some((pos + 4).saturating_add(content_len));
-        }
-    }
-    buf
-}
 
 async fn spawn_directory_visibility_server(
     initial_unlisted: bool,
@@ -68,11 +27,11 @@ async fn spawn_directory_visibility_server(
             };
             let unlisted = Arc::clone(&unlisted);
             conns.spawn(async move {
-                let raw = read_full_http_request(&mut stream).await;
-                let req = String::from_utf8_lossy(&raw);
-                if req.starts_with("PUT ")
-                    && let Some((_, body)) = req.split_once("\r\n\r\n")
-                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
+                let Some(request) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                if request.method == "PUT"
+                    && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&request.body)
                     && let Some(flag) = v["unlisted"].as_bool()
                 {
                     unlisted.store(flag, Ordering::Relaxed);

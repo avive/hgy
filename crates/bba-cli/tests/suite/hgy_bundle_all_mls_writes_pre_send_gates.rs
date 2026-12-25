@@ -9,6 +9,7 @@
 //! - `social stream evict-pending` (Gate 4 `actual=` zero `MergeAll`)
 //! - Gate 1 (`unconfirmed_epoch_groups`) blocks unconfirmed writes with zero server write calls
 
+use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::unread_mock_server::{
     TestResult, now_unix_ms, repin_and_save_keystore, run_hgy, unread_temp_dir, write_private,
 };
@@ -27,8 +28,8 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
@@ -78,50 +79,6 @@ struct GateMockState {
     mls_commit_409: Option<ConflictMode>,
     rival_commit_after_409: Option<String>,
     requests: Vec<(String, String)>,
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end;
-    loop {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 4 * 1024 * 1024 {
-            return None;
-        }
-    }
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse::<usize>().unwrap_or(0);
-        }
-    }
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&chunk[..n]);
-    }
-    body.truncate(content_len);
-    Some((method, target, body))
 }
 
 fn json_err(code: &str, msg: &str, hint: Option<&str>, retryable: bool) -> Vec<u8> {
@@ -1123,7 +1080,7 @@ async fn spawn_gate_mock(mut initial_state: GateMockState) -> TestResult<GateMoc
                     let Ok((mut stream, _)) = accepted else { break };
                     let req_tx = accept_tx.clone();
                     conn_tasks.spawn(async move {
-                        if let Some((method, target, body)) = read_http_request(&mut stream).await {
+                        if let Some(HttpRequest { method, target, body, .. }) = read_http_request(&mut stream).await {
                             let (reply_tx, reply_rx) = oneshot::channel();
                             let (status, extra_hdrs, resp_body) = if req_tx
                                 .send(MockCmd::Request {

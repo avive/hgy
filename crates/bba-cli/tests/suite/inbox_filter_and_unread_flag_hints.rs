@@ -1,50 +1,26 @@
 //! Refused `hgy inbox` filter and `--unread`/`--ack`/`--wait` flag conflicts return exit-2
 //! `INVALID_INPUT` with actionable one-line hints without making any network request.
 
-use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use crate::common::files::temp_dir;
+use crate::common::http1::error_body;
+use crate::common::run::HgyRun;
+use std::path::Path;
+use std::process::Output;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-inbox-hints-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
+    HgyRun::new(home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env("http://127.0.0.1:9")
+        .no_connect_retries()
         .current_dir(home)
-        .output()
-}
-
-fn error_body(out: &Output) -> Result<Value, Box<dyn std::error::Error>> {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("no JSON error on stderr: {stderr}"))?;
-    Ok(serde_json::from_str(line)?)
+        .output_sync(args)
 }
 
 #[test]
 fn inbox_show_muted_without_following_lane_hints_stored_lane_filter_flags() -> TestResult {
-    let home = isolated_home("show-muted")?;
+    let home = temp_dir("show-muted")?;
     for args in [
         vec!["inbox", "--show-muted"],
         vec!["--json", "inbox", "--show-muted"],
@@ -72,7 +48,7 @@ fn inbox_show_muted_without_following_lane_hints_stored_lane_filter_flags() -> T
 
 #[test]
 fn inbox_include_filtered_and_no_filter_conflict_explains_both_choices() -> TestResult {
-    let home = isolated_home("conflict")?;
+    let home = temp_dir("conflict")?;
     for args in [
         vec!["inbox", "--include-filtered", "--no-filter"],
         vec!["--json", "inbox", "--include-filtered", "--no-filter"],
@@ -97,7 +73,7 @@ fn inbox_include_filtered_and_no_filter_conflict_explains_both_choices() -> Test
 
 #[test]
 fn inbox_unread_and_ack_flag_conflicts_refuse_locally_with_hints() -> TestResult {
-    let home = isolated_home("unread")?;
+    let home = temp_dir("unread")?;
     for args in [
         vec!["inbox", "--unread", "--lane", "dm"],
         vec!["--json", "inbox", "--unread", "--lane", "dm"],

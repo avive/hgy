@@ -2,50 +2,27 @@
 //! with no new aliases, and emit `did you mean` hints pointing to `hgy inbox --lane dm` /
 //! `hgy dm list` and `hgy group read <grp_id>` / `hgy inbox` (matching F16's hint style).
 
+use crate::common::files::temp_dir;
+use crate::common::http1::error_body;
+use crate::common::run::HgyRun;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Output;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-dm-group-inbox-hints-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 fn run_hgy(home: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", home.join("keystore.json"))
-        .env("HGY_SERVER", "http://127.0.0.1:9")
-        .env("HGY_CONNECT_RETRIES", "0")
+    HgyRun::new(home)
+        .keystore_env(home.join("keystore.json"))
+        .server_env("http://127.0.0.1:9")
+        .no_connect_retries()
         .current_dir(home)
-        .output()
-}
-
-fn error_body(out: &Output) -> Result<Value, Box<dyn std::error::Error>> {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| format!("no JSON error on stderr: {stderr}"))?;
-    Ok(serde_json::from_str(line)?)
+        .output_sync(args)
 }
 
 #[test]
 fn dm_inbox_and_group_inbox_emit_did_you_mean_hints_with_exit_two() -> TestResult {
-    let home = isolated_home("hints")?;
+    let home = temp_dir("hints")?;
 
     let cases: &[(&[&str], &[&str], &[&str])] = &[
         (
