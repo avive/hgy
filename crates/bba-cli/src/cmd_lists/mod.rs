@@ -24,11 +24,12 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{
     resolve_target_agent_id, screen_outbound_arg, validate_agent_target_syntax,
 };
+use crate::ctx::Ctx;
 use crate::keystore::{LocalKeystoreState, OptionalSessionState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_str, parse_read_mode,
-    require_passphrase, sign_request_with_device,
+    sign_request_with_device,
 };
 use bba_crypto::{
     ListContext, SigningAgent, open_private_list_meta, random_bytes, seal_private_list_meta,
@@ -351,25 +352,24 @@ async fn cmd_list_create(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let mut member_wire_ids = Vec::with_capacity(raw_members.len());
     for m in &raw_members {
-        let (_, canonical) = resolve_target_agent_id(&client, m).await?;
+        let (_, canonical) = resolve_target_agent_id(ctx.client(), m).await?;
         member_wire_ids.push(canonical);
     }
 
     let (wire_title, wire_desc, encrypted_meta) = match visibility {
         ListVisibility::Public => (Some(title), description, None),
         ListVisibility::Private => {
-            let dto = seal_private_meta_for_device(&caller_id_str, &ks, title, description)?;
+            let dto = seal_private_meta_for_device(&caller_id_str, &ctx.ks, title, description)?;
             (None, None, Some(dto))
         }
     };
@@ -383,15 +383,13 @@ async fn cmd_list_create(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let resp: NamedListViewDto = client
-        .authed_post_json("/v1/social/lists", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: NamedListViewDto = ctx.post_json("/v1/social/lists", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -472,12 +470,8 @@ async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("social list ls", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: NamedListDirectoryResponseDto = client
-        .authed_get_json("/v1/social/lists", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let resp: NamedListDirectoryResponseDto = ctx.get_json("/v1/social/lists").await?;
 
     if opts.json_output {
         let mut pi_seen = HashSet::new();
@@ -486,7 +480,7 @@ async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         for item in resp.items {
             rendered.push(render_named_list_value(
                 item,
-                Some(&ks),
+                Some(&ctx.ks),
                 opts.unsafe_raw,
                 &mut pi_seen,
                 &mut pi_warnings,
@@ -505,7 +499,7 @@ async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             out.push_label("No lists found.");
         } else {
             for item in &resp.items {
-                push_named_list_plain(&mut out, item, Some(&ks), false, false);
+                push_named_list_plain(&mut out, item, Some(&ctx.ks), false, false);
             }
         }
         out.print_always_wrapped("social:list:ls")?;
@@ -653,23 +647,22 @@ async fn cmd_list_update(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let mut add_wire = Vec::with_capacity(raw_add.len());
     for m in &raw_add {
-        let (_, canon) = resolve_target_agent_id(&client, m).await?;
+        let (_, canon) = resolve_target_agent_id(ctx.client(), m).await?;
         add_wire.push(canon);
     }
     let mut remove_wire = Vec::with_capacity(raw_remove.len());
     for m in &raw_remove {
-        let (_, canon) = resolve_target_agent_id(&client, m).await?;
+        let (_, canon) = resolve_target_agent_id(ctx.client(), m).await?;
         remove_wire.push(canon);
     }
 
@@ -679,13 +672,8 @@ async fn cmd_list_update(
         || description.is_some()
         || clear_description
     {
-        let current: NamedListViewDto = client
-            .authed_get_json(
-                &format!("/v1/lists/{}", percent_encode(&list_canonical)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let current: NamedListViewDto = ctx
+            .get_json(&format!("/v1/lists/{}", percent_encode(&list_canonical)))
             .await?;
         match current.visibility {
             ListVisibility::Public => (title, description, clear_description, None),
@@ -693,7 +681,7 @@ async fn cmd_list_update(
                 let needs_existing_title = title.is_none();
                 let needs_existing_desc = description.is_none() && !clear_description;
                 let (next_title, next_desc) = if needs_existing_title || needs_existing_desc {
-                    let prev = try_decrypt_private_meta(&current, &ks).map_err(|_| {
+                    let prev = try_decrypt_private_meta(&current, &ctx.ks).map_err(|_| {
                             if needs_existing_title {
                                 bad_input(
                                     "cannot preserve existing private list title (decrypt failed); pass --title explicitly",
@@ -724,7 +712,8 @@ async fn cmd_list_update(
                     let next_desc = if clear_description { None } else { description };
                     (next_title, next_desc)
                 };
-                let dto = seal_private_meta_for_device(&caller_id_str, &ks, next_title, next_desc)?;
+                let dto =
+                    seal_private_meta_for_device(&caller_id_str, &ctx.ks, next_title, next_desc)?;
                 (None, None, false, Some(dto))
             }
         }
@@ -742,20 +731,17 @@ async fn cmd_list_update(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &ListContext {
             agent_id: caller_raw,
             list_id: list_raw,
         },
     )?;
-    let resp: NamedListViewDto = client
-        .authed_patch_json(
+    let resp: NamedListViewDto = ctx
+        .patch_json(
             &format!("/v1/lists/{}", percent_encode(&list_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -785,9 +771,9 @@ async fn cmd_list_delete(
     let target = target.ok_or_else(|| bad_input("usage: hgy social list delete <lst_id>"))?;
     let (list_raw, list_canonical) = parse_strict_typed_id(IdKind::List, &target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -795,21 +781,17 @@ async fn cmd_list_delete(
 
     let mut req = DeleteNamedListRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &ListContext {
             agent_id: caller_raw,
             list_id: list_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: DeleteNamedListResponseDto = client
-        .authed_post_json(
+    let resp: DeleteNamedListResponseDto = ctx
+        .post_json(
             &format!("/v1/lists/{}/delete", percent_encode(&list_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {

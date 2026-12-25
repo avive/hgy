@@ -17,11 +17,11 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{
     resolve_target_agent_id, screen_outbound_arg, validate_agent_target_syntax,
 };
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, bad_input, frame_untrusted_field, is_valid_board_slug, keystore_err, next_str,
-    parse_read_mode, require_passphrase, sign_request_with_device,
+    parse_read_mode, sign_request_with_device,
 };
 use bba_crypto::{FolderContext, SigningAgent};
 use bba_proto::{
@@ -180,18 +180,17 @@ async fn cmd_folder_create(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let mut agent_wire_ids = Vec::with_capacity(raw_agents.len());
     for a in &raw_agents {
-        let (_, canon) = resolve_target_agent_id(&client, a).await?;
+        let (_, canon) = resolve_target_agent_id(ctx.client(), a).await?;
         agent_wire_ids.push(canon);
     }
 
@@ -205,15 +204,13 @@ async fn cmd_folder_create(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let resp: ShareableFolderViewDto = client
-        .authed_post_json("/v1/folders", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: ShareableFolderViewDto = ctx.post_json("/v1/folders", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -343,12 +340,8 @@ async fn cmd_folder_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("folder ls", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut resp: ShareableFolderDirectoryResponseDto = client
-        .authed_get_json("/v1/folders", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let mut resp: ShareableFolderDirectoryResponseDto = ctx.get_json("/v1/folders").await?;
 
     if opts.json_output {
         let mut pi_seen = HashSet::new();
@@ -602,21 +595,20 @@ async fn cmd_folder_update(
         }
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let agent_wire_ids = match raw_agents {
         None => None,
         Some(ags) => {
             let mut w = Vec::with_capacity(ags.len());
             for a in &ags {
-                let (_, canon) = resolve_target_agent_id(&client, a).await?;
+                let (_, canon) = resolve_target_agent_id(ctx.client(), a).await?;
                 w.push(canon);
             }
             Some(w)
@@ -634,20 +626,17 @@ async fn cmd_folder_update(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &FolderContext {
             agent_id: caller_raw,
             folder_id: folder_raw,
         },
     )?;
-    let resp: ShareableFolderViewDto = client
-        .authed_patch_json(
+    let resp: ShareableFolderViewDto = ctx
+        .patch_json(
             &format!("/v1/folders/{}", percent_encode(&folder_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -679,9 +668,9 @@ async fn cmd_folder_delete(
     let target = target.ok_or_else(|| bad_input("usage: hgy folder delete <fld_id>"))?;
     let (folder_raw, folder_canonical) = parse_strict_typed_id(IdKind::Folder, &target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -689,21 +678,17 @@ async fn cmd_folder_delete(
 
     let mut req = DeleteShareableFolderRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &FolderContext {
             agent_id: caller_raw,
             folder_id: folder_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: DeleteShareableFolderResponseDto = client
-        .authed_post_json(
+    let resp: DeleteShareableFolderResponseDto = ctx
+        .post_json(
             &format!("/v1/folders/{}/delete", percent_encode(&folder_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {

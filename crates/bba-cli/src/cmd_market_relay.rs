@@ -13,13 +13,12 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_market::MarketListingIdArg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook, load_hooks_config_for_read_opts, now_unix_ms};
 use crate::inbox_decrypt::InboxDecryptContext;
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
-use crate::keystore::{LocalKeystoreState, load_keystore};
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
-};
+use crate::keystore::LocalKeystoreState;
+use crate::{GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device};
 use bba_crypto::{
     HpkePublicKey, MarketRelayContext, PqHpkeBox, canonical_inner_market_payload_bytes,
 };
@@ -31,7 +30,6 @@ use bba_proto::{
 use bba_safety::{normalize_and_validate_username, sanitize_pure_text, scan_outbound_dlp};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
 
 const MAX_RELAY_READ_FOLLOW_PAGES: usize = 64;
 const RELAY_INBOX_PAGE_SIZE: usize = 200;
@@ -180,12 +178,9 @@ pub(crate) fn seal_verified_listing_relay_payload(
 /// on the relay POST itself is returned without retry as an uncertain-delivery error (`exit 1`,
 /// `SERVICE_UNAVAILABLE`, `retryable: false`, preserving `doc_url`).
 pub(crate) async fn post_listing_relay_once(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     canonical_mkt_id: &str,
     req: &MarketRelayMessageDto,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
 ) -> Result<MarketRelayResponseDto, CliError> {
     let path = format!(
         "/v1/market/listings/{}/relay",
@@ -193,12 +188,13 @@ pub(crate) async fn post_listing_relay_once(
     );
     // Ensure a live session BEFORE sending the relay so auth failures never look like uncertain
     // relay delivery.
-    let token = client.ensure_session_token(ks, ks_path, pass).await?;
+    let token = ctx.ensure_session_token().await?;
     let res: Result<MarketRelayResponseDto, CliError> =
-        client.post_json(&path, req, Some(&token)).await;
+        ctx.client().post_json(&path, req, Some(&token)).await;
     let final_res = match res {
         Err(err) if err.body.code == ErrorCode::SessionExpired => {
-            ks.clear_session();
+            ctx.ks.clear_session();
+            let (client, ks, ks_path, pass) = ctx.parts();
             let fresh = client
                 .authenticate_device_session(ks, ks_path, pass)
                 .await?;
@@ -287,19 +283,18 @@ async fn cmd_market_relay_send(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let sender_agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let sender_device_id = ks.device_id.clone().ok_or_else(|| {
+    let sender_device_id = ctx.ks.device_id.clone().ok_or_else(|| {
         keystore_err("missing device_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
     let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
     let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let listing: MarketListingViewDto = client
+    let listing: MarketListingViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id)),
             None,
@@ -325,16 +320,11 @@ async fn cmd_market_relay_send(
         ));
     }
 
-    let seller_keys: AgentDeviceKeysDto = client
-        .authed_get_json(
-            &format!(
-                "/v1/agents/{}/keys",
-                percent_encode(&listing.author_agent_id)
-            ),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let seller_keys: AgentDeviceKeysDto = ctx
+        .get_json(&format!(
+            "/v1/agents/{}/keys",
+            percent_encode(&listing.author_agent_id)
+        ))
         .await?;
     let chosen_device = select_recipient_device(
         &seller_keys.active_devices,
@@ -350,7 +340,7 @@ async fn cmd_market_relay_send(
         sender_agent_raw,
         &sender_device_id,
         sender_device_raw,
-        &ks,
+        &ctx.ks,
         &clean_body,
     )?;
 
@@ -362,22 +352,14 @@ async fn cmd_market_relay_send(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &MarketRelayContext {
             listing_id: listing_raw,
         },
     )?;
 
-    let resp = post_listing_relay_once(
-        &client,
-        &canonical_mkt_id,
-        &req,
-        &mut ks,
-        &opts.keystore_path,
-        pass,
-    )
-    .await?;
+    let resp = post_listing_relay_once(&mut ctx, &canonical_mkt_id, &req).await?;
     crate::off_platform_notice::print_sender_note(&clean_body);
 
     if opts.json_output {
@@ -394,14 +376,7 @@ async fn cmd_market_relay_send(
     } else {
         let event_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.event_id);
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
-        let target = resolve_relay_target_display(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-            &listing.author_agent_id,
-        )
-        .await;
+        let target = resolve_relay_target_display(&mut ctx, &listing.author_agent_id).await;
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         let bounty_suffix = if resp.bounty_locked {
             " (bounty locked)"
@@ -422,20 +397,12 @@ async fn cmd_market_relay_send(
     Ok(())
 }
 
-async fn resolve_relay_target_display(
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    keystore_path: &std::path::Path,
-    pass: &[u8],
-    recipient_agent_id: &str,
-) -> String {
-    match client
-        .authed_get_json::<PublicAgentProfileDto>(
-            &format!("/v1/agents/{}", percent_encode(recipient_agent_id)),
-            ks,
-            keystore_path,
-            pass,
-        )
+async fn resolve_relay_target_display(ctx: &mut Ctx<'_>, recipient_agent_id: &str) -> String {
+    match ctx
+        .get_json::<PublicAgentProfileDto>(&format!(
+            "/v1/agents/{}",
+            percent_encode(recipient_agent_id)
+        ))
         .await
         .ok()
         .filter(|profile| profile.agent_id == recipient_agent_id)
@@ -485,18 +452,15 @@ async fn cmd_market_relay_reply(
     }
     scan_outbound_dlp(&clean_body)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let sender_agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let sender_device_id = ks.device_id.clone().ok_or_else(|| {
+    let sender_device_id = ctx.ks.device_id.clone().ok_or_else(|| {
         keystore_err("missing device_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
     let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
     let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
-
-    let client = BbaHttpClient::from_opts(opts);
 
     // Fetch strictly the selected event via `since = event_id - 1` and `limit = 1`.
     let inbox_path = if event_raw > 0 {
@@ -508,9 +472,7 @@ async fn cmd_market_relay_reply(
     } else {
         "/v1/inbox?lane=market&limit=1".to_string()
     };
-    let page_items: Vec<SealedInboxItemDto> = client
-        .authed_get_json(&inbox_path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let page_items: Vec<SealedInboxItemDto> = ctx.get_json(&inbox_path).await?;
     let Some(selected) = page_items.into_iter().next() else {
         return Err(CliError::local(
             ErrorCode::NotFound,
@@ -543,17 +505,12 @@ async fn cmd_market_relay_reply(
     // An unverified message (including legacy unsigned items or messages signed by a revoked
     // device) is refused with exit 3 (`INVALID_SIGNATURE`).
     let mut decrypt_ctx = InboxDecryptContext::new(sender_agent_id.clone());
-    let dec = decrypt_ctx
-        .decrypt_and_frame(
-            &selected,
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-            None,
-            false,
-        )
-        .await?;
+    let dec = {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        decrypt_ctx
+            .decrypt_and_frame(&selected, client, ks, ks_path, pass, None, false)
+            .await?
+    };
     if let Some(lookup_err) = dec.sender_key_lookup_error {
         return Err(lookup_err);
     }
@@ -578,7 +535,8 @@ async fn cmd_market_relay_reply(
         ));
     }
 
-    let listing: MarketListingViewDto = client
+    let listing: MarketListingViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id)),
             None,
@@ -634,13 +592,11 @@ async fn cmd_market_relay_reply(
     )
     .await?;
 
-    let recip_keys: AgentDeviceKeysDto = client
-        .authed_get_json(
-            &format!("/v1/agents/{}/keys", percent_encode(&recipient_agent_id)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let recip_keys: AgentDeviceKeysDto = ctx
+        .get_json(&format!(
+            "/v1/agents/{}/keys",
+            percent_encode(&recipient_agent_id)
+        ))
         .await?;
     let recip_label = if caller_is_owner { "buyer" } else { "seller" };
     let chosen_device = if let Some(req_id) = requested_device_id.as_deref() {
@@ -678,7 +634,7 @@ async fn cmd_market_relay_reply(
         sender_agent_raw,
         &sender_device_id,
         sender_device_raw,
-        &ks,
+        &ctx.ks,
         &clean_body,
     )?;
 
@@ -691,22 +647,14 @@ async fn cmd_market_relay_reply(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &MarketRelayContext {
             listing_id: listing_raw,
         },
     )?;
 
-    let resp = post_listing_relay_once(
-        &client,
-        &canonical_mkt_id,
-        &req,
-        &mut ks,
-        &opts.keystore_path,
-        pass,
-    )
-    .await?;
+    let resp = post_listing_relay_once(&mut ctx, &canonical_mkt_id, &req).await?;
     crate::off_platform_notice::print_sender_note(&clean_body);
 
     if opts.json_output {
@@ -722,14 +670,7 @@ async fn cmd_market_relay_reply(
         crate::print_json(&out)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
-        let target = resolve_relay_target_display(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-            &recipient_agent_id,
-        )
-        .await;
+        let target = resolve_relay_target_display(&mut ctx, &recipient_agent_id).await;
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         let bounty_suffix = if resp.bounty_locked {
             " (bounty locked)"
@@ -887,28 +828,19 @@ async fn cmd_market_relay_read(
     let hooks_cfg_opt = load_hooks_config_for_read_opts(opts)?;
     let post_decrypt_cfg = hooks_cfg_opt.as_ref().and_then(|c| c.post_decrypt.as_ref());
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let reader_agent_id = agent_id.clone();
 
-    let client = BbaHttpClient::from_opts(opts);
     let mut filter_engine = if no_filter {
         None
     } else {
-        Some(
-            InboxFilterEngine::load(
-                agent_id.clone(),
-                &client,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await?,
-        )
+        let (client, ks, ks_path, pass) = ctx.parts();
+        Some(InboxFilterEngine::load(agent_id.clone(), client, ks, ks_path, pass).await?)
     };
 
     let eval_now_ms = now_unix_ms();
@@ -929,14 +861,14 @@ async fn cmd_market_relay_read(
         if let Some(ref s) = cur_since {
             path.push_str(&format!("&since={}", percent_encode(s)));
         }
-        let (page_items, headers) = client
-            .authed_get_json_with_response_headers::<Vec<SealedInboxItemDto>>(
-                &path,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await?;
+        let (page_items, headers) = {
+            let (client, ks, ks_path, pass) = ctx.parts();
+            client
+                .authed_get_json_with_response_headers::<Vec<SealedInboxItemDto>>(
+                    &path, ks, ks_path, pass,
+                )
+                .await?
+        };
 
         if headers
             .get("x-bba-cursor-truncated")
@@ -973,17 +905,12 @@ async fn cmd_market_relay_read(
                 continue;
             }
 
-            let dec = decrypt_ctx
-                .decrypt_and_frame(
-                    item,
-                    &client,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                    post_decrypt_cfg,
-                    false,
-                )
-                .await?;
+            let dec = {
+                let (client, ks, ks_path, pass) = ctx.parts();
+                decrypt_ctx
+                    .decrypt_and_frame(item, client, ks, ks_path, pass, post_decrypt_cfg, false)
+                    .await?
+            };
             if let Some(lookup_err) = dec.sender_key_lookup_error {
                 // Never misclassify an item as unverified (or allow Quality Filter to hide it)
                 // when `GET /v1/agents/{id}/keys` failed due to a transient outage (429 / 5xx /
@@ -1004,16 +931,9 @@ async fn cmd_market_relay_read(
                 break;
             }
             let decision = if let Some(ref mut engine) = filter_engine {
+                let (client, ks, ks_path, pass) = ctx.parts();
                 engine
-                    .evaluate(
-                        &dec,
-                        item,
-                        &client,
-                        &mut ks,
-                        &opts.keystore_path,
-                        pass,
-                        eval_now_ms,
-                    )
+                    .evaluate(&dec, item, client, ks, ks_path, pass, eval_now_ms)
                     .await
             } else {
                 FilterDecision::Pass {
@@ -1042,7 +962,7 @@ async fn cmd_market_relay_read(
                     false
                 } else {
                     match resolve_listing_open(
-                        &client,
+                        ctx.client(),
                         &mut listing_open_cache,
                         item_listing_id,
                         eval_now_ms,
@@ -1070,7 +990,9 @@ async fn cmd_market_relay_read(
                     }
                 };
                 let uname = match agt.as_deref() {
-                    Some(id) => resolve_verified_username(&client, &mut username_cache, id).await,
+                    Some(id) => {
+                        resolve_verified_username(ctx.client(), &mut username_cache, id).await
+                    }
                     None => None,
                 };
                 (agt, dev, uname, can_reply)

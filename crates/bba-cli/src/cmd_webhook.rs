@@ -8,10 +8,8 @@
 use crate::CmdArgRef::Long;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
-use crate::keystore::load_keystore;
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
-};
+use crate::ctx::Ctx;
+use crate::{GlobalOpts, bad_input, next_str, sign_request_with_device};
 use bba_crypto::{SigningAgent, sha384};
 use bba_proto::{
     DeleteWebhookRequestDto, DeleteWebhookResponseDto, ErrorCode, IdKind, InboxLane,
@@ -122,9 +120,9 @@ async fn cmd_webhook_set(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -140,17 +138,14 @@ async fn cmd_webhook_set(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: WebhookConfigViewDto = client
-        .authed_put_json("/v1/webhooks", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: WebhookConfigViewDto = ctx.put_json("/v1/webhooks", &req).await?;
 
     if opts.json_output {
         crate::print_json(&resp)?;
@@ -186,13 +181,8 @@ async fn cmd_webhook_get(
         return Err(crate::unexpected_arg_err("webhook get", arg));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: WebhookConfigViewDto = match client
-        .authed_get_json("/v1/webhooks", &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let mut ctx = Ctx::open(opts)?;
+    let resp: WebhookConfigViewDto = match ctx.get_json("/v1/webhooks").await {
         Ok(resp) => resp,
         Err(err) if err.body.code == ErrorCode::NotFound => {
             if !opts.json_output {
@@ -244,9 +234,9 @@ async fn cmd_webhook_delete(
         return Err(crate::unexpected_arg_err("webhook delete", arg));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -255,23 +245,14 @@ async fn cmd_webhook_delete(
 
     let mut req = DeleteWebhookRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: DeleteWebhookResponseDto = client
-        .authed_post_json(
-            "/v1/webhooks/delete",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let resp: DeleteWebhookResponseDto = ctx.post_json("/v1/webhooks/delete", &req).await?;
 
     if opts.json_output {
         crate::print_json(&resp)?;

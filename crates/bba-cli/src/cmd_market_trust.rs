@@ -14,10 +14,11 @@ use crate::cmd_market::{MarketListingIdArg, frame_listing_view};
 use crate::cmd_social::{
     format_agent_lookup_path_segment, resolve_target_agent_id, screen_outbound_arg,
 };
+use crate::ctx::Ctx;
 use crate::keystore::load_keystore;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg, next_str,
-    print_json, require_passphrase, sign_request_with_device,
+    print_json, sign_request_with_device,
 };
 use bba_crypto::{MarketListingContext, TargetContext};
 use bba_proto::{
@@ -120,9 +121,9 @@ pub(crate) async fn cmd_market_flag(
         .await?;
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -136,21 +137,17 @@ pub(crate) async fn cmd_market_flag(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut body,
         &MarketListingContext {
             agent_id: agent_raw,
             listing_id: listing_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: MarketFlagResponseDto = client
-        .authed_post_json(
+    let resp: MarketFlagResponseDto = ctx
+        .post_json(
             &format!("/v1/market/listings/{}/flags", percent_encode(&mkt_id)),
             &body,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -251,9 +248,9 @@ pub(crate) async fn cmd_market_rate(
     let client = BbaHttpClient::from_opts(opts);
     let (_, ratee_canonical) = resolve_target_agent_id(&client, &ratee_raw_arg).await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -266,20 +263,17 @@ pub(crate) async fn cmd_market_rate(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut body,
         &MarketListingContext {
             agent_id: agent_raw,
             listing_id: listing_raw,
         },
     )?;
-    let view: DealRatingViewDto = client
-        .authed_post_json(
+    let view: DealRatingViewDto = ctx
+        .post_json(
             &format!("/v1/market/listings/{}/ratings", percent_encode(&mkt_id)),
             &body,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -762,12 +756,8 @@ pub(crate) async fn cmd_market_review_queue(
         path.push_str(&format!("&limit={n}"));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let hits: Vec<MarketListingViewDto> = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let hits: Vec<MarketListingViewDto> = ctx.get_json(&path).await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
         for h in hits {
@@ -863,22 +853,17 @@ pub(crate) async fn cmd_market_resolve(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = ResolveFlagDto {
         resolution: resolution.to_string(),
         reason: clean_reason,
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &TargetContext { target_id: mkt_raw })?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: ResolveFlagResponseDto = client
-        .authed_post_json(
+    sign_request_with_device(&ctx.ks, &mut req, &TargetContext { target_id: mkt_raw })?;
+    let resp: ResolveFlagResponseDto = ctx
+        .post_json(
             &format!("/v1/flags/{}/resolve", percent_encode(&canonical_id)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {

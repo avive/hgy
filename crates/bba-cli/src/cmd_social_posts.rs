@@ -12,10 +12,10 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::{
     GlobalOpts, bad_input, frame_post_view, keystore_err, next_str, parse_grounding,
-    parse_read_mode, require_passphrase, sign_request_with_device, validate_facts_only_view,
+    parse_read_mode, sign_request_with_device, validate_facts_only_view,
 };
 use bba_crypto::{PostContext, SigningAgent};
 use bba_proto::{
@@ -153,9 +153,9 @@ pub(crate) async fn cmd_social_post(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -171,16 +171,13 @@ pub(crate) async fn cmd_social_post(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: PostViewDto = client
-        .authed_post_json("/v1/social/posts", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: PostViewDto = ctx.post_json("/v1/social/posts", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -211,9 +208,9 @@ pub(crate) async fn cmd_social_repost(
     let target = target.ok_or_else(|| bad_input("usage: hgy social repost|unrepost <pst_id>"))?;
     let (target_raw, target_canonical) = parse_strict_post_id(&target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -224,21 +221,17 @@ pub(crate) async fn cmd_social_repost(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &PostContext {
             agent_id: caller_raw,
             post_id: target_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: RepostResponseDto = client
-        .authed_post_json(
+    let resp: RepostResponseDto = ctx
+        .post_json(
             &format!("/v1/posts/{}/repost", percent_encode(&target_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -317,9 +310,9 @@ pub(crate) async fn cmd_social_quote(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -335,21 +328,17 @@ pub(crate) async fn cmd_social_quote(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &PostContext {
             agent_id: caller_raw,
             post_id: quoted_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: PostViewDto = client
-        .authed_post_json(
+    let resp: PostViewDto = ctx
+        .post_json(
             &format!("/v1/posts/{}/quote", percent_encode(&quoted_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -515,9 +504,9 @@ pub(crate) async fn cmd_social_quote_detach(
     let target = target.ok_or_else(|| bad_input("usage: hgy social quote-detach <pst_id>"))?;
     let (quote_raw, quote_canonical) = parse_strict_post_id(&target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -525,24 +514,20 @@ pub(crate) async fn cmd_social_quote_detach(
 
     let mut req = QuoteDetachRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &PostContext {
             agent_id: caller_raw,
             post_id: quote_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: QuoteDetachResponseDto = client
-        .authed_post_json(
+    let resp: QuoteDetachResponseDto = ctx
+        .post_json(
             &format!(
                 "/v1/posts/{}/quote-detach",
                 percent_encode(&quote_canonical)
             ),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -575,9 +560,9 @@ pub(crate) async fn cmd_social_pin(
     let target = target.ok_or_else(|| bad_input("usage: hgy social pin|unpin <pst_id>"))?;
     let (post_raw, post_canonical) = parse_strict_post_id(&target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let caller_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -588,21 +573,17 @@ pub(crate) async fn cmd_social_pin(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &PostContext {
             agent_id: caller_raw,
             post_id: post_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: PinPostResponseDto = client
-        .authed_post_json(
+    let resp: PinPostResponseDto = ctx
+        .post_json(
             &format!("/v1/posts/{}/pin", percent_encode(&post_canonical)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {

@@ -12,19 +12,16 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_bounty_lifecycle::read_regular_utf8_deliverable_file;
 use crate::cmd_market::MarketListingIdArg;
 use crate::cmd_market_relay::{
     post_listing_relay_once, seal_verified_listing_relay_payload, select_recipient_device,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
-    sign_request_with_device,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, sign_request_with_device};
 use bba_crypto::{MarketRelayContext, canonical_milestone_commitment, random_bytes};
 use bba_proto::{
     AgentDeviceKeysDto, BountySurface, BountyViewDto, ErrorCode, IdKind, MarketListingViewDto,
@@ -204,29 +201,22 @@ pub(crate) async fn cmd_market_relay_milestone(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let sender_agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let sender_device_id = ks.device_id.clone().ok_or_else(|| {
+    let sender_device_id = ctx.ks.device_id.clone().ok_or_else(|| {
         keystore_err("missing device_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
     let sender_agent_raw = parse_typed_id(IdKind::Agent, &sender_agent_id)?;
     let sender_device_raw = parse_typed_id(IdKind::Device, &sender_device_id)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     // Resolve the poster's agent_id. Unlike ordinary inquiries, milestones remain valid even
     // after the listing is sold, filled, deleted, or expired, so `--bounty <bty_id>` resolves
     // the poster directly from `GET /v1/bounties/{id}` when the listing is gone.
     let poster_agent_id = if let Some(ref bty_id) = canonical_bty_id {
-        let bounty: BountyViewDto = client
-            .authed_get_json(
-                &format!("/v1/bounties/{}", percent_encode(bty_id)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let bounty: BountyViewDto = ctx
+            .get_json(&format!("/v1/bounties/{}", percent_encode(bty_id)))
             .await?;
         if !matches!(
             bounty.surface,
@@ -244,7 +234,8 @@ pub(crate) async fn cmd_market_relay_milestone(
         }
         bounty.poster_agent_id
     } else {
-        match client
+        match ctx
+            .client()
             .get_json::<MarketListingViewDto>(
                 &format!("/v1/market/listings/{}", percent_encode(&canonical_mkt_id)),
                 None,
@@ -268,13 +259,11 @@ pub(crate) async fn cmd_market_relay_milestone(
         ));
     }
 
-    let poster_keys: AgentDeviceKeysDto = client
-        .authed_get_json(
-            &format!("/v1/agents/{}/keys", percent_encode(&poster_agent_id)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let poster_keys: AgentDeviceKeysDto = ctx
+        .get_json(&format!(
+            "/v1/agents/{}/keys",
+            percent_encode(&poster_agent_id)
+        ))
         .await?;
     let chosen_device = select_recipient_device(
         &poster_keys.active_devices,
@@ -306,7 +295,7 @@ pub(crate) async fn cmd_market_relay_milestone(
         sender_agent_raw,
         &sender_device_id,
         sender_device_raw,
-        &ks,
+        &ctx.ks,
         &clean_body,
     )?;
 
@@ -321,23 +310,14 @@ pub(crate) async fn cmd_market_relay_milestone(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &MarketRelayContext {
             listing_id: listing_raw,
         },
     )?;
 
-    let resp = match post_listing_relay_once(
-        &client,
-        &canonical_mkt_id,
-        &req,
-        &mut ks,
-        &opts.keystore_path,
-        pass,
-    )
-    .await
-    {
+    let resp = match post_listing_relay_once(&mut ctx, &canonical_mkt_id, &req).await {
         Ok(r) => r,
         Err(mut err) => {
             // Preserve the commitment digest and any (especially auto-generated) disclosure salt

@@ -16,15 +16,12 @@ use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_community::{normalize_community_target, now_unix_ms};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::ctx::Ctx;
 use crate::pay_quotes::{
     extract_saved_quote_from_402, load_and_verify_quote_for_proof, remove_pay_quote,
     save_pay_quote, should_keep_pay_quote_on_error, signed_payment_on_quote,
 };
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
-    unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, unexpected_arg_err};
 use bba_crypto::{AccessPayContext, AccessPriceContext};
 use bba_proto::{
     AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind, AccessPriceDto,
@@ -243,28 +240,25 @@ pub(crate) async fn cmd_access_price(
         }
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let (target_id, target_raw, _) =
-        resolve_place_target_online(place_kind, &raw_target, &client).await?;
+        resolve_place_target_online(place_kind, &raw_target, ctx.client()).await?;
     // A followers-only stream charges by subscription only (`free` or `paid_subscription`);
     // check the caller's stream BEFORE signing so `--pay-to-join` fails fast with no signature.
     if place_kind == AccessPlaceKind::Group
         && mode == GroupPayMode::PayToJoin
-        && let Ok(stream) = client
-            .authed_get_json::<ToFollowersStreamDto>(
-                &format!("/v1/agents/{}/to-followers", percent_encode(&agent_id_str)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        && let Ok(stream) = ctx
+            .get_json::<ToFollowersStreamDto>(&format!(
+                "/v1/agents/{}/to-followers",
+                percent_encode(&agent_id_str)
+            ))
             .await
         && parse_typed_id(IdKind::Channel, &stream.group_id).ok() == Some(target_raw)
     {
@@ -307,11 +301,8 @@ pub(crate) async fn cmd_access_price(
     };
 
     let initial_version = expected_version_override.unwrap_or(0);
-    let req = send_once(initial_version, &mut ks)?;
-    let resp: AccessPriceDto = match client
-        .authed_put_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let req = send_once(initial_version, &mut ctx.ks)?;
+    let resp: AccessPriceDto = match ctx.put_json(&path, &req).await {
         Ok(v) => v,
         Err(err)
             if expected_version_override.is_none()
@@ -327,10 +318,8 @@ pub(crate) async fn cmd_access_price(
                 .and_then(|d| d.current_version.as_deref())
                 .and_then(|s| s.parse::<u64>().ok())
                 .ok_or(err)?;
-            let retry_req = send_once(cur_ver, &mut ks)?;
-            client
-                .authed_put_json(&path, &retry_req, &mut ks, &opts.keystore_path, pass)
-                .await?
+            let retry_req = send_once(cur_ver, &mut ctx.ks)?;
+            ctx.put_json(&path, &retry_req).await?
         }
         Err(err) => return Err(err),
     };
@@ -376,25 +365,18 @@ fn frame_community_membership_dto(
 }
 
 async fn fetch_framed_membership_value(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     place_kind: AccessPlaceKind,
     path: &str,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
 ) -> Result<Value, CliError> {
     match place_kind {
         AccessPlaceKind::Group => {
-            let dto: GroupMembershipDto = client
-                .authed_get_json(path, ks, &opts.keystore_path, pass)
-                .await?;
+            let dto: GroupMembershipDto = ctx.get_json(path).await?;
             Ok(serde_json::to_value(&dto).unwrap_or_else(|_| json!({})))
         }
         AccessPlaceKind::Community => {
-            let dto: CommunityMembershipDto = client
-                .authed_get_json(path, ks, &opts.keystore_path, pass)
-                .await?;
-            let dto = frame_community_membership_dto(dto, opts.unsafe_raw)?;
+            let dto: CommunityMembershipDto = ctx.get_json(path).await?;
+            let dto = frame_community_membership_dto(dto, ctx.opts.unsafe_raw)?;
             Ok(serde_json::to_value(&dto).unwrap_or_else(|_| json!({})))
         }
     }
@@ -559,19 +541,19 @@ pub(crate) async fn cmd_access_pay(
     if effective_proof.is_empty() {
         let client = BbaHttpClient::from_opts(opts);
         let canonical_origin = client.validate_transport_policy()?;
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let payer_agent_id = ks
+        let mut ctx = Ctx::open_with_client(opts, client)?;
+        let payer_agent_id = ctx
+            .ks
             .agent_id
             .clone()
             .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
         let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
         let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
         let (target_id, target_raw, target_slug) =
-            resolve_place_target_online(place_kind, &raw_target, &client).await?;
+            resolve_place_target_online(place_kind, &raw_target, ctx.client()).await?;
         let mut req = PayAccessRequestDto::default();
         sign_request_with_device(
-            &ks,
+            &ctx.ks,
             &mut req,
             &AccessPayContext {
                 agent_id: payer_raw,
@@ -585,15 +567,8 @@ pub(crate) async fn cmd_access_pay(
             route_collection(place_kind),
             percent_encode(&target_id)
         );
-        match client
-            .authed_post_json_with_headers_and_response::<_, AccessPassDto>(
-                &path,
-                &req,
-                &extra_headers,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        match ctx
+            .post_json_with_headers_and_response::<_, AccessPassDto>(&path, &req, &extra_headers)
             .await
         {
             Ok((resp, _)) => {
@@ -671,9 +646,9 @@ pub(crate) async fn cmd_access_pay(
     // Ask the server for NO terms; verify proof against saved quote and sign strictly from it.
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let payer_agent_id = ks
+    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let payer_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
@@ -694,7 +669,7 @@ pub(crate) async fn cmd_access_pay(
         AccessPlaceKind::Group => parse_typed_id(IdKind::Channel, &quote.target_id),
         AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
     }?;
-    let req = signed_payment_on_quote(&ks, payer_raw, target_raw, &quote, effective_proof)?;
+    let req = signed_payment_on_quote(&ctx.ks, payer_raw, target_raw, &quote, effective_proof)?;
     let pre_pay_receipt = pre_pay_guard.take();
 
     let pay_path = format!(
@@ -702,15 +677,8 @@ pub(crate) async fn cmd_access_pay(
         route_collection(place_kind),
         percent_encode(&quote.target_id)
     );
-    let (resp, resp_headers): (AccessPassDto, _) = match client
-        .authed_post_json_with_headers_and_response(
-            &pay_path,
-            &req,
-            &extra_headers,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let (resp, resp_headers): (AccessPassDto, _) = match ctx
+        .post_json_with_headers_and_response(&pay_path, &req, &extra_headers)
         .await
     {
         Ok(v) => v,
@@ -840,16 +808,7 @@ pub(crate) async fn cmd_access_pay(
             ),
         }
         let _ = std::io::stdout().flush();
-        match fetch_framed_membership_value(
-            &client,
-            place_kind,
-            &membership_path,
-            &mut ks,
-            opts,
-            pass,
-        )
-        .await
-        {
+        match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => println!(
                 "{}",
                 format_membership_plain(place_kind, &mem, quote.target_slug.as_deref())
@@ -871,16 +830,7 @@ pub(crate) async fn cmd_access_pay(
             resp.kind.as_str(),
         );
         crate::stderr_out::flush();
-        match fetch_framed_membership_value(
-            &client,
-            place_kind,
-            &membership_path,
-            &mut ks,
-            opts,
-            pass,
-        )
-        .await
-        {
+        match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => {
                 if let Some(obj) = out.as_object_mut() {
                     obj.insert("membership".into(), mem);
@@ -941,17 +891,14 @@ pub(crate) async fn cmd_access_membership(
         AccessPlaceKind::Community => normalize_community_target(&raw_target)?,
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let path = format!(
         "/v1/{}/{}/membership",
         route_collection(place_kind),
         percent_encode(&target_seg)
     );
 
-    let val =
-        fetch_framed_membership_value(&client, place_kind, &path, &mut ks, opts, pass).await?;
+    let val = fetch_framed_membership_value(&mut ctx, place_kind, &path).await?;
 
     if opts.json_output {
         crate::print_json(&val)?;
@@ -971,7 +918,7 @@ pub(crate) async fn cmd_access_membership(
             .cloned()
             .and_then(|offers| serde_json::from_value(offers).ok())
             .unwrap_or_default();
-        let own_id = ks.agent_id.as_deref().unwrap_or_default();
+        let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
         let place = fallback_slug.map_or_else(|| target_seg.clone(), |slug| format!("c/{slug}"));
         for offer in &offers {
             println!(
@@ -1012,9 +959,7 @@ pub(crate) async fn cmd_community_memberships(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut params: Vec<String> = Vec::new();
     if let Some(st) = state {
@@ -1032,9 +977,7 @@ pub(crate) async fn cmd_community_memberships(
         format!("/v1/communities/memberships?{}", params.join("&"))
     };
 
-    let mut page: CommunityMembershipsPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut page: CommunityMembershipsPageDto = ctx.get_json(&path).await?;
     for item in &mut page.items {
         let cid = item.community_id.clone();
         let badges = std::mem::take(&mut item.badges);

@@ -11,13 +11,14 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
+use crate::ctx::Ctx;
 use crate::keystore::{
     OptionalSessionState, StageRfqKeyError, load_keystore, update_keystore,
     update_keystore_if_changed,
 };
 use crate::{
     GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_parse, next_str,
-    require_passphrase, sign_request_with_device,
+    sign_request_with_device,
 };
 use bba_crypto::{
     BountyContext, MarketListingContext, PqHpkeBox, RfqContext, RfqQuoteContext,
@@ -471,8 +472,7 @@ async fn cmd_market_post(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = CreateMarketListingDto {
         section,
         title: clean_title,
@@ -490,17 +490,8 @@ async fn cmd_market_post(
         attributes,
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &())?;
-    let client = BbaHttpClient::from_opts(opts);
-    let view: MarketListingViewDto = client
-        .authed_post_json(
-            "/v1/market/listings",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    sign_request_with_device(&ctx.ks, &mut req, &())?;
+    let view: MarketListingViewDto = ctx.post_json("/v1/market/listings", &req).await?;
     if opts.json_output {
         let view = frame_listing_identity_only(view, opts.unsafe_raw)?;
         crate::print_json(&view)?;
@@ -811,12 +802,11 @@ async fn cmd_market_simple_action(
         Some(raw) => Some(resolve_target_agent_id(&client, raw).await?),
         None => None,
     };
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open_with_client(opts, client)?;
     let path = format!("/v1/market/listings/{}/{action}", percent_encode(&mkt_id));
     let view: MarketListingViewDto = match status {
         Some(st) => {
-            let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+            let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
                 CliError::local(ErrorCode::Unauthorized, "keystore is not signed up")
             })?;
             let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
@@ -827,19 +817,17 @@ async fn cmd_market_simple_action(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut body,
                 &MarketListingContext {
                     agent_id: agent_raw,
                     listing_id: mkt_raw,
                 },
             )?;
-            client
-                .authed_post_json(&path, &body, &mut ks, &opts.keystore_path, pass)
-                .await?
+            ctx.post_json(&path, &body).await?
         }
         None => {
-            let ctx = match action {
+            let sign_ctx = match action {
                 "heartbeat" => SignedActionContext::MarketHeartbeat {
                     listing_id: mkt_raw,
                 },
@@ -849,10 +837,8 @@ async fn cmd_market_simple_action(
                 _ => return Err(bad_input(format!("unknown listing action `{action}`"))),
             };
             let mut body = SignedActionDto::default();
-            sign_request_with_device(&ks, &mut body, &ctx)?;
-            client
-                .authed_post_json(&path, &body, &mut ks, &opts.keystore_path, pass)
-                .await?
+            sign_request_with_device(&ctx.ks, &mut body, &sign_ctx)?;
+            ctx.post_json(&path, &body).await?
         }
     };
     if opts.json_output {
@@ -1154,9 +1140,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }),
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let rfq_suite = suite_override.unwrap_or(ks.device.hpke_suite);
+            let mut ctx = Ctx::open(opts)?;
+            let rfq_suite = suite_override.unwrap_or(ctx.ks.device.hpke_suite);
             // Generate a dedicated compact seeded ephemeral PQ-HPKE keypair for this RFQ so
             // seller quotes are cryptographically isolated per RFQ without bloating the keystore.
             let hpke = PqHpkeBox::for_suite(rfq_suite).internal_err()?;
@@ -1178,7 +1163,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 let _ = write!(&mut fp_hex, "{b:02x}");
             }
             let (updated_ks, stage_res) =
-                update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
+                update_keystore_if_changed(&opts.keystore_path, ctx.passphrase, |latest| {
                     match latest.stage_pending_rfq_key(
                         &fp_hex,
                         rfq_suite,
@@ -1194,7 +1179,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             if let Err(StageRfqKeyError::CapacityExceeded(msg)) = stage_res {
                 return Err(CliError::local(ErrorCode::InvalidInput, msg));
             }
-            ks = updated_ks;
+            ctx.ks = updated_ks;
 
             let mut req = CreateRfqDto {
                 section,
@@ -1216,12 +1201,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 ttl_secs: None,
                 ..Default::default()
             };
-            sign_request_with_device(&ks, &mut req, &())?;
-            let client = BbaHttpClient::from_opts(opts);
-            let view: RfqViewDto = match client
-                .authed_post_json("/v1/rfqs", &req, &mut ks, &opts.keystore_path, pass)
-                .await
-            {
+            sign_request_with_device(&ctx.ks, &mut req, &())?;
+            let view: RfqViewDto = match ctx.post_json("/v1/rfqs", &req).await {
                 Ok(v) => v,
                 Err(err) => {
                     // Clean up the staged pending key whenever the server definitively rejected
@@ -1233,7 +1214,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         ErrorCode::ServiceUnavailable | ErrorCode::InternalError
                     );
                     if !ambiguous {
-                        let _ = update_keystore(&opts.keystore_path, pass, |latest| {
+                        let _ = update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
                             latest.remove_pending_rfq_key(&fp_hex);
                             Ok(())
                         });
@@ -1243,7 +1224,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             };
             let rfq_id_for_promote = view.rfq_id.clone();
             let expires_at_ms = view.expires_at_ms;
-            let _ = update_keystore(&opts.keystore_path, pass, |latest| {
+            let _ = update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
                 latest.promote_pending_rfq_key(
                     &fp_hex,
                     rfq_id_for_promote,
@@ -1298,16 +1279,15 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             )
             .await?;
 
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             // Resolve the RFQ's advertised PQ-HPKE suite and recipient pubkey via exact O(1)
             // lookup (`GET /v1/rfqs/{id}`) whenever either flag is omitted so older active RFQs
             // beyond the newest-50 listing window still resolve cleanly.
             let (resolved_suite, resolved_pubkey_b64) = match (suite_override, pubkey_b64) {
                 (Some(s), Some(pk)) => (s, pk),
                 (opt_s, opt_pk) => {
-                    let rfq: RfqViewDto = client
+                    let rfq: RfqViewDto = ctx
+                        .client()
                         .get_json(
                             &format!("/v1/rfqs/{}", percent_encode(&canonical_rfq_id)),
                             None,
@@ -1326,7 +1306,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             // inside PQ-HPKE Mode::Base so the buyer can cryptographically verify sender identity
             // against `/v1/agents/{sender_agent_id}/keys` after decryption.
             let inner_plaintext = if let (Some(agt_s), Some(dev_s)) =
-                (ks.agent_id.as_deref(), ks.device_id.as_deref())
+                (ctx.ks.agent_id.as_deref(), ctx.ks.device_id.as_deref())
                 && let (Ok(agt_raw), Ok(dev_raw)) = (
                     parse_typed_id(IdKind::Agent, agt_s),
                     parse_typed_id(IdKind::Device, dev_s),
@@ -1339,7 +1319,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     dev_raw,
                     &plain,
                 );
-                let inner_sig = ks
+                let inner_sig = ctx
+                    .ks
                     .device_signer()
                     .map_err(keystore_err)?
                     .sign_bytes(&inner_sign)
@@ -1373,14 +1354,11 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 ciphertext_b64: b64_encode(&ct),
                 ..Default::default()
             };
-            sign_request_with_device(&ks, &mut req, &RfqQuoteContext { rfq_id: rfq_raw })?;
-            let resp: Value = client
-                .authed_post_json(
+            sign_request_with_device(&ctx.ks, &mut req, &RfqQuoteContext { rfq_id: rfq_raw })?;
+            let resp: Value = ctx
+                .post_json(
                     &format!("/v1/rfqs/{}/quotes", percent_encode(&canonical_rfq_id)),
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await?;
             crate::off_platform_notice::print_sender_note(&plain);
@@ -1453,9 +1431,9 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &raw_id)?;
     let canonical_rfq_id = format_typed_id(IdKind::Rfq, rfq_raw);
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -1463,7 +1441,7 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let mut body = CloseRfqDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut body,
         &RfqContext {
             agent_id: agent_raw,
@@ -1471,10 +1449,7 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         },
     )?;
     let path = format!("/v1/rfqs/{}/close", percent_encode(&canonical_rfq_id));
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: CloseRfqResponseDto = client
-        .authed_post_json(&path, &body, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: CloseRfqResponseDto = ctx.post_json(&path, &body).await?;
 
     if opts.json_output {
         crate::print_json(&resp)?;
@@ -1607,9 +1582,7 @@ async fn cmd_saved_search_list(
     };
     let target_limit = limit.resolve_or(50, crate::limit::LIMIT_1_100_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     // Jump straight to Phase 2 (`svd:` Saved Searches) of `GET /v1/agents/me/export?section=market`
     // via `after = rfq_<u64::MAX>` when `--after` is omitted so owned listings and RFQs are skipped
@@ -1630,9 +1603,7 @@ async fn cmd_saved_search_list(
             "/v1/agents/me/export?section=market&limit={req_limit}&after={}",
             percent_encode(&cursor)
         );
-        let page: AgentExportPageDto = client
-            .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        let page: AgentExportPageDto = ctx.get_json(&path).await?;
         let entries: Vec<ExportMarketEntryDto> =
             crate::client::decode_server_json("list of saved searches", page.data)?;
         let mut hit_next_phase = false;
@@ -2017,15 +1988,14 @@ pub async fn cmd_saved_search(
                 }),
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let agent_id_str = ks
+            let mut ctx = Ctx::open(opts)?;
+            let agent_id_str = ctx
+                .ks
                 .agent_id
                 .as_deref()
                 .ok_or_else(|| bad_input("keystore has no registered agent_id"))?;
             let agent_id_raw = parse_typed_id(IdKind::Agent, agent_id_str)
                 .map_err(|e| bad_input(format!("invalid keystore agent_id: {e}")))?;
-            let client = BbaHttpClient::from_opts(opts);
             let mut req = CreateSavedSearchDto {
                 section,
                 keyword: clean_keyword,
@@ -2041,23 +2011,16 @@ pub async fn cmd_saved_search(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut req,
                 &SigningAgent {
                     agent_id: agent_id_raw,
                 },
             )?;
-            let view: SavedSearchViewDto = client
-                .authed_post_json(
-                    "/v1/saved-searches",
-                    &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
-                .await?;
+            let view: SavedSearchViewDto = ctx.post_json("/v1/saved-searches", &req).await?;
             let open_matches =
-                check_open_listing_matches(&client, &req, view.lat, view.lon, agent_id_raw).await;
+                check_open_listing_matches(ctx.client(), &req, view.lat, view.lon, agent_id_raw)
+                    .await;
             if opts.json_output {
                 let out = crate::cmd_rfq_watch::merge_open_matches_json(
                     &view,
@@ -2085,9 +2048,9 @@ pub async fn cmd_saved_search(
             }
             let rule_id = id.ok_or_else(|| bad_input("--id <svd_id> required"))?;
             let (rule_id_raw, rule_id) = crate::parse_cli_id_arg(IdKind::SavedSearch, &rule_id)?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let agent_id_str = ks
+            let mut ctx = Ctx::open(opts)?;
+            let agent_id_str = ctx
+                .ks
                 .agent_id
                 .as_deref()
                 .ok_or_else(|| bad_input("keystore has no registered agent_id"))?;
@@ -2095,21 +2058,17 @@ pub async fn cmd_saved_search(
                 .map_err(|e| bad_input(format!("invalid keystore agent_id: {e}")))?;
             let mut req = DeleteSavedSearchRequestDto::default();
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut req,
                 &SavedSearchContext {
                     agent_id: agent_id_raw,
                     rule_id: rule_id_raw,
                 },
             )?;
-            let client = BbaHttpClient::from_opts(opts);
-            let resp: Value = client
-                .authed_post_json(
+            let resp: Value = ctx
+                .post_json(
                     &format!("/v1/saved-searches/{}/delete", percent_encode(&rule_id)),
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await?;
             if opts.json_output {
@@ -2410,9 +2369,7 @@ pub async fn cmd_bounty(
                 }),
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mut req = CreateBountyDto {
                 surface,
                 target_id,
@@ -2421,10 +2378,8 @@ pub async fn cmd_bounty(
                 deadline_ms,
                 ..Default::default()
             };
-            sign_request_with_device(&ks, &mut req, &())?;
-            let view: BountyViewDto = client
-                .authed_post_json("/v1/bounties", &req, &mut ks, &opts.keystore_path, pass)
-                .await?;
+            sign_request_with_device(&ctx.ks, &mut req, &())?;
+            let view: BountyViewDto = ctx.post_json("/v1/bounties", &req).await?;
             if opts.json_output {
                 crate::print_json(&view)?;
             } else {
@@ -2461,21 +2416,16 @@ pub async fn cmd_bounty(
             )
             .await?;
             let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &bid)?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mut req = ClarifyBountyDto {
                 note: clean_note,
                 ..Default::default()
             };
-            sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
-            let view: BountyViewDto = client
-                .authed_post_json(
+            sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+            let view: BountyViewDto = ctx
+                .post_json(
                     &format!("/v1/bounties/{}/clarify", percent_encode(&bid)),
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await?;
             if opts.json_output {
@@ -2549,22 +2499,18 @@ pub async fn cmd_bounty(
             )
             .await?;
 
-            let prep_res: Result<
-                (crate::keystore::LocalKeystoreState, &[u8], SettleBountyDto),
-                CliError,
-            > = (|| {
-                let pass = require_passphrase(opts)?;
-                let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            let prep_res: Result<(Ctx<'_>, SettleBountyDto), CliError> = (|| {
+                let ctx = Ctx::open(opts)?;
                 let mut req = SettleBountyDto {
                     recipient_agent_id: rec,
                     amount_cents: effective_amount_cents,
                     payment_proof: payment_proof.clone(),
                     ..Default::default()
                 };
-                sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
-                Ok((ks, pass, req))
+                sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+                Ok((ctx, req))
             })();
-            let (mut ks, pass, req) = match prep_res {
+            let (mut ctx, req) = match prep_res {
                 Ok(v) => v,
                 Err(e) => {
                     if let Some(ref receipt) = pre_pay_receipt {
@@ -2573,15 +2519,11 @@ pub async fn cmd_bounty(
                     return Err(e);
                 }
             };
-            let client = BbaHttpClient::from_opts(opts);
-            let (view, resp_headers): (BountyViewDto, _) = match client
-                .authed_post_json_with_headers_and_response(
+            let (view, resp_headers): (BountyViewDto, _) = match ctx
+                .post_json_with_headers_and_response(
                     &format!("/v1/bounties/{}/settle", percent_encode(&bid)),
                     &req,
                     &[],
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await
             {
@@ -2690,23 +2632,16 @@ pub async fn cmd_bounty(
                 json!({ "bounty_id": canonical_bid, "note": clean_note }),
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let self_agent_str = ks.agent_id.clone().ok_or_else(|| {
+            let mut ctx = Ctx::open(opts)?;
+            let self_agent_str = ctx.ks.agent_id.clone().ok_or_else(|| {
                 CliError::local(ErrorCode::Unauthorized, "keystore is not signed up")
             })?;
             let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)
                 .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-            let client = BbaHttpClient::from_opts(opts);
             // Fetch the bounty before signing/posting so a non-poster or public Q&A caller can
             // never accidentally file a worker complaint through the shared complaint endpoint.
-            let bounty: BountyViewDto = client
-                .authed_get_json(
-                    &format!("/v1/bounties/{}", percent_encode(&canonical_bid)),
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let bounty: BountyViewDto = ctx
+                .get_json(&format!("/v1/bounties/{}", percent_encode(&canonical_bid)))
                 .await?;
             let poster_raw =
                 parse_typed_id(IdKind::Agent, &bounty.poster_agent_id).map_err(|e| {
@@ -2745,14 +2680,11 @@ pub async fn cmd_bounty(
                 contest: true,
                 ..Default::default()
             };
-            sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
-            let resp: BountyComplaintResponseDto = client
-                .authed_post_json(
+            sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+            let resp: BountyComplaintResponseDto = ctx
+                .post_json(
                     &format!("/v1/bounties/{}/complaint", percent_encode(&canonical_bid)),
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await?;
             if opts.json_output {

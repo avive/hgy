@@ -16,11 +16,11 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_market::frame_bounty_view;
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str, print_json,
-    require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, next_cmd_arg, next_parse, next_str, print_json,
+    sign_request_with_device,
 };
 use bba_crypto::{BountyContext, SignedActionContext};
 use bba_proto::{
@@ -281,25 +281,18 @@ pub(crate) async fn cmd_bounty_edit(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = EditBountyDto {
         amount_cents,
         acceptance_criteria: clean_criteria,
         deadline_ms,
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+    sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
     let path = format!("/v1/bounties/{}", percent_encode(&canonical_bid));
-    match client
-        .authed_patch_json::<_, BountyViewDto>(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.patch_json::<_, BountyViewDto>(&path, &req).await {
         Ok(view) => {
             if opts.json_output {
                 let framed = frame_bounty_view(view, opts.unsafe_raw)?;
@@ -406,27 +399,18 @@ pub(crate) async fn cmd_bounty_assign(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open_with_client(opts, client)?;
     let mut req = AssignBountyWorkerDto {
         worker_agent_id,
         assigned_share_cents,
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+    sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
 
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
     let path = format!("/v1/bounties/{}/assign", percent_encode(&canonical_bid));
-    match client
-        .authed_post_json::<_, AssignBountyWorkerResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, AssignBountyWorkerResponseDto>(&path, &req)
         .await
     {
         Ok(resp) => {
@@ -502,24 +486,17 @@ pub(crate) async fn cmd_bounty_close(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = SignedActionDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SignedActionContext::BountyClose { bounty_id: bid_raw },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
     let path = format!("/v1/bounties/{}/close", percent_encode(&canonical_bid));
-    match client
-        .authed_post_json::<_, BountyViewDto>(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.post_json::<_, BountyViewDto>(&path, &req).await {
         Ok(view) => {
             let framed = frame_bounty_view(view, opts.unsafe_raw)?;
             if opts.json_output {
@@ -687,25 +664,19 @@ pub(crate) async fn cmd_bounty_complaint(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
 
-    let client = BbaHttpClient::from_opts(opts);
     // Fetch the bounty before signing/posting so a poster cannot accidentally attempt a
     // self-complaint and surface-incompatible options fail locally before consuming a v2 nonce.
-    let bounty: BountyViewDto = client
-        .authed_get_json(
-            &format!("/v1/bounties/{}", percent_encode(&canonical_bid)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let bounty: BountyViewDto = ctx
+        .get_json(&format!("/v1/bounties/{}", percent_encode(&canonical_bid)))
         .await?;
     let poster_raw = parse_typed_id(IdKind::Agent, &bounty.poster_agent_id).map_err(|e| {
         CliError::local(
@@ -755,17 +726,11 @@ pub(crate) async fn cmd_bounty_complaint(
         contest: false,
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+    sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
 
     let path = format!("/v1/bounties/{}/complaint", percent_encode(&canonical_bid));
-    match client
-        .authed_post_json::<_, BountyComplaintResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, BountyComplaintResponseDto>(&path, &req)
         .await
     {
         Ok(resp) => {

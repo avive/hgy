@@ -4,7 +4,7 @@
 //! - `hgy item redeliver <itm_id>`
 //! - `hgy item purchases [--before <itm_id>] [--limit <n>]`
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_item::keys_slot::{
     decode_item_key_and_verify_commitment, fetch_item_keys_slot, send_item_received,
 };
@@ -13,11 +13,11 @@ use crate::cmd_item::staging::{
     load_items_staging, save_items_staging, write_atomic_0600,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{
     apply_post_decrypt_hook, check_pre_pay_guardrail, extract_confirmed_tx_hash,
     load_post_decrypt_config, now_unix_ms, resolve_authoritative_payment_details,
 };
-use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
@@ -118,12 +118,10 @@ pub(super) fn parse_item_buy_args(
 
 /// `hgy item buy <itm_id> --expect-price-cents <n> [--proof <x402-proof>] [--json]`
 pub(super) async fn exec_item_buy(
-    opts: &GlobalOpts,
+    ctx: &mut Ctx<'_>,
     args: ParsedItemBuyArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemBuyArgs {
         item_raw,
         item_id,
@@ -133,7 +131,8 @@ pub(super) async fn exec_item_buy(
 
     // Design Doc 06 §4: read the card first, show its text fenced as untrusted data (in both plain
     // and `--json` output), and sign the expected price, asset, window, and both hashes.
-    let card: ItemDto = client
+    let card: ItemDto = ctx
+        .client()
         .get_json(&format!("/v1/items/{}", percent_encode(&item_id)), None)
         .await?;
     let fenced_title = card
@@ -203,7 +202,8 @@ pub(super) async fn exec_item_buy(
     // A card with a digest that isn't one is refused here, before the owner's payment check runs.
     hex_decode_exact::<48>(&card.content_sha384_hex, "content_sha384_hex")?;
     hex_decode_exact::<48>(&card.key_commitment_hex, "key_commitment_hex")?;
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -234,7 +234,7 @@ pub(super) async fn exec_item_buy(
     };
 
     let path = format!("/v1/items/{}/buy", percent_encode(&item_id));
-    let ctx = ItemBuyContext {
+    let sign_ctx = ItemBuyContext {
         agent_id: agent_raw,
         item_id: item_raw,
         payment_proof: effective_proof.to_string(),
@@ -250,21 +250,14 @@ pub(super) async fn exec_item_buy(
     };
     let mut attempt = 0usize;
     let (resp, resp_headers): (ItemPurchaseReceiptDto, _) = loop {
-        if let Err(e) = sign_request_with_device(ks, &mut req, &ctx) {
+        if let Err(e) = sign_request_with_device(&ctx.ks, &mut req, &sign_ctx) {
             if let Some(ref r) = pre_pay_receipt {
                 r.release_pre_dispatch();
             }
             return Err(e);
         }
-        match client
-            .authed_post_json_with_headers_and_response(
-                &path,
-                &req,
-                &[],
-                ks,
-                &opts.keystore_path,
-                pass,
-            )
+        match ctx
+            .post_json_with_headers_and_response(&path, &req, &[])
             .await
         {
             Ok(v) => break v,
@@ -375,10 +368,7 @@ pub(super) async fn exec_item_buy(
 /// Find the caller's own purchase summary for `item_id` via `GET /v1/agents/me/purchases`,
 /// paging through all pages until the item is found or `has_more` is false.
 async fn find_my_purchase_for_item(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &std::path::Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     item_id: &str,
 ) -> Result<Option<ItemPurchaseSummaryDto>, CliError> {
     let mut before: Option<String> = None;
@@ -391,7 +381,7 @@ async fn find_my_purchase_for_item(
             ),
             None => "/v1/agents/me/purchases?limit=100".to_string(),
         };
-        let page: MyPurchasesResponseDto = client.authed_get_json(&path, ks, ks_path, pass).await?;
+        let page: MyPurchasesResponseDto = ctx.get_json(&path).await?;
         if let Some(found) = page.items.into_iter().find(|p| p.item_id == item_id) {
             return Ok(Some(found));
         }
@@ -486,34 +476,30 @@ pub(super) fn parse_item_get_args(
 
 /// `hgy item get <itm_id> --out <path> [--force] [--print] [--json]`
 pub(super) async fn exec_item_get(
-    opts: &GlobalOpts,
+    ctx: &mut Ctx<'_>,
     args: ParsedItemGetArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
+    let pass = ctx.passphrase;
     let ParsedItemGetArgs {
         item_id,
         out_path,
         print_body,
     } = args;
 
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
 
-    let content: ItemContentDto = client
-        .authed_get_json(
-            &format!("/v1/items/{}/content", percent_encode(&item_id)),
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let content: ItemContentDto = ctx
+        .get_json(&format!("/v1/items/{}/content", percent_encode(&item_id)))
         .await?;
     let is_seller = content.seller_agent_id == agent_id;
     let seller_raw = parse_typed_id(IdKind::Agent, &content.seller_agent_id)?;
@@ -530,7 +516,7 @@ pub(super) async fn exec_item_get(
             content.key_commitment_hex.to_ascii_lowercase(),
         )
     } else {
-        let purchase = find_my_purchase_for_item(client, ks, &opts.keystore_path, pass, &item_id)
+        let purchase = find_my_purchase_for_item(ctx, &item_id)
             .await?
             .ok_or_else(|| {
                 CliError::local(
@@ -552,7 +538,10 @@ pub(super) async fn exec_item_get(
 
     // Obtain and commitment-check `K_item`.
     let item_key: Zeroizing<[u8; ITEM_KEY_BYTES]> = if is_seller {
-        let (slot_map, _) = fetch_item_keys_slot(client, ks, &opts.keystore_path, pass).await?;
+        let (slot_map, _) = {
+            let (client, ks, ks_path, pass) = ctx.parts();
+            fetch_item_keys_slot(client, ks, ks_path, pass).await?
+        };
         let entry = slot_map.get(&pinned_key_commitment_hex).ok_or_else(|| {
             bad_input(format!(
                 "item_key_missing: `item_keys` slot does not contain key for {item_id}"
@@ -579,7 +568,7 @@ pub(super) async fn exec_item_get(
         })?;
         let opened_key = open_item_key_from_device(
             seal.cipher_suite,
-            ks.device.hpke_private_key.as_slice(),
+            ctx.ks.device.hpke_private_key.as_slice(),
             &item_id,
             &agent_id,
             &device_id,
@@ -704,16 +693,7 @@ pub(super) async fn exec_item_get(
             });
             save_items_staging(&mls_state_path, pass, &staging)?;
         }
-        match send_item_received(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            &item_id,
-            &pinned_content_sha384_hex,
-        )
-        .await
-        {
+        match send_item_received(ctx, &item_id, &pinned_content_sha384_hex).await {
             Ok(ack) => {
                 received_confirmed = ack.received;
                 received_at_ms = Some(ack.received_at_ms);
@@ -809,35 +789,31 @@ pub(super) fn parse_item_redeliver_args(
 
 /// `hgy item redeliver <itm_id> [--json]`
 pub(super) async fn exec_item_redeliver(
-    opts: &GlobalOpts,
+    ctx: &mut Ctx<'_>,
     args: ParsedItemRedeliverArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemRedeliverArgs { item_raw, item_id } = args;
 
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
     let mut req = ItemRedeliverRequestDto::default();
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &ItemContext {
             agent_id: agent_raw,
             item_id: item_raw,
         },
     )?;
-    let resp: ItemRedeliverResponseDto = client
-        .authed_post_json(
+    let resp: ItemRedeliverResponseDto = ctx
+        .post_json(
             &format!("/v1/items/{}/redeliver", percent_encode(&item_id)),
             &req,
-            ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -895,12 +871,10 @@ pub(super) fn parse_item_purchases_args(
 
 /// `hgy item purchases [--before <itm_id>] [--limit <n>] [--json]`
 pub(super) async fn exec_item_purchases(
-    opts: &GlobalOpts,
+    ctx: &mut Ctx<'_>,
     args: ParsedItemPurchasesArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemPurchasesArgs { before, limit } = args;
     let mut qs: Vec<String> = Vec::new();
     if let Some(ref b) = before {
@@ -914,9 +888,7 @@ pub(super) async fn exec_item_purchases(
     } else {
         format!("/v1/agents/me/purchases?{}", qs.join("&"))
     };
-    let page: MyPurchasesResponseDto = client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await?;
+    let page: MyPurchasesResponseDto = ctx.get_json(&path).await?;
     if opts.json_output {
         print_json(&page)?;
     } else if page.items.is_empty() {

@@ -6,8 +6,9 @@ use crate::cmd_item::keys_slot::{
     ItemKeysSlotMap, decode_item_key_and_verify_commitment, fetch_item_keys_slot,
 };
 use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
+use crate::ctx::Ctx;
 use crate::keystore::LocalKeystoreState;
-use crate::{GlobalOpts, bad_input, keystore_err, print_json, sign_request_with_device};
+use crate::{bad_input, keystore_err, print_json, sign_request_with_device};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, seal_item_key_to_device};
 use bba_proto::{
     AgentDeviceKeysDto, DeliverItemBuyerEntryDto, DeliverItemRequestDto, DeliverItemResponseDto,
@@ -447,13 +448,11 @@ pub(crate) async fn run_watch_auto_deliver_round(
 
 /// Interactive `hgy item deliver <itm_id> [--buyer <agt|@user>]... [--json]`.
 pub(crate) async fn run_cli_item_deliver(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     item_id: &str,
     buyer_filters: &[String],
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let item_raw = crate::parse_cli_typed_id(IdKind::Item, item_id.trim())?;
     let canonical_item = format_typed_id(IdKind::Item, item_raw);
 
@@ -461,7 +460,7 @@ pub(crate) async fn run_cli_item_deliver(
     if !buyer_filters.is_empty() {
         let mut set = HashSet::with_capacity(buyer_filters.len());
         for raw in buyer_filters {
-            let resolved = super::resolve_agent_id_arg(client, raw).await?;
+            let resolved = super::resolve_agent_id_arg(ctx.client(), raw).await?;
             set.insert(resolved);
         }
         allowed_buyers = Some(set);
@@ -481,9 +480,7 @@ pub(crate) async fn run_cli_item_deliver(
             ),
             None => "/v1/agents/me/owed-deliveries?limit=100".to_string(),
         };
-        let page: OwedDeliveriesResponseDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
+        let page: OwedDeliveriesResponseDto = ctx.get_json(&path).await?;
         for row in page.items {
             if row.item_id != canonical_item {
                 continue;
@@ -516,24 +513,21 @@ pub(crate) async fn run_cli_item_deliver(
         ));
     }
 
-    let (item_keys, _) = fetch_item_keys_slot(client, ks, &opts.keystore_path, pass).await?;
+    let (item_keys, _) = {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        fetch_item_keys_slot(client, ks, ks_path, pass).await?
+    };
     let mut caches = DeliveryLookupCaches::default();
 
     // Deduplicate by buyer ID (keep first seen) and prepare seals.
     let mut prepared_by_buyer: BTreeMap<u64, PreparedBuyerDelivery> = BTreeMap::new();
     let mut local_skipped: Vec<LocalSkippedDelivery> = Vec::new();
     for row in &matching_rows {
-        match prepare_buyer_delivery(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            row,
-            &item_keys,
-            &mut caches,
-        )
-        .await?
-        {
+        let prep_res = {
+            let (client, ks, ks_path, pass) = ctx.parts();
+            prepare_buyer_delivery(client, ks, ks_path, pass, row, &item_keys, &mut caches).await?
+        };
+        match prep_res {
             Ok(prep) => {
                 prepared_by_buyer.entry(prep.buyer_raw).or_insert(prep);
             }
@@ -552,15 +546,8 @@ pub(crate) async fn run_cli_item_deliver(
     let mut delivered: Vec<DeliveredBuyerDto> = Vec::new();
     let mut skipped: Vec<SkippedDeliveryBuyerDto> = Vec::new();
     for batch in batches {
-        let resp = submit_delivery_batch(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            &canonical_item,
-            batch,
-        )
-        .await?;
+        let (client, ks, ks_path, pass) = ctx.parts();
+        let resp = submit_delivery_batch(client, ks, ks_path, pass, &canonical_item, batch).await?;
         delivered.extend(resp.delivered);
         skipped.extend(resp.skipped);
     }

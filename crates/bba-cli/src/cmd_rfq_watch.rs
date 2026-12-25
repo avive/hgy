@@ -8,11 +8,8 @@
 use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
-use crate::keystore::load_keystore;
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
-    sign_request_with_device,
-};
+use crate::ctx::Ctx;
+use crate::{GlobalOpts, bad_input, next_parse, next_str, sign_request_with_device};
 use bba_crypto::RfqWatchContext;
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -545,9 +542,9 @@ async fn cmd_rfq_watch_add(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -568,17 +565,15 @@ async fn cmd_rfq_watch_add(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut body,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let view: RfqWatchViewDto = client
-        .authed_post_json("/v1/rfq-watches", &body, &mut ks, &opts.keystore_path, pass)
-        .await?;
-    let open_matches = check_open_rfq_matches(&client, &body, view.lat, view.lon, agent_raw).await;
+    let view: RfqWatchViewDto = ctx.post_json("/v1/rfq-watches", &body).await?;
+    let open_matches =
+        check_open_rfq_matches(ctx.client(), &body, view.lat, view.lon, agent_raw).await;
     if opts.json_output {
         let out = merge_open_matches_json(&view, &open_matches, "rfq_ids");
         crate::print_json(&out)?;
@@ -635,12 +630,8 @@ async fn cmd_rfq_watch_list(
         format!("/v1/rfq-watches?{}", query.join("&"))
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: RfqWatchListResponseDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let resp: RfqWatchListResponseDto = ctx.get_json(&path).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -710,9 +701,9 @@ async fn cmd_rfq_watch_remove(
     let watch_raw = crate::parse_cli_typed_id(IdKind::SellerRfqWatch, &watch_id)
         .map_err(|_| CliError::local(ErrorCode::InvalidIdPrefix, "expected srq_... watch ID"))?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -720,21 +711,17 @@ async fn cmd_rfq_watch_remove(
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let mut body = DeleteRfqWatchRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut body,
         &RfqWatchContext {
             agent_id: agent_raw,
             watch_id: watch_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: DeleteRfqWatchResponseDto = client
-        .authed_post_json(
+    let resp: DeleteRfqWatchResponseDto = ctx
+        .post_json(
             &format!("/v1/rfq-watches/{}/delete", percent_encode(&watch_id)),
             &body,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {

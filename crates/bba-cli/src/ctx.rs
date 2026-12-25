@@ -63,7 +63,11 @@ impl<'a> Ctx<'a> {
             .get_or_insert_with(|| BbaHttpClient::from_opts(opts))
     }
 
-    fn parts(&mut self) -> (&BbaHttpClient, &mut LocalKeystoreState, &'a Path, &'a [u8]) {
+    /// Borrow the lazily initialized HTTP client, mutable keystore, keystore path, and passphrase
+    /// together for unmigrated helpers and one-off client methods.
+    pub(crate) fn parts(
+        &mut self,
+    ) -> (&BbaHttpClient, &mut LocalKeystoreState, &'a Path, &'a [u8]) {
         let opts = self.opts;
         let client = self
             .client

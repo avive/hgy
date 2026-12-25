@@ -8,11 +8,12 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_state::write_atomic_private_file;
 use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json};
-use crate::keystore::{LocalKeystoreState, load_keystore};
-use crate::{GlobalOpts, bad_input, keystore_err, next_str, parse_arg_err, require_passphrase};
+use crate::keystore::LocalKeystoreState;
+use crate::{GlobalOpts, bad_input, keystore_err, next_str, parse_arg_err};
 use bba_crypto::{
     HpkePrivateKey, open_multi_device_personal_state, open_private_list_meta, random_bytes,
 };
@@ -38,19 +39,13 @@ const MAX_EXPORT_429_BACKOFF_MS: u64 = 65_000;
 const MAX_EXPORT_429_TOTAL_WAIT_MS: u64 = 180_000;
 
 async fn fetch_export_page_with_backoff(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     path: &str,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
 ) -> Result<AgentExportPageDto, CliError> {
     let mut attempt = 0usize;
     let mut waited_ms = 0u64;
     loop {
-        match client
-            .authed_get_json::<AgentExportPageDto>(path, ks, &opts.keystore_path, pass)
-            .await
-        {
+        match ctx.get_json::<AgentExportPageDto>(path).await {
             Ok(page) => return Ok(page),
             Err(err)
                 if err.body.code == ErrorCode::RateLimited && attempt < MAX_EXPORT_429_RETRIES =>
@@ -510,27 +505,21 @@ pub(crate) async fn cmd_export(
             .collect()
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore has no registered agent_id"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("keystore has no registered device_id"))?;
-    let client = BbaHttpClient::from_opts(opts);
 
     // Fetch manifest first before creating output directories on disk.
-    let manifest_page: AgentExportPageDto = fetch_export_page_with_backoff(
-        &client,
-        "/v1/agents/me/export?section=manifest",
-        &mut ks,
-        opts,
-        pass,
-    )
-    .await?;
+    let manifest_page: AgentExportPageDto =
+        fetch_export_page_with_backoff(&mut ctx, "/v1/agents/me/export?section=manifest").await?;
 
     create_or_harden_private_dir(&out_dir, true)?;
 
@@ -595,10 +584,8 @@ pub(crate) async fn cmd_export(
                 ),
                 None => format!("/v1/agents/me/export?section={sec_name}&limit=100"),
             };
-            let page: AgentExportPageDto = match fetch_export_page_with_backoff(
-                &client, &path, &mut ks, opts, pass,
-            )
-            .await
+            let page: AgentExportPageDto = match fetch_export_page_with_backoff(&mut ctx, &path)
+                .await
             {
                 Ok(p) => p,
                 Err(err) => {
@@ -625,13 +612,14 @@ pub(crate) async fn cmd_export(
                     if let Some(dw) = dec_writer.as_mut() {
                         match section {
                             ExportSection::PersonalState => {
-                                let row =
-                                    decrypt_personal_state_entry(&agent_id, &device_id, &ks, item);
+                                let row = decrypt_personal_state_entry(
+                                    &agent_id, &device_id, &ctx.ks, item,
+                                );
                                 dw.write_json_line(&row)?;
                                 dec_count += 1;
                             }
                             ExportSection::Lists => {
-                                if let Some(row) = decrypt_private_list_entry(&ks, item) {
+                                if let Some(row) = decrypt_private_list_entry(&ctx.ks, item) {
                                     dw.write_json_line(&row)?;
                                     dec_count += 1;
                                 }
@@ -642,12 +630,13 @@ pub(crate) async fn cmd_export(
                                     item.clone(),
                                 ) {
                                     Ok(sealed) => {
+                                        let (client, ks, ks_path, pass) = ctx.parts();
                                         let row = match inbox_decrypt_ctx
                                             .decrypt_and_frame(
                                                 &sealed,
-                                                &client,
-                                                &mut ks,
-                                                &opts.keystore_path,
+                                                client,
+                                                ks,
+                                                ks_path,
                                                 pass,
                                                 post_decrypt_cfg.as_ref(),
                                                 true,
@@ -665,7 +654,10 @@ pub(crate) async fn cmd_export(
                                                     && sealed.burned_on_read != Some(true)
                                                     && let Ok(Some(decrypted)) = mls_batch
                                                         .decrypt_for_export(
-                                                            opts, &ks, pass, &sealed,
+                                                            opts,
+                                                            &ctx.ks,
+                                                            ctx.passphrase,
+                                                            &sealed,
                                                         )
                                                 {
                                                     let plain = decrypted

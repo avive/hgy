@@ -35,12 +35,13 @@ use crate::cmd_item::staging::{
     load_items_staging, save_items_staging,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{
     check_pre_pay_guardrail, enforce_accountless_read_pre_send, enforce_pre_send_hook,
     extract_confirmed_tx_hash, load_hooks_config_for_read_opts,
     resolve_authoritative_payment_details,
 };
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::load_keystore;
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
@@ -364,10 +365,7 @@ pub(crate) async fn cmd_item(
         }
     };
 
-    let pass = require_passphrase(opts)?.to_vec();
-    let pass_z = Zeroizing::new(pass);
-    let mut ks = load_keystore(&opts.keystore_path, &pass_z).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     // Design Doc 06 §4 *Recovery* & *Slot pruning*: run pending staging recovery (failing closed
     // on foreign origin/agent staging files!) and best-effort slot pruning on every authenticated
@@ -378,49 +376,30 @@ pub(crate) async fn cmd_item(
         ParsedItemAuthCmd::Create(args) => Some(args.input_fingerprint_hex.as_str()),
         _ => None,
     };
-    let matched_create =
-        recover_pending_staging_with_match(opts, &client, &mut ks, &pass_z, create_fp).await?;
-    let _ = prune_item_keys_slot(opts, &client, &mut ks, &pass_z).await;
+    let matched_create = recover_pending_staging_with_match(&mut ctx, create_fp).await?;
+    {
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
+        let _ = prune_item_keys_slot(opts_ref, client, ks, pass).await;
+    }
 
     match parsed {
         ParsedItemAuthCmd::Create(args) => match matched_create {
-            MatchedCreateRecovery::Recovered(item) => finish_item_create_output(opts, &item),
+            MatchedCreateRecovery::Recovered(item) => finish_item_create_output(ctx.opts, &item),
             MatchedCreateRecovery::StillPending(err) => Err(err),
-            MatchedCreateRecovery::None => {
-                exec_item_create(opts, *args, &client, &mut ks, &pass_z).await
-            }
+            MatchedCreateRecovery::None => exec_item_create(&mut ctx, *args).await,
         },
-        ParsedItemAuthCmd::Update(args) => {
-            exec_item_update(opts, *args, &client, &mut ks, &pass_z).await
-        }
-        ParsedItemAuthCmd::Buy(args) => exec_item_buy(opts, args, &client, &mut ks, &pass_z).await,
-        ParsedItemAuthCmd::Sales(args) => {
-            exec_item_sales(opts, args, &client, &mut ks, &pass_z).await
-        }
-        ParsedItemAuthCmd::Owed(args) => {
-            exec_item_owed(opts, args, &client, &mut ks, &pass_z).await
-        }
+        ParsedItemAuthCmd::Update(args) => exec_item_update(&mut ctx, *args).await,
+        ParsedItemAuthCmd::Buy(args) => exec_item_buy(&mut ctx, args).await,
+        ParsedItemAuthCmd::Sales(args) => exec_item_sales(&mut ctx, args).await,
+        ParsedItemAuthCmd::Owed(args) => exec_item_owed(&mut ctx, args).await,
         ParsedItemAuthCmd::Deliver(args) => {
-            run_cli_item_deliver(
-                opts,
-                &client,
-                &mut ks,
-                &pass_z,
-                &args.raw_item_id,
-                &args.buyers,
-            )
-            .await
+            run_cli_item_deliver(&mut ctx, &args.raw_item_id, &args.buyers).await
         }
-        ParsedItemAuthCmd::Get(args) => exec_item_get(opts, args, &client, &mut ks, &pass_z).await,
-        ParsedItemAuthCmd::Redeliver(args) => {
-            exec_item_redeliver(opts, args, &client, &mut ks, &pass_z).await
-        }
-        ParsedItemAuthCmd::Refund(args) => {
-            exec_item_refund(opts, args, &client, &mut ks, &pass_z).await
-        }
-        ParsedItemAuthCmd::Purchases(args) => {
-            exec_item_purchases(opts, args, &client, &mut ks, &pass_z).await
-        }
+        ParsedItemAuthCmd::Get(args) => exec_item_get(&mut ctx, args).await,
+        ParsedItemAuthCmd::Redeliver(args) => exec_item_redeliver(&mut ctx, args).await,
+        ParsedItemAuthCmd::Refund(args) => exec_item_refund(&mut ctx, args).await,
+        ParsedItemAuthCmd::Purchases(args) => exec_item_purchases(&mut ctx, args).await,
     }
 }
 
@@ -669,13 +648,9 @@ async fn parse_item_create_args(
 }
 
 /// `hgy item create` execution step after flag parsing, local validation, and staging recovery.
-async fn exec_item_create(
-    opts: &GlobalOpts,
-    args: ParsedItemCreateArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-) -> Result<(), CliError> {
+async fn exec_item_create(ctx: &mut Ctx<'_>, args: ParsedItemCreateArgs) -> Result<(), CliError> {
+    let opts = ctx.opts;
+    let pass = ctx.passphrase;
     let ParsedItemCreateArgs {
         clean_title,
         clean_desc,
@@ -689,11 +664,13 @@ async fn exec_item_create(
     } = args;
 
     // Seal body under fresh K_item, random 16 B salt, and random 12 B nonce.
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
@@ -733,7 +710,8 @@ async fn exec_item_create(
         content_sha384_hex,
         key_commitment_hex: key_commitment_hex.clone(),
     };
-    let (request_body_json, created_at_ms) = build_signed_create_item_json(ks, &create_fields)?;
+    let (request_body_json, created_at_ms) =
+        build_signed_create_item_json(&ctx.ks, &create_fields)?;
     let idempotency_key = fresh_item_idempotency_key()?;
 
     // Design Doc 06 §4 *Staging*: write staging record to `items-staging.enc` BEFORE sending
@@ -763,16 +741,7 @@ async fn exec_item_create(
     save_items_staging(&mls_state_path, pass, &staging)?;
 
     // Merge K_item into the encrypted `item_keys` slot (with CAS version check) BEFORE POSTing.
-    if let Err(err) = merge_item_key_into_slot(
-        client,
-        ks,
-        &opts.keystore_path,
-        pass,
-        &key_commitment_hex,
-        &item_key_b64,
-        None,
-    )
-    .await
+    if let Err(err) = merge_item_key_into_slot(ctx, &key_commitment_hex, &item_key_b64, None).await
     {
         // If the slot is full (`PayloadTooLarge`), roll back the unsent staging record so a
         // subsequent `hgy item` command doesn't keep retrying an over-capacity slot write.
@@ -787,14 +756,11 @@ async fn exec_item_create(
 
     // POST exact staged request bytes with `Idempotency-Key`.
     let headers = [("Idempotency-Key", idempotency_key.as_str())];
-    let (created, _): (ItemDto, _) = match client
-        .authed_post_raw_json_bytes_with_headers_and_response(
+    let (created, _): (ItemDto, _) = match ctx
+        .post_raw_json_bytes_with_headers_and_response(
             "/v1/items",
             request_body_json.as_bytes(),
             &headers,
-            ks,
-            &opts.keystore_path,
-            pass,
         )
         .await
     {
@@ -822,14 +788,9 @@ async fn exec_item_create(
                     .pending_creates
                     .retain(|r| r.key_commitment_hex != key_commitment_hex);
                 let _ = save_items_staging(&mls_state_path, pass, &staging);
-                let _ = crate::cmd_item::keys_slot::remove_item_key_from_slot(
-                    client,
-                    ks,
-                    &opts.keystore_path,
-                    pass,
-                    &key_commitment_hex,
-                )
-                .await;
+                let _ =
+                    crate::cmd_item::keys_slot::remove_item_key_from_slot(ctx, &key_commitment_hex)
+                        .await;
             }
             return Err(err);
         }
@@ -842,10 +803,7 @@ async fn exec_item_create(
     // while the item is live on the server; the next `hgy item` command recovers via
     // `?commitment=`.
     if let Err(err) = merge_item_key_into_slot(
-        client,
-        ks,
-        &opts.keystore_path,
-        pass,
+        ctx,
         &key_commitment_hex,
         &item_key_b64,
         Some(&created.item_id),
@@ -1250,13 +1208,8 @@ async fn parse_item_update_args(
 }
 
 /// `hgy item update` execution step after flag parsing and staging recovery.
-async fn exec_item_update(
-    opts: &GlobalOpts,
-    args: ParsedItemUpdateArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-) -> Result<(), CliError> {
+async fn exec_item_update(ctx: &mut Ctx<'_>, args: ParsedItemUpdateArgs) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemUpdateArgs {
         item_raw,
         item_id,
@@ -1269,12 +1222,14 @@ async fn exec_item_update(
     } = args;
 
     // Read current card to obtain optimistic CAS `expected_version`.
-    let current: ItemDto = client
+    let current: ItemDto = ctx
+        .client()
         .get_json(&format!("/v1/items/{}", percent_encode(&item_id)), None)
         .await?;
     let expected_version = current.version;
 
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -1291,25 +1246,20 @@ async fn exec_item_update(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &ItemContext {
             agent_id: agent_raw,
             item_id: item_raw,
         },
     )?;
-    let updated: ItemDto = client
-        .authed_patch_json(
-            &format!("/v1/items/{}", percent_encode(&item_id)),
-            &req,
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let updated: ItemDto = ctx
+        .patch_json(&format!("/v1/items/{}", percent_encode(&item_id)), &req)
         .await?;
 
     // If the item was just deleted, prune `item_keys` immediately (best-effort).
     if updated.state == ItemState::Deleted {
+        let (client, ks, _, pass) = ctx.parts();
         let _ = prune_item_keys_slot(opts, client, ks, pass).await;
     }
 
@@ -1384,13 +1334,8 @@ fn parse_item_sales_args(
 }
 
 /// `hgy item sales <itm_id> [--state owed|all] [--after <agt_id>] [--limit <n>] [--json]`
-async fn exec_item_sales(
-    opts: &GlobalOpts,
-    args: ParsedItemSalesArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-) -> Result<(), CliError> {
+async fn exec_item_sales(ctx: &mut Ctx<'_>, args: ParsedItemSalesArgs) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemSalesArgs {
         item_id,
         state,
@@ -1417,9 +1362,7 @@ async fn exec_item_sales(
             qs.join("&")
         )
     };
-    let page: ItemSalesResponseDto = client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await?;
+    let page: ItemSalesResponseDto = ctx.get_json(&path).await?;
     if opts.json_output {
         print_json(&page)?;
     } else if page.items.is_empty() {
@@ -1489,13 +1432,8 @@ fn parse_item_owed_args(
 }
 
 /// `hgy item owed [--after <itm_id>:<agt_id>] [--limit <n>] [--json]`
-async fn exec_item_owed(
-    opts: &GlobalOpts,
-    args: ParsedItemOwedArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-) -> Result<(), CliError> {
+async fn exec_item_owed(ctx: &mut Ctx<'_>, args: ParsedItemOwedArgs) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemOwedArgs { after, limit } = args;
     let mut qs: Vec<String> = Vec::new();
     if let Some(ref cur) = after {
@@ -1509,9 +1447,7 @@ async fn exec_item_owed(
     } else {
         format!("/v1/agents/me/owed-deliveries?{}", qs.join("&"))
     };
-    let page: OwedDeliveriesResponseDto = client
-        .authed_get_json(&path, ks, &opts.keystore_path, pass)
-        .await?;
+    let page: OwedDeliveriesResponseDto = ctx.get_json(&path).await?;
     if opts.json_output {
         print_json(&page)?;
     } else if page.items.is_empty() {
@@ -1601,10 +1537,7 @@ pub(super) fn advance_item_scan_cursor(
 /// Locate a buyer's sale record via `GET /v1/items/{id}/purchases?state=all`, paging through all
 /// pages until the buyer is found or `has_more` is false.
 async fn find_sale_for_buyer(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &std::path::Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     item_id: &str,
     buyer_agent_id: &str,
 ) -> Result<Option<ItemSaleDto>, CliError> {
@@ -1622,7 +1555,7 @@ async fn find_sale_for_buyer(
                 percent_encode(item_id)
             ),
         };
-        let page: ItemSalesResponseDto = client.authed_get_json(&path, ks, ks_path, pass).await?;
+        let page: ItemSalesResponseDto = ctx.get_json(&path).await?;
         if let Some(sale) = page
             .items
             .into_iter()
@@ -1696,22 +1629,17 @@ fn parse_item_refund_args(
 }
 
 /// `hgy item refund <itm_id> --buyer <agt|@user> [--proof <x402-proof>] [--json]`
-async fn exec_item_refund(
-    opts: &GlobalOpts,
-    args: ParsedItemRefundArgs,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-) -> Result<(), CliError> {
+async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let ParsedItemRefundArgs {
         item_raw,
         item_id,
         raw_buyer,
         proof,
     } = args;
-    let buyer_id = resolve_agent_id_arg(client, &raw_buyer).await?;
+    let buyer_id = resolve_agent_id_arg(ctx.client(), &raw_buyer).await?;
 
-    let sale = find_sale_for_buyer(client, ks, &opts.keystore_path, pass, &item_id, &buyer_id)
+    let sale = find_sale_for_buyer(ctx, &item_id, &buyer_id)
         .await?
         .ok_or_else(|| {
             CliError::local(
@@ -1744,14 +1672,15 @@ async fn exec_item_refund(
         None
     };
 
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
     let path = format!("/v1/items/{}/refund", percent_encode(&item_id));
 
-    let ctx = ItemRefundContext {
+    let sign_ctx = ItemRefundContext {
         agent_id: agent_raw,
         item_id: item_raw,
         payment_proof: effective_proof.to_string(),
@@ -1765,21 +1694,14 @@ async fn exec_item_refund(
 
     let mut attempt = 0usize;
     let (resp, resp_headers): (ItemRefundReceiptDto, _) = loop {
-        if let Err(e) = sign_request_with_device(ks, &mut req, &ctx) {
+        if let Err(e) = sign_request_with_device(&ctx.ks, &mut req, &sign_ctx) {
             if let Some(ref r) = pre_pay_receipt {
                 r.release_pre_dispatch();
             }
             return Err(e);
         }
-        match client
-            .authed_post_json_with_headers_and_response(
-                &path,
-                &req,
-                &[],
-                ks,
-                &opts.keystore_path,
-                pass,
-            )
+        match ctx
+            .post_json_with_headers_and_response(&path, &req, &[])
             .await
         {
             Ok(v) => break v,

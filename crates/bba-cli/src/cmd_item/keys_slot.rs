@@ -7,6 +7,7 @@ use crate::cmd_item::staging::{
     ItemsStagingFileV1, build_signed_create_item_json, fresh_item_idempotency_key,
     hex_encode_lower, load_items_staging, save_items_staging,
 };
+use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
@@ -99,15 +100,13 @@ pub(crate) async fn fetch_item_keys_slot(
 /// optimistic CAS retry (up to 3 attempts on `STALE_VERSION`, retryable `CONFLICT`, or ambiguous
 /// write errors). Returns `(changed, final_version, final_map)`.
 pub(crate) async fn commit_item_keys_mutation<F>(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     mut mutate: F,
 ) -> Result<(bool, u64, ItemKeysSlotMap), CliError>
 where
     F: FnMut(&mut ItemKeysSlotMap) -> bool,
 {
+    let (client, ks, ks_path, pass) = ctx.parts();
     let outcome =
         mutate_slot::<ItemKeysSlotMap, _>(client, ks, ks_path, pass, None, |map| Ok(mutate(map)))
             .await?;
@@ -150,16 +149,13 @@ pub(crate) fn decode_item_key_and_verify_commitment(
 /// Merge or update a single `(key_commitment_hex -> K_item, optional item_id)` entry in the
 /// seller's `item_keys` personal-state slot.
 pub(crate) async fn merge_item_key_into_slot(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     key_commitment_hex: &str,
     item_key_b64: &str,
     item_id: Option<&str>,
 ) -> Result<u64, CliError> {
     let key_norm = key_commitment_hex.to_ascii_lowercase();
-    let (_, version, _) = commit_item_keys_mutation(client, ks, ks_path, pass, |map| {
+    let (_, version, _) = commit_item_keys_mutation(ctx, |map| {
         if let Some(existing) = map.get_mut(&key_norm) {
             let mut changed = false;
             if existing.k != item_key_b64 {
@@ -192,17 +188,11 @@ pub(crate) async fn merge_item_key_into_slot(
 /// Remove a single `key_commitment_hex` entry from `item_keys` (used when an uncommitted staging
 /// record older than 24 hours is dropped).
 pub(crate) async fn remove_item_key_from_slot(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     key_commitment_hex: &str,
 ) -> Result<(), CliError> {
     let key_norm = key_commitment_hex.to_ascii_lowercase();
-    let _ = commit_item_keys_mutation(client, ks, ks_path, pass, |map| {
-        map.remove(&key_norm).is_some()
-    })
-    .await?;
+    let _ = commit_item_keys_mutation(ctx, |map| map.remove(&key_norm).is_some()).await?;
     Ok(())
 }
 
@@ -424,14 +414,12 @@ fn is_stale_create_signature_error(err: &CliError, age_since_sign_ms: u64) -> bo
 
 /// Sign and submit `POST /v1/items/{id}/received` for one buyer purchase.
 pub(crate) async fn send_item_received(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     item_id: &str,
     content_sha384_hex: &str,
 ) -> Result<ItemReceivedResponseDto, CliError> {
-    let agent_id = ks
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -442,7 +430,7 @@ pub(crate) async fn send_item_received(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &ItemContext {
             agent_id: agent_raw,
@@ -450,9 +438,7 @@ pub(crate) async fn send_item_received(
         },
     )?;
     let path = format!("/v1/items/{}/received", percent_encode(item_id));
-    client
-        .authed_post_json(&path, &req, ks, ks_path, pass)
-        .await
+    ctx.post_json(&path, &req).await
 }
 
 /// Outcome when `recover_pending_staging_with_match` checks whether a pending staged create
@@ -474,17 +460,18 @@ pub(crate) enum MatchedCreateRecovery {
 /// transient lookup failure returns the recovered item or surfaces the pending error rather than
 /// generating a fresh key and creating a duplicate listing.
 pub(crate) async fn recover_pending_staging_with_match(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     match_create_fingerprint: Option<&str>,
 ) -> Result<MatchedCreateRecovery, CliError> {
-    let agent_id = ks
+    let opts = ctx.opts;
+    let pass = ctx.passphrase;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
@@ -515,19 +502,13 @@ pub(crate) async fn recover_pending_staging_with_match(
             "/v1/agents/me/items?commitment={}",
             percent_encode(&rec.key_commitment_hex)
         );
-        match client
-            .authed_get_json::<ItemDto>(&lookup_path, ks, &opts.keystore_path, pass)
-            .await
-        {
+        match ctx.get_json::<ItemDto>(&lookup_path).await {
             Ok(found) => {
                 // Item already exists on server (listed, withdrawn, or deleted): link item_id in
                 // `item_keys` slot and drop staging record ONLY after the slot save succeeds so
                 // a transient slot error never drops the sole copy of `K_item`.
                 match merge_item_key_into_slot(
-                    client,
-                    ks,
-                    &opts.keystore_path,
-                    pass,
+                    ctx,
                     &rec.key_commitment_hex,
                     &rec.item_key_b64,
                     Some(&found.item_id),
@@ -566,29 +547,14 @@ pub(crate) async fn recover_pending_staging_with_match(
 
         if now.saturating_sub(rec.created_at_ms) >= STAGED_CREATE_MAX_AGE_MS {
             // Older than 24h with no item on server: drop staging record and remove slot entry.
-            let _ = remove_item_key_from_slot(
-                client,
-                ks,
-                &opts.keystore_path,
-                pass,
-                &rec.key_commitment_hex,
-            )
-            .await;
+            let _ = remove_item_key_from_slot(ctx, &rec.key_commitment_hex).await;
             dirty = true;
             continue;
         }
 
         // Ensure `K_item` is merged into `item_keys` before re-sending the staged create request.
-        if let Err(err) = merge_item_key_into_slot(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            &rec.key_commitment_hex,
-            &rec.item_key_b64,
-            None,
-        )
-        .await
+        if let Err(err) =
+            merge_item_key_into_slot(ctx, &rec.key_commitment_hex, &rec.item_key_b64, None).await
         {
             if is_match {
                 matched_create = MatchedCreateRecovery::StillPending(err);
@@ -598,23 +564,17 @@ pub(crate) async fn recover_pending_staging_with_match(
         }
 
         let headers = [("Idempotency-Key", rec.idempotency_key.as_str())];
-        match client
-            .authed_post_raw_json_bytes_with_headers_and_response::<ItemDto>(
+        match ctx
+            .post_raw_json_bytes_with_headers_and_response::<ItemDto>(
                 "/v1/items",
                 rec.request_body_json.as_bytes(),
                 &headers,
-                ks,
-                &opts.keystore_path,
-                pass,
             )
             .await
         {
             Ok((created, _)) => {
                 match merge_item_key_into_slot(
-                    client,
-                    ks,
-                    &opts.keystore_path,
-                    pass,
+                    ctx,
                     &rec.key_commitment_hex,
                     &rec.item_key_b64,
                     Some(&created.item_id),
@@ -650,7 +610,7 @@ pub(crate) async fn recover_pending_staging_with_match(
                 // and submit.
                 let new_idem = fresh_item_idempotency_key()?;
                 let fields = rec.extract_create_fields()?;
-                let (new_body, new_signed_at_ms) = build_signed_create_item_json(ks, &fields)?;
+                let (new_body, new_signed_at_ms) = build_signed_create_item_json(&ctx.ks, &fields)?;
                 rec.idempotency_key = new_idem;
                 rec.request_body_json = new_body;
                 rec.last_signed_at_ms = new_signed_at_ms;
@@ -669,23 +629,17 @@ pub(crate) async fn recover_pending_staging_with_match(
                 save_items_staging(&mls_state_path, pass, &snapshot)?;
 
                 let new_headers = [("Idempotency-Key", rec.idempotency_key.as_str())];
-                match client
-                    .authed_post_raw_json_bytes_with_headers_and_response::<ItemDto>(
+                match ctx
+                    .post_raw_json_bytes_with_headers_and_response::<ItemDto>(
                         "/v1/items",
                         rec.request_body_json.as_bytes(),
                         &new_headers,
-                        ks,
-                        &opts.keystore_path,
-                        pass,
                     )
                     .await
                 {
                     Ok((created, _)) => {
                         match merge_item_key_into_slot(
-                            client,
-                            ks,
-                            &opts.keystore_path,
-                            pass,
+                            ctx,
                             &rec.key_commitment_hex,
                             &rec.item_key_b64,
                             Some(&created.item_id),
@@ -736,14 +690,7 @@ pub(crate) async fn recover_pending_staging_with_match(
                     ) =>
             {
                 // Definitive non-retryable server rejection of this create: clean up staging + key.
-                let _ = remove_item_key_from_slot(
-                    client,
-                    ks,
-                    &opts.keystore_path,
-                    pass,
-                    &rec.key_commitment_hex,
-                )
-                .await;
+                let _ = remove_item_key_from_slot(ctx, &rec.key_commitment_hex).await;
                 dirty = true;
             }
             Err(err) => {
@@ -761,16 +708,7 @@ pub(crate) async fn recover_pending_staging_with_match(
     let mut remaining_received = Vec::new();
     let pending_received = std::mem::take(&mut staging.pending_received);
     for entry in pending_received {
-        match send_item_received(
-            client,
-            ks,
-            &opts.keystore_path,
-            pass,
-            &entry.item_id,
-            &entry.content_sha384_hex,
-        )
-        .await
-        {
+        match send_item_received(ctx, &entry.item_id, &entry.content_sha384_hex).await {
             Ok(_) => {
                 dirty = true;
             }

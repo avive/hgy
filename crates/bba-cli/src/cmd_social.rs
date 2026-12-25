@@ -10,6 +10,7 @@
 use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Value};
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -403,40 +404,32 @@ async fn cmd_social_follow(
     }
     validate_agent_target_syntax(&target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let caller_id_str = ks
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let (_, target_canonical, mut target_username) =
-        resolve_target_agent_id_with_username(&client, &target).await?;
+        resolve_target_agent_id_with_username(ctx.client(), &target).await?;
     let mut req = SocialFollowRequestDto {
         target_agent_id: target_canonical.clone(),
         action,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let resp: SocialFollowResponseDto = client
-        .authed_post_json(
-            "/v1/social/follow",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let resp: SocialFollowResponseDto = ctx.post_json("/v1/social/follow", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -450,8 +443,9 @@ async fn cmd_social_follow(
             && resp.target_agent_id == target_canonical
         {
             let mut cache = std::collections::HashMap::new();
+            let (client, ks, _, _) = ctx.parts();
             target_username =
-                resolve_agent_username_cached(&client, &ks, &mut cache, &resp.target_agent_id, 1)
+                resolve_agent_username_cached(client, ks, &mut cache, &resp.target_agent_id, 1)
                     .await;
         }
         let target = format_agent_display_from_response(
@@ -513,33 +507,31 @@ async fn cmd_social_block(
     })?;
     validate_agent_target_syntax(&target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let caller_id_str = ks
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let (_, target_canonical) = resolve_target_agent_id(&client, &target).await?;
+    let (_, target_canonical) = resolve_target_agent_id(ctx.client(), &target).await?;
     let mut req = SocialBlockRequestDto {
         target_agent_id: target_canonical,
         mode,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let resp: SocialBlockResponseDto = client
-        .authed_post_json("/v1/social/block", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: SocialBlockResponseDto = ctx.post_json("/v1/social/block", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -572,38 +564,30 @@ async fn cmd_social_remove_follower(
         target.ok_or_else(|| bad_input("usage: hgy social remove-follower <agt_id|@username>"))?;
     validate_agent_target_syntax(&target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let caller_id_str = ks
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let (_, follower_canonical) = resolve_target_agent_id(&client, &target).await?;
+    let (_, follower_canonical) = resolve_target_agent_id(ctx.client(), &target).await?;
     let mut req = RemoveFollowerRequestDto {
         follower_agent_id: follower_canonical,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let resp: RemoveFollowerResponseDto = client
-        .authed_post_json(
-            "/v1/social/remove-follower",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let resp: RemoveFollowerResponseDto = ctx.post_json("/v1/social/remove-follower", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -803,8 +787,7 @@ async fn cmd_social_blocks(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut path = "/v1/social/blocks".to_string();
     let mut sep = '?';
     if let Some(ref cur) = after {
@@ -817,10 +800,7 @@ async fn cmd_social_blocks(
         path.push_str(&format!("limit={lim}"));
     }
 
-    let client = BbaHttpClient::from_opts(opts);
-    let mut resp: SocialBlockListResponseDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut resp: SocialBlockListResponseDto = ctx.get_json(&path).await?;
     if opts.json_output {
         let mut pi_warnings: Vec<String> = Vec::new();
         for item in &mut resp.items {
@@ -886,17 +866,17 @@ async fn follow_or_unfollow_board_target(
 ) -> Result<(), CliError> {
     screen_outbound_arg(raw_target)?;
     let trimmed = raw_target.trim();
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let caller_id_str = ks
+    let caller_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let (board_canonical, board_slug) = if trimmed.starts_with("brd_") {
         let id = crate::parse_cli_typed_id(IdKind::Board, trimmed)?;
         (format_typed_id(IdKind::Board, id), None)
@@ -905,7 +885,8 @@ async fn follow_or_unfollow_board_target(
             .strip_prefix("b/")
             .unwrap_or(trimmed)
             .to_ascii_lowercase();
-        let board: BoardSummaryDto = client
+        let board: BoardSummaryDto = ctx
+            .client()
             .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
             .await?;
         let id = parse_typed_id(IdKind::Board, &board.board_id)?;
@@ -922,21 +903,13 @@ async fn follow_or_unfollow_board_target(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: caller_raw,
         },
     )?;
-    let resp: BoardFollowDto = client
-        .authed_post_json(
-            "/v1/following/boards",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let resp: BoardFollowDto = ctx.post_json("/v1/following/boards", &req).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
     } else {
@@ -973,8 +946,7 @@ async fn cmd_social_following_boards(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut path = "/v1/following/boards".to_string();
     let mut sep = '?';
     if let Some(ref cur) = after {
@@ -987,10 +959,7 @@ async fn cmd_social_following_boards(
         path.push_str(&format!("limit={lim}"));
     }
 
-    let client = BbaHttpClient::from_opts(opts);
-    let mut resp: FollowingBoardsPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut resp: FollowingBoardsPageDto = ctx.get_json(&path).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
             for item in &mut resp.items {
