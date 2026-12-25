@@ -1348,6 +1348,21 @@ impl MlsSession {
         }
     }
 
+    /// [`Self::open_if_exists`] in a `spawn_blocking` leaf worker, with its own limit for the wait for
+    /// `.bba-mls-state.lock`.
+    pub(crate) async fn open_if_exists_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        max_wait: Option<Duration>,
+    ) -> Result<Option<Self>, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("open mls state", move || {
+            Self::open_if_exists_from_params(&params, max_wait)
+        })
+        .await
+    }
+
     /// Open an existing `mls-state.enc` inside a `spawn_blocking` leaf worker, run `f` against the
     /// locked session (e.g., inspecting metadata or saving core state / pins), and release
     /// `.bba-mls-state.lock` before returning to the async caller.

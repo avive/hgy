@@ -3512,6 +3512,11 @@ impl MlsReadOnlyBatch {
         Ok(true)
     }
 
+    /// The last item could not be read because another `hgy` step holds the MLS state lock.
+    pub(crate) fn is_lock_blocked(&self) -> bool {
+        self.lock_blocked
+    }
+
     /// Async variant of [`Self::prepare`] running lock probing and `ReadOnlyMlsSnapshot` loading
     /// off Tokio worker threads.
     async fn prepare_async(

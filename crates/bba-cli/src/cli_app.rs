@@ -7479,6 +7479,24 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 .any(|s| s.cipher_suite == CipherSuiteId::MlsPqCnsa2Level5)
     };
 
+    if run_hooks {
+        let groups: Vec<String> = items
+            .iter()
+            .filter(|item| is_mls_item(item))
+            .filter_map(|item| item.context_id.clone())
+            .collect();
+        crate::waiting_welcomes::WaitingWelcomes::default()
+            .take(
+                "hgy inbox --run-hooks",
+                opts,
+                &client,
+                &mut ks,
+                pass,
+                &groups,
+            )
+            .await;
+    }
+
     // Load a strictly read-only, immediately-unlocked in-memory snapshot of `mls-state.enc` lazily
     // for plain-text `mls_channel` rendering, or for `--json` when at least one active
     // keyword/tag/account mute applies to an `mls_channel` item in this batch. Because

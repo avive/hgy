@@ -69,9 +69,9 @@ struct OpenedMls {
     is_unscreened: bool,
     /// Live `[post_decrypt]` accepted an explicit quarantine verdict on this MLS item.
     is_quarantined: bool,
-    /// A burn-on-read targeted group copy arrived while another `hgy` step held the local MLS
-    /// state lock: the server already burned its copy on SSE delivery, so we must never hand back
-    /// the claim and skip it. Preserve the sealed envelope in the DLQ (when a route is configured)
+    /// A burn-on-read message arrived while another `hgy` step held the local MLS state lock: the
+    /// server already burned its copy on SSE delivery, so we must never hand back the claim and
+    /// skip it. Preserve the sealed envelope in the DLQ (when a route is configured)
     /// or intact on stdout (when unrouted).
     is_locked_burned: bool,
     /// The groups worker has the message back and delivers it from its own read.
@@ -549,10 +549,14 @@ impl WatchRun<'_> {
                         already_decrypted_locally = true;
                         None
                     }
+                    MlsReplayRawRead::Unavailable => {
+                        opened.is_locked_burned =
+                            mls_batch.is_lock_blocked() && item.burned_on_read == Some(true);
+                        None
+                    }
                     MlsReplayRawRead::NoText
                     | MlsReplayRawRead::Passed
-                    | MlsReplayRawRead::Gone
-                    | MlsReplayRawRead::Unavailable => None,
+                    | MlsReplayRawRead::Gone => None,
                 }),
         };
         if opened.is_handed_back
@@ -993,7 +997,7 @@ impl WatchRun<'_> {
         } else if delivery.is_locked_burned {
             (
                 Some((
-                    "local MLS state locked during burned group message delivery",
+                    "local MLS state locked during burn-on-read message delivery",
                     "mls-locked",
                 )),
                 None,
@@ -1085,7 +1089,7 @@ impl WatchRun<'_> {
             Ok(_) => {
                 if delivery.is_locked_burned {
                     crate::cli_eprintln!(
-                        "hgy watch: local MLS state locked for burned group message {event_id}; preserved sealed envelope in DLQ for `hgy watch --replay-dlq`"
+                        "hgy watch: another hgy holds the local MLS state, so the hook did not get burn-on-read message {event_id}; `hgy watch --replay-dlq` sends it, within 15 minutes"
                     );
                 }
                 Ok(false)

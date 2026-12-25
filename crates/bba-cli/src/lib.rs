@@ -118,6 +118,7 @@ pub(crate) mod stderr_out;
 mod text_fence;
 mod untrusted_fields;
 pub(crate) mod version_skew;
+mod waiting_welcomes;
 mod watch;
 pub(crate) mod watch_coalesce;
 pub mod watch_dlq_copy;

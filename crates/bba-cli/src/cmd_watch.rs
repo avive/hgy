@@ -17,6 +17,7 @@ use crate::inbox_decrypt::{DecryptedInboxItem, InboxDecryptContext};
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::LocalKeystoreState;
 use crate::message_delivery::{BurnedMessage, DeliveryStore, KeptMessage};
+use crate::waiting_welcomes::WaitingWelcomes;
 use crate::watch::run_json_hook_command;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit};
 use crate::watch_hints::{
@@ -298,6 +299,7 @@ struct WatchRun<'a> {
     post_decrypt_cfg: Option<PostDecryptHookConfig>,
     clock: StreamClock<'a>,
     decrypt_ctx: InboxDecryptContext,
+    waiting_welcomes: WaitingWelcomes,
     filter_engine: Option<InboxFilterEngine>,
     group_classifier: WatchGroupClassifier,
     seen: DedupRing,
@@ -1474,8 +1476,10 @@ async fn run_replay_dlq(
     }
     // A sealed-envelope row is decrypted again in memory, with one snapshot and one clone per
     // group for the run; a sealed-copy row is opened with this keystore.
-    let mut mls_batch = crate::inbox_decrypt::MlsReadOnlyBatch::for_groups(
-        claim.matched.iter().filter_map(|entry| {
+    let mls_groups: Vec<String> = claim
+        .matched
+        .iter()
+        .filter_map(|entry| {
             matches!(
                 entry.mls_replay,
                 Some(crate::hooks_state::DlqMlsReplay::SealedItem { .. })
@@ -1489,8 +1493,19 @@ async fn run_replay_dlq(
             })
             .flatten()
             .and_then(|item| item.context_id)
-        }),
-    );
+        })
+        .collect();
+    WaitingWelcomes::default()
+        .take(
+            "hgy watch --replay-dlq",
+            mls.opts,
+            client,
+            mls.ks,
+            mls.pass,
+            &mls_groups,
+        )
+        .await;
+    let mut mls_batch = crate::inbox_decrypt::MlsReadOnlyBatch::for_groups(mls_groups);
     let mut decrypt_ctx = InboxDecryptContext::new(agent_id.to_string());
     let replay_post_decrypt = crate::hooks_runtime::load_post_decrypt_config(mls.opts);
 
@@ -3430,6 +3445,7 @@ async fn cmd_watch_inner(
             has_jumped: false,
         },
         decrypt_ctx: InboxDecryptContext::new(agent_id.clone()),
+        waiting_welcomes: WaitingWelcomes::default(),
         filter_engine,
         group_classifier: WatchGroupClassifier::default(),
         seen: DedupRing::default(),
@@ -3810,16 +3826,28 @@ async fn cmd_watch_inner(
                 }
             };
 
-            // One read-only MLS snapshot and one clone per group for this chunk's events.
-            let mut mls_batch = crate::inbox_decrypt::MlsReadOnlyBatch::for_groups(
-                messages.iter().filter_map(|msg| {
+            let mls_groups: Vec<String> = messages
+                .iter()
+                .filter_map(|msg| {
                     let item: SealedInboxItemDto = serde_json::from_str(&msg.data).ok()?;
                     crate::inbox_decrypt::is_mls_inbox_item(&item)
                         .then_some(item.context_id)
                         .flatten()
-                }),
-            )
-            .never_waiting();
+                })
+                .collect();
+            run.waiting_welcomes
+                .take(
+                    "hgy watch",
+                    run.opts,
+                    &run.client,
+                    &mut run.ks,
+                    &run.pass,
+                    &mls_groups,
+                )
+                .await;
+            // One read-only MLS snapshot and one clone per group for this chunk's events.
+            let mut mls_batch =
+                crate::inbox_decrypt::MlsReadOnlyBatch::for_groups(mls_groups).never_waiting();
             run.mls_state_belongs_to_other = false;
             for msg in messages {
                 if msg.event.as_deref() == Some("resync") {
