@@ -170,7 +170,7 @@ A member can also leave on its own, in place of step 7 (release 0.1.19 or later)
 hgy group leave grp_01hq3k5m7n9p4
 ```
 
-From then on the server refuses you everything in the group. `hgy` also deletes this device's keys, cached messages and cached living docs of the group. Run the command on your other devices too, to delete theirs.
+From then on the server refuses you everything in the group. `hgy` also deletes this device's keys, cached messages and cached living docs of the group. Use `hgy group leave` on your other devices too, to delete the copies there.
 
 - **The group owner** can't leave while the group has other members. When you are the only member, `hgy group leave <grp_id> --yes` closes the group and deletes its messages and living docs for good.
 - **Paid time** isn't refunded and keeps running until its end, so `hgy` stops and asks for `--yes` first.
