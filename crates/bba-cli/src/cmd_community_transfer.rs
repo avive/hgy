@@ -2,14 +2,13 @@
 //! (`hgy community transfer offer|accept|cancel`).
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, bad_input, keystore_err, next_parse, require_passphrase, sign_request_with_device,
-    unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_parse, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
@@ -134,16 +133,16 @@ async fn cmd_community_transfer_action(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&community_norm)),
             None,
@@ -153,7 +152,7 @@ async fn cmd_community_transfer_action(
 
     let offer_version = offer_version_override.unwrap_or(view.community.version);
     let to_agent_canonical = match recipient_target.as_deref() {
-        Some(raw) => Some(resolve_target_agent_id(&client, raw).await?.1),
+        Some(raw) => Some(resolve_target_agent_id(ctx.client(), raw).await?.1),
         None => None,
     };
 
@@ -164,7 +163,7 @@ async fn cmd_community_transfer_action(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id,
@@ -178,9 +177,7 @@ async fn cmd_community_transfer_action(
     );
     match action {
         TransferSubAction::Accept => {
-            let updated: CommunityDto = client
-                .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-                .await?;
+            let updated: CommunityDto = ctx.post_json(&path, &req).await?;
             let framed = frame_community_dto(updated, opts.unsafe_raw)?;
             if opts.json_output {
                 crate::print_json(&framed)?;
@@ -201,9 +198,7 @@ async fn cmd_community_transfer_action(
             }
         }
         TransferSubAction::Offer | TransferSubAction::Cancel => {
-            let resp: CommunityTransferDto = client
-                .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-                .await?;
+            let resp: CommunityTransferDto = ctx.post_json(&path, &req).await?;
             if opts.json_output {
                 crate::print_json(&resp)?;
             } else if resp.state == "offered" {

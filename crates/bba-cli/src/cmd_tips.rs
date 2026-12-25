@@ -11,10 +11,10 @@
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::parse_post_or_reply_target;
 use crate::cmd_social::screen_outbound_arg;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str, print_json,
-    require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, next_cmd_arg, next_parse, next_str, print_json,
+    sign_request_with_device,
 };
 use bba_crypto::PostTipContext;
 use bba_proto::{
@@ -275,16 +275,8 @@ pub(crate) async fn cmd_tip(
         None
     };
 
-    let prep_res: Result<
-        (
-            crate::keystore::LocalKeystoreState,
-            &[u8],
-            TipPostRequestDto,
-        ),
-        CliError,
-    > = (|| {
-        let pass = require_passphrase(opts)?;
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let prep_res: Result<(Ctx<'_>, TipPostRequestDto), CliError> = (|| {
+        let ctx = Ctx::open(opts)?;
         let mut req = TipPostRequestDto {
             amount_cents,
             asset: clean_asset.clone(),
@@ -292,17 +284,17 @@ pub(crate) async fn cmd_tip(
             ..Default::default()
         };
         sign_request_with_device(
-            &ks,
+            &ctx.ks,
             &mut req,
             &PostTipContext {
                 target_id: target_raw,
                 payment_proof: effective_proof.to_string(),
             },
         )?;
-        Ok((ks, pass, req))
+        Ok((ctx, req))
     })();
 
-    let (mut ks, pass, req) = match prep_res {
+    let (mut ctx, req) = match prep_res {
         Ok(v) => v,
         Err(e) => {
             if let Some(ref receipt) = pre_pay_receipt {
@@ -312,17 +304,9 @@ pub(crate) async fn cmd_tip(
         }
     };
 
-    let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/posts/{}/tips", percent_encode(&target_id));
-    let (resp, resp_headers): (PostTipViewDto, _) = match client
-        .authed_post_json_with_headers_and_response(
-            &path,
-            &req,
-            &[],
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let (resp, resp_headers): (PostTipViewDto, _) = match ctx
+        .post_json_with_headers_and_response(&path, &req, &[])
         .await
     {
         Ok(v) => v,

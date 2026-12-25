@@ -2,14 +2,13 @@
 //! (`hgy community audit <c/slug|cmy_id> [--space <b/slug|grp_id>] [--before <evt_id>] [--limit <n>]`).
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_community::normalize_community_target;
 use crate::cmd_social::screen_outbound_arg;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, bad_input, frame_untrusted_field, is_valid_board_slug, keystore_err, next_str,
-    require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, frame_untrusted_field, is_valid_board_slug, next_str, unexpected_arg_err,
 };
 use bba_proto::{CommunityAuditPageDto, IdKind};
 
@@ -72,8 +71,7 @@ pub(crate) async fn cmd_community_audit(
     };
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut path = format!("/v1/communities/{}/audit", percent_encode(&community_ref));
     let mut params = Vec::new();
     if let Some(ref s) = space_norm {
@@ -90,10 +88,7 @@ pub(crate) async fn cmd_community_audit(
         path.push_str(&params.join("&"));
     }
 
-    let client = BbaHttpClient::from_opts(opts);
-    let mut page: CommunityAuditPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut page: CommunityAuditPageDto = ctx.get_json(&path).await?;
 
     if opts.json_output {
         if !opts.unsafe_raw {

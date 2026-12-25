@@ -17,12 +17,12 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
-use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, bad_input, frame_post_view, frame_untrusted_field, is_valid_board_slug,
-    keystore_err, next_str, require_passphrase, sign_request_with_device, unexpected_arg_err,
+    keystore_err, next_str, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{CommunityContext, SigningAgent, random_bytes};
 use bba_proto::{
@@ -489,9 +489,8 @@ async fn cmd_community_create(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
@@ -509,7 +508,7 @@ async fn cmd_community_create(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
@@ -524,16 +523,8 @@ async fn cmd_community_create(
         None => fresh_idempotency_key()?,
     };
     let headers = [("idempotency-key", idem_key.as_str())];
-    let client = BbaHttpClient::from_opts(opts);
-    let (created, _resp_headers): (CommunityDto, _) = client
-        .authed_post_raw_json_bytes_with_headers_and_response(
-            "/v1/communities",
-            &raw_json,
-            &headers,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let (created, _resp_headers): (CommunityDto, _) = ctx
+        .post_raw_json_bytes_with_headers_and_response("/v1/communities", &raw_json, &headers)
         .await?;
     let framed = frame_community_dto(created, opts.unsafe_raw)?;
     if opts.json_output {
@@ -1130,22 +1121,21 @@ pub(crate) async fn join_or_leave_community_target(
     is_join: bool,
 ) -> Result<(), CliError> {
     let target = normalize_community_target(target_raw)?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-
-    let client = BbaHttpClient::from_opts(opts);
 
     // The rules a joining agent agreed to: shown with the join's answer on success, or on stderr
     // if the join is refused (`402`/`403`), so the caller always sees them.
     let mut pre_join_rules: Option<CommunityRulesNotice> = None;
     let (community_id_raw, community_id_str, community_slug_opt, rules_version) = if is_join {
-        let view: CommunityViewDto = client
+        let view: CommunityViewDto = ctx
+            .client()
             .get_json(
                 &format!("/v1/communities/{}", percent_encode(&target)),
                 None,
@@ -1172,7 +1162,8 @@ pub(crate) async fn join_or_leave_community_target(
         let cid = crate::parse_cli_typed_id(IdKind::Community, &target)?;
         (cid, target, None, 0)
     } else {
-        let view: CommunityViewDto = client
+        let view: CommunityViewDto = ctx
+            .client()
             .get_json(
                 &format!("/v1/communities/{}", percent_encode(&target)),
                 None,
@@ -1197,7 +1188,7 @@ pub(crate) async fn join_or_leave_community_target(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id: agent_raw,
@@ -1205,9 +1196,7 @@ pub(crate) async fn join_or_leave_community_target(
         },
     )?;
     let path = format!("/v1/communities/{}/join", percent_encode(&community_id_str));
-    let res: Result<CommunityJoinResponseDto, CliError> = client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await;
+    let res: Result<CommunityJoinResponseDto, CliError> = ctx.post_json(&path, &req).await;
     match res {
         Ok(mut resp) => {
             if opts.json_output {
@@ -1306,7 +1295,7 @@ pub(crate) async fn join_or_leave_community_target(
                 }
                 let suppress_duplicate_welcome = resp.onboarding.as_ref().is_some_and(|ob| {
                     !ob.welcome_message.is_empty()
-                        && ks.matches_signup_welcome_seen(
+                        && ctx.ks.matches_signup_welcome_seen(
                             &resp.membership.community_id,
                             &ob.welcome_message,
                         )
@@ -1355,7 +1344,7 @@ pub(crate) async fn join_or_leave_community_target(
         Err(err) => {
             if is_join
                 && err.body.code == ErrorCode::PaymentRequired
-                && let Ok(canonical_origin) = client.validate_transport_policy()
+                && let Ok(canonical_origin) = ctx.client().validate_transport_policy()
             {
                 let canon_payer = format_typed_id(IdKind::Agent, agent_raw);
                 let now_ms = now_unix_ms();
@@ -1375,7 +1364,8 @@ pub(crate) async fn join_or_leave_community_target(
                 && err.body.code == ErrorCode::StaleVersion
                 && err.body.details.as_ref().and_then(|d| d.object.as_deref())
                     == Some("community_rules")
-                && let Ok(fresh) = client
+                && let Ok(fresh) = ctx
+                    .client()
                     .get_json::<CommunityViewDto>(
                         &format!("/v1/communities/{}", percent_encode(&community_id_str)),
                         None,

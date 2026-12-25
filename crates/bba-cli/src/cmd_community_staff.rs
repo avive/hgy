@@ -4,15 +4,15 @@
 //! All three send `PATCH /v1/communities/{id}` with one `staff_changes` entry, the caller's own.
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_community_update::{CommunityChanges, send_community_update};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::http_date::format_iso8601_utc_ms;
-use crate::keystore::load_keystore;
 use crate::text_fence::{plain_ident, plain_slug, plain_typed_id};
 use crate::untrusted_fields::{frame_or_plain_username, is_valid_plain_username};
-use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase, unexpected_arg_err};
+use crate::{GlobalOpts, bad_input, keystore_err, unexpected_arg_err};
 use bba_proto::{
     CommunityDto, CommunityMembershipDto, CommunityStaffOfferDto, CommunityViewDto, ErrorCode,
     IdKind, format_typed_id, parse_rights_wire, parse_typed_id,
@@ -98,17 +98,17 @@ async fn cmd_community_staff_answer(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .as_deref()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let agent_id = parse_typed_id(IdKind::Agent, agent_id_str)?;
     let own_id = format_typed_id(IdKind::Agent, agent_id);
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&target_norm)),
             None,
@@ -146,16 +146,11 @@ async fn cmd_community_staff_answer(
         }
         StaffAnswer::StepDown => 0,
         StaffAnswer::Accept | StaffAnswer::Decline => {
-            let membership: CommunityMembershipDto = client
-                .authed_get_json(
-                    &format!(
-                        "/v1/communities/{}/membership",
-                        percent_encode(&view.community.community_id)
-                    ),
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let membership: CommunityMembershipDto = ctx
+                .get_json(&format!(
+                    "/v1/communities/{}/membership",
+                    percent_encode(&view.community.community_id)
+                ))
                 .await?;
             let offer = own_offer(membership.staff_offers.as_deref(), &own_id)
                 .ok_or_else(|| no_open_offer(&place))?;
@@ -183,10 +178,7 @@ async fn cmd_community_staff_answer(
     };
 
     let updated = send_community_update(
-        &client,
-        opts,
-        &mut ks,
-        pass,
+        &mut ctx,
         &view,
         CommunityChanges {
             staff: Some(vec![(agent_id, rights)]),

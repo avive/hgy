@@ -4,17 +4,16 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Value};
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::execute_stateful_channel_remove_member;
 use crate::cmd_community::{normalize_community_target, screen_outbound_text};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
-    unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
@@ -233,16 +232,16 @@ async fn run_community_ban_action(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let actor_agent_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let actor_agent_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&normalized_community)),
             None,
@@ -251,7 +250,8 @@ async fn run_community_ban_action(
     let community_id_str = view.community.community_id;
     let community_id = parse_typed_id(IdKind::Community, &community_id_str).internal_err()?;
 
-    let (target_agent_id, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
+    let (target_agent_id, target_agent_str) =
+        resolve_target_agent_id(ctx.client(), &raw_agent).await?;
 
     let path = format!("/v1/communities/{}/bans", percent_encode(&community_id_str));
     let mut req = CommunityBanRequestDto {
@@ -262,21 +262,19 @@ async fn run_community_ban_action(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id: actor_agent_id,
             community_id,
         },
     )?;
-    let resp: CommunityBanStateDto = client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: CommunityBanStateDto = ctx.post_json(&path, &req).await?;
 
     // On `hgy community ban`, commit the MLS Remove at once for every group in
     // `groups_pending_removal` where the caller is the group owner or an admin with `ban_members`
     // (verified by `GET /v1/groups/{id}/removals?limit=1` returning 200). Probe every group before
-    // dropping `ks` so `execute_stateful_channel_remove_member` owns keystore writes cleanly.
+    // dropping `ctx` so `execute_stateful_channel_remove_member` owns keystore writes cleanly.
     let mut removed_groups: Vec<String> = Vec::new();
     let mut remaining_groups: Vec<String> = Vec::new();
     let mut unread = crate::mls_keep_unread::UnreadOutcome::default();
@@ -284,13 +282,8 @@ async fn run_community_ban_action(
         let mut authorized_groups: Vec<String> = Vec::new();
         for grp_id in &resp.groups_pending_removal {
             let probe_path = format!("/v1/groups/{}/removals?limit=1", percent_encode(grp_id));
-            let can_remove = client
-                .authed_get_json::<GroupRemovalsPageDto>(
-                    &probe_path,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let can_remove = ctx
+                .get_json::<GroupRemovalsPageDto>(&probe_path)
                 .await
                 .is_ok();
             if can_remove {
@@ -299,7 +292,7 @@ async fn run_community_ban_action(
                 remaining_groups.push(grp_id.clone());
             }
         }
-        drop(ks);
+        drop(ctx);
         for grp_id in authorized_groups {
             match execute_stateful_channel_remove_member(
                 opts,
@@ -443,12 +436,8 @@ pub(crate) async fn cmd_community_bans(
         )
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut page: CommunityBansPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let mut page: CommunityBansPageDto = ctx.get_json(&path).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
             for item in &mut page.items {
@@ -555,12 +544,8 @@ pub(crate) async fn cmd_group_removals(
         )
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let page: GroupRemovalsPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let page: GroupRemovalsPageDto = ctx.get_json(&path).await?;
 
     if opts.json_output {
         crate::print_json(&page)?;

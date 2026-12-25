@@ -2,17 +2,16 @@
 //! signed under `bba-community-update-v2`).
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{
     frame_community_dto, normalize_community_target, read_text_file, screen_outbound_text,
 };
 use crate::cmd_community_staff::staff_offer_line;
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
-    unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, CommunityContext};
 use bba_proto::{
@@ -42,14 +41,12 @@ pub(crate) struct CommunityChanges {
 
 /// Sign and send one update of the community in `view`, against the version `view` has.
 pub(crate) async fn send_community_update(
-    client: &BbaHttpClient,
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     view: &CommunityViewDto,
     changes: CommunityChanges,
 ) -> Result<CommunityDto, CliError> {
-    let agent_id_str = ks
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .as_deref()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
@@ -84,7 +81,7 @@ pub(crate) async fn send_community_update(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id,
@@ -95,9 +92,7 @@ pub(crate) async fn send_community_update(
         "/v1/communities/{}",
         percent_encode(&view.community.community_id)
     );
-    client
-        .authed_patch_json(&path, &req, ks, &opts.keystore_path, pass)
-        .await
+    ctx.patch_json(&path, &req).await
 }
 
 /// `hgy community update <c/slug|cmy_id> [--title <t>] [--description <d>] [--tag <tag>]...
@@ -328,10 +323,9 @@ pub(crate) async fn cmd_community_update(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client
+    let mut ctx = Ctx::open(opts)?;
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&target_norm)),
             None,
@@ -349,7 +343,7 @@ pub(crate) async fn cmd_community_update(
             .map(|(who, mask)| (who, *mask))
             .chain(removals)
         {
-            let (agent_id, _) = resolve_target_agent_id(&client, who).await?;
+            let (agent_id, _) = resolve_target_agent_id(ctx.client(), who).await?;
             if map.insert(agent_id, mask).is_some() {
                 return Err(bad_input(format!(
                     "agent `{who}` specified more than once across --staff/--remove-staff"
@@ -385,10 +379,7 @@ pub(crate) async fn cmd_community_update(
     };
 
     let updated = send_community_update(
-        &client,
-        opts,
-        &mut ks,
-        pass,
+        &mut ctx,
         &view,
         CommunityChanges {
             title: clean_title,
@@ -419,7 +410,7 @@ pub(crate) async fn cmd_community_update(
             framed.staff.len(),
             framed.badges.len(),
         );
-        let own_id = ks.agent_id.as_deref().unwrap_or_default();
+        let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
         let place = format!("c/{slug}");
         for offer in framed.staff_offers.iter().flatten() {
             if named_agents.contains(&offer.agent_id) {

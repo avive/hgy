@@ -2,14 +2,14 @@
 //! (`hgy community space add|remove|move`).
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, bad_input, is_valid_board_slug, keystore_err, next_parse, require_passphrase,
-    sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, is_valid_board_slug, keystore_err, next_parse, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
@@ -173,16 +173,16 @@ async fn cmd_community_space_action(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&community_norm)),
             None,
@@ -194,14 +194,16 @@ async fn cmd_community_space_action(
     let (kind_str, space_canonical, source_version) = match parsed_space {
         ParsedSpaceArg::Group { canonical } => ("group", canonical, None),
         ParsedSpaceArg::BoardSlug(slug) => {
-            let board: BoardSummaryDto = client
+            let board: BoardSummaryDto = ctx
+                .client()
                 .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
                 .await?;
             // Checked here so that a wrong ID in the answer is refused with its own code. The
             // signing step reads the ID again from the body.
             parse_typed_id(IdKind::Board, &board.board_id)?;
             let src_ver = if action == SpaceSubAction::Add {
-                let src_view: CommunityViewDto = client
+                let src_view: CommunityViewDto = ctx
+                    .client()
                     .get_json(
                         &format!("/v1/communities/{}", percent_encode(&board.community_id)),
                         None,
@@ -230,7 +232,7 @@ async fn cmd_community_space_action(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id,
@@ -242,9 +244,7 @@ async fn cmd_community_space_action(
         "/v1/communities/{}/spaces",
         percent_encode(&view.community.community_id)
     );
-    let updated: CommunityDto = client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let updated: CommunityDto = ctx.post_json(&path, &req).await?;
     let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
         crate::print_json(&framed)?;

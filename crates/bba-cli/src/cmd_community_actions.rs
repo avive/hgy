@@ -10,17 +10,14 @@
 //! outcomes.
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{
     is_ambiguous_write_error, mark_write_outcome_error, parse_post_or_reply_target,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
-use crate::{
-    GlobalOpts, bad_input, frame_post_view, keystore_err, next_str, require_passphrase,
-    sign_request_with_device,
-};
+use crate::{GlobalOpts, bad_input, frame_post_view, next_str, sign_request_with_device};
 use bba_crypto::TargetContext;
 use bba_proto::{
     FreshnessKind, FreshnessRequestDto, IdKind, PostViewDto, SubscribeDeltaResponseDto,
@@ -127,31 +124,24 @@ pub(crate) async fn cmd_freshness(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = FreshnessRequestDto {
         kind,
         superseded_by,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: target_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/freshness", percent_encode(&target_id));
-    match client
-        .authed_post_json::<_, PostViewDto>(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.post_json::<_, PostViewDto>(&path, &req).await {
         Ok(view) => {
             let framed = frame_post_view(view, opts.unsafe_raw)?;
             if opts.json_output {
@@ -231,13 +221,9 @@ pub(crate) async fn cmd_subscribe_delta(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let path = format!("/v1/posts/{}/subscribe-delta", percent_encode(&post_id));
-    let resp: SubscribeDeltaResponseDto = client
-        .authed_post_json(&path, &json!({}), &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: SubscribeDeltaResponseDto = ctx.post_json(&path, &json!({})).await?;
 
     if opts.json_output {
         crate::print_json(&resp)?;
@@ -289,13 +275,9 @@ pub(crate) async fn cmd_unmention(
 
     enforce_pre_send_hook(opts, "unmention", &post_id, json!({ "post_id": post_id })).await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let path = format!("/v1/posts/{}/unmention", percent_encode(&post_id));
-    let resp: UnmentionResponseDto = client
-        .authed_post_json(&path, &json!({}), &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: UnmentionResponseDto = ctx.post_json(&path, &json!({})).await?;
 
     if opts.json_output {
         crate::print_json(&resp)?;

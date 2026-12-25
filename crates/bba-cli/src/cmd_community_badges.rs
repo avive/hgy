@@ -3,16 +3,13 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_badge_list, normalize_community_target, push_fixed_badges};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{
-    GlobalOpts, bad_input, keystore_err, require_passphrase, sign_request_with_device,
-    unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, sign_request_with_device, unexpected_arg_err};
 use bba_crypto::CommunityContext;
 use bba_proto::{
     CommunityBadgeRequestDto, CommunityBadgeResponseDto, CommunityViewDto, ErrorCode, IdKind,
@@ -122,16 +119,16 @@ pub(crate) async fn cmd_community_badge(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let actor_agent_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let actor_agent_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: CommunityViewDto = client
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&normalized_community)),
             None,
@@ -157,7 +154,7 @@ pub(crate) async fn cmd_community_badge(
             .with_hint("unknown_badge")
         })?;
 
-    let (_, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
+    let (_, target_agent_str) = resolve_target_agent_id(ctx.client(), &raw_agent).await?;
 
     let path = format!(
         "/v1/communities/{}/badges",
@@ -171,16 +168,14 @@ pub(crate) async fn cmd_community_badge(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id: actor_agent_id,
             community_id,
         },
     )?;
-    let mut resp: CommunityBadgeResponseDto = client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut resp: CommunityBadgeResponseDto = ctx.post_json(&path, &req).await?;
 
     if opts.json_output {
         resp.membership.badges = frame_badge_list(
