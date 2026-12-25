@@ -129,7 +129,7 @@ pub use group_invites::JoinRequestContext;
 pub use group_messages::GroupTopicContext;
 pub use groups::{GroupActionContext, invited_members};
 pub use hubs::{BoardContext, CommunityContext};
-pub use items::{ItemBuyContext, ItemContext, ItemRefundContext};
+pub use items::{ItemBuyContext, ItemContext, ItemRefundContext, parse_sha384_hex};
 pub use lists::{FolderContext, ListContext};
 pub use living_docs::{LivingDocAccessContext, LivingDocContext, PersonalStateContext};
 pub use market::{

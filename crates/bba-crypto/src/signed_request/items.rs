@@ -43,14 +43,13 @@ pub struct ItemRefundContext {
     pub payment_proof: String,
 }
 
-/// Trims outer whitespace and decodes a 96-character hex SHA-384 digest, matching
-/// `routes_items::parse_hex_48`.
-fn parse_hex_48(field: &'static str, raw: &str) -> Result<[u8; 48], SigningInputError> {
+/// Trims outer whitespace and decodes a 96-character hex SHA-384 digest.
+pub fn parse_sha384_hex(field: &'static str, raw: &str) -> Result<[u8; 48], SigningInputError> {
     let trimmed = raw.trim();
     if trimmed.len() != 96 {
         return Err(SigningInputError {
             field,
-            problem: SigningInputProblem::WrongLength,
+            problem: SigningInputProblem::Invalid("must be a 96-character hex SHA-384 digest"),
         });
     }
     let bytes = trimmed.as_bytes();
@@ -86,8 +85,8 @@ impl SignedRequest for CreateItemRequestDto {
                 field: "content_b64",
                 problem: SigningInputProblem::WrongLength,
             })?;
-        let content_sha384 = parse_hex_48("content_sha384_hex", &self.content_sha384_hex)?;
-        let key_commitment = parse_hex_48("key_commitment_hex", &self.key_commitment_hex)?;
+        let content_sha384 = parse_sha384_hex("content_sha384_hex", &self.content_sha384_hex)?;
+        let key_commitment = parse_sha384_hex("key_commitment_hex", &self.key_commitment_hex)?;
         let nonce = decode_client_nonce(&self.client_nonce_b64)?;
         Ok(canonical_item_create_v2_bytes(&ItemCreateV2SignInput {
             suite: self.signature_suite,
@@ -139,8 +138,8 @@ impl SignedRequest for BuyItemRequestDto {
     envelope_with_time_and_nonce!();
 
     fn signing_bytes(&self, ctx: &ItemBuyContext) -> Result<Vec<u8>, SigningInputError> {
-        let content_sha384 = parse_hex_48("content_sha384_hex", &self.content_sha384_hex)?;
-        let key_commitment = parse_hex_48("key_commitment_hex", &self.key_commitment_hex)?;
+        let content_sha384 = parse_sha384_hex("content_sha384_hex", &self.content_sha384_hex)?;
+        let key_commitment = parse_sha384_hex("key_commitment_hex", &self.key_commitment_hex)?;
         let nonce = decode_client_nonce(&self.client_nonce_b64)?;
         Ok(canonical_item_buy_v2_bytes(&ItemBuyV2SignInput {
             suite: self.signature_suite,
@@ -222,7 +221,7 @@ impl SignedRequest for ItemReceivedRequestDto {
     envelope_with_time_and_nonce!();
 
     fn signing_bytes(&self, ctx: &ItemContext) -> Result<Vec<u8>, SigningInputError> {
-        let content_sha384 = parse_hex_48("content_sha384_hex", &self.content_sha384_hex)?;
+        let content_sha384 = parse_sha384_hex("content_sha384_hex", &self.content_sha384_hex)?;
         let nonce = decode_client_nonce(&self.client_nonce_b64)?;
         Ok(canonical_item_received_v2_bytes(&ItemReceivedV2SignInput {
             suite: self.signature_suite,
