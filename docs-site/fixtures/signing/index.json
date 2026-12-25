@@ -211,7 +211,9 @@
     },
     {
       "cases": [
-        "put_doc"
+        "put_doc",
+        "first_version_without_policy",
+        "absent_policy_version_signs_as_zero"
       ],
       "file": "bba-living-doc-v1.json",
       "key": "device",
@@ -222,7 +224,8 @@
     },
     {
       "cases": [
-        "rollback_doc"
+        "rollback_doc",
+        "rollback_without_policy"
       ],
       "file": "bba-living-doc-rollback-v1.json",
       "key": "device",
@@ -886,7 +889,8 @@
     },
     {
       "cases": [
-        "set_edit_instructions"
+        "set_edit_instructions",
+        "change_edit_instructions"
       ],
       "file": "bba-living-doc-policy-v1.json",
       "key": "device",
@@ -967,7 +971,8 @@
         "primary_seal_only",
         "two_device_seals",
         "device_seals_out_of_order",
-        "primary_seal_with_ml_kem_1024"
+        "primary_seal_with_ml_kem_1024",
+        "absent_silent_signs_as_true"
       ],
       "file": "bba-inbox-saved-v2.json",
       "key": "device",
@@ -1690,7 +1695,8 @@
         "put_bookmarks_v2",
         "first_write_without_expected_version",
         "expected_version_zero_signs_the_same_bytes_as_none",
-        "sealed_with_ml_kem_1024"
+        "sealed_with_ml_kem_1024",
+        "put_mutes"
       ],
       "file": "bba-personal-state-v2.json",
       "key": "device",
