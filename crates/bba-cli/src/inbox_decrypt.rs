@@ -3602,6 +3602,12 @@ impl MlsReadOnlyBatch {
             .await
             {
                 Ok(snapshot) => self.snapshot = Some(snapshot),
+                // Another `hgy` was busy with the state for the whole wait. That is no broken state:
+                // the item stays closed, as when nothing waits for the lock.
+                Err(err) if wait_once.is_some() && err.body.code == ErrorCode::Conflict => {
+                    self.lock_blocked = true;
+                    return Ok(false);
+                }
                 Err(err) => {
                     self.snapshot = Some(None);
                     return Err(err);
