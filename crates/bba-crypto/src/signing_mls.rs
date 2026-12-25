@@ -86,7 +86,7 @@ pub fn canonical_mls_welcome_ack_v2_bytes(
 /// (`POST /v1/groups/{id}/leave`, label `bba-group-leave-v2`). Both consents are signed, so a
 /// server can't close a group or drop paid time that the caller didn't agree to.
 #[must_use]
-pub fn canonical_group_leave_v2_bytes(
+pub(crate) fn canonical_group_leave_v2_bytes(
     suite: CipherSuiteId,
     agent_id: u64,
     group_id: u64,
@@ -306,7 +306,7 @@ pub struct ChannelUpdateV2SignInput<'a> {
 /// governance settings, directory card, and invite links (`PATCH /v1/groups/{id}`,
 /// label `bba-channel-update-v2`).
 #[must_use]
-pub fn canonical_channel_update_v2_bytes(input: &ChannelUpdateV2SignInput<'_>) -> Vec<u8> {
+pub(crate) fn canonical_channel_update_v2_bytes(input: &ChannelUpdateV2SignInput<'_>) -> Vec<u8> {
     let mut out = push_hdr("bba-channel-update-v2", 2, input.suite);
     out.extend_from_slice(&input.channel_id.to_be_bytes());
     push_opt_u32(&mut out, input.slow_mode_secs);

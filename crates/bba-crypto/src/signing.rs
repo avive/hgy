@@ -784,7 +784,7 @@ pub fn canonical_v2_envelope_bytes(
 /// The bytes of `bba-flag-resolve-v2` (`POST /v1/flags/{id}/resolve`). The resolution is signed
 /// trimmed and in lower case, and the reason as it is given.
 #[must_use]
-pub fn canonical_flag_resolve_v2_bytes(
+pub(crate) fn canonical_flag_resolve_v2_bytes(
     suite: CipherSuiteId,
     target_id: u64,
     resolution: &str,

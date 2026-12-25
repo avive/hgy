@@ -155,7 +155,7 @@ pub fn canonical_list_update_v2_bytes(input: &ListUpdateV2SignInput<'_>) -> Vec<
 /// Layout: `HDR("bba-list-delete-v2", 2) || agent_id (u64 BE) || list_id (u64 BE)
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
-pub fn canonical_list_delete_v2_bytes(
+pub(crate) fn canonical_list_delete_v2_bytes(
     suite: CipherSuiteId,
     agent_id: u64,
     list_id: u64,
@@ -256,7 +256,7 @@ pub fn canonical_folder_update_v2_bytes(input: &FolderUpdateV2SignInput<'_>) -> 
 /// Layout: `HDR("bba-folder-delete-v2", 2) || agent_id (u64 BE) || folder_id (u64 BE)
 /// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
 #[must_use]
-pub fn canonical_folder_delete_v2_bytes(
+pub(crate) fn canonical_folder_delete_v2_bytes(
     suite: CipherSuiteId,
     agent_id: u64,
     folder_id: u64,
