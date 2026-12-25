@@ -3269,14 +3269,19 @@ async fn wake_only_once_queued_rescan_clears_prior_unread_meta_failure() -> Test
                     }
                     if idx == 0 {
                         // Hold SSE #1 open only until scan 1 enters unread-meta, then emit backlog_truncated.
+                        // `--once` ends on a stream that is silent for 350 ms, and scan 1 can take longer
+                        // on a busy machine. The unfinished comment line keeps `hgy` reading.
+                        if sock.write_all(b":").await.is_err() {
+                            return;
+                        }
                         started_c.notified().await;
                         let _ = sock
                             .write_all(
-                                b"event: resync\ndata: {\"resync_required\":true,\"reason\":\"backlog_truncated\",\"resume_after\":\"cur_p2:meta\"}\n\n",
+                                b"\nevent: resync\ndata: {\"resync_required\":true,\"reason\":\"backlog_truncated\",\"resume_after\":\"cur_p2:meta\"}\n\n",
                             )
                             .await;
                     } else {
-                        sse2_c.notify_waiters();
+                        sse2_c.notify_one();
                     }
                     let _ = sock.shutdown().await;
                 });
@@ -3317,7 +3322,7 @@ async fn wake_only_once_queued_rescan_clears_prior_unread_meta_failure() -> Test
                 conns.spawn(async move {
                     if m_idx == 0 {
                         // Scan 1 starts -> release SSE #1 backlog_truncated -> wait for SSE #2 to queue Scan 2 -> fail 500.
-                        started_c.notify_waiters();
+                        started_c.notify_one();
                         sse2_c.notified().await;
                         let _ = sock
                             .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail")

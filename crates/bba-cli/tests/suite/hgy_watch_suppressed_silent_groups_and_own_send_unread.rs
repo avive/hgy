@@ -2623,7 +2623,7 @@ async fn watch_kept_zero_delay_burn_message_enforces_hard_expires_in_cutoff() ->
     let self_agent = ks.agent_id.clone().ok_or("missing agent_id")?;
 
     let mut fix = build_two_party_group_fixture(&ks, &grp_id, &peer_id, &peer_dev_id, &[])?;
-    let t_live = now_unix_ms().saturating_sub(5_500);
+    let t_live = now_unix_ms();
     let m_live_dto = fix.sender.encrypt_spec_at(
         &GroupMessageSpec::text(
             &m_srv_live,
@@ -2650,7 +2650,7 @@ suppress_silent = true
     )?;
 
     // 1. Before 10 s cutoff: `watch` consumes & suppresses `m_srv_live` (server stamps immediate
-    //    burn `expires_at_ms <= now`, while `expires_in_ms = 10_000` still leaves ~4.5 s).
+    //    burn `expires_at_ms <= now`, while `expires_in_ms = 10_000` leaves the three runs ~10 s).
     let w1 = run_hgy(
         &dir,
         &mock.url,
@@ -2775,9 +2775,9 @@ suppress_silent = true
     mock.send_cmd(BurningMockCmd::SetServerDateHeader(None))
         .await?;
 
-    // 3. Local wall-clock hard expiry (created 7.5 s ago, expires_in_ms = 10 s -> live now,
-    //    expired in ~2.5 s with NO server Date skew):
-    let t_loc = now_unix_ms().saturating_sub(7_500);
+    // 3. Local wall-clock hard expiry (created now, expires_in_ms = 10 s -> live for the next two
+    //    runs, also on a busy machine, then expired with NO server Date skew):
+    let t_loc = now_unix_ms();
     let m_loc_drop_dto = fix.sender.encrypt_spec_at(
         &GroupMessageSpec::text(
             &m_loc_drop,
