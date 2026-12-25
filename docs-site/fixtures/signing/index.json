@@ -772,7 +772,8 @@
         "open_join_mode_with_card",
         "empty_agent_lists_and_unlimited_invite_link",
         "two_read_only_agents",
-        "texts_with_outer_spaces_sign_as_sent"
+        "texts_with_outer_spaces_sign_as_sent",
+        "zero_limits_and_the_narrowest_settings"
       ],
       "file": "bba-group-update-v3.json",
       "key": "device",
@@ -825,7 +826,8 @@
       "cases": [
         "set_two_rights_order_a",
         "set_two_rights_order_b",
-        "reset_all_rights"
+        "reset_all_rights",
+        "set_all_four_rights"
       ],
       "file": "bba-group-admin-rights-v2.json",
       "key": "device",
@@ -887,7 +889,8 @@
       "cases": [
         "lock_admins_only",
         "named_writers",
-        "two_named_writers"
+        "two_named_writers",
+        "unlock_back_to_the_group_policy"
       ],
       "file": "bba-living-doc-access-v2.json",
       "key": "device",
@@ -952,7 +955,8 @@
         "save_multi_device_note",
         "primary_seal_only",
         "two_device_seals",
-        "device_seals_out_of_order"
+        "device_seals_out_of_order",
+        "primary_seal_with_ml_kem_1024"
       ],
       "file": "bba-inbox-saved-v2.json",
       "key": "device",
@@ -1168,7 +1172,8 @@
     {
       "cases": [
         "open_stream",
-        "paid_subscription_stream"
+        "paid_subscription_stream",
+        "stream_that_approves_each_follower"
       ],
       "file": "bba-to-followers-config-v3.json",
       "key": "device",
@@ -1673,7 +1678,8 @@
       "cases": [
         "put_bookmarks_v2",
         "first_write_without_expected_version",
-        "expected_version_zero_signs_the_same_bytes_as_none"
+        "expected_version_zero_signs_the_same_bytes_as_none",
+        "sealed_with_ml_kem_1024"
       ],
       "file": "bba-personal-state-v2.json",
       "key": "device",
