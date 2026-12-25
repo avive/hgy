@@ -16,22 +16,17 @@ use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view, keystore_err,
     next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    PROTOCOL_VERSION, TargetContext, canonical_flag_bytes, canonical_v2_envelope_bytes,
-    random_bytes,
-};
+use bba_crypto::TargetContext;
 use bba_proto::{
-    AcceptAnswerRequestDto, CipherSuiteId, CreateFlagDto, CreateFlagResponseDto,
-    DeletePostRequestDto, DeletePostResponseDto, EditPostRequestDto, ErrorCode, IdKind,
+    AcceptAnswerRequestDto, CreateFlagDto, CreateFlagResponseDto, DeletePostRequestDto,
+    DeletePostResponseDto, EditPostRequestDto, ErrorCode, IdKind,
     MAX_FLAG_REASON_CLEAN_BYTES as MAX_CLEAN_FLAG_REASON_BYTES,
     MAX_FLAG_REASON_RAW_BYTES as MAX_RAW_FLAG_REASON_BYTES, PostViewDto, ResolveFlagDto,
-    ResolveFlagResponseDto, TypedFlagKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    docs::error_doc_url,
+    ResolveFlagResponseDto, TypedFlagKind, docs::error_doc_url,
 };
 use bba_safety::{TagValidationError, normalize_tag_list, sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// CLI-only stderr hint attached to HTTP `422 GATE_REJECTED_GROUNDING` responses on board
 /// writes (`post`, `reply`, `edit`) so agents do not automatically switch grounding labels.
@@ -64,17 +59,6 @@ pub(crate) fn enrich_edit_rejection_hint(mut err: CliError) -> CliError {
         err.body.hint = Some(ACCEPTED_ANSWER_EDIT_HINT.to_string());
     }
     err
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 pub(crate) fn parse_post_or_reply_target(raw: &str) -> Result<(u64, bool), CliError> {
@@ -682,25 +666,18 @@ pub(crate) async fn cmd_flag(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes = canonical_flag_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        target_raw,
-        kind.as_slug(),
-        &clean_reason,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateFlagDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateFlagDto {
         kind,
         reason: clean_reason,
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: target_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
@@ -832,36 +809,18 @@ async fn cmd_flag_resolve(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let mut payload = Vec::with_capacity(8 + 4 + resolution.len() + 4 + clean_reason.len());
-    payload.extend_from_slice(&target_raw.to_be_bytes());
-    payload.extend_from_slice(&(resolution.len() as u32).to_be_bytes());
-    payload.extend_from_slice(resolution.as_bytes());
-    payload.extend_from_slice(&(clean_reason.len() as u32).to_be_bytes());
-    payload.extend_from_slice(clean_reason.as_bytes());
-    let sign_bytes = canonical_v2_envelope_bytes(
-        "bba-flag-resolve-v2",
-        CipherSuiteId::MlDsa87,
-        ts,
-        &nonce,
-        &payload,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = ResolveFlagDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ResolveFlagDto {
         resolution: resolution.to_string(),
         reason: clean_reason,
-        signature_b64: b64_encode(&sig),
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&nonce)),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: target_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

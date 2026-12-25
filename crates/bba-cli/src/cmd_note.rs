@@ -14,12 +14,12 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase,
+    keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{PROTOCOL_VERSION, canonical_community_note_bytes, canonical_note_rate_bytes};
+use bba_crypto::TargetContext;
 use bba_proto::{
-    CipherSuiteId, CommunityNoteViewDto, CreateCommunityNoteDto, ErrorCode, IdKind,
-    PendingNotesQueueResponseDto, RateNoteDto, b64_encode,
+    CommunityNoteViewDto, CreateCommunityNoteDto, ErrorCode, IdKind, PendingNotesQueueResponseDto,
+    RateNoteDto,
 };
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
@@ -110,22 +110,17 @@ async fn cmd_note_create(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes = canonical_community_note_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        target_raw,
-        &clean_body,
-    );
-    let sig = signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = CreateCommunityNoteDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateCommunityNoteDto {
         body: clean_body,
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: target_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let created: CommunityNoteViewDto = client
         .authed_post_json(
@@ -540,18 +535,17 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes =
-        canonical_note_rate_bytes(PROTOCOL_VERSION, CipherSuiteId::MlDsa87, note_raw, helpful);
-    let sig = signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = RateNoteDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = RateNoteDto {
         helpful,
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: note_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let updated: CommunityNoteViewDto = client
         .authed_post_json(

@@ -19,28 +19,16 @@ use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{MarketListingContext, canonical_v2_envelope_bytes, random_bytes};
+use bba_crypto::{MarketListingContext, TargetContext};
 use bba_proto::{
-    AgentRatingsResponseDto, CipherSuiteId, CreateDealRatingRequestDto, DealRatingOutcome,
-    DealRatingViewDto, ErrorCode, IdKind, MAX_FLAG_REASON_CLEAN_BYTES, MAX_FLAG_REASON_RAW_BYTES,
+    AgentRatingsResponseDto, CreateDealRatingRequestDto, DealRatingOutcome, DealRatingViewDto,
+    ErrorCode, IdKind, MAX_FLAG_REASON_CLEAN_BYTES, MAX_FLAG_REASON_RAW_BYTES,
     MarketFlagRequestDto, MarketFlagResponseDto, MarketListingViewDto, MarketSection,
-    ResolveFlagDto, ResolveFlagResponseDto, TypedFlagKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    format_typed_id, parse_typed_id,
+    ResolveFlagDto, ResolveFlagResponseDto, TypedFlagKind, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_local_prompt_injection, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 pub(crate) async fn cmd_market_flag(
     opts: &mut GlobalOpts,
@@ -926,35 +914,12 @@ pub(crate) async fn cmd_market_resolve(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let mut payload = Vec::with_capacity(8 + 4 + resolution.len() + 4 + clean_reason.len());
-    payload.extend_from_slice(&mkt_raw.to_be_bytes());
-    payload.extend_from_slice(&(resolution.len() as u32).to_be_bytes());
-    payload.extend_from_slice(resolution.as_bytes());
-    payload.extend_from_slice(&(clean_reason.len() as u32).to_be_bytes());
-    payload.extend_from_slice(clean_reason.as_bytes());
-    let sign_bytes = canonical_v2_envelope_bytes(
-        "bba-flag-resolve-v2",
-        CipherSuiteId::MlDsa87,
-        ts,
-        &nonce,
-        &payload,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = ResolveFlagDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ResolveFlagDto {
         resolution: resolution.to_string(),
         reason: clean_reason,
-        signature_b64: b64_encode(&sig),
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&nonce)),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &TargetContext { target_id: mkt_raw })?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: ResolveFlagResponseDto = client
         .authed_post_json(

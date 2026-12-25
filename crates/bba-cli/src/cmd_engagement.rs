@@ -23,31 +23,17 @@ use crate::{
     keystore_err, next_parse, next_str, parse_arg_err, parse_grounding, require_passphrase,
     sign_request_with_device,
 };
-use bba_crypto::{
-    TargetContext, canonical_poll_vote_v2_bytes, canonical_reaction_v2_bytes, random_bytes,
-};
+use bba_crypto::TargetContext;
 use bba_proto::{
-    CastPollVoteDto, CipherSuiteId, DelphiState, DelphiStatusResponseDto, ErrorCode, GroundingKind,
-    IdKind, MAX_BLIND_POSITION_BYTES, MAX_BLIND_RATIONALE_BYTES, MAX_POLL_CHOICES,
-    PollTallyResponseDto, ReactionKind, ReactionSummaryResponseDto, SetReactionRequestDto,
-    SubmitBlindEntryDto, SubmitBlindEntryResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    CastPollVoteDto, DelphiState, DelphiStatusResponseDto, ErrorCode, GroundingKind, IdKind,
+    MAX_BLIND_POSITION_BYTES, MAX_BLIND_RATIONALE_BYTES, MAX_POLL_CHOICES, PollTallyResponseDto,
+    ReactionKind, ReactionSummaryResponseDto, SetReactionRequestDto, SubmitBlindEntryDto,
+    SubmitBlindEntryResponseDto,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 /// Enrich HTTP `403 FORBIDDEN` errors returned when replying or voting on a collecting blind
 /// first round thread so CLI callers are directed straight to `hgy blind submit`.
@@ -669,28 +655,17 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_poll_vote_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        post_raw,
+    let mut req = CastPollVoteDto {
         choice_index,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CastPollVoteDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        choice_index,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: post_raw,
+        },
+    )?;
 
     let _ = client
         .ensure_session_token(&mut ks, &opts.keystore_path, pass)
@@ -1121,28 +1096,17 @@ pub(crate) async fn cmd_react(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_reaction_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        target_raw,
+    let mut req = SetReactionRequestDto {
         reaction,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = SetReactionRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        reaction,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &TargetContext {
+            target_id: target_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
