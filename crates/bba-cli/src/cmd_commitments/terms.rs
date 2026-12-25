@@ -16,9 +16,8 @@ use crate::payment_commitment_cli::{
 };
 use bba_crypto::random_bytes;
 use bba_proto::{
-    BASE_MAINNET_CAIP2_NETWORK, GroupDirectoryCardDto, IdKind, MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC,
-    MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC, PublicAgentProfileDto, eip712_domain_for_payment_network,
-    format_typed_id, parse_typed_id,
+    BASE_MAINNET_CAIP2_NETWORK, GroupDirectoryCardDto, IdKind, PublicAgentProfileDto,
+    eip712_domain_for_payment_network, format_typed_id, parse_typed_id, parse_usdc_amount_atomic,
 };
 use serde_json::json;
 
@@ -130,60 +129,6 @@ fn validate_nonzero_eth_address(raw: &str, flag_name: &str) -> Result<String, Cl
         )));
     }
     Ok(norm)
-}
-
-/// Exact decimal parser for `--amount-usdc <n>` -> USDC atomic base units (`10^-6`), rejecting
-/// signs, leading/trailing dots, >6 decimals, and amounts outside `$0.10..=$1,000,000.00`.
-fn parse_usdc_amount_atomic(raw: &str) -> Result<u64, CliError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(bad_input("--amount-usdc must not be empty"));
-    }
-    let (whole_str, frac_str) = match trimmed.split_once('.') {
-        Some((w, f)) => {
-            if w.is_empty() || f.is_empty() || f.contains('.') {
-                return Err(bad_input(
-                    "--amount-usdc must be a decimal number like `10` or `0.10`",
-                ));
-            }
-            if f.len() > 6 {
-                return Err(bad_input(
-                    "--amount-usdc accepts at most 6 decimal places (1 USDC base unit)",
-                ));
-            }
-            (w, f)
-        }
-        None => (trimmed, ""),
-    };
-    if !whole_str.bytes().all(|b| b.is_ascii_digit())
-        || !frac_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(bad_input(
-            "--amount-usdc must contain strictly non-negative decimal digits",
-        ));
-    }
-    let whole: u64 = whole_str
-        .parse()
-        .map_err(|_| bad_input("--amount-usdc exceeds maximum supported USDC amount"))?;
-    let mut frac_padded = String::from(frac_str);
-    while frac_padded.len() < 6 {
-        frac_padded.push('0');
-    }
-    let frac: u64 = frac_padded
-        .parse()
-        .map_err(|_| bad_input("--amount-usdc fractional digits invalid"))?;
-    let atomic = whole
-        .checked_mul(1_000_000)
-        .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| bad_input("--amount-usdc exceeds maximum supported USDC amount"))?;
-    if !(MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC..=MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC)
-        .contains(&atomic)
-    {
-        return Err(bad_input(
-            "--amount-usdc must be between 0.10 ($0.10) and 1000000 ($1,000,000.00)",
-        ));
-    }
-    Ok(atomic)
 }
 
 fn selected_terms_payment_network() -> Result<&'static str, CliError> {
@@ -317,7 +262,7 @@ where
     let from = from.ok_or_else(|| bad_input("--from <0x...> required"))?;
     let norm_from = validate_nonzero_eth_address(&from, "--from")?;
     let amount_str = amount_usdc.ok_or_else(|| bad_input("--amount-usdc <n> required"))?;
-    let atomic_value = parse_usdc_amount_atomic(&amount_str)?;
+    let atomic_value = parse_usdc_amount_atomic(&amount_str).map_err(bad_input)?;
 
     let valid_hours = valid_hours.unwrap_or(DEFAULT_TERMS_VALID_HOURS);
     if !(1..=MAX_TERMS_VALID_HOURS).contains(&valid_hours) {

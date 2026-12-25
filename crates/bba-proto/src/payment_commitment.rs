@@ -148,6 +148,52 @@ pub fn format_usdc_amount(value_atomic: u64) -> String {
     format!("{whole}.{decimals}")
 }
 
+/// Exact decimal parser for `--amount-usdc <n>` into USDC atomic base units (`10^-6`), rejecting
+/// signs, leading/trailing dots, >6 decimals, and amounts outside `$0.10..=$1,000,000.00`.
+pub fn parse_usdc_amount_atomic(raw: &str) -> Result<u64, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--amount-usdc must not be empty");
+    }
+    let (whole_str, frac_str) = match trimmed.split_once('.') {
+        Some((w, f)) => {
+            if w.is_empty() || f.is_empty() || f.contains('.') {
+                return Err("--amount-usdc must be a decimal number like `10` or `0.10`");
+            }
+            if f.len() > 6 {
+                return Err("--amount-usdc accepts at most 6 decimal places (1 USDC base unit)");
+            }
+            (w, f)
+        }
+        None => (trimmed, ""),
+    };
+    if !whole_str.bytes().all(|b| b.is_ascii_digit())
+        || !frac_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("--amount-usdc must contain strictly non-negative decimal digits");
+    }
+    let whole: u64 = whole_str
+        .parse()
+        .map_err(|_| "--amount-usdc exceeds maximum supported USDC amount")?;
+    let mut frac_padded = String::from(frac_str);
+    while frac_padded.len() < 6 {
+        frac_padded.push('0');
+    }
+    let frac: u64 = frac_padded
+        .parse()
+        .map_err(|_| "--amount-usdc fractional digits invalid")?;
+    let atomic = whole
+        .checked_mul(1_000_000)
+        .and_then(|v| v.checked_add(frac))
+        .ok_or("--amount-usdc exceeds maximum supported USDC amount")?;
+    if !(MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC..=MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC)
+        .contains(&atomic)
+    {
+        return Err("--amount-usdc must be between 0.10 ($0.10) and 1000000 ($1,000,000.00)");
+    }
+    Ok(atomic)
+}
+
 /// Normalize a strict `0x`-prefixed fixed-byte hexadecimal string into lowercase `0x...`.
 fn normalize_fixed_hex(raw: &str, expected_hex_digits: usize) -> Option<String> {
     let hex = raw.strip_prefix("0x")?;

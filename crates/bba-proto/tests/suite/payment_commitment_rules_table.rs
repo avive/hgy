@@ -10,7 +10,7 @@ use bba_proto::{
     MlsDecodedKind, MlsMetadataValue, PAYMENT_COMMITMENT_TYPE, PaymentCommitment,
     PaymentCommitmentReason, PaymentCommitmentSummary, decode_mls_application_payload_tolerant,
     decode_sealed_opening_or_note, eip712_domain_for_payment_network, encode_sealed_message_v3,
-    format_usdc_amount,
+    format_usdc_amount, parse_usdc_amount_atomic,
 };
 
 fn valid_base_mainnet() -> PaymentCommitment {
@@ -446,5 +446,64 @@ fn validates_all_rules_boundaries_normalization_and_network_feature_gate() {
             Some(Err(PaymentCommitmentReason::BadValue))
         );
         assert!(msg_inv.extra_fields.is_empty());
+    }
+}
+
+#[test]
+fn parses_and_rejects_usdc_amounts_at_all_boundaries() {
+    let valid_cases = [
+        ("0.10", 100_000),
+        ("0.1", 100_000),
+        ("0.100000", 100_000),
+        (" 0.10 ", 100_000),
+        ("\t10\n", 10_000_000),
+        ("0.123456", 123_456),
+        ("00.10", 100_000),
+        ("010", 10_000_000),
+        ("1000000", MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC),
+        ("1000000.000000", MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC),
+        ("0000001000000", MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC),
+    ];
+    for (raw, expected) in valid_cases {
+        assert_eq!(
+            parse_usdc_amount_atomic(raw),
+            Ok(expected),
+            "valid input `{raw}`"
+        );
+        assert_eq!(
+            parse_usdc_amount_atomic(&format_usdc_amount(expected)),
+            Ok(expected),
+            "format_usdc_amount round-trip for `{raw}`"
+        );
+    }
+
+    let invalid_cases = [
+        "",
+        "   \t\n",
+        ".10",
+        "10.",
+        "1.2.3",
+        "0.1234567",
+        "10.0000001",
+        "+1",
+        "-1",
+        "+0.10",
+        "-0.10",
+        "1e5",
+        "0",
+        "00",
+        "0.000000",
+        "0.09",
+        "0.099999",
+        "1000000.000001",
+        "1000001",
+        "20000000000000",
+        "99999999999999999999",
+    ];
+    for raw in invalid_cases {
+        assert!(
+            parse_usdc_amount_atomic(raw).is_err(),
+            "expected invalid input `{raw}` to be refused"
+        );
     }
 }
