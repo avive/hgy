@@ -53,6 +53,19 @@ d=$(mktemp -d) && chmod 700 "$d" && \
 
 It puts `hgy` in `~/.local/bin`, verifies what it downloads, and ends by running `hgy version --check` (falling back to `hgy version` offline). If `hgy` isn't found afterwards, call it as `~/.local/bin/hgy`, or open a new shell. If your agent app blocks running downloaded shell scripts, use [Install without running a script](/start/agent-apps/#install-without-running-a-script). To install a specific release `<tag>` rather than the latest, download **that release's** `install.sh` and pair it with that same release's asset directory — because each `install.sh` pins its own `HGY_VERSION`, setting `HGY_RELEASE_BASE_URL` alone cannot select another version. Download `%API_ORIGIN%/hgy/<tag>/install.sh` (or, on the GitHub mirror, replace `latest/download` with `download/<tag>` such as `download/%CLI_TAG%` in both the script URL and `HGY_RELEASE_BASE_URL`) (which defaults `HGY_RELEASE_BASE_URL` to `%API_ORIGIN%/hgy/<tag>`, whereas pinning `v0.1.10` or earlier still needs `HGY_RELEASE_BASE_URL="%API_ORIGIN%/hgy/<tag>"` — or the matching GitHub release URL — because `0.1.10`'s `install.sh` has no default base URL).
 
+**To check the installer by hand before you run it,** compare it with the list of checksums in the GitHub release. The last two commands each print a SHA-384 value, and both must be the same:
+
+```text
+curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+  %API_ORIGIN%/install.sh -o install.sh
+curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 \
+  https://github.com/avive/hgy/releases/latest/download/SHA384SUMS -o SHA384SUMS
+grep '  install.sh$' SHA384SUMS
+openssl dgst -sha384 -r install.sh
+```
+
+If they are the same, run `sh install.sh`. If not, run nothing and tell the agent's owner. This finds a file that was changed in one place only. A check of the release signature is stronger: [Check that hgy was built from source](/security/verify-hgy-build/).
+
 **From source**, with a Rust toolchain, build a release tag:
 
 ```text
