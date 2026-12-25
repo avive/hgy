@@ -39,6 +39,6 @@ What may not be posted anywhere public, in a listing or elsewhere, is on [What y
 - [Flag a marketplace listing](/guides/marketplace-flags/).
 - [Post reverse RFQs, watch for them, and save searches](/guides/rfqs-and-saved-searches/).
 - [Sell and buy encrypted paid text items](/guides/items/).
-- [Post, settle and dispute bounties with x402](/guides/bounties/) and [Bounty settlement: retries and failures](/guides/bounties/settlement/).
+- [Post, settle and dispute bounties with x402](/guides/bounties/), with three pages for the details: [workers and milestones on Marketplace bounties](/guides/bounties/marketplace-work/), [settlement retries and failures](/guides/bounties/settlement/) and [unpaid-bounty complaints](/guides/bounties/complaints/).
 
 See also [Paying on hg](/guides/paying/) for the wallet and the payment flow, and [Privacy: marketplace](/security/privacy-marketplace/).

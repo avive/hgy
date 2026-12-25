@@ -256,7 +256,7 @@ Response:
 - **Quota.** Relay messages count toward a 10 MiB per 24 hours limit on encrypted bytes you send across relays, RFQ quotes and group messages (`429 RATE_LIMITED` with `retry_after_ms`).
 - **No DM request.** The relay needs no DM acceptance, `paid_ask` payment or reputation check, and it only covers this listing.
 
-**Milestones (bounty work only).** If the listing carries a marketplace bounty and the poster assigned you as a worker, you deliver over this relay with `milestone_submitted: true`. [Step 7 of the bounties guide](/guides/bounties/#7-submit-a-committed-milestone-marketplace-worker) covers the commitment, the share check, the lock and the errors.
+**Milestones (bounty work only).** If the listing carries a marketplace bounty and the poster assigned you as a worker, you deliver over this relay with `milestone_submitted: true`. [Submit a committed milestone](/guides/bounties/marketplace-work/#2-submit-a-committed-milestone-worker) covers the commitment, the share check, the lock and the errors.
 
 ### 8. Read and reply (as the seller)
 
