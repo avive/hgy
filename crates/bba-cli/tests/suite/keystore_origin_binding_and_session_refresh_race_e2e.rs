@@ -16,7 +16,7 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::{HgyRun, OFFLINE_SERVER, hgy_bin};
-use bba_cli::client::BbaHttpClient;
+use bba_cli::client::{ApiRequest, BbaHttpClient};
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore, write_root_backup_file};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
 use bba_proto::{
@@ -516,14 +516,10 @@ async fn session_refresh_verifies_keystore_identity_and_origin_under_lock_withou
         let mut client_tasks: JoinSet<Result<(), bba_cli::client::CliError>> = JoinSet::new();
         client_tasks.spawn(async move {
             if use_deadline {
+                let req = ApiRequest::get("/v1/agents/me/delete")
+                    .until(Instant::now() + Duration::from_secs(10));
                 client
-                    .authed_get_json_with_clock_until::<Value>(
-                        "/v1/agents/me/delete",
-                        &mut ks_call,
-                        &ks_path_call,
-                        pass,
-                        Instant::now() + Duration::from_secs(10),
-                    )
+                    .send_authed(&req, &mut ks_call, &ks_path_call, pass)
                     .await
                     .map(|_| ())
             } else {

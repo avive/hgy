@@ -9,7 +9,9 @@
 //! - Selected-path, owner-verified local wipe (`hgy account delete --wipe-local`, delegated to
 //!   [`crate::cmd_account_wipe`])
 
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, NoticePendingDeletionContext};
+use crate::client::{
+    ApiRequest, BbaHttpClient, CliError, CliResultExt as _, NoticePendingDeletionContext,
+};
 use crate::cmd_account_wipe::cmd_account_delete_wipe_local;
 use crate::ctx::Ctx;
 use crate::hooks_config::AccountLifecycleAction;
@@ -30,7 +32,7 @@ use bba_proto::{
     format_deletion_generation, format_typed_id, parse_deletion_generation, parse_typed_id,
 };
 use bba_safety::normalize_and_validate_username;
-use http::StatusCode;
+use http::{Method, StatusCode};
 use std::fs::File;
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -946,13 +948,12 @@ async fn cmd_account_delete_request_or_confirm(
         },
     )?;
 
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (resp, http_status, _headers): (RequestAccountDeletionResponseDto, StatusCode, _) = client
-        .authed_post_json_with_status("/v1/agents/me/delete/request", &req, ks, ks_path, pass)
-        .await?;
+    let request = ApiRequest::json(Method::POST, "/v1/agents/me/delete/request", &req)?;
+    let res = ctx.send(&request).await?;
+    let resp: RequestAccountDeletionResponseDto = res.decode_json()?;
 
     let interactive_two_phase = !opts.json_output && has_interactive_tty(opts);
-    if http_status == StatusCode::ACCEPTED {
+    if res.status == StatusCode::ACCEPTED {
         if interactive_two_phase {
             crate::cli_eprintln!(
                 "note: email dispatch timed out on the server (HTTP 202 Accepted), but your pending deletion token was retained in server RAM (deletion_generation={}). If the 8-character verification email arrives, enter the code at the prompt below, or cancel and re-run `hgy account delete` to issue a replacement token.",

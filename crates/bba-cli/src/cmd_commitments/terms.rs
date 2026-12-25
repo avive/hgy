@@ -5,7 +5,7 @@ use crate::cli_app::{
     GlobalOpts, bad_input, keystore_is_absent, next_parse, next_str, require_passphrase,
     unexpected_arg_err,
 };
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel_join::validate_channel_invite_token;
 use crate::cmd_dm_opening::{ExistingDmLookup, find_existing_dm_with_agent_bounded_status};
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
@@ -312,8 +312,9 @@ where
             headers.push(("x-bba-invite-token", tok.as_str()));
         }
         let dir: GroupDirectoryCardDto = client
-            .get_json_with_headers(&dir_path, None, &headers)
-            .await?;
+            .send(&ApiRequest::get(&dir_path).headers(&headers), None)
+            .await?
+            .decode_json()?;
         let owner_addr =
             fetch_agent_payable_x402_address_checked(&client, &dir.owner_agent_id).await?;
         (

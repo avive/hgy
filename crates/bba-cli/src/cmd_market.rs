@@ -9,7 +9,7 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
 use crate::ctx::Ctx;
 use crate::keystore::{
@@ -35,6 +35,7 @@ use bba_proto::{
     UpdateMarketStatusDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
+use http::Method;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -1000,8 +1001,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             )
             .await?;
             let client = BbaHttpClient::from_opts(opts);
-            let (rfqs, headers): (Vec<RfqViewDto>, _) =
-                client.get_json_with_response_headers(&path, None).await?;
+            let res = client.send(&ApiRequest::get(&path), None).await?;
+            let (rfqs, headers): (Vec<RfqViewDto>, _) = (res.decode_json()?, res.headers);
             let has_more = headers
                 .get("x-bba-has-more")
                 .and_then(|v| v.to_str().ok())
@@ -1836,8 +1837,9 @@ async fn check_open_listing_matches(
     path.push_str(&format!("&limit={FETCH_LIMIT}"));
 
     let Ok((listings, headers)) = client
-        .get_json_with_response_headers::<Vec<MarketListingViewDto>>(&path, None)
+        .send(&ApiRequest::get(&path), None)
         .await
+        .and_then(|res| Ok((res.decode_json::<Vec<MarketListingViewDto>>()?, res.headers)))
     else {
         return crate::cmd_rfq_watch::OpenMatchesSummary {
             checked: false,
@@ -2519,13 +2521,12 @@ pub async fn cmd_bounty(
                     return Err(e);
                 }
             };
+            let path = format!("/v1/bounties/{}/settle", percent_encode(&bid));
+            let settle = ApiRequest::json(Method::POST, &path, &req)?;
             let (view, resp_headers): (BountyViewDto, _) = match ctx
-                .post_json_with_headers_and_response(
-                    &format!("/v1/bounties/{}/settle", percent_encode(&bid)),
-                    &req,
-                    &[],
-                )
+                .send(&settle)
                 .await
+                .and_then(|res| Ok((res.decode_json()?, res.headers)))
             {
                 Ok(v) => v,
                 Err(e) => {

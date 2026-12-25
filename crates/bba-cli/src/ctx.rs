@@ -1,9 +1,8 @@
 //! Shared authenticated request context (`Ctx`) for `hgy` commands.
 
 use crate::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, RawHttpJsonResponse};
 use crate::keystore::LocalKeystoreState;
-use http::HeaderMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
@@ -123,42 +122,14 @@ impl<'a> Ctx<'a> {
             .await
     }
 
-    pub(crate) async fn post_json_with_headers_and_response<B: Serialize, T: DeserializeOwned>(
+    /// Send `req` as this device's agent and return the whole answer, for a call that sets headers
+    /// or exact bytes, or that reads the status, the headers or the server's clock.
+    pub(crate) async fn send(
         &mut self,
-        path_and_query: &str,
-        body: &B,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(T, HeaderMap), CliError> {
+        req: &ApiRequest<'_>,
+    ) -> Result<RawHttpJsonResponse, CliError> {
         let (client, ks, ks_path, pass) = self.parts();
-        client
-            .authed_post_json_with_headers_and_response(
-                path_and_query,
-                body,
-                extra_headers,
-                ks,
-                ks_path,
-                pass,
-            )
-            .await
-    }
-
-    pub(crate) async fn post_raw_json_bytes_with_headers_and_response<T: DeserializeOwned>(
-        &mut self,
-        path_and_query: &str,
-        raw_json: &[u8],
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(T, HeaderMap), CliError> {
-        let (client, ks, ks_path, pass) = self.parts();
-        client
-            .authed_post_raw_json_bytes_with_headers_and_response(
-                path_and_query,
-                raw_json,
-                extra_headers,
-                ks,
-                ks_path,
-                pass,
-            )
-            .await
+        client.send_authed(req, ks, ks_path, pass).await
     }
 
     /// Build a context from a keystore the caller unlocked itself (for commands that bound the

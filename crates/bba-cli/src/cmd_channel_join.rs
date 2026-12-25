@@ -3,7 +3,7 @@
 //! commitments) and `NonceFence` + prompt-injection scanning on review.
 
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
-use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::ctx::Ctx;
 use crate::mls_payload_codec::{
@@ -217,17 +217,15 @@ pub(crate) async fn cmd_channel_join_request(
         if let Some(ref tok) = invite_token {
             extra_headers.push(("x-bba-invite-token", tok.as_str()));
         }
+        let dir_path = format!(
+            "/v1/groups/{}/directory?mode=facts_only",
+            percent_encode(&channel)
+        );
         let dir: GroupDirectoryCardDto = ctx
             .client()
-            .get_json_with_headers(
-                &format!(
-                    "/v1/groups/{}/directory?mode=facts_only",
-                    percent_encode(&channel)
-                ),
-                None,
-                &extra_headers,
-            )
+            .send(&ApiRequest::get(&dir_path).headers(&extra_headers), None)
             .await
+            .and_then(|res| res.decode_json())
             .map_err(|mut e| {
                 e.body.message = format!(
                     "cannot encrypt --note without group directory admin lookup (`{channel}`): {}",

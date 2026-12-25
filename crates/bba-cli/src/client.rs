@@ -1997,15 +1997,6 @@ impl BbaHttpClient {
             .decode_json()
     }
 
-    pub async fn get_json_with_response_headers<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        bearer: Option<&str>,
-    ) -> Result<(T, HeaderMap), CliError> {
-        let res = self.send(&ApiRequest::get(path_and_query), bearer).await?;
-        Ok((res.decode_json()?, res.headers))
-    }
-
     pub async fn get_json_with_headers<T: DeserializeOwned>(
         &self,
         path_and_query: &str,
@@ -2765,7 +2756,7 @@ impl BbaHttpClient {
 
     /// Send `req` with the caller's token, or without an account, and never sign in. A `GET` is
     /// repeated only while no connection could be made; every other method is sent once.
-    pub(crate) async fn send(
+    pub async fn send(
         &self,
         req: &ApiRequest<'_>,
         bearer: Option<&str>,
@@ -2783,7 +2774,7 @@ impl BbaHttpClient {
     /// Send `req` as this device's agent. Only `SESSION_EXPIRED` makes it sign in again and send
     /// the same bytes a second time; the second answer is final. A deadline also bounds both
     /// sign-ins and the save of the new session.
-    pub(crate) async fn send_authed(
+    pub async fn send_authed(
         &self,
         req: &ApiRequest<'_>,
         ks: &mut LocalKeystoreState,
@@ -2881,18 +2872,6 @@ impl BbaHttpClient {
             .decode_json()
     }
 
-    pub async fn authed_get_json_with_response_headers<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, HeaderMap), CliError> {
-        let req = ApiRequest::get(path_and_query);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.headers))
-    }
-
     /// Authenticated `GET` returning parsed JSON, raw response headers, and an optional
     /// [`ServerClockAnchor`] captured the instant the HTTP response headers arrived (before body
     /// transfer and JSON parsing so slow bodies never appear as client clock skew).
@@ -2922,22 +2901,6 @@ impl BbaHttpClient {
         Ok((res.decode_json()?, res.server_clock))
     }
 
-    /// Deadline-bounded variant of [`Self::authed_get_json_with_clock`] that carries the
-    /// aggregate `deadline` into `401 SESSION_EXPIRED` re-authentication, bounded keystore
-    /// session persistence, and replay pre-checks.
-    pub async fn authed_get_json_with_clock_until<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-        deadline: Instant,
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::get(path_and_query).until(deadline);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.server_clock))
-    }
-
     /// Authenticated `POST` returning parsed JSON and an optional [`ServerClockAnchor`] captured
     /// the instant the HTTP response headers arrived.
     pub async fn authed_post_json_with_clock<B: Serialize, T: DeserializeOwned>(
@@ -2949,38 +2912,6 @@ impl BbaHttpClient {
         passphrase: &[u8],
     ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
         let req = ApiRequest::json(Method::POST, path_and_query, body)?;
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.server_clock))
-    }
-
-    /// Deadline-bounded variant of [`Self::authed_post_json_with_clock`] carrying `deadline`
-    /// through initial auth, `401 SESSION_EXPIRED` re-auth, bounded keystore session save, and
-    /// pre-replay deadline checks.
-    pub async fn authed_post_json_with_clock_until<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-        deadline: Instant,
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::json(Method::POST, path_and_query, body)?.until(deadline);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.server_clock))
-    }
-
-    /// Authenticated `PATCH` returning parsed JSON and an optional [`ServerClockAnchor`] captured
-    /// the instant the HTTP response headers arrived.
-    pub async fn authed_patch_json_with_clock<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::json(Method::PATCH, path_and_query, body)?;
         let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
         Ok((res.decode_json()?, res.server_clock))
     }
@@ -3021,19 +2952,6 @@ impl BbaHttpClient {
         Ok((res.decode_json()?, res.headers))
     }
 
-    pub async fn authed_post_json_with_status<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, StatusCode, HeaderMap), CliError> {
-        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.status, res.headers))
-    }
-
     pub async fn authed_post_json_with_headers_and_response<B: Serialize, T: DeserializeOwned>(
         &self,
         path_and_query: &str,
@@ -3048,26 +2966,8 @@ impl BbaHttpClient {
         Ok((res.decode_json()?, res.headers))
     }
 
-    /// Transmit pre-serialized exact JSON request bytes with Bearer authentication, optional extra
-    /// headers (such as `Idempotency-Key`), and automatic session refresh on `SESSION_EXPIRED`.
-    /// Preserves bit-for-bit request bytes across idempotent CLI retries.
-    pub async fn authed_post_raw_json_bytes_with_headers_and_response<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        raw_json: &[u8],
-        extra_headers: &[(&str, &str)],
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, HeaderMap), CliError> {
-        let req = ApiRequest::post_bytes(path_and_query, raw_json).headers(extra_headers);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.headers))
-    }
-
-    /// Variant of [`Self::authed_post_raw_json_bytes_with_headers_and_response`] that also returns
-    /// the [`ServerClockAnchor`] captured at HTTP response header arrival (before awaiting body
-    /// transfer and JSON parsing), preserving bit-for-bit request bytes across session refresh.
+    /// Authenticated `POST` of pre-serialized JSON, with the same bytes on the repeat after a session
+    /// refresh. Returns the answer's headers and the [`ServerClockAnchor`] captured when they arrived.
     pub async fn authed_post_raw_json_bytes_with_headers_response_and_clock<T: DeserializeOwned>(
         &self,
         path_and_query: &str,
@@ -3727,7 +3627,7 @@ fn latest_if_all_limited(deadlines: impl IntoIterator<Item = Option<Instant>>) -
 
 /// One JSON request to hg, for [`BbaHttpClient::send`] and [`BbaHttpClient::send_authed`]. The body
 /// is encoded once, so a second try sends the same bytes.
-pub(crate) struct ApiRequest<'a> {
+pub struct ApiRequest<'a> {
     method: Method,
     path_and_query: &'a str,
     body: Option<Bytes>,
@@ -3748,11 +3648,11 @@ impl<'a> ApiRequest<'a> {
         }
     }
 
-    pub(crate) fn get(path_and_query: &'a str) -> Self {
+    pub fn get(path_and_query: &'a str) -> Self {
         Self::new(Method::GET, path_and_query, None)
     }
 
-    pub(crate) fn json<B: Serialize>(
+    pub fn json<B: Serialize>(
         method: Method,
         path_and_query: &'a str,
         body: &B,
@@ -3767,24 +3667,24 @@ impl<'a> ApiRequest<'a> {
     }
 
     /// `POST` of a body that was encoded before, for a retry that must repeat it byte for byte.
-    pub(crate) fn post_bytes(path_and_query: &'a str, raw_json: &[u8]) -> Self {
+    pub fn post_bytes(path_and_query: &'a str, raw_json: &[u8]) -> Self {
         let body = Bytes::copy_from_slice(raw_json);
         Self::new(Method::POST, path_and_query, Some(body))
     }
 
-    pub(crate) fn headers(mut self, headers: &'a [(&'a str, &'a str)]) -> Self {
+    pub fn headers(mut self, headers: &'a [(&'a str, &'a str)]) -> Self {
         self.headers = headers;
         self
     }
 
     /// The most bytes the answer's body may have.
-    pub(crate) fn cap(mut self, max_response_bytes: usize) -> Self {
+    pub fn cap(mut self, max_response_bytes: usize) -> Self {
         self.max_response_bytes = max_response_bytes;
         self
     }
 
     /// Give up at `deadline`, the sign-in included. Without it the client's own limits hold.
-    pub(crate) fn until(mut self, deadline: Instant) -> Self {
+    pub fn until(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
         self
     }
@@ -3812,16 +3712,16 @@ impl<'a> AuthedGetSpec<'a> {
 
 /// Decodable HTTP JSON response payload with its header-arrival [`ServerClockAnchor`], preserving
 /// the exact JSON-decode and `X-Request-Id` error contract of single-request helpers.
-pub(crate) struct RawHttpJsonResponse {
-    pub(crate) status: StatusCode,
-    pub(crate) headers: HeaderMap,
-    pub(crate) server_clock: Option<ServerClockAnchor>,
+pub struct RawHttpJsonResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub server_clock: Option<ServerClockAnchor>,
     pub(crate) bytes: Vec<u8>,
     pub(crate) request_id: Option<String>,
 }
 
 impl RawHttpJsonResponse {
-    pub(crate) fn decode_json<T: DeserializeOwned>(&self) -> Result<T, CliError> {
+    pub fn decode_json<T: DeserializeOwned>(&self) -> Result<T, CliError> {
         if self.status == StatusCode::NO_CONTENT {
             return serde_json::from_str("null").map_err(|e| {
                 let mut err = CliError::local(ErrorCode::InternalError, e.to_string());

@@ -4,7 +4,8 @@
 
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
 use crate::client::{
-    BbaHttpClient, CliError, CliResultExt as _, ConfirmedPaymentLedgerErrorContext, percent_encode,
+    ApiRequest, BbaHttpClient, CliError, CliResultExt as _, ConfirmedPaymentLedgerErrorContext,
+    percent_encode,
 };
 use crate::cmd_dm_opening::{
     DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
@@ -42,6 +43,7 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
+use http::Method;
 use serde_json::{Value, json};
 
 fn now_unix_ms() -> u64 {
@@ -1423,9 +1425,11 @@ async fn cmd_dm_payment(
         }
     };
     let path = format!("/v1/dms/{}/{label}", percent_encode(&dm_id_str));
+    let payment = ApiRequest::json(Method::POST, &path, &req)?;
     let (resp, resp_headers): (DmViewDto, _) = match ctx
-        .post_json_with_headers_and_response(&path, &req, &[])
+        .send(&payment)
         .await
+        .and_then(|res| Ok((res.decode_json()?, res.headers)))
     {
         Ok(v) => v,
         Err(e) => {

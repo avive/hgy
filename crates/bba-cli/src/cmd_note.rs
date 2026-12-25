@@ -10,7 +10,7 @@ fn sanitize_or_quarantine(raw: &str) -> String {
         .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".into())
 }
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_str, parse_arg_err,
@@ -180,8 +180,9 @@ async fn cmd_note_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         if let Some(ref cursor) = cur_after {
             path.push_str(&format!("?after={}", percent_encode(cursor)));
         }
+        let res = client.send(&ApiRequest::get(&path), None).await?;
         let (page_notes, headers): (Vec<CommunityNoteViewDto>, _) =
-            client.get_json_with_response_headers(&path, None).await?;
+            (res.decode_json()?, res.headers);
         let has_more = headers
             .get("x-bba-has-more")
             .and_then(|v| v.to_str().ok())

@@ -3,7 +3,7 @@
 //! DM messages (`hgy dm schedule|scheduled|cancel-scheduled`).
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_dm::resolve_active_dm_target;
 use crate::cmd_mutes::mutate_dm_prefs_state;
 use crate::ctx::Ctx;
@@ -563,18 +563,13 @@ pub(crate) async fn cmd_dm_schedule(
             encoded
         };
 
-        let post_res: Result<(ScheduledDmViewDto, _, _), CliError> = client
-            .authed_post_raw_json_bytes_with_headers_response_and_clock(
-                &path,
-                &req_bytes,
-                &header_refs,
-                ks,
-                ks_path,
-                pass,
-            )
-            .await;
+        let schedule = ApiRequest::post_bytes(&path, &req_bytes).headers(&header_refs);
+        let post_res: Result<(ScheduledDmViewDto, _), CliError> = client
+            .send_authed(&schedule, ks, ks_path, pass)
+            .await
+            .and_then(|res| Ok((res.decode_json()?, res.server_clock)));
         match post_res {
-            Ok((resp, _resp_headers, resp_server_clock)) => {
+            Ok((resp, resp_server_clock)) => {
                 let now = now_unix_ms();
                 if let Some(ref idem_key) = idempotency_key {
                     let receipt_bytes = serde_json::to_vec(&resp).map_err(|e| {

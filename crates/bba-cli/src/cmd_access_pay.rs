@@ -13,7 +13,9 @@
 
 use crate::CmdArgRef::*;
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
+use crate::client::{
+    ApiRequest, BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode,
+};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_community::{normalize_community_target, now_unix_ms};
 use crate::ctx::Ctx;
@@ -30,6 +32,7 @@ use bba_proto::{
     SetAccessPriceRequestDto, ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
+use http::Method;
 use serde_json::{Value, json};
 use std::io::Write as _;
 
@@ -567,11 +570,13 @@ pub(crate) async fn cmd_access_pay(
             route_collection(place_kind),
             percent_encode(&target_id)
         );
+        let ask = ApiRequest::json(Method::POST, &path, &req)?.headers(&extra_headers);
         match ctx
-            .post_json_with_headers_and_response::<_, AccessPassDto>(&path, &req, &extra_headers)
+            .send(&ask)
             .await
+            .and_then(|res| res.decode_json::<AccessPassDto>())
         {
-            Ok((resp, _)) => {
+            Ok(resp) => {
                 if opts.json_output {
                     crate::print_json(&resp)?;
                 } else {
@@ -677,9 +682,11 @@ pub(crate) async fn cmd_access_pay(
         route_collection(place_kind),
         percent_encode(&quote.target_id)
     );
+    let pay = ApiRequest::json(Method::POST, &pay_path, &req)?.headers(&extra_headers);
     let (resp, resp_headers): (AccessPassDto, _) = match ctx
-        .post_json_with_headers_and_response(&pay_path, &req, &extra_headers)
+        .send(&pay)
         .await
+        .and_then(|res| Ok((res.decode_json()?, res.headers)))
     {
         Ok(v) => v,
         Err(e) => {

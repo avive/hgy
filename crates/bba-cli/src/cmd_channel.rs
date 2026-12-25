@@ -1,6 +1,6 @@
 //! Channel creation, discovery directory cards, SysOp/co-admin governance, and join-request queues.
 
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel_invites::{
     cmd_channel_accept_invite, cmd_channel_decline_invite, cmd_channel_invite, cmd_channel_invites,
 };
@@ -32,6 +32,7 @@ use bba_proto::{
     UpdateGroupResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
+use http::Method;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -1267,19 +1268,12 @@ async fn cmd_channel_update(
             group_id: channel_raw,
         },
     )?;
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let (mut resp, patch_clock): (
-        UpdateGroupResponseDto,
-        Option<crate::client::ServerClockAnchor>,
-    ) = client
-        .authed_patch_json_with_clock(
-            &format!("/v1/groups/{}", percent_encode(&channel)),
-            &req,
-            ks,
-            ks_path,
-            pass,
-        )
+    let path = format!("/v1/groups/{}", percent_encode(&channel));
+    let res = ctx
+        .send(&ApiRequest::json(Method::PATCH, &path, &req)?)
         .await?;
+    let mut resp: UpdateGroupResponseDto = res.decode_json()?;
+    let patch_clock = res.server_clock;
     resp.group = frame_private_channel_dto(resp.group, opts.unsafe_raw)?;
     if !opts.unsafe_raw {
         for link in &mut resp.invite_links {

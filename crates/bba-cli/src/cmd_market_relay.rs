@@ -11,7 +11,7 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_market::MarketListingIdArg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook, load_hooks_config_for_read_opts, now_unix_ms};
@@ -28,6 +28,7 @@ use bba_proto::{
     SealedInboxItemDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{normalize_and_validate_username, sanitize_pure_text, scan_outbound_dlp};
+use http::Method;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -186,31 +187,20 @@ pub(crate) async fn post_listing_relay_once(
         "/v1/market/listings/{}/relay",
         percent_encode(canonical_mkt_id)
     );
-    // Ensure a live session BEFORE sending the relay so auth failures never look like uncertain
-    // relay delivery.
-    let token = ctx.ensure_session_token().await?;
-    let res: Result<MarketRelayResponseDto, CliError> =
-        ctx.client().post_json(&path, req, Some(&token)).await;
-    let final_res = match res {
-        Err(err) if err.body.code == ErrorCode::SessionExpired => {
-            ctx.ks.clear_session();
-            let (client, ks, ks_path, pass) = ctx.parts();
-            let fresh = client
-                .authenticate_device_session(ks, ks_path, pass)
-                .await?;
-            client.post_json(&path, req, Some(&fresh)).await
-        }
-        other => other,
-    };
-    final_res.map_err(|err| {
-        if err.delivery_uncertain {
-            let mut out = uncertain_relay_delivery_error();
-            out.set_request_id(err.request_id().map(str::to_string));
-            out
-        } else {
-            err
-        }
-    })
+    let relay = ApiRequest::json(Method::POST, &path, req)?;
+    ctx.send(&relay)
+        .await
+        .and_then(|res| res.decode_json())
+        .map_err(|err| {
+            // A failed sign-in never sent the message, so its delivery is not uncertain.
+            if err.delivery_uncertain && !err.is_from_auth_ceremony() {
+                let mut out = uncertain_relay_delivery_error();
+                out.set_request_id(err.request_id().map(str::to_string));
+                out
+            } else {
+                err
+            }
+        })
 }
 
 async fn cmd_market_relay_send(
@@ -861,14 +851,8 @@ async fn cmd_market_relay_read(
         if let Some(ref s) = cur_since {
             path.push_str(&format!("&since={}", percent_encode(s)));
         }
-        let (page_items, headers) = {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            client
-                .authed_get_json_with_response_headers::<Vec<SealedInboxItemDto>>(
-                    &path, ks, ks_path, pass,
-                )
-                .await?
-        };
+        let res = ctx.send(&ApiRequest::get(&path)).await?;
+        let (page_items, headers): (Vec<SealedInboxItemDto>, _) = (res.decode_json()?, res.headers);
 
         if headers
             .get("x-bba-cursor-truncated")

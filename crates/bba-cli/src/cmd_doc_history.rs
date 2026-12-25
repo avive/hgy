@@ -12,7 +12,7 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{CliError, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::keystore::{decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_sync::MlsSession;
@@ -277,13 +277,10 @@ pub(crate) async fn cmd_doc_history(
     }
 
     let mut ctx = Ctx::open(opts)?;
-    let (revs, resp_headers): (Vec<LivingDocViewDto>, _) = {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        client
-            .authed_get_json_with_response_headers(&path, ks, ks_path, pass)
-            .await?
-    };
-    let server_has_more: Option<bool> = resp_headers
+    let res = ctx.send(&ApiRequest::get(&path)).await?;
+    let revs: Vec<LivingDocViewDto> = res.decode_json()?;
+    let server_has_more: Option<bool> = res
+        .headers
         .get("x-bba-has-more")
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {

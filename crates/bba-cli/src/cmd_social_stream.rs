@@ -4,7 +4,8 @@
 
 use crate::cli_app::sign_request_with_device;
 use crate::client::{
-    BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext, percent_encode,
+    ApiRequest, BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext,
+    percent_encode,
 };
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::ctx::Ctx;
@@ -26,6 +27,7 @@ use bba_proto::{
     IdKind, PayAccessRequestDto, PendingStreamEvictionDto, ToFollowersAdmissionPolicy,
     ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
+use http::Method;
 use serde_json::json;
 
 fn parse_admission_policy(raw: &str) -> Result<ToFollowersAdmissionPolicy, CliError> {
@@ -492,13 +494,12 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
         },
     )
     .ok()?;
+    let path = format!("/v1/groups/{}/access/pay", percent_encode(channel_id));
+    let ask = ApiRequest::json(Method::POST, &path, &req).ok()?;
     match ctx
-        .post_json_with_headers_and_response::<_, AccessPassDto>(
-            &format!("/v1/groups/{}/access/pay", percent_encode(channel_id)),
-            &req,
-            &[],
-        )
+        .send(&ask)
         .await
+        .and_then(|res| res.decode_json::<AccessPassDto>())
     {
         Err(disc_err)
             if (disc_err.parsed_from_api_error

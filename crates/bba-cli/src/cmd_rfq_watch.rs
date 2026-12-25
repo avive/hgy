@@ -6,7 +6,7 @@
 //! envelopes (`bba-rfq-watch-create-v2`, `bba-rfq-watch-delete-v2`).
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::{GlobalOpts, bad_input, next_parse, next_str, sign_request_with_device};
@@ -311,8 +311,9 @@ async fn check_open_rfq_matches(
     let path = format!("/v1/rfqs?{}", params.join("&"));
 
     let Ok((rfqs, headers)) = client
-        .get_json_with_response_headers::<Vec<RfqViewDto>>(&path, None)
+        .send(&ApiRequest::get(&path), None)
         .await
+        .and_then(|res| Ok((res.decode_json::<Vec<RfqViewDto>>()?, res.headers)))
     else {
         return OpenMatchesSummary {
             checked: false,

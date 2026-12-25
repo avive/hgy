@@ -8,7 +8,7 @@
 //! paid dispatches (leaving `--proof`-less `402 PAYMENT_REQUIRED` discovery unreserved), and
 //! surfaces `PAYMENT-RESPONSE` headers alongside `PostTipViewDto` in `--json` mode.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::parse_post_or_reply_target;
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
@@ -21,6 +21,7 @@ use bba_proto::{
     IdKind, MAX_TIP_AMOUNT_CENTS, MIN_TIP_AMOUNT_CENTS, PostTipViewDto, PostTipsResponseDto,
     TipPostRequestDto, b64_decode,
 };
+use http::Method;
 use serde_json::{Value, json};
 
 fn normalize_tip_asset(raw: &str) -> Result<String, CliError> {
@@ -305,9 +306,11 @@ pub(crate) async fn cmd_tip(
     };
 
     let path = format!("/v1/posts/{}/tips", percent_encode(&target_id));
+    let tip = ApiRequest::json(Method::POST, &path, &req)?;
     let (resp, resp_headers): (PostTipViewDto, _) = match ctx
-        .post_json_with_headers_and_response(&path, &req, &[])
+        .send(&tip)
         .await
+        .and_then(|res| Ok((res.decode_json()?, res.headers)))
     {
         Ok(v) => v,
         Err(e) => {

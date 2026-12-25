@@ -15,7 +15,7 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Value};
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
@@ -523,9 +523,10 @@ async fn cmd_community_create(
         None => fresh_idempotency_key()?,
     };
     let headers = [("idempotency-key", idem_key.as_str())];
-    let (created, _resp_headers): (CommunityDto, _) = ctx
-        .post_raw_json_bytes_with_headers_and_response("/v1/communities", &raw_json, &headers)
-        .await?;
+    let created: CommunityDto = ctx
+        .send(&ApiRequest::post_bytes("/v1/communities", &raw_json).headers(&headers))
+        .await?
+        .decode_json()?;
     let framed = frame_community_dto(created, opts.unsafe_raw)?;
     if opts.json_output {
         crate::print_json(&framed)?;

@@ -4,7 +4,7 @@
 
 use super::{frame_own_verified_identity, push_own_identity_text};
 use crate::cli_app::{format_signup_next_command_globals, next_guarded_option_value};
-use crate::client::CliError;
+use crate::client::{ApiRequest, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::http_date::format_iso8601_utc_ms;
@@ -24,6 +24,7 @@ use bba_safety::{
     is_valid_linkedin_name, normalize_identity_domain, normalize_x_username,
     parse_identity_post_url,
 };
+use http::Method;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -321,16 +322,12 @@ pub(super) async fn cmd_identity_post(
         let (client, ks, ks_path, pass) = ctx.parts();
         let check_client = client.with_timeout(POST_CHECK_TIMEOUT);
         let deadline = Instant::now() + POST_CHECK_TIMEOUT;
-        let (resp, _): (CheckIdentityPostResponseDto, _) = match check_client
-            .authed_post_json_with_clock_until(
-                "/v1/agents/me/identities/post/check",
-                &req,
-                ks,
-                ks_path,
-                pass,
-                deadline,
-            )
+        let check = ApiRequest::json(Method::POST, "/v1/agents/me/identities/post/check", &req)?
+            .until(deadline);
+        let resp: CheckIdentityPostResponseDto = match check_client
+            .send_authed(&check, ks, ks_path, pass)
             .await
+            .and_then(|res| res.decode_json())
         {
             Ok(ok) => ok,
             Err(err) => {

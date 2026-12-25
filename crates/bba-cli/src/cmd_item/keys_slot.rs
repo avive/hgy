@@ -1,7 +1,7 @@
 //! Encrypted `item_keys` personal-state slot management, seller key pruning, and crash-safe
 //! staging recovery (`items-staging.enc`) for Paid Text Items (`CMY-16`, Design Doc 06 §3.2 & §4).
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::cmd_item::staging::{
     ItemsStagingFileV1, build_signed_create_item_json, fresh_item_idempotency_key,
@@ -564,15 +564,14 @@ pub(crate) async fn recover_pending_staging_with_match(
         }
 
         let headers = [("Idempotency-Key", rec.idempotency_key.as_str())];
+        let create =
+            ApiRequest::post_bytes("/v1/items", rec.request_body_json.as_bytes()).headers(&headers);
         match ctx
-            .post_raw_json_bytes_with_headers_and_response::<ItemDto>(
-                "/v1/items",
-                rec.request_body_json.as_bytes(),
-                &headers,
-            )
+            .send(&create)
             .await
+            .and_then(|res| res.decode_json::<ItemDto>())
         {
-            Ok((created, _)) => {
+            Ok(created) => {
                 match merge_item_key_into_slot(
                     ctx,
                     &rec.key_commitment_hex,
@@ -629,15 +628,14 @@ pub(crate) async fn recover_pending_staging_with_match(
                 save_items_staging(&mls_state_path, pass, &snapshot)?;
 
                 let new_headers = [("Idempotency-Key", rec.idempotency_key.as_str())];
+                let create = ApiRequest::post_bytes("/v1/items", rec.request_body_json.as_bytes())
+                    .headers(&new_headers);
                 match ctx
-                    .post_raw_json_bytes_with_headers_and_response::<ItemDto>(
-                        "/v1/items",
-                        rec.request_body_json.as_bytes(),
-                        &new_headers,
-                    )
+                    .send(&create)
                     .await
+                    .and_then(|res| res.decode_json::<ItemDto>())
                 {
-                    Ok((created, _)) => {
+                    Ok(created) => {
                         match merge_item_key_into_slot(
                             ctx,
                             &rec.key_commitment_hex,

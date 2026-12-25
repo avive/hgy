@@ -8,7 +8,7 @@ use super::{
     push_own_identity_text,
 };
 use crate::cli_app::next_guarded_option_value;
-use crate::client::CliError;
+use crate::client::{ApiRequest, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook_with_timeout_cap_timed, now_unix_ms};
@@ -34,6 +34,8 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::is_valid_identity_name;
+use http::Method;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -683,6 +685,22 @@ fn budget_timeout_error(ctx: AttemptTimeoutCtx<'_>) -> CliError {
     err
 }
 
+/// Send `req` with at most `timeout` for each request and give up at `deadline`, the sign-in
+/// included. Returns the answer with the server's clock.
+async fn send_until<T: DeserializeOwned>(
+    ctx: &mut Ctx<'_>,
+    req: ApiRequest<'_>,
+    timeout: Duration,
+    deadline: Instant,
+) -> Result<(T, Option<ServerClockAnchor>), CliError> {
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let res = client
+        .with_timeout(timeout)
+        .send_authed(&req.until(deadline), ks, ks_path, pass)
+        .await?;
+    Ok((res.decode_json()?, res.server_clock))
+}
+
 async fn snapshot_kind_slot(
     ctx: &mut Ctx<'_>,
     kind: VerifiedIdentityKind,
@@ -693,13 +711,10 @@ async fn snapshot_kind_slot(
     if remaining.is_zero() {
         return Err(budget_timeout_error(timeout_ctx));
     }
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let scoped = client.with_timeout(scoped_request_timeout(remaining));
-    let fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
-        "/v1/agents/me/identities",
-        ks,
-        ks_path,
-        pass,
+    let fut = send_until::<OwnVerifiedIdentitiesDto>(
+        ctx,
+        ApiRequest::get("/v1/agents/me/identities"),
+        scoped_request_timeout(remaining),
         budget.deadline,
     );
     match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
@@ -958,13 +973,10 @@ async fn recover_approved_identity(
     if remaining.is_zero() {
         return Err(budget_timeout_error(timeout_ctx));
     }
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let scoped = client.with_timeout(scoped_request_timeout(remaining));
-    let fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
-        "/v1/agents/me/identities",
-        ks,
-        ks_path,
-        pass,
+    let fut = send_until::<OwnVerifiedIdentitiesDto>(
+        ctx,
+        ApiRequest::get("/v1/agents/me/identities"),
+        scoped_request_timeout(remaining),
         budget.deadline,
     );
     let (list, clock) = match tokio::time::timeout_at(budget.tokio_deadline(), fut).await {
@@ -1053,13 +1065,10 @@ async fn recover_expired_settlement(
     };
     let probe_deadline_std = Instant::now() + probe_cap;
     let probe_deadline = tokio::time::Instant::from_std(probe_deadline_std);
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let scoped = client.with_timeout(probe_cap);
-    let probe_fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
-        "/v1/agents/me/identities",
-        ks,
-        ks_path,
-        pass,
+    let probe_fut = send_until::<OwnVerifiedIdentitiesDto>(
+        ctx,
+        ApiRequest::get("/v1/agents/me/identities"),
+        probe_cap,
         probe_deadline_std,
     );
     let (list, clock) = match tokio::time::timeout_at(probe_deadline, probe_fut).await {
@@ -1169,13 +1178,10 @@ async fn drive_attempt_to_answer(
             return Err(budget_timeout_error(timeout_ctx));
         }
 
-        let (client, ks, ks_path, pass) = ctx.parts();
-        let scoped = client.with_timeout(scoped_request_timeout(remaining));
-        let status_fut = scoped.authed_get_json_with_clock_until::<IdentityLoginStatusResponseDto>(
-            &status_path,
-            ks,
-            ks_path,
-            pass,
+        let status_fut = send_until::<IdentityLoginStatusResponseDto>(
+            ctx,
+            ApiRequest::get(&status_path),
+            scoped_request_timeout(remaining),
             budget.deadline,
         );
         let status_res = match tokio::time::timeout_at(budget.tokio_deadline(), status_fut).await {
@@ -1383,18 +1389,14 @@ async fn drive_attempt_to_answer(
                     return Err(budget_timeout_error(timeout_ctx));
                 }
 
-                let (client, ks, ks_path, pass) = ctx.parts();
-                let scoped = client.with_timeout(scoped_request_timeout(remaining));
+                let answer = ApiRequest::json(Method::POST, &answer_path, &answer_req)?;
                 posted_this_run = true;
-                let post_fut = scoped
-                    .authed_post_json_with_clock_until::<_, AnswerIdentityLoginResponseDto>(
-                        &answer_path,
-                        &answer_req,
-                        ks,
-                        ks_path,
-                        pass,
-                        budget.deadline,
-                    );
+                let post_fut = send_until::<AnswerIdentityLoginResponseDto>(
+                    ctx,
+                    answer,
+                    scoped_request_timeout(remaining),
+                    budget.deadline,
+                );
                 let post_res =
                     match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
                         Ok(res) => res,
@@ -1651,20 +1653,17 @@ pub(super) async fn cmd_identity_login(
         },
     )?;
 
+    let start = ApiRequest::json(Method::POST, "/v1/agents/me/identities/login", &req)?;
     let (start_resp, start_clock): (StartIdentityLoginResponseDto, Option<ServerClockAnchor>) =
         if wait {
             let rem = budget.remaining();
             if rem.is_zero() {
                 return Err(budget_timeout_error(pre_link_ctx));
             }
-            let (client, ks, ks_path, pass) = ctx.parts();
-            let start_client = client.with_timeout(scoped_request_timeout(rem));
-            let post_fut = start_client.authed_post_json_with_clock_until(
-                "/v1/agents/me/identities/login",
-                &req,
-                ks,
-                ks_path,
-                pass,
+            let post_fut = send_until(
+                &mut ctx,
+                start,
+                scoped_request_timeout(rem),
                 budget.deadline,
             );
             match tokio::time::timeout_at(budget.tokio_deadline(), post_fut).await {
@@ -1693,16 +1692,9 @@ pub(super) async fn cmd_identity_login(
                 }
             }
         } else {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            client
-                .authed_post_json_with_clock(
-                    "/v1/agents/me/identities/login",
-                    &req,
-                    ks,
-                    ks_path,
-                    pass,
-                )
+            ctx.send(&start)
                 .await
+                .and_then(|res| Ok((res.decode_json()?, res.server_clock)))
                 .map_err(|err| {
                     clear_provider_not_configured_uncertainty(
                         err,

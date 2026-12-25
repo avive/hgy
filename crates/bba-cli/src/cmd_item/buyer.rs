@@ -4,7 +4,7 @@
 //! - `hgy item redeliver <itm_id>`
 //! - `hgy item purchases [--before <itm_id>] [--limit <n>]`
 
-use crate::client::{CliError, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::cmd_item::keys_slot::{
     decode_item_key_and_verify_commitment, fetch_item_keys_slot, send_item_received,
 };
@@ -35,6 +35,7 @@ use bba_proto::{
 use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, sanitize_pure_text_capped_for_read, scan_local_prompt_injection,
 };
+use http::Method;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -256,9 +257,11 @@ pub(super) async fn exec_item_buy(
             }
             return Err(e);
         }
+        let buy = ApiRequest::json(Method::POST, &path, &req)?;
         match ctx
-            .post_json_with_headers_and_response(&path, &req, &[])
+            .send(&buy)
             .await
+            .and_then(|res| Ok((res.decode_json()?, res.headers)))
         {
             Ok(v) => break v,
             Err(mut err) => {

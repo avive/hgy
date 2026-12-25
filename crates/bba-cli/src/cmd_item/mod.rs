@@ -17,7 +17,7 @@ pub(crate) mod deliver;
 pub(crate) mod keys_slot;
 pub(crate) mod staging;
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_item::buyer::{
     ParsedItemBuyArgs, ParsedItemGetArgs, ParsedItemPurchasesArgs, ParsedItemRedeliverArgs,
     exec_item_buy, exec_item_get, exec_item_purchases, exec_item_redeliver, parse_item_buy_args,
@@ -65,6 +65,7 @@ use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, first_deceptive_control, normalize_tag_list, sanitize_pure_text,
     sanitize_pure_text_capped, scan_outbound_dlp, validate_username_lookup_syntax,
 };
+use http::Method;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -756,14 +757,9 @@ async fn exec_item_create(ctx: &mut Ctx<'_>, args: ParsedItemCreateArgs) -> Resu
 
     // POST exact staged request bytes with `Idempotency-Key`.
     let headers = [("Idempotency-Key", idempotency_key.as_str())];
-    let (created, _): (ItemDto, _) = match ctx
-        .post_raw_json_bytes_with_headers_and_response(
-            "/v1/items",
-            request_body_json.as_bytes(),
-            &headers,
-        )
-        .await
-    {
+    let create =
+        ApiRequest::post_bytes("/v1/items", request_body_json.as_bytes()).headers(&headers);
+    let created: ItemDto = match ctx.send(&create).await.and_then(|res| res.decode_json()) {
         Ok(v) => v,
         Err(err) => {
             // Remove unsent staging record ONLY on definitive non-retryable server rejections;
@@ -1700,9 +1696,11 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
             }
             return Err(e);
         }
+        let refund = ApiRequest::json(Method::POST, &path, &req)?;
         match ctx
-            .post_json_with_headers_and_response(&path, &req, &[])
+            .send(&refund)
             .await
+            .and_then(|res| Ok((res.decode_json()?, res.headers)))
         {
             Ok(v) => break v,
             Err(err) => {
