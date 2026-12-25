@@ -22,9 +22,9 @@ use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_payload_codec::{
     InboundRenderOptions, MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input,
     OutboundMlsQuoteInput, OutboundMlsReplyInput, RenderedMlsMessageTolerant,
-    RenderedMlsPayloadTolerant, announcement_text_tolerant, mls_payload_pre_send_hook_fields,
-    mls_payload_v3_pre_send_hook_fields, prepare_outbound_mls_message,
-    prepare_outbound_mls_message_v3, prepare_outbound_mls_reaction,
+    RenderedMlsPayloadTolerant, RenderedMlsQuote, RenderedMlsReply, announcement_text_tolerant,
+    mls_payload_pre_send_hook_fields, mls_payload_v3_pre_send_hook_fields,
+    prepare_outbound_mls_message, prepare_outbound_mls_message_v3, prepare_outbound_mls_reaction,
     render_inbound_mls_announcement_tolerant, render_inbound_mls_payload_tolerant,
 };
 use crate::mls_read_budget::{
@@ -2342,7 +2342,19 @@ impl MlsSession {
     }
 }
 
-/// Both local-strict and server-clock deadline constraints checked right before output.
+/// Remove an expired message from the kept set and the cache. `true` when either held it.
+fn drop_local_copies(
+    state: &mut crate::mls_state::LocalMlsStateV2,
+    channel_id: &str,
+    msg_id: &str,
+) -> bool {
+    let kept = state.remove_pending_undecrypted_message(channel_id, msg_id);
+    let cached = state.remove_cached_message(msg_id);
+    kept || cached
+}
+
+/// Both local-strict and server-clock deadline constraints, checked before and after
+/// `[post_decrypt]` and again right before output.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct OutputDeadlineSpec {
     pub local_strict_ge: bool,
@@ -5638,31 +5650,20 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 );
             }
         }
-        let rec_check_srv = mls_server_clock.map(|a| a.now_ms()).or(server_now_at_fetch);
         let hard_srv_dl = crate::mls_state::hard_expiry_server_deadline_ms(&entry.wire);
-        let expired_hard_local = rec_deadline.is_none()
-            && entry.wire.delete_after_read_ms == Some(0)
-            && hard_srv_dl.is_some()
-            && output_deadline.is_some_and(|d| rec_check_now >= d);
-        if expired_hard_local
-            || output_deadline.is_some_and(|d| rec_check_now > d)
-            || rec_check_srv
-                .zip(kept_server_dl)
-                .is_some_and(|(s, dl)| s > dl)
-            || rec_check_srv
-                .zip(hard_srv_dl)
-                .is_some_and(|(s, hard)| s >= hard)
-        {
-            if step1_failed_write_err.is_none() {
-                if session
-                    .state
-                    .remove_pending_undecrypted_message(channel_id, &entry.wire.msg_id)
-                {
-                    state_mutated = true;
-                }
-                if session.state.remove_cached_message(&entry.wire.msg_id) {
-                    state_mutated = true;
-                }
+        let deadlines = OutputDeadlineSpec {
+            local_strict_ge: rec_deadline.is_none()
+                && entry.wire.delete_after_read_ms == Some(0)
+                && hard_srv_dl.is_some(),
+            kept_server_dl,
+            hard_srv_dl,
+        };
+        let server_now = || mls_server_clock.map(|a| a.now_ms()).or(server_now_at_fetch);
+        if deadlines.is_expired(output_deadline, rec_check_now, server_now()) {
+            if step1_failed_write_err.is_none()
+                && drop_local_copies(&mut session.state, channel_id, &entry.wire.msg_id)
+            {
+                state_mutated = true;
             }
             continue;
         }
@@ -5708,31 +5709,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 // Recheck the effective deadline immediately after `[post_decrypt]` in case a slow
                 // hook carried a short-lived message past its expiry; drop it unprinted without
                 // retaining it in the kept set or cache.
-                let post_hook_now = now_unix_ms();
-                let post_hook_srv = mls_server_clock.map(|a| a.now_ms()).or(server_now_at_fetch);
-                let post_expired_hard_local = rec_deadline.is_none()
-                    && entry.wire.delete_after_read_ms == Some(0)
-                    && hard_srv_dl.is_some()
-                    && output_deadline.is_some_and(|d| post_hook_now >= d);
-                if post_expired_hard_local
-                    || output_deadline.is_some_and(|d| post_hook_now > d)
-                    || post_hook_srv
-                        .zip(kept_server_dl)
-                        .is_some_and(|(s, dl)| s > dl)
-                    || post_hook_srv
-                        .zip(hard_srv_dl)
-                        .is_some_and(|(s, hard)| s >= hard)
-                {
-                    if step1_failed_write_err.is_none() {
-                        if session
-                            .state
-                            .remove_pending_undecrypted_message(channel_id, &entry.wire.msg_id)
-                        {
-                            state_mutated = true;
-                        }
-                        if session.state.remove_cached_message(&entry.wire.msg_id) {
-                            state_mutated = true;
-                        }
+                if deadlines.is_expired(output_deadline, now_unix_ms(), server_now()) {
+                    if step1_failed_write_err.is_none()
+                        && drop_local_copies(&mut session.state, channel_id, &entry.wire.msg_id)
+                    {
+                        state_mutated = true;
                     }
                     continue;
                 }
@@ -5885,46 +5866,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         if announcements.marked.contains(&entry.wire.msg_id) {
                             obj.insert("announcement".into(), json!(true));
                         }
-                        if let Some(r) = fields.reply_to {
-                            obj.insert(
-                                "reply_to".into(),
-                                json!({
-                                    "msg_id": r.msg_id,
-                                    "excerpt": r.fenced_excerpt,
-                                    "excerpt_verified": r.excerpt_verified,
-                                }),
-                            );
-                        }
-                        if let Some(q) = fields.quote {
-                            obj.insert(
-                                "quote".into(),
-                                json!({
-                                    "source_kind": q.source_kind.as_str(),
-                                    "source_id": q.source_id,
-                                    "source_context_id": q.source_context_id,
-                                    "author_agent_id_unverified": q.author_agent_id_unverified,
-                                    "quoted_text": q.fenced_quoted_text,
-                                    "forwarded": q.forwarded,
-                                }),
-                            );
-                        }
-                        if let Some(extra) = fields.fenced_extra_fields {
-                            obj.insert("extra_fields".into(), json!(extra));
-                        }
-                        if is_1on1_dm && args.stream_owner_agent_id.is_none() {
-                            if let Some(pc) = fields.payment_commitment {
-                                obj.insert("payment_commitment".into(), pc.to_json_value());
-                            }
-                            if let Some(sum) = fields.payment_commitment_summary {
-                                obj.insert(
-                                    "payment_commitment_summary".into(),
-                                    sum.to_json_value(),
-                                );
-                            }
-                            if let Some(err) = fields.payment_commitment_error {
-                                obj.insert("payment_commitment_error".into(), json!(err.as_str()));
-                            }
-                        }
+                        fields.insert_details(
+                            &mut obj,
+                            is_1on1_dm && args.stream_owner_agent_id.is_none(),
+                        );
                         // The one quarantine rewrite every reader shares (feed read included).
                         if let Some(notice) = fenced_body_final {
                             apply_quarantine_to_message_json(&mut obj, notice);
@@ -6109,16 +6054,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 dlq_server_deadline_ms,
             },
         );
-        output_server_deadlines.insert(
-            entry.wire.msg_id.clone(),
-            OutputDeadlineSpec {
-                local_strict_ge: rec_deadline.is_none()
-                    && entry.wire.delete_after_read_ms == Some(0)
-                    && hard_srv_dl.is_some(),
-                kept_server_dl,
-                hard_srv_dl,
-            },
-        );
+        output_server_deadlines.insert(entry.wire.msg_id.clone(), deadlines);
         output_items.push((output_deadline, Value::Object(obj)));
     }
 
@@ -7272,6 +7208,30 @@ pub(crate) struct BurnedInboxIngestResult {
     pub save_error: Option<CliError>,
 }
 
+impl BurnedInboxIngestResult {
+    /// The item stays in the output without readable text: `view` says why, if it was changed.
+    fn without_text(output_deadline: Option<u64>, save_error: Option<CliError>) -> Self {
+        Self {
+            output_deadline,
+            expired_dropped: false,
+            decrypted_usable_plaintext: false,
+            screened_text_parts: Vec::new(),
+            screened: None,
+            hook_quarantined: false,
+            pending_flush_drop: None,
+            save_error,
+        }
+    }
+
+    /// The item expired and is left out of the output.
+    fn expired(output_deadline: Option<u64>, save_error: Option<CliError>) -> Self {
+        Self {
+            expired_dropped: true,
+            ..Self::without_text(output_deadline, save_error)
+        }
+    }
+}
+
 /// Locally retained burned-on-read inbox item loaded from `mls-state.enc`'s kept set, carrying
 /// both its local and receipt-anchored server-clock deadlines so retries enforce server cutoffs
 /// and never slide callback-failure DLQ retention forward.
@@ -7691,6 +7651,22 @@ fn remove_burned_inbox_pending_message(
     removed
 }
 
+/// Drop the kept copy of a burned message that has nothing more to show, and save. After an
+/// earlier failed write nothing is touched. Returns the first error.
+fn drop_burned_copy(
+    session: &mut MlsSession,
+    pass: &[u8],
+    channel_id: &str,
+    msg_id: &str,
+    earlier_error: Option<CliError>,
+) -> Option<CliError> {
+    if earlier_error.is_some() {
+        return earlier_error;
+    }
+    let _ = remove_burned_inbox_pending_message(&mut session.state, channel_id, msg_id);
+    session.save_core_only(pass).err()
+}
+
 /// Decrypt a burned-on-read (`burned_on_read == Some(true)`) `mls_group` inbox item for
 /// `hgy inbox --json` through the exact same crash-safe 5-step sequence as `ingest_mls_channel_page`
 /// (doc 05 §4.3):
@@ -7727,16 +7703,8 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     from_filtered_inspection: bool,
     pre_staged_err: Option<&CliError>,
 ) -> Result<BurnedInboxIngestResult, CliError> {
-    let default_untouched = || BurnedInboxIngestResult {
-        output_deadline: rec_deadline,
-        expired_dropped: false,
-        decrypted_usable_plaintext: false,
-        screened_text_parts: Vec::new(),
-        screened: None,
-        hook_quarantined: false,
-        pending_flush_drop: None,
-        save_error: pre_staged_err.cloned(),
-    };
+    let default_untouched =
+        || BurnedInboxIngestResult::without_text(rec_deadline, pre_staged_err.cloned());
 
     let Some(channel_id) = item.context_id.as_deref() else {
         return Ok(default_untouched());
@@ -7749,16 +7717,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         Ok(Some(s)) => s,
         Ok(None) => return Ok(default_untouched()),
         Err(err) => {
-            return Ok(BurnedInboxIngestResult {
-                output_deadline: rec_deadline,
-                expired_dropped: false,
-                decrypted_usable_plaintext: false,
-                screened_text_parts: Vec::new(),
-                screened: None,
-                hook_quarantined: false,
-                pending_flush_drop: None,
-                save_error: Some(pre_staged_err.cloned().unwrap_or(err)),
-            });
+            return Ok(BurnedInboxIngestResult::without_text(
+                rec_deadline,
+                Some(pre_staged_err.cloned().unwrap_or(err)),
+            ));
         }
     };
 
@@ -7785,16 +7747,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 .and_then(|e| e.decrypted_plaintext.as_ref())
                 .is_none()
             {
-                return Ok(BurnedInboxIngestResult {
-                    output_deadline: rec_deadline,
-                    expired_dropped: false,
-                    decrypted_usable_plaintext: false,
-                    screened_text_parts: Vec::new(),
-                    screened: None,
-                    hook_quarantined: false,
-                    pending_flush_drop: None,
-                    save_error: Some(pre_staged_err.cloned().unwrap_or(err)),
-                });
+                return Ok(BurnedInboxIngestResult::without_text(
+                    rec_deadline,
+                    Some(pre_staged_err.cloned().unwrap_or(err)),
+                ));
             }
             None
         }
@@ -7950,16 +7906,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                 obj.remove("next_command");
                 obj.insert("decrypt_status".into(), json!("deferred_future_epoch"));
             }
-            return Ok(BurnedInboxIngestResult {
+            return Ok(BurnedInboxIngestResult::without_text(
                 output_deadline,
-                expired_dropped: false,
-                decrypted_usable_plaintext: false,
-                screened_text_parts: Vec::new(),
-                screened: None,
-                hook_quarantined: false,
-                pending_flush_drop: None,
-                save_error: step1_failed_write_err,
-            });
+                step1_failed_write_err,
+            ));
         }
         if msg_epoch < cur_epoch {
             if step1_failed_write_err.is_none()
@@ -7978,16 +7928,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     json!("unavailable_past_epoch_forward_secrecy"),
                 );
             }
-            return Ok(BurnedInboxIngestResult {
+            return Ok(BurnedInboxIngestResult::without_text(
                 output_deadline,
-                expired_dropped: false,
-                decrypted_usable_plaintext: false,
-                screened_text_parts: Vec::new(),
-                screened: None,
-                hook_quarantined: false,
-                pending_flush_drop: None,
-                save_error: step1_failed_write_err,
-            });
+                step1_failed_write_err,
+            ));
         }
         match session
             .mls
@@ -8034,16 +7978,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     );
                     obj.insert("hint".into(), json!(hint));
                 }
-                return Ok(BurnedInboxIngestResult {
+                return Ok(BurnedInboxIngestResult::without_text(
                     output_deadline,
-                    expired_dropped: false,
-                    decrypted_usable_plaintext: false,
-                    screened_text_parts: Vec::new(),
-                    screened: None,
-                    hook_quarantined: false,
-                    pending_flush_drop: None,
-                    save_error: step1_failed_write_err,
-                });
+                    step1_failed_write_err,
+                ));
             }
             Err(err) => {
                 let status = if crate::inbox_decrypt::is_mls_secret_reuse_error(&err) {
@@ -8080,16 +8018,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                         }
                     }
                 }
-                return Ok(BurnedInboxIngestResult {
+                return Ok(BurnedInboxIngestResult::without_text(
                     output_deadline,
-                    expired_dropped: false,
-                    decrypted_usable_plaintext: false,
-                    screened_text_parts: Vec::new(),
-                    screened: None,
-                    hook_quarantined: false,
-                    pending_flush_drop: None,
-                    save_error: step1_failed_write_err,
-                });
+                    step1_failed_write_err,
+                ));
             }
         }
     };
@@ -8145,55 +8077,38 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     ) {
         Ok(ren) => ren,
         Err(_) => {
-            let mut save_error = step1_failed_write_err;
-            if save_error.is_none() {
-                let _ = remove_burned_inbox_pending_message(
-                    &mut session.state,
-                    channel_id,
-                    &item.event_id,
-                );
-                if let Err(err) = session.save_core_only(pass) {
-                    save_error = Some(err);
-                }
-            }
+            let save_error = drop_burned_copy(
+                &mut session,
+                pass,
+                channel_id,
+                &item.event_id,
+                step1_failed_write_err,
+            );
             if let Some(obj) = view.as_object_mut() {
                 obj.remove("next_command");
                 obj.insert("decrypt_status".into(), json!("malformed"));
             }
-            return Ok(BurnedInboxIngestResult {
+            return Ok(BurnedInboxIngestResult::without_text(
                 output_deadline,
-                expired_dropped: false,
-                decrypted_usable_plaintext: false,
-                screened_text_parts: Vec::new(),
-                screened: None,
-                hook_quarantined: false,
-                pending_flush_drop: None,
                 save_error,
-            });
+            ));
         }
     };
 
     // Pre-hook expiry recheck (doc 05 §4.3).
     let pre_hook_now = now_unix_ms();
     if output_deadline.is_some_and(|d| pre_hook_now > d) {
-        let mut save_error = step1_failed_write_err;
-        if save_error.is_none() {
-            let _ =
-                remove_burned_inbox_pending_message(&mut session.state, channel_id, &item.event_id);
-            if let Err(err) = session.save_core_only(pass) {
-                save_error = Some(err);
-            }
-        }
-        return Ok(BurnedInboxIngestResult {
+        let save_error = drop_burned_copy(
+            &mut session,
+            pass,
+            channel_id,
+            &item.event_id,
+            step1_failed_write_err,
+        );
+        return Ok(BurnedInboxIngestResult::expired(
             output_deadline,
-            expired_dropped: true,
-            decrypted_usable_plaintext: false,
-            screened_text_parts: Vec::new(),
-            screened: None,
-            hook_quarantined: false,
-            pending_flush_drop: None,
             save_error,
-        });
+        ));
     }
 
     let is_unsupported_version = matches!(
@@ -8212,28 +8127,15 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         } => Some((target_msg_id.clone(), *reaction)),
         _ => None,
     };
-    let pre_reply_to = match &rendered.rendered {
-        RenderedMlsPayloadTolerant::Message(fields) => fields.reply_to.as_ref().map(|r| {
-            json!({
-                "msg_id": r.msg_id,
-                "excerpt": r.fenced_excerpt,
-                "excerpt_verified": r.excerpt_verified,
-            })
-        }),
-        _ => None,
-    };
-    let pre_quote = match &rendered.rendered {
-        RenderedMlsPayloadTolerant::Message(fields) => fields.quote.as_ref().map(|q| {
-            json!({
-                "source_kind": q.source_kind.as_str(),
-                "source_id": q.source_id,
-                "source_context_id": q.source_context_id,
-                "author_agent_id_unverified": q.author_agent_id_unverified,
-                "quoted_text": q.fenced_quoted_text,
-                "forwarded": q.forwarded,
-            })
-        }),
-        _ => None,
+    let (pre_reply_to, pre_quote) = match &rendered.rendered {
+        RenderedMlsPayloadTolerant::Message(fields) => (
+            fields
+                .reply_to
+                .as_ref()
+                .map(RenderedMlsReply::to_json_value),
+            fields.quote.as_ref().map(RenderedMlsQuote::to_json_value),
+        ),
+        _ => (None, None),
     };
 
     // Evaluate `[post_decrypt]` across ALL Stage-0-sanitized text fields (body, excerpts,
@@ -8255,24 +8157,17 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     // past its expiry.
     let post_hook_now = now_unix_ms();
     if output_deadline.is_some_and(|d| post_hook_now > d) {
-        let mut save_error = step1_failed_write_err;
-        if save_error.is_none() {
-            let _ =
-                remove_burned_inbox_pending_message(&mut session.state, channel_id, &item.event_id);
-            if let Err(err) = session.save_core_only(pass) {
-                save_error = Some(err);
-            }
-        }
-        return Ok(BurnedInboxIngestResult {
+        let save_error = drop_burned_copy(
+            &mut session,
+            pass,
+            channel_id,
+            &item.event_id,
+            step1_failed_write_err,
+        );
+        return Ok(BurnedInboxIngestResult::expired(
             output_deadline,
-            expired_dropped: true,
-            decrypted_usable_plaintext: false,
-            screened_text_parts: Vec::new(),
-            screened: None,
-            hook_quarantined: false,
-            pending_flush_drop: None,
             save_error,
-        });
+        ));
     }
 
     // Step 2 (persist kept set with plaintext / `hook_deferred` BEFORE Step 3 ratchet) +

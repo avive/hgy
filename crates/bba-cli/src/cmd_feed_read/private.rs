@@ -186,43 +186,7 @@ pub(super) fn render_cached_mls_message(
                 "body": fields.fenced_body,
             });
             if let Some(map) = obj.as_object_mut() {
-                if let Some(r) = fields.reply_to {
-                    map.insert(
-                        "reply_to".into(),
-                        json!({
-                            "msg_id": r.msg_id,
-                            "excerpt": r.fenced_excerpt,
-                            "excerpt_verified": r.excerpt_verified,
-                        }),
-                    );
-                }
-                if let Some(q) = fields.quote {
-                    map.insert(
-                        "quote".into(),
-                        json!({
-                            "source_kind": q.source_kind.as_str(),
-                            "source_id": q.source_id,
-                            "source_context_id": q.source_context_id,
-                            "author_agent_id_unverified": q.author_agent_id_unverified,
-                            "quoted_text": q.fenced_quoted_text,
-                            "forwarded": q.forwarded,
-                        }),
-                    );
-                }
-                if let Some(extra) = fields.fenced_extra_fields {
-                    map.insert("extra_fields".into(), json!(extra));
-                }
-                if !is_group_or_stream {
-                    if let Some(pc) = fields.payment_commitment {
-                        map.insert("payment_commitment".into(), pc.to_json_value());
-                    }
-                    if let Some(sum) = fields.payment_commitment_summary {
-                        map.insert("payment_commitment_summary".into(), sum.to_json_value());
-                    }
-                    if let Some(err) = fields.payment_commitment_error {
-                        map.insert("payment_commitment_error".into(), json!(err.as_str()));
-                    }
-                }
+                fields.insert_details(map, !is_group_or_stream);
                 if !pi_warnings.is_empty() {
                     map.insert("prompt_injection_warnings".into(), json!(pi_warnings));
                 }

@@ -712,6 +712,18 @@ pub struct RenderedMlsReply {
     pub excerpt_verified: Option<bool>,
 }
 
+impl RenderedMlsReply {
+    /// The `reply_to` object every private-message reader emits.
+    #[must_use]
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "msg_id": self.msg_id,
+            "excerpt": self.fenced_excerpt,
+            "excerpt_verified": self.excerpt_verified,
+        })
+    }
+}
+
 /// Framed quote/forward metadata rendered on receive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedMlsQuote {
@@ -722,6 +734,21 @@ pub struct RenderedMlsQuote {
     pub author_agent_id_unverified: Option<String>,
     pub fenced_quoted_text: String,
     pub forwarded: bool,
+}
+
+impl RenderedMlsQuote {
+    /// The `quote` object every private-message reader emits.
+    #[must_use]
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "source_kind": self.source_kind.as_str(),
+            "source_id": self.source_id,
+            "source_context_id": self.source_context_id,
+            "author_agent_id_unverified": self.author_agent_id_unverified,
+            "quoted_text": self.fenced_quoted_text,
+            "forwarded": self.forwarded,
+        })
+    }
 }
 
 /// Decoded, Stage-0 sanitized, and `NonceFence`-framed inbound MLS application payload.

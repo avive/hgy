@@ -13,7 +13,7 @@ use bba_proto::{
     encode_metadata_entries_compact_json, verify_reply_excerpt,
 };
 use bba_safety::{NonceFence, sanitize_pure_text_for_read, scan_local_prompt_injection};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 /// Inspect a tolerantly decoded MLS payload outcome for `GROUP_ANNOUNCEMENT_MARK`.
@@ -189,6 +189,34 @@ pub struct RenderedMlsMessageFieldsTolerant {
     pub payment_commitment: Option<RenderedPaymentCommitment>,
     pub payment_commitment_summary: Option<RenderedPaymentCommitmentSummary>,
     pub payment_commitment_error: Option<PaymentCommitmentReason>,
+}
+
+impl RenderedMlsMessageFieldsTolerant {
+    /// Write everything a message carries beside its body into its JSON: the reply, the quote,
+    /// the extra fields and, only where `show_commitment` (a 1:1 DM), the payment commitment.
+    pub fn insert_details(&self, obj: &mut Map<String, Value>, show_commitment: bool) {
+        if let Some(ref r) = self.reply_to {
+            obj.insert("reply_to".into(), r.to_json_value());
+        }
+        if let Some(ref q) = self.quote {
+            obj.insert("quote".into(), q.to_json_value());
+        }
+        if let Some(ref extra) = self.fenced_extra_fields {
+            obj.insert("extra_fields".into(), json!(extra));
+        }
+        if !show_commitment {
+            return;
+        }
+        if let Some(ref pc) = self.payment_commitment {
+            obj.insert("payment_commitment".into(), pc.to_json_value());
+        }
+        if let Some(ref sum) = self.payment_commitment_summary {
+            obj.insert("payment_commitment_summary".into(), sum.to_json_value());
+        }
+        if let Some(err) = self.payment_commitment_error {
+            obj.insert("payment_commitment_error".into(), json!(err.as_str()));
+        }
+    }
 }
 
 /// Sanitized, fenced, and prompt-injection-scanned tolerant `v2`/`v3` payload variant.
