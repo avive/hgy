@@ -11,10 +11,10 @@ fn sanitize_or_quarantine(raw: &str) -> String {
 }
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg, next_str,
-    parse_arg_err, print_json, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_str, parse_arg_err,
+    print_json, sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
@@ -95,27 +95,22 @@ async fn cmd_note_create(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = CreateCommunityNoteDto {
         body: clean_body,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: target_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let created: CommunityNoteViewDto = client
-        .authed_post_json(
+    let created: CommunityNoteViewDto = ctx
+        .post_json(
             &format!("/v1/posts/{}/notes", percent_encode(&post_id)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -345,12 +340,8 @@ async fn cmd_note_pending(
         format!("{base_path}?{}", params.join("&"))
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let page: PendingNotesQueueResponseDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let page: PendingNotesQueueResponseDto = ctx.get_json(&path).await?;
 
     if opts.json_output {
         let mut framed_notes: Vec<Value> = Vec::with_capacity(page.notes.len());
@@ -501,27 +492,22 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         helpful.ok_or_else(|| bad_input("note rate requires either --helpful or --not-helpful"))?;
     let note_raw = crate::parse_cli_typed_id(IdKind::Note, &note_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = RateNoteDto {
         helpful,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: note_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let updated: CommunityNoteViewDto = client
-        .authed_post_json(
+    let updated: CommunityNoteViewDto = ctx
+        .post_json(
             &format!("/v1/notes/{}/rate", percent_encode(&note_id)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if !opts.json_output {

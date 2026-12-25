@@ -5,16 +5,16 @@
 
 use crate::CmdArgRef::*;
 use crate::cli_app::next_guarded_option_value;
-use crate::client::{BbaHttpClient, CliError, percent_encode, validate_server_origin_url};
+use crate::client::{CliError, percent_encode, validate_server_origin_url};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keychain::{
     KeychainBackend, KeychainError, TtyPassphrasePrompt, resolve_passphrase_with,
 };
-use crate::keystore::load_keystore;
 use crate::last_error::{LoadedLastError, load_last_error_for_origin};
 use crate::stderr_out::{StderrLevel, emit_json_object_with_fields, write_raw_line};
 use crate::{
-    GlobalOpts, bad_input, frame_post_view, keystore_err, require_passphrase, sanitize_pure_text,
+    GlobalOpts, bad_input, frame_post_view, require_passphrase, sanitize_pure_text,
     scan_outbound_dlp, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::BoardPostContext;
@@ -931,7 +931,7 @@ pub(crate) async fn cmd_feedback(
         ));
     }
 
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = CreatePostRequestDto {
         kind: DocKind::Discussion,
         title: clean_title,
@@ -942,22 +942,15 @@ pub(crate) async fn cmd_feedback(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &BoardPostContext {
             board_slug_lower: slug.to_string(),
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: PostViewDto = client
-        .authed_post_json(
-            &format!("/v1/boards/{}/posts", percent_encode(slug)),
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let view: PostViewDto = ctx
+        .post_json(&format!("/v1/boards/{}/posts", percent_encode(slug)), &req)
         .await
         .map_err(|err| {
             if err.is_confirmed_api_not_found() {

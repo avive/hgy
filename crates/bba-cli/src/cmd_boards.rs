@@ -12,12 +12,13 @@
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{screen_outbound_arg, screen_outbound_text};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{OptionalSessionState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_board_view, is_valid_board_slug, keystore_err,
-    next_cmd_arg, next_parse, next_str, print_json, require_passphrase, sign_request_with_device,
+    next_cmd_arg, next_parse, next_str, print_json, sign_request_with_device,
 };
 use bba_crypto::{BoardContext, BoardPinContext, SigningAgent};
 use bba_proto::{
@@ -388,9 +389,8 @@ async fn cmd_board_create(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
@@ -405,16 +405,13 @@ async fn cmd_board_create(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let created: BoardSummaryDto = client
-        .authed_post_json("/v1/boards", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let created: BoardSummaryDto = ctx.post_json("/v1/boards", &req).await?;
     print_board_summary(&created, opts)
 }
 
@@ -495,15 +492,13 @@ async fn cmd_board_update(
         .await?;
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let client = BbaHttpClient::from_opts(opts);
     let board_path = format!("/v1/boards/{}", percent_encode(&slug));
-    let current: BoardSummaryDto = client.get_json(&board_path, None).await?;
+    let current: BoardSummaryDto = ctx.client().get_json(&board_path, None).await?;
     let board_raw = parse_typed_id(IdKind::Board, &current.board_id)?;
     let expected_version = current.version;
 
@@ -517,16 +512,14 @@ async fn cmd_board_update(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &BoardContext {
             agent_id: agent_raw,
             board_id: board_raw,
         },
     )?;
-    let updated: BoardSummaryDto = client
-        .authed_patch_json(&board_path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let updated: BoardSummaryDto = ctx.patch_json(&board_path, &req).await?;
     print_board_summary(&updated, opts)
 }
 
@@ -557,9 +550,8 @@ async fn cmd_board_pin(
     let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_raw_str)?;
     let post_canon = format_typed_id(IdKind::Post, post_raw);
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
@@ -570,22 +562,15 @@ async fn cmd_board_pin(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &BoardPinContext {
             agent_id: agent_raw,
             board_slug_lower: slug.clone(),
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: BoardPinsResponseDto = client
-        .authed_post_json(
-            &format!("/v1/boards/{}/pins", percent_encode(&slug)),
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let resp: BoardPinsResponseDto = ctx
+        .post_json(&format!("/v1/boards/{}/pins", percent_encode(&slug)), &req)
         .await?;
     if opts.json_output {
         print_json(&resp)?;
@@ -681,16 +666,16 @@ async fn cmd_board_sections(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let board: BoardSummaryDto = client
+    let board: BoardSummaryDto = ctx
+        .client()
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
     let board_id = parse_typed_id(IdKind::Board, &board.board_id)?;
@@ -718,12 +703,10 @@ async fn cmd_board_sections(
         allowed_kinds: final_kinds,
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &BoardContext { agent_id, board_id })?;
+    sign_request_with_device(&ctx.ks, &mut req, &BoardContext { agent_id, board_id })?;
 
     let path = format!("/v1/boards/{}/sections", percent_encode(&slug));
-    let mut resp: BoardSectionsDto = client
-        .authed_put_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut resp: BoardSectionsDto = ctx.put_json(&path, &req).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
             let mut framed_tags = Vec::with_capacity(resp.section_tags.len());

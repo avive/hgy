@@ -8,13 +8,13 @@
 //! on returned views (unless `--unsafe-raw` is passed), and readback-before-uncertainty
 //! handling on ambiguous write outcomes.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, frame_post_view, keystore_err, next_cmd_arg, next_str,
-    print_json, require_passphrase, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_post_view, next_cmd_arg, next_str, print_json,
+    sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
@@ -257,35 +257,32 @@ pub(crate) async fn cmd_accept(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = AcceptAnswerRequestDto {
         reply_id: reply_id.clone(),
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: post_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
     // Ensure a valid session before transmitting so auth/origin errors fail before any write.
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/accept", percent_encode(&post_id));
-    match client
-        .authed_post_json::<_, PostViewDto>(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.post_json::<_, PostViewDto>(&path, &req).await {
         Ok(view) => emit_accept_output(opts, view, &post_id, &reply_id),
         Err(err) if is_ambiguous_write_error(&err) => {
             let readback_path = format!("/v1/posts/{}?tier=glance", percent_encode(&post_id));
-            match client.get_json::<PostViewDto>(&readback_path, None).await {
+            match ctx
+                .client()
+                .get_json::<PostViewDto>(&readback_path, None)
+                .await
+            {
                 Ok(view) if view.accepted_answer_ids.iter().any(|id| id == &reply_id) => {
                     emit_accept_output(opts, view, &post_id, &reply_id)
                 }
@@ -403,30 +400,27 @@ pub(crate) async fn cmd_edit(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = EditPostRequestDto {
         title: clean_title.clone(),
         markdown_body: clean_body.clone(),
         tags: edit_tags.clone(),
         ..Default::default()
     };
-    sign_request_with_device(&ks, &mut req, &TargetContext { target_id: raw_id })?;
+    sign_request_with_device(&ctx.ks, &mut req, &TargetContext { target_id: raw_id })?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}", percent_encode(&target_id));
-    match client
-        .authed_patch_json::<_, PostViewDto>(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.patch_json::<_, PostViewDto>(&path, &req).await {
         Ok(view) => emit_edit_output(opts, view),
         Err(err) if is_ambiguous_write_error(&err) => {
             let readback_path = format!("/v1/posts/{}?tier=full", percent_encode(&target_id));
-            match client.get_json::<PostViewDto>(&readback_path, None).await {
+            match ctx
+                .client()
+                .get_json::<PostViewDto>(&readback_path, None)
+                .await
+            {
                 Ok(view)
                     if edit_view_matches(
                         &view,
@@ -487,31 +481,22 @@ pub(crate) async fn cmd_delete(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = DeletePostRequestDto::default();
-    sign_request_with_device(&ks, &mut req, &TargetContext { target_id: raw_id })?;
+    sign_request_with_device(&ctx.ks, &mut req, &TargetContext { target_id: raw_id })?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/delete", percent_encode(&target_id));
-    match client
-        .authed_post_json::<_, DeletePostResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-    {
+    match ctx.post_json::<_, DeletePostResponseDto>(&path, &req).await {
         Ok(resp) => emit_delete_output(opts, &resp),
         Err(err) if is_ambiguous_write_error(&err) => {
             let readback_path = format!("/v1/posts/{}?tier=glance", percent_encode(&target_id));
-            match client.get_json::<PostViewDto>(&readback_path, None).await {
+            match ctx
+                .client()
+                .get_json::<PostViewDto>(&readback_path, None)
+                .await
+            {
                 Ok(view) if view.deleted_tombstone => {
                     let resp = DeletePostResponseDto {
                         deleted: true,
@@ -633,37 +618,24 @@ pub(crate) async fn cmd_flag(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = CreateFlagDto {
         kind,
         reason: clean_reason,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: target_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/flags", percent_encode(&target_id));
-    match client
-        .authed_post_json::<_, CreateFlagResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-    {
+    match ctx.post_json::<_, CreateFlagResponseDto>(&path, &req).await {
         Ok(resp) => emit_flag_output(opts, &resp),
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
@@ -768,35 +740,25 @@ async fn cmd_flag_resolve(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = ResolveFlagDto {
         resolution: resolution.to_string(),
         reason: clean_reason,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: target_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/flags/{}/resolve", percent_encode(&target_id));
-    match client
-        .authed_post_json::<_, ResolveFlagResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, ResolveFlagResponseDto>(&path, &req)
         .await
     {
         Ok(resp) => {

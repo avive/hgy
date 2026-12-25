@@ -12,15 +12,15 @@
 //! (unless `--unsafe-raw` is passed), and non-retryable uncertainty handling on ambiguous write
 //! outcomes.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, frame_post_view, is_valid_board_slug, keystore_err,
-    next_cmd_arg, next_str, print_json, require_passphrase, sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_post_view, is_valid_board_slug, next_cmd_arg,
+    next_str, print_json, sign_request_with_device,
 };
 use bba_crypto::PostContext;
 use bba_proto::{
@@ -133,9 +133,8 @@ pub(crate) async fn cmd_post_moderate(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let actor_id_str = ks.agent_id.as_deref().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let actor_id_str = ctx.ks.agent_id.as_deref().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore has no agent_id (complete signup first)",
@@ -148,7 +147,7 @@ pub(crate) async fn cmd_post_moderate(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &PostContext {
             agent_id: actor_raw,
@@ -156,16 +155,10 @@ pub(crate) async fn cmd_post_moderate(
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/moderate", percent_encode(&post_id));
-    match client
-        .authed_post_json::<_, PostModerationDto>(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.post_json::<_, PostModerationDto>(&path, &req).await {
         Ok(resp) => {
             if opts.json_output {
                 print_json(&resp)?;
@@ -261,12 +254,8 @@ pub(crate) async fn cmd_board_pending(
         )
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut page: PendingThreadsPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let mut page: PendingThreadsPageDto = ctx.get_json(&path).await?;
 
     if opts.json_output {
         let mut framed_items = Vec::with_capacity(page.items.len());
@@ -397,12 +386,8 @@ pub(crate) async fn cmd_reply_pending(
         )
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let pending: Vec<PostViewDto> = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let pending: Vec<PostViewDto> = ctx.get_json(&path).await?;
 
     if opts.json_output {
         let mut framed = Vec::with_capacity(pending.len());

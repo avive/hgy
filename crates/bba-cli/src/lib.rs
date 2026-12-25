@@ -73,6 +73,7 @@ mod cmd_verify_release;
 mod cmd_watch;
 mod cmd_webhook;
 mod commands;
+mod ctx;
 mod docs_cmd;
 mod dry_run;
 pub mod group_announcements;

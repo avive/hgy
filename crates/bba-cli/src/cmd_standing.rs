@@ -13,14 +13,15 @@
 //! `reason` and reviewer `resolution_note` text (unless `--unsafe-raw` is passed), and
 //! non-retryable uncertainty handling on ambiguous write outcomes.
 
-use crate::client::{BbaHttpClient, CliError, canonicalize_origin_best_effort, percent_encode};
+use crate::client::{CliError, canonicalize_origin_best_effort, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_str, print_json, require_passphrase, sign_request_with_device,
+    next_str, print_json, sign_request_with_device,
 };
 use bba_crypto::{AppealContext, SigningAgent};
 use bba_proto::{
@@ -550,16 +551,9 @@ pub(crate) async fn cmd_standing(
         return Err(crate::unexpected_arg_err(command_name, arg));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let manifest_result = match client
-        .authed_get_json::<AgentExportPageDto>(
-            "/v1/agents/me/export?section=manifest",
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let mut ctx = Ctx::open(opts)?;
+    let manifest_result = match ctx
+        .get_json::<AgentExportPageDto>("/v1/agents/me/export?section=manifest")
         .await
     {
         Ok(page) => crate::client::decode_server_json::<StandingManifestPayload>(
@@ -572,7 +566,7 @@ pub(crate) async fn cmd_standing(
         Ok(manifest) => manifest,
         Err(err) => {
             if !opts.json_output {
-                let _ = render_standing_fetch_failure(opts, &ks, &err);
+                let _ = render_standing_fetch_failure(opts, &ctx.ks, &err);
             }
             return Err(err);
         }
@@ -612,7 +606,7 @@ pub(crate) async fn cmd_standing(
         .bounty_cooldown_until_ms
         .filter(|&until| until > eval_now_ms);
 
-    let keystore_holds_root_key = ks.root_seed.is_some();
+    let keystore_holds_root_key = ctx.ks.root_seed.is_some();
 
     if opts.json_output {
         let mut framed_appeals = Vec::with_capacity(manifest.appeals.len());
@@ -820,9 +814,9 @@ pub(crate) async fn cmd_appeal(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore has no registered agent_id"))?;
@@ -833,26 +827,17 @@ pub(crate) async fn cmd_appeal(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
-    match client
-        .authed_post_json::<_, SuspensionAppealDto>(
-            "/v1/appeals",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, SuspensionAppealDto>("/v1/appeals", &req)
         .await
     {
         Ok(appeal) => {
@@ -917,12 +902,8 @@ async fn cmd_appeal_list(
         path.push_str(&format!("limit={n}"));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let appeals: Vec<SuspensionAppealDto> = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let appeals: Vec<SuspensionAppealDto> = ctx.get_json(&path).await?;
 
     if opts.json_output {
         let mut framed = Vec::with_capacity(appeals.len());
@@ -961,13 +942,9 @@ async fn cmd_appeal_get(
     let appeal_id = appeal_id.ok_or_else(|| bad_input("usage: hgy appeal get <apl_id>"))?;
     crate::parse_cli_typed_id(IdKind::Appeal, &appeal_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let path = format!("/v1/appeals/{}", percent_encode(&appeal_id));
-    let appeal: SuspensionAppealDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let appeal: SuspensionAppealDto = ctx.get_json(&path).await?;
     if opts.json_output {
         let framed = frame_appeal_full_view(appeal, opts.unsafe_raw)?;
         print_json(&framed)?;
@@ -1055,34 +1032,24 @@ async fn cmd_appeal_resolve(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = ResolveAppealRequestDto {
         resolution,
         resolution_note: clean_note,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &AppealContext {
             appeal_id: appeal_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
-    match client
-        .authed_post_json::<_, SuspensionAppealDto>(
-            &target_path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, SuspensionAppealDto>(&target_path, &req)
         .await
     {
         Ok(appeal) => {

@@ -8,11 +8,12 @@ use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::{
-    GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase,
-    sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_parse, next_str, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::{BoardContext, CommunityContext};
 use bba_proto::{
@@ -23,7 +24,6 @@ use bba_proto::{
 };
 use bba_safety::{SlugPrefix, normalize_slug};
 use serde_json::json;
-use std::path::Path;
 
 fn normalize_board_slug_arg(raw: &str) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
@@ -189,19 +189,19 @@ pub(crate) async fn cmd_board_delete(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_raw = require_enrolled_agent_id(&ks)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
+    let agent_raw = require_enrolled_agent_id(&ctx.ks)?;
 
-    let board: BoardSummaryDto = client
+    let board: BoardSummaryDto = ctx
+        .client()
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
     let board_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
     let ver = match expected_version {
         Some(v) => v,
         None => {
-            let view: CommunityViewDto = client
+            let view: CommunityViewDto = ctx
+                .client()
                 .get_json(
                     &format!("/v1/communities/{}", percent_encode(&board.community_id)),
                     None,
@@ -217,7 +217,7 @@ pub(crate) async fn cmd_board_delete(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &BoardContext {
             agent_id: agent_raw,
@@ -225,10 +225,7 @@ pub(crate) async fn cmd_board_delete(
         },
     )?;
     let path = format!("/v1/boards/{}/delete", percent_encode(&slug));
-    let resp: BoardDeletedDto = match client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let resp: BoardDeletedDto = match ctx.post_json(&path, &req).await {
         Ok(r) => r,
         Err(err) if is_ambiguous_write_error(&err) => {
             return Err(mark_write_outcome_error(
@@ -339,12 +336,11 @@ pub(crate) async fn cmd_board_claim(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_raw = require_enrolled_agent_id(&ks)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
+    let agent_raw = require_enrolled_agent_id(&ctx.ks)?;
 
-    let board: BoardSummaryDto = client
+    let board: BoardSummaryDto = ctx
+        .client()
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
     let board_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
@@ -354,7 +350,8 @@ pub(crate) async fn cmd_board_claim(
             let ver = match community_version {
                 Some(v) => v,
                 None => {
-                    let view: CommunityViewDto = client
+                    let view: CommunityViewDto = ctx
+                        .client()
                         .get_json(
                             &format!("/v1/communities/{}", percent_encode(&board.community_id)),
                             None,
@@ -369,7 +366,8 @@ pub(crate) async fn cmd_board_claim(
             let cid = match explicit_claim_id {
                 Some(id) => id,
                 None => {
-                    let lc: BoardLifecycleDto = client
+                    let lc: BoardLifecycleDto = ctx
+                        .client()
                         .get_json(
                             &format!("/v1/boards/{}/lifecycle", percent_encode(&slug)),
                             None,
@@ -397,7 +395,7 @@ pub(crate) async fn cmd_board_claim(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &BoardContext {
             agent_id: agent_raw,
@@ -406,10 +404,7 @@ pub(crate) async fn cmd_board_claim(
     )?;
     let path = format!("/v1/boards/{}/claim", percent_encode(&slug));
     if action == BoardClaimAction::Complete {
-        let cmy: CommunityDto = match client
-            .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-            .await
-        {
+        let cmy: CommunityDto = match ctx.post_json(&path, &req).await {
             Ok(v) => v,
             Err(err) if is_ambiguous_write_error(&err) => {
                 return Err(mark_write_outcome_error(
@@ -434,10 +429,7 @@ pub(crate) async fn cmd_board_claim(
         return Ok(());
     }
 
-    let dto: BoardClaimDto = match client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let dto: BoardClaimDto = match ctx.post_json(&path, &req).await {
         Ok(v) => v,
         Err(err) if is_ambiguous_write_error(&err) => {
             return Err(mark_write_outcome_error(
@@ -476,10 +468,7 @@ struct DetachBoardTarget<'a> {
 }
 
 async fn sign_and_send_detach_board(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     target: &DetachBoardTarget<'_>,
 ) -> Result<CommunityDto, CliError> {
     let mut req = CommunitySpaceRequestDto {
@@ -490,7 +479,7 @@ async fn sign_and_send_detach_board(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id: target.agent_raw,
@@ -501,9 +490,7 @@ async fn sign_and_send_detach_board(
         "/v1/communities/{}/spaces",
         percent_encode(target.community_id)
     );
-    client
-        .authed_post_json(&path, &req, ks, ks_path, pass)
-        .await
+    ctx.post_json(&path, &req).await
 }
 
 /// `hgy board transfer b/<slug> <agt|@user> [--detach] [--json]`
@@ -543,19 +530,19 @@ pub(crate) async fn cmd_board_transfer(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_raw = require_enrolled_agent_id(&ks)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
+    let agent_raw = require_enrolled_agent_id(&ctx.ks)?;
 
-    let (recipient_id, _) = resolve_agent_target(&client, parsed_recipient).await?;
-    let board: BoardSummaryDto = client
+    let (recipient_id, _) = resolve_agent_target(ctx.client(), parsed_recipient).await?;
+    let board: BoardSummaryDto = ctx
+        .client()
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
         .await?;
     // Checked here so that a wrong ID in the answer is refused with its own code. The signing
     // step reads the ID again from the body.
     parse_typed_id(IdKind::Board, &board.board_id)?;
-    let view: CommunityViewDto = client
+    let view: CommunityViewDto = ctx
+        .client()
         .get_json(
             &format!("/v1/communities/{}", percent_encode(&board.community_id)),
             None,
@@ -577,10 +564,7 @@ pub(crate) async fn cmd_board_transfer(
         }
         let orig_cid_raw = parse_typed_id(IdKind::Community, &board.community_id)?;
         let _ = sign_and_send_detach_board(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
+            &mut ctx,
             &DetachBoardTarget {
                 agent_raw,
                 community_id: &board.community_id,
@@ -590,10 +574,12 @@ pub(crate) async fn cmd_board_transfer(
             },
         )
         .await?;
-        let refreshed: BoardSummaryDto = client
+        let refreshed: BoardSummaryDto = ctx
+            .client()
             .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
             .await?;
-        let detached_view: CommunityViewDto = client
+        let detached_view: CommunityViewDto = ctx
+            .client()
             .get_json(
                 &format!(
                     "/v1/communities/{}",
@@ -619,7 +605,7 @@ pub(crate) async fn cmd_board_transfer(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CommunityContext {
             agent_id: agent_raw,
@@ -630,10 +616,7 @@ pub(crate) async fn cmd_board_transfer(
         "/v1/communities/{}/transfer",
         percent_encode(&target_community_id)
     );
-    let offer: CommunityTransferDto = match client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let offer: CommunityTransferDto = match ctx.post_json(&path, &req).await {
         Ok(o) => o,
         Err(err) if is_ambiguous_write_error(&err) => {
             return Err(mark_write_outcome_error(

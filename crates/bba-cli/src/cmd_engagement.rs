@@ -15,13 +15,12 @@ use crate::cmd_board_actions::{
     parse_post_or_reply_target,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, parse_grounding, print_json, require_passphrase,
-    sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_parse, next_str,
+    parse_grounding, print_json, sign_request_with_device,
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
@@ -629,35 +628,23 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open_with_client(opts, client)?;
     let mut req = CastPollVoteDto {
         choice_index,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: post_raw,
         },
     )?;
 
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/poll-vote", percent_encode(&post_id));
-    match client
-        .authed_post_json::<_, PollTallyResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-    {
+    match ctx.post_json::<_, PollTallyResponseDto>(&path, &req).await {
         Ok(tally) => emit_poll_tally_output(opts, tally, choice_index),
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
             err,
@@ -914,8 +901,7 @@ async fn cmd_blind_submit(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = SubmitBlindEntryDto {
         position: clean_position,
         confidence,
@@ -924,27 +910,18 @@ async fn cmd_blind_submit(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: post_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/blind", percent_encode(&post_id));
-    match client
-        .authed_post_json::<_, SubmitBlindEntryResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, SubmitBlindEntryResponseDto>(&path, &req)
         .await
     {
         Ok(resp) => emit_blind_submit_output(opts, &resp),
@@ -1043,34 +1020,24 @@ pub(crate) async fn cmd_react(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = SetReactionRequestDto {
         reaction,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: target_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
     let path = format!("/v1/posts/{}/reactions", percent_encode(&target_id));
-    match client
-        .authed_post_json::<_, ReactionSummaryResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, ReactionSummaryResponseDto>(&path, &req)
         .await
     {
         Ok(resp) => emit_reaction_output(opts, &resp, reaction),
