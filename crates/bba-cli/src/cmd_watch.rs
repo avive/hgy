@@ -1184,66 +1184,28 @@ pub async fn run_inbox_hooks(
     run.finish().await
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "releases both lock-independent spool and any absorbed mls-state burned-watch entries"
-)]
-async fn release_burned_watch_protection(
-    opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
-    pass: &[u8],
-    agent_id: &str,
-    device_id: &str,
-    recovery_origin: &str,
-    dlq_copy_cache: &mut bba_crypto::InboxRecoveryKeyCache,
-    items: Vec<(String, String)>,
+/// Keep a burn-on-read message for recovery after hgy refused to hand it to a hook.
+async fn keep_refused_burned_item(
+    store: &mut DeliveryStore,
+    item: &SealedInboxItemDto,
+    server_now_ms: Option<u64>,
+    refusal: &str,
 ) {
-    if items.is_empty() {
-        return;
-    }
-    let mls_path = crate::mls_state::resolve_mls_state_path(
-        opts.mls_state_path.as_deref(),
-        &opts.keystore_path,
-    );
-    let eids: HashSet<String> = items.iter().map(|(_, eid)| eid.clone()).collect();
-    let pass_z = Zeroizing::new(pass.to_vec());
-    let agt = agent_id.to_string();
-    let dev = device_id.to_string();
-    let orig = recovery_origin.to_string();
-    let mut cache = std::mem::take(dlq_copy_cache);
-    let now = now_unix_ms();
-    if let Ok(returned_cache) = tokio::task::spawn_blocking(move || {
-        crate::mls_state::remove_burned_watch_spool_entries(
-            &mls_path,
-            &pass_z,
-            &agt,
-            &dev,
-            &orig,
-            &eids,
-            now,
-            Some(&mut cache),
-        );
-        cache
-    })
-    .await
+    if let Err(err) = store
+        .keep_for_recovery(
+            item,
+            crate::inbox_recovery::UNSTAGED_WATCH_BURNED_REASON,
+            now_unix_ms(),
+            server_now_ms,
+        )
+        .await
     {
-        *dlq_copy_cache = returned_cache;
+        crate::cli_eprintln!(
+            "hgy watch: failed preserving {refusal} burned delivery {} in encrypted local recovery: {}",
+            item.event_id,
+            err.body.message
+        );
     }
-    // Also drain any copy that a concurrent `hgy dm/group read` already absorbed into
-    // `mls-state.enc` while the callback was in flight, bounded briefly so an external lock holder
-    // can never stall live `hgy watch` for 10 seconds.
-    let opts_bg = opts.clone_for_background_task();
-    let ks_clone = ks.clone();
-    let pass_z2 = Zeroizing::new(pass.to_vec());
-    let _ = tokio::time::timeout(
-        Duration::from_millis(250),
-        tokio::task::spawn_blocking(move || {
-            crate::mls_sync::MlsSession::drain_burned_watch_kept_entries(
-                &opts_bg, &ks_clone, &pass_z2, &items,
-            );
-        }),
-    )
-    .await;
 }
 
 fn write_watch_stdout(payload: &Value) -> Result<(), String> {
@@ -3064,106 +3026,34 @@ async fn cmd_watch_inner(
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
-    // Hold one process-local `InboxRecoveryKeyCache` across startup preflight, SSE reconnect
-    // preflights, deadline tightening, and suppressed-item saves, moving it by value into each
-    // `spawn_blocking` job and back with zero locks.
-    let mut recovery_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
-    // The key cache for the sealed copies dead-letter rows keep of decrypted MLS messages.
-    let mut dlq_copy_cache = bba_crypto::InboxRecoveryKeyCache::default();
-    let mut dlq_seal_state_ensured = false;
+    let mut job_sidecars = WatchInFlightSidecars::new(DeliveryStore::new(
+        "hgy watch",
+        opts,
+        &ks,
+        &pass,
+        (&agent_id, &device_id),
+        &watch_cfg.dead_letter_path,
+    ));
     // Preflight `<mls-state>.burned-watch.enc` (and prune any expired spool entries) BEFORE
     // opening the consuming SSE stream so an unusable spool (insecure `0644` permissions, symlink,
     // corrupt AEAD, or wrong-owner state) fails closed before any burn-on-read server delivery is
     // consumed. Fast-paths `Ok(())` when absent.
-    {
-        let preflight_mls_path = crate::mls_state::resolve_mls_state_path(
-            opts.mls_state_path.as_deref(),
-            &opts.keystore_path,
-        );
-        let pass_z = Zeroizing::new(pass.clone());
-        let agt = agent_id.clone();
-        let dev = device_id.clone();
-        let orig = recovery_origin.clone();
-        let mut cache = std::mem::take(&mut dlq_copy_cache);
-        let preflight_now = now_unix_ms();
-        let pf_res = tokio::task::spawn_blocking(move || {
-            let res = crate::mls_state::preflight_burned_watch_spool(
-                &preflight_mls_path,
-                &pass_z,
-                &agt,
-                &dev,
-                &orig,
-                preflight_now,
-                Some(&mut cache),
-            );
-            (res, cache)
-        })
-        .await;
-        match pf_res {
-            Ok((Ok(()), returned_cache)) => {
-                dlq_copy_cache = returned_cache;
-            }
-            Ok((Err(e), _returned_cache)) => {
-                // In a shared `$HOME` hosting multiple origins/accounts, a valid `0o600` spool
-                // belonging to another device/origin whose paired `mls-state.enc` ALSO belongs to
-                // another device/origin means this account has no local MLS state at that path
-                // (so live spooling is already skipped via `mls_state_belongs_to_other`). Every
-                // other refusal (insecure `0644`, symlink, corrupt AEAD, or a foreign spool
-                // paired with OUR own `mls-state.enc`) fails closed before connecting to SSE.
-                let paired_foreign_mls = if matches!(
-                    e,
-                    crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
-                ) {
-                    matches!(
-                        crate::mls_sync::MlsSession::with_existing_async(
-                            opts,
-                            &ks,
-                            &pass,
-                            None,
-                            "check paired mls state ownership",
-                            |_session, _pass| Ok(()),
-                        )
-                        .await,
-                        Err(ref mls_err)
-                            if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
-                    )
-                } else {
-                    false
-                };
-                if !paired_foreign_mls {
-                    return Err(CliError::local(
-                        ErrorCode::InternalError,
-                        format!("hgy watch: burned MLS watch spool preflight failed: {e}"),
-                    ));
-                }
-            }
-            Err(e) => {
-                return Err(CliError::local(
-                    ErrorCode::InternalError,
-                    format!("hgy watch: burned MLS watch spool preflight worker failed: {e}"),
-                ));
-            }
-        }
-    }
+    job_sidecars
+        .store
+        .check_burned_protection()
+        .await
+        .map_err(|e| {
+            CliError::local(
+                ErrorCode::InternalError,
+                format!("hgy watch: burned MLS watch spool preflight failed: {e}"),
+            )
+        })?;
     let (mut retained_inbox_deadlines, mut earliest_server_deadline_ms) = {
-        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-            keystore_path: &opts.keystore_path,
-            passphrase: &pass,
-            agent_id: &agent_id,
-            device_id: &device_id,
-            trusted_origin: &recovery_origin,
-            now_ms: now_unix_ms(),
-        };
-        let first_lane = canonical_lanes.first().map(String::as_str).unwrap_or("dm");
-        let pf = crate::inbox_recovery::preflight_inbox_recovery_cached_async(
-            &rec_ctx,
-            first_lane,
-            None,
-            false,
-            !no_filter,
-            Some(&mut recovery_key_cache),
-        )
-        .await?;
+        let first_lane = canonical_lanes.first().map_or("dm", String::as_str);
+        let pf = job_sidecars
+            .store
+            .check_recovery(first_lane, !no_filter)
+            .await?;
         (pf.retained_inbox_deadlines, pf.earliest_server_deadline_ms)
     };
 
@@ -3423,14 +3313,6 @@ async fn cmd_watch_inner(
         StdoutPipeMonitor::Disabled
     };
     let mut join_set: JoinSet<(u64, WatchJobOutcome)> = JoinSet::new();
-    let mut job_sidecars = WatchInFlightSidecars::new(
-        opts.clone_for_background_task(),
-        ks.clone(),
-        Zeroizing::new(pass.clone()),
-        agent_id.clone(),
-        device_id.clone(),
-        recovery_origin.clone(),
-    );
     let mut tracker = WatchAckTracker::default();
     let mut backoff_ms = MIN_RECONNECT_BACKOFF_MS;
 
@@ -3503,75 +3385,8 @@ async fn cmd_watch_inner(
         // `--no-filter`) so mid-run spool permission/corruption issues fail closed before
         // re-subscribing to a consuming burn-on-read stream.
         if !is_first_connect {
-            let preflight_mls_path = crate::mls_state::resolve_mls_state_path(
-                opts.mls_state_path.as_deref(),
-                &opts.keystore_path,
-            );
-            let pass_z = Zeroizing::new(pass.clone());
-            let agt = agent_id.clone();
-            let dev = device_id.clone();
-            let orig = recovery_origin.clone();
-            let mut cache = std::mem::take(&mut dlq_copy_cache);
-            let preflight_now = now_unix_ms();
-            let pf_res = tokio::task::spawn_blocking(move || {
-                let res = crate::mls_state::preflight_burned_watch_spool(
-                    &preflight_mls_path,
-                    &pass_z,
-                    &agt,
-                    &dev,
-                    &orig,
-                    preflight_now,
-                    Some(&mut cache),
-                );
-                (res, cache)
-            })
-            .await;
-            let spool_err = match pf_res {
-                Ok((Ok(()), returned_cache)) => {
-                    dlq_copy_cache = returned_cache;
-                    None
-                }
-                Ok((Err(e), returned_cache)) => {
-                    dlq_copy_cache = returned_cache;
-                    let paired_foreign_mls = if matches!(
-                        e,
-                        crate::mls_state::BurnedSpoolError::OtherDeviceOrOrigin(_)
-                    ) {
-                        matches!(
-                            crate::mls_sync::MlsSession::with_existing_async(
-                                opts,
-                                &ks,
-                                &pass,
-                                None,
-                                "check paired mls state ownership on reconnect",
-                                |_session, _pass| Ok(()),
-                            )
-                            .await,
-                            Err(ref mls_err)
-                                if crate::mls_state::is_mls_state_of_other_device_or_origin(mls_err)
-                        )
-                    } else {
-                        false
-                    };
-                    if paired_foreign_mls {
-                        None
-                    } else {
-                        Some(CliError::local(
-                            ErrorCode::InternalError,
-                            format!(
-                                "hgy watch: burned MLS watch spool reconnect preflight failed: {e}"
-                            ),
-                        ))
-                    }
-                }
-                Err(e) => Some(CliError::local(
-                    ErrorCode::InternalError,
-                    format!(
-                        "hgy watch: burned MLS watch spool reconnect preflight worker failed: {e}"
-                    ),
-                )),
-            };
-            if let Some(err) = spool_err {
+            let checked = job_sidecars.store.check_burned_protection().await;
+            if let Err(err) = checked {
                 let _ = stop_tx.send(true);
                 drain_and_flush(
                     &mut join_set,
@@ -3591,7 +3406,10 @@ async fn cmd_watch_inner(
                     *shutdown_rx.borrow(),
                 )
                 .await;
-                return Err(err);
+                return Err(CliError::local(
+                    ErrorCode::InternalError,
+                    format!("hgy watch: burned MLS watch spool reconnect preflight failed: {err}"),
+                ));
             }
         }
 
@@ -3599,46 +3417,8 @@ async fn cmd_watch_inner(
         // only once at daemon startup) so mid-run permission/corruption/rotation issues fail
         // closed before re-subscribing to a consuming disappearing-message stream.
         if !no_filter && !is_first_connect {
-            let ks_path = opts.keystore_path.clone();
-            let pass_z = Zeroizing::new(pass.clone());
-            let agt = agent_id.clone();
-            let dev = device_id.clone();
-            let orig = recovery_origin.clone();
-            let first_lane = canonical_lanes
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "dm".to_string());
-            let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
-            let pf_join = tokio::task::spawn_blocking(move || {
-                let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                    keystore_path: &ks_path,
-                    passphrase: &pass_z,
-                    agent_id: &agt,
-                    device_id: &dev,
-                    trusted_origin: &orig,
-                    now_ms: now_unix_ms(),
-                };
-                let res = crate::inbox_recovery::preflight_inbox_recovery_cached(
-                    &rec_ctx,
-                    &first_lane,
-                    None,
-                    false,
-                    true,
-                    Some(&mut cache_for_job),
-                );
-                (res, cache_for_job)
-            })
-            .await;
-            let pf_res = match pf_join {
-                Ok((res, returned_cache)) => {
-                    recovery_key_cache = returned_cache;
-                    res
-                }
-                Err(e) => Err(CliError::local(
-                    ErrorCode::InternalError,
-                    format!("inbox recovery reconnect preflight worker failed: {e}"),
-                )),
-            };
+            let first_lane = canonical_lanes.first().map_or("dm", String::as_str);
+            let pf_res = job_sidecars.store.check_recovery(first_lane, true).await;
             match pf_res {
                 Ok(pf) => {
                     retained_inbox_deadlines = pf.retained_inbox_deadlines;
@@ -3853,98 +3633,36 @@ async fn cmd_watch_inner(
                     watch_cfg.dead_letter_path.display()
                 );
             }
-            let needs_legacy_dlq_upgrade = if !dlq_seal_state_ensured {
-                crate::hooks_state::watch_dlq_needs_legacy_sealed_item_upgrade_async(
+            if let Err(err) = job_sidecars
+                .store
+                .upgrade_old_rows_if_any(connect_now, connect_srv)
+                .await
+            {
+                let _ = stop_tx.send(true);
+                drain_and_flush(
+                    &mut join_set,
+                    &mut hb_set,
+                    &mut tracker,
+                    &mut job_sidecars,
+                    coalescer.take(),
+                    groups_tx.take(),
                     &watch_cfg.dead_letter_path,
+                    &watch_cfg.cursor_path,
                     &opts.server_url,
                     &agent_id,
                     &device_id,
+                    &canonical_lanes,
+                    exclude_silent,
+                    true,
+                    *shutdown_rx.borrow(),
                 )
-                .await
-                .unwrap_or(false)
-            } else {
-                false
-            };
-            if needs_legacy_dlq_upgrade {
-                let dlq_path = watch_cfg.dead_letter_path.clone();
-                let srv = opts.server_url.clone();
-                let agt = agent_id.clone();
-                let dev = device_id.clone();
-                let pass_z = Zeroizing::new(pass.clone());
-                let mut cache = std::mem::take(&mut dlq_copy_cache);
-                let upgrade_res = tokio::task::spawn_blocking(move || {
-                    let res = crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed(
-                        &dlq_path,
-                        &srv,
-                        &agt,
-                        &dev,
-                        &pass_z,
-                        connect_now,
-                        Some(connect_srv),
-                        false,
-                        Some(&mut cache),
-                    );
-                    (res, cache)
-                })
                 .await;
-                match upgrade_res {
-                    Ok((Ok(_), returned_cache)) => {
-                        dlq_copy_cache = returned_cache;
-                        dlq_seal_state_ensured = true;
-                    }
-                    Ok((Err(err), _returned_cache)) => {
-                        let _ = stop_tx.send(true);
-                        drain_and_flush(
-                            &mut join_set,
-                            &mut hb_set,
-                            &mut tracker,
-                            &mut job_sidecars,
-                            coalescer.take(),
-                            groups_tx.take(),
-                            &watch_cfg.dead_letter_path,
-                            &watch_cfg.cursor_path,
-                            &opts.server_url,
-                            &agent_id,
-                            &device_id,
-                            &canonical_lanes,
-                            exclude_silent,
-                            true,
-                            *shutdown_rx.borrow(),
-                        )
-                        .await;
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!(
-                                "hgy watch: refusing to consume stream before legacy v0.1.9 DLQ migration succeeds: {err}"
-                            ),
-                        ));
-                    }
-                    Err(err) => {
-                        let _ = stop_tx.send(true);
-                        drain_and_flush(
-                            &mut join_set,
-                            &mut hb_set,
-                            &mut tracker,
-                            &mut job_sidecars,
-                            coalescer.take(),
-                            groups_tx.take(),
-                            &watch_cfg.dead_letter_path,
-                            &watch_cfg.cursor_path,
-                            &opts.server_url,
-                            &agent_id,
-                            &device_id,
-                            &canonical_lanes,
-                            exclude_silent,
-                            true,
-                            *shutdown_rx.borrow(),
-                        )
-                        .await;
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!("hgy watch: DLQ migration worker failed on connect: {err}"),
-                        ));
-                    }
-                }
+                return Err(CliError::local(
+                    ErrorCode::InternalError,
+                    format!(
+                        "hgy watch: refusing to consume stream before legacy v0.1.9 DLQ migration succeeds: {err}"
+                    ),
+                ));
             }
             // Eagerly prune on disk any recovery rows whose server-side remaining lifetime
             // already elapsed (e.g. saved while the host clock was fast before NTP corrected it).
@@ -3956,48 +3674,16 @@ async fn cmd_watch_inner(
                         connect_now,
                     )
             }) {
-                let ks_path = opts.keystore_path.clone();
-                let pass_z = Zeroizing::new(pass.clone());
-                let agt = agent_id.clone();
-                let dev = device_id.clone();
-                let orig = recovery_origin.clone();
-                let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
-                match tokio::task::spawn_blocking(move || {
-                    let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                        keystore_path: &ks_path,
-                        passphrase: &pass_z,
-                        agent_id: &agt,
-                        device_id: &dev,
-                        trusted_origin: &orig,
-                        now_ms: connect_now,
-                    };
-                    let res =
-                        crate::inbox_recovery::tighten_existing_recovered_inbox_deadlines_cached(
-                            &rec_ctx,
-                            &[],
-                            Some(connect_srv),
-                            Some(&mut cache_for_job),
-                        );
-                    (res, cache_for_job)
-                })
-                .await
+                match job_sidecars
+                    .store
+                    .tighten_recovery(&[], connect_now, Some(connect_srv))
+                    .await
                 {
-                    Ok((Ok(_), returned_cache)) => {
-                        recovery_key_cache = returned_cache;
-                        earliest_server_deadline_ms = None;
-                    }
-                    Ok((Err(err), returned_cache)) => {
-                        recovery_key_cache = returned_cache;
-                        crate::cli_eprintln!(
-                            "hgy watch: warning: failed server-clock recovery prune on connect: {}",
-                            err.body.message
-                        );
-                    }
-                    Err(err) => {
-                        crate::cli_eprintln!(
-                            "hgy watch: warning: recovery prune worker failed on connect: {err}"
-                        );
-                    }
+                    Ok(()) => earliest_server_deadline_ms = None,
+                    Err(err) => crate::cli_eprintln!(
+                        "hgy watch: warning: failed server-clock recovery prune on connect: {}",
+                        err.body.message
+                    ),
                 }
             }
         }
@@ -4326,56 +4012,25 @@ async fn cmd_watch_inner(
                             (!a.has_sleep_or_wall_jump(w)).then(|| a.now_ms_at_wall(w))
                         });
                     if merged_burned != stored_burned || merged_exp < stored_exp {
-                        let ks_path = opts.keystore_path.clone();
-                        let pass_z = Zeroizing::new(pass.clone());
-                        let agt = agent_id.clone();
-                        let dev = device_id.clone();
-                        let orig = recovery_origin.clone();
-                        let observed = vec![(
+                        let observed = [(
                             item.event_id.clone(),
                             item.burned_on_read,
                             item.expires_at_ms,
                         )];
-                        let tighten_now = now_unix_ms();
-                        let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
-                        match tokio::task::spawn_blocking(move || {
-                            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                                keystore_path: &ks_path,
-                                passphrase: &pass_z,
-                                agent_id: &agt,
-                                device_id: &dev,
-                                trusted_origin: &orig,
-                                now_ms: tighten_now,
-                            };
-                            let res =
-                                crate::inbox_recovery::tighten_existing_recovered_inbox_deadlines_cached(
-                                    &rec_ctx,
-                                    &observed,
-                                    cur_srv,
-                                    Some(&mut cache_for_job),
-                                );
-                            (res, cache_for_job)
-                        })
-                        .await
+                        match job_sidecars
+                            .store
+                            .tighten_recovery(&observed, now_unix_ms(), cur_srv)
+                            .await
                         {
-                            Ok((Ok(_), returned_cache)) => {
-                                recovery_key_cache = returned_cache;
+                            Ok(()) => {
                                 retained_inbox_deadlines
                                     .insert(item.event_id.clone(), (merged_burned, merged_exp));
                             }
-                            Ok((Err(err), returned_cache)) => {
-                                recovery_key_cache = returned_cache;
-                                crate::cli_eprintln!(
-                                    "hgy watch: warning: failed persisting tightened recovery deadline for {}: {}",
-                                    item.event_id, err.body.message
-                                );
-                            }
-                            Err(err) => {
-                                crate::cli_eprintln!(
-                                    "hgy watch: warning: recovery tighten worker failed for {}: {err}",
-                                    item.event_id
-                                );
-                            }
+                            Err(err) => crate::cli_eprintln!(
+                                "hgy watch: warning: failed persisting tightened recovery deadline for {}: {}",
+                                item.event_id,
+                                err.body.message
+                            ),
                         }
                     }
                 }
@@ -4707,23 +4362,10 @@ async fn cmd_watch_inner(
                             .map(|(_, m)| m.clone())
                             .or_else(|| item.msg_id.clone()),
                     );
-                    let rctx = crate::quarantine_retire::QuarantineRetireContext {
-                        dlq_path: &watch_cfg.dead_letter_path,
-                        mls_ctx: Some((opts, &ks)),
-                        server_url: &opts.server_url,
-                        trusted_origin: &recovery_origin,
-                        agent_id: &agent_id,
-                        device_id: &device_id,
-                        passphrase: &pass,
-                        now_ms: now_unix_ms(),
-                        server_now_ms: received_server_now_ms,
-                    };
-                    if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
-                        &rctx,
-                        &[q_target],
-                        Some(&mut dlq_copy_cache),
-                    )
-                    .await
+                    if let Err(err) = job_sidecars
+                        .store
+                        .retire_quarantined(q_target, received_server_now_ms)
+                        .await
                     {
                         crate::cli_eprintln!(
                             "hgy watch: failed retiring quarantined replayable copies for {}: {}",
@@ -4766,23 +4408,10 @@ async fn cmd_watch_inner(
                     // subsequent MLS ratchet / epoch advancement via the filtered spool so
                     // `hgy inbox --include-filtered` can still decrypt them within 15 minutes
                     // even after six later messages advance the ratchet.
-                    let mut spooled_filtered_eid: Option<String> = None;
+                    let mut spooled_filtered = false;
                     let mut filtered_spool_failed = false;
-                    let filtered_spool_mls_path = crate::mls_state::resolve_mls_state_path(
-                        opts.mls_state_path.as_deref(),
-                        &opts.keystore_path,
-                    );
-                    if item.burned_on_read == Some(true)
-                        && crate::inbox_decrypt::is_mls_inbox_item(&item)
-                        && !mls_state_belongs_to_other
-                        && std::fs::symlink_metadata(&filtered_spool_mls_path).is_ok()
-                        && let Some(chn_id) = item
-                            .context_id
-                            .as_deref()
-                            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-                    {
-                        let spool_mls_path = filtered_spool_mls_path;
-                        let spool_server_deadline_ms = received_server_now_ms
+                    if !mls_state_belongs_to_other {
+                        let server_deadline_ms = received_server_now_ms
                             .or(save_server_now_ms)
                             .map(|s| {
                                 s.saturating_add(crate::client::HTTP_DATE_TRUNCATION_SLACK_MS)
@@ -4795,44 +4424,23 @@ async fn cmd_watch_inner(
                                     )
                                 })
                             });
-                        let spool_entry = crate::mls_state::BurnedWatchSpoolEntry {
-                            channel_id: chn_id.to_string(),
-                            event_id: item.event_id.clone(),
-                            group_msg_id: claimed_group_msg
-                                .as_ref()
-                                .map(|(_, m)| m.clone())
-                                .or_else(|| item.msg_id.clone()),
-                            retain_until_ms: received_at_ms
-                                .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS),
-                            server_retain_until_ms: spool_server_deadline_ms,
-                            item: item.clone(),
-                        };
-                        let pass_z = Zeroizing::new(pass.clone());
-                        let agt = agent_id.clone();
-                        let dev = device_id.clone();
-                        let orig = recovery_origin.clone();
-                        let mut cache = std::mem::take(&mut dlq_copy_cache);
-                        let spool_res = tokio::task::spawn_blocking(move || {
-                            let res = crate::mls_state::append_burned_watch_spool_filtered_entry(
-                                &spool_mls_path,
-                                &pass_z,
-                                &agt,
-                                &dev,
-                                &orig,
-                                spool_entry,
+                        let local_deadline_ms = received_at_ms
+                            .saturating_add(crate::inbox_recovery::INBOX_RECOVERY_TTL_MS);
+                        match job_sidecars
+                            .store
+                            .protect_suppressed(
+                                &item,
+                                claimed_group_msg
+                                    .as_ref()
+                                    .map(|(_, m)| m.clone())
+                                    .or_else(|| item.msg_id.clone()),
+                                (local_deadline_ms, server_deadline_ms),
                                 save_now_ms,
-                                Some(&mut cache),
-                            );
-                            (res, cache)
-                        })
-                        .await;
-                        match spool_res {
-                            Ok((Ok(()), cache)) => {
-                                dlq_copy_cache = cache;
-                                spooled_filtered_eid = Some(item.event_id.clone());
-                            }
-                            Ok((Err(e), cache)) => {
-                                dlq_copy_cache = cache;
+                            )
+                            .await
+                        {
+                            Ok(protected) => spooled_filtered = protected,
+                            Err(e) => {
                                 crate::cli_eprintln!(
                                     "hgy watch: failed protecting suppressed burned MLS delivery {} in filtered spool: {e}",
                                     item.event_id
@@ -4842,52 +4450,12 @@ async fn cmd_watch_inner(
                                 // fail closed without advancing the watch cursor.
                                 filtered_spool_failed = true;
                             }
-                            Err(e) => {
-                                crate::cli_eprintln!(
-                                    "hgy watch: suppressed burned MLS spool worker failed for {}: {e}",
-                                    item.event_id
-                                );
-                                filtered_spool_failed = true;
-                            }
                         }
                     }
-                    let ks_path = opts.keystore_path.clone();
-                    let pass_z = Zeroizing::new(pass.clone());
-                    let agt = agent_id.clone();
-                    let dev = device_id.clone();
-                    let orig = recovery_origin.clone();
-                    let item_clone = item.clone();
-                    let reason_str = reason.to_string();
-                    let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
-                    let save_join = tokio::task::spawn_blocking(move || {
-                        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                            keystore_path: &ks_path,
-                            passphrase: &pass_z,
-                            agent_id: &agt,
-                            device_id: &dev,
-                            trusted_origin: &orig,
-                            now_ms: save_now_ms,
-                        };
-                        let res =
-                            crate::inbox_recovery::save_suppressed_inbox_items_with_cursors_cached(
-                                &rec_ctx,
-                                &[(item_clone, reason_str, Vec::new())],
-                                save_server_now_ms,
-                                Some(&mut cache_for_job),
-                            );
-                        (res, cache_for_job)
-                    })
-                    .await;
-                    let save_res = match save_join {
-                        Ok((res, returned_cache)) => {
-                            recovery_key_cache = returned_cache;
-                            res
-                        }
-                        Err(e) => Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!("inbox recovery worker failed: {e}"),
-                        )),
-                    };
+                    let save_res = job_sidecars
+                        .store
+                        .keep_for_recovery(&item, reason, save_now_ms, save_server_now_ms)
+                        .await;
                     let mut rollback_filtered_spool = false;
                     match save_res {
                         Ok(outcome) => {
@@ -4953,38 +4521,11 @@ async fn cmd_watch_inner(
                                     }
                                     Ok(_) => {}
                                     Err(dlq_err) => {
-                                        if let Some(eid) = spooled_filtered_eid.take() {
-                                            let spool_mls_path =
-                                                crate::mls_state::resolve_mls_state_path(
-                                                    opts.mls_state_path.as_deref(),
-                                                    &opts.keystore_path,
-                                                );
-                                            let mut rm = HashSet::new();
-                                            rm.insert(eid);
-                                            let pass_z = Zeroizing::new(pass.clone());
-                                            let agt = agent_id.clone();
-                                            let dev = device_id.clone();
-                                            let orig = recovery_origin.clone();
-                                            let mut cache = std::mem::take(&mut dlq_copy_cache);
-                                            let now = now_unix_ms();
-                                            if let Ok(returned_cache) =
-                                                tokio::task::spawn_blocking(move || {
-                                                    crate::mls_state::remove_burned_watch_spool_filtered_entries(
-                                                        &spool_mls_path,
-                                                        &pass_z,
-                                                        &agt,
-                                                        &dev,
-                                                        &orig,
-                                                        &rm,
-                                                        now,
-                                                        Some(&mut cache),
-                                                    );
-                                                    cache
-                                                })
-                                                .await
-                                            {
-                                                dlq_copy_cache = returned_cache;
-                                            }
+                                        if spooled_filtered {
+                                            job_sidecars
+                                                .store
+                                                .release_suppressed(&item.event_id)
+                                                .await;
                                         }
                                         crate::cli_eprintln!(
                                             "hgy watch: failed writing recovery-failure DLQ: {dlq_err}"
@@ -5009,36 +4550,8 @@ async fn cmd_watch_inner(
                             }
                         }
                     }
-                    if rollback_filtered_spool && let Some(eid) = spooled_filtered_eid.take() {
-                        let spool_mls_path = crate::mls_state::resolve_mls_state_path(
-                            opts.mls_state_path.as_deref(),
-                            &opts.keystore_path,
-                        );
-                        let mut rm = HashSet::new();
-                        rm.insert(eid);
-                        let pass_z = Zeroizing::new(pass.clone());
-                        let agt = agent_id.clone();
-                        let dev = device_id.clone();
-                        let orig = recovery_origin.clone();
-                        let mut cache = std::mem::take(&mut dlq_copy_cache);
-                        let now = now_unix_ms();
-                        if let Ok(returned_cache) = tokio::task::spawn_blocking(move || {
-                            crate::mls_state::remove_burned_watch_spool_filtered_entries(
-                                &spool_mls_path,
-                                &pass_z,
-                                &agt,
-                                &dev,
-                                &orig,
-                                &rm,
-                                now,
-                                Some(&mut cache),
-                            );
-                            cache
-                        })
-                        .await
-                        {
-                            dlq_copy_cache = returned_cache;
-                        }
+                    if rollback_filtered_spool && spooled_filtered {
+                        job_sidecars.store.release_suppressed(&item.event_id).await;
                     }
                     if filtered_spool_failed {
                         if let Some((gid, mid)) = claimed_group_msg.take() {
@@ -5251,13 +4764,7 @@ async fn cmd_watch_inner(
                                     &format!("{}:{}", dec.lane, dec.event_id),
                                 );
                             }
-                            let copy = crate::watch_dlq_copy::DlqMlsCopy {
-                                origin: normalize_origin_key(&opts.server_url),
-                                agent_id: agent_id.clone(),
-                                device_id: device_id.clone(),
-                                event_id: dec.event_id.clone(),
-                                route: dec.route.to_string(),
-                                lane: dec.lane.clone(),
+                            let kept = KeptMessage {
                                 group_id: claimed_group_msg
                                     .as_ref()
                                     .map(|(g, _)| g.clone())
@@ -5271,186 +4778,47 @@ async fn cmd_watch_inner(
                                 // Signature-free payload (`payment_commitment_omitted: true`) for
                                 // both allowed callbacks and failed `[post_decrypt]` hook retries.
                                 payload: dlq_payload,
-                                deadlines: crate::watch_dlq_copy::DlqCopyDeadlines::of(&template),
                                 screening_pending: live_hook_unscreened.is_some(),
                             };
-                            let pass_z = Zeroizing::new(pass.clone());
-                            let mut cache = std::mem::take(&mut dlq_copy_cache);
-                            let sealed = tokio::task::spawn_blocking(move || {
-                                let res = copy.seal(&pass_z, Some(&mut cache));
-                                (res, cache)
-                            })
-                            .await;
-                            match sealed {
-                                Ok((Ok(blob), cache)) => {
-                                    dlq_copy_cache = cache;
-                                    template.fenced_body = blob;
-                                    template.mls_replay =
-                                        Some(crate::hooks_state::DlqMlsReplay::LocalSealed);
-                                    template.prompt_injection_warnings.clear();
-                                }
-                                Ok((Err(e), cache)) => {
-                                    dlq_copy_cache = cache;
-                                    crate::cli_eprintln!(
-                                        "hgy watch: could not seal a dead-letter copy of {}: {}; a failed callback keeps the sealed envelope",
-                                        dec.event_id,
-                                        e.body.message
-                                    );
-                                }
-                                Err(e) => {
-                                    crate::cli_eprintln!(
-                                        "hgy watch: could not seal a dead-letter copy of {}: {e}; a failed callback keeps the sealed envelope",
-                                        dec.event_id
-                                    );
-                                }
+                            if let Err(e) = job_sidecars.store.seal_copy(&mut template, kept).await
+                            {
+                                crate::cli_eprintln!(
+                                    "hgy watch: could not seal a dead-letter copy of {}: {}; a failed callback keeps the sealed envelope",
+                                    dec.event_id,
+                                    e.body.message
+                                );
                             }
                         }
                         // Any row that still keeps a sealed MLS envelope (`SealedItem`) seals its
                         // retention deadlines and envelope digest with this keystore so stripping
                         // or extending plain deadlines can never un-expire it on replay.
-                        if matches!(
-                            template.mls_replay,
-                            Some(crate::hooks_state::DlqMlsReplay::SealedItem {
-                                deadlines_seal: None
-                            })
-                        ) {
-                            if !dlq_seal_state_ensured {
-                                let dlq_path = watch_cfg.dead_letter_path.clone();
-                                let srv = opts.server_url.clone();
-                                let agt = agent_id.clone();
-                                let dev = device_id.clone();
-                                let pass_z = Zeroizing::new(pass.clone());
-                                let upgrade_now = wall_now_ms();
-                                let mut cache = std::mem::take(&mut dlq_copy_cache);
-                                let upgrade_res = tokio::task::spawn_blocking(move || {
-                                    let res = crate::hooks_state::upgrade_legacy_v019_sealed_item_rows_if_needed(
-                                        &dlq_path,
-                                        &srv,
-                                        &agt,
-                                        &dev,
-                                        &pass_z,
-                                        upgrade_now,
-                                        received_server_now_ms,
-                                        true,
-                                        Some(&mut cache),
-                                    );
-                                    (res, cache)
-                                })
+                        if let Err(err) = job_sidecars
+                            .store
+                            .seal_deadlines(&mut template, wall_now_ms(), received_server_now_ms)
+                            .await
+                        {
+                            crate::cli_eprintln!(
+                                "hgy watch: refusing to append authenticated DLQ row for {} before legacy v0.1.9 DLQ migration succeeds: {err}",
+                                dec.event_id
+                            );
+                            if item.burned_on_read == Some(true) {
+                                keep_refused_burned_item(
+                                    &mut job_sidecars.store,
+                                    &item,
+                                    received_server_now_ms,
+                                    "migration-refused",
+                                )
                                 .await;
-                                let upgrade_err = match upgrade_res {
-                                    Ok((Ok(_), returned_cache)) => {
-                                        dlq_copy_cache = returned_cache;
-                                        dlq_seal_state_ensured = true;
-                                        None
-                                    }
-                                    Ok((Err(err), returned_cache)) => {
-                                        dlq_copy_cache = returned_cache;
-                                        Some(err)
-                                    }
-                                    Err(err) => Some(err.to_string()),
-                                };
-                                if let Some(err) = upgrade_err {
-                                    crate::cli_eprintln!(
-                                        "hgy watch: refusing to append authenticated DLQ row for {} before legacy v0.1.9 DLQ migration succeeds: {err}",
-                                        dec.event_id
-                                    );
-                                    if item.burned_on_read == Some(true) {
-                                        let ks_path = opts.keystore_path.clone();
-                                        let pass_z = Zeroizing::new(pass.clone());
-                                        let agt = agent_id.clone();
-                                        let dev = device_id.clone();
-                                        let orig = recovery_origin.clone();
-                                        let item_clone = item.clone();
-                                        let rec_now = now_unix_ms();
-                                        let rec_srv_now = received_server_now_ms;
-                                        let mut cache_for_job =
-                                            std::mem::take(&mut recovery_key_cache);
-                                        if let Ok((save_res, returned_cache)) =
-                                            tokio::task::spawn_blocking(move || {
-                                                let rec_ctx =
-                                                    crate::inbox_recovery::InboxRecoveryContext {
-                                                        keystore_path: &ks_path,
-                                                        passphrase: &pass_z,
-                                                        agent_id: &agt,
-                                                        device_id: &dev,
-                                                        trusted_origin: &orig,
-                                                        now_ms: rec_now,
-                                                    };
-                                                let res = crate::inbox_recovery::save_suppressed_inbox_items_with_cursors_cached(
-                                                    &rec_ctx,
-                                                    &[(
-                                                        item_clone,
-                                                        crate::inbox_recovery::UNSTAGED_WATCH_BURNED_REASON
-                                                            .to_string(),
-                                                        Vec::new(),
-                                                    )],
-                                                    rec_srv_now,
-                                                    Some(&mut cache_for_job),
-                                                );
-                                                (res, cache_for_job)
-                                            })
-                                            .await
-                                        {
-                                            recovery_key_cache = returned_cache;
-                                            if let Err(rec_err) = save_res {
-                                                crate::cli_eprintln!(
-                                                    "hgy watch: failed preserving migration-refused burned delivery {} in encrypted local recovery: {}",
-                                                    dec.event_id,
-                                                    rec_err.body.message
-                                                );
-                                            }
-                                        }
-                                    }
-                                    if let Some((gid, mid)) = claimed_group_msg.take() {
-                                        let _ = await_group_msg_job_done(
-                                            &gid,
-                                            &mid,
-                                            groups_tx.as_ref(),
-                                            false,
-                                        )
+                            }
+                            if let Some((gid, mid)) = claimed_group_msg.take() {
+                                let _ =
+                                    await_group_msg_job_done(&gid, &mid, groups_tx.as_ref(), false)
                                         .await;
-                                    }
-                                    tracker.dlq_write_failed = true;
-                                    tracker.record_failed_blocking(&ev_id);
-                                    exit_loop = true;
-                                    continue;
-                                }
                             }
-                            let pass_z = Zeroizing::new(pass.clone());
-                            let mut cache = std::mem::take(&mut dlq_copy_cache);
-                            let entry_for_seal = template.clone();
-                            let sealed = tokio::task::spawn_blocking(move || {
-                                let res = crate::watch_dlq_copy::DlqSealedItemAuth::seal_for(
-                                    &entry_for_seal,
-                                    &pass_z,
-                                    Some(&mut cache),
-                                );
-                                (res, cache)
-                            })
-                            .await;
-                            match sealed {
-                                Ok((Ok(blob), cache)) => {
-                                    dlq_copy_cache = cache;
-                                    template.mls_replay =
-                                        Some(crate::hooks_state::DlqMlsReplay::SealedItem {
-                                            deadlines_seal: Some(blob),
-                                        });
-                                }
-                                Ok((Err(e), cache)) => {
-                                    dlq_copy_cache = cache;
-                                    crate::cli_eprintln!(
-                                        "hgy watch: could not seal dead-letter deadlines for {}: {}",
-                                        dec.event_id,
-                                        e.body.message
-                                    );
-                                }
-                                Err(e) => {
-                                    crate::cli_eprintln!(
-                                        "hgy watch: could not seal dead-letter deadlines for {}: {e}",
-                                        dec.event_id
-                                    );
-                                }
-                            }
+                            tracker.dlq_write_failed = true;
+                            tracker.record_failed_blocking(&ev_id);
+                            exit_loop = true;
+                            continue;
                         }
                         // Protect EVERY burn-on-read `SealedItem` delivery in the lock-independent
                         // spool beside `mls-state.enc` BEFORE callback dispatch, overflow/rate-
@@ -5458,230 +4826,66 @@ async fn cmd_watch_inner(
                         // delivery so ordinary callback failures and concurrent `hgy dm/group
                         // read` runs can never retire its MLS decryption key. Spool failure is a
                         // hard error so we never acknowledge or advance cursor without protection.
-                        let mut spooled_burned_delivery: Option<(String, String)> = None;
-                        let delivery_spool_mls_path = crate::mls_state::resolve_mls_state_path(
-                            opts.mls_state_path.as_deref(),
-                            &opts.keystore_path,
-                        );
-                        if item.burned_on_read == Some(true)
-                            && matches!(
-                                template.mls_replay,
-                                Some(crate::hooks_state::DlqMlsReplay::SealedItem { .. })
-                            )
-                            && !mls_state_belongs_to_other
-                            && std::fs::symlink_metadata(&delivery_spool_mls_path).is_ok()
-                            && let Some(chn_id) = item
-                                .context_id
-                                .as_deref()
-                                .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-                        {
-                            let spool_mls_path = delivery_spool_mls_path;
-                            let spool_now = now_unix_ms();
-                            let spool_entry = crate::mls_state::BurnedWatchSpoolEntry {
-                                channel_id: chn_id.to_string(),
-                                event_id: item.event_id.clone(),
-                                group_msg_id: claimed_group_msg
-                                    .as_ref()
-                                    .map(|(_, m)| m.clone())
-                                    .or_else(|| item.msg_id.clone()),
-                                retain_until_ms: template.retain_until_ms.unwrap_or_else(|| {
-                                    spool_now.saturating_add(
-                                        crate::inbox_recovery::INBOX_RECOVERY_TTL_MS,
-                                    )
-                                }),
-                                server_retain_until_ms: template.server_retain_until_ms,
-                                item: item.clone(),
-                            };
-                            let pass_z = Zeroizing::new(pass.clone());
-                            let agt = agent_id.clone();
-                            let dev = device_id.clone();
-                            let orig = recovery_origin.clone();
-                            let mut cache = std::mem::take(&mut dlq_copy_cache);
-                            let spool_res = tokio::task::spawn_blocking(move || {
-                                let res = crate::mls_state::append_burned_watch_spool_entry(
-                                    &spool_mls_path,
-                                    &pass_z,
-                                    &agt,
-                                    &dev,
-                                    &orig,
-                                    spool_entry,
-                                    spool_now,
-                                    Some(&mut cache),
+                        let mut spooled_burned_delivery: Option<BurnedMessage>;
+                        let protected = if mls_state_belongs_to_other {
+                            Ok(None)
+                        } else {
+                            let group_msg_id = claimed_group_msg
+                                .as_ref()
+                                .map(|(_, m)| m.clone())
+                                .or_else(|| item.msg_id.clone());
+                            job_sidecars
+                                .store
+                                .protect_burned(&template, &item, group_msg_id)
+                                .await
+                        };
+                        match protected {
+                            Ok(protected) => spooled_burned_delivery = protected,
+                            Err(err) => {
+                                crate::cli_eprintln!(
+                                    "hgy watch: failed protecting burned MLS delivery {} in spool: {err}",
+                                    dec.event_id
                                 );
-                                (res, cache)
-                            })
-                            .await;
-                            match spool_res {
-                                Ok((Ok(()), cache)) => {
-                                    dlq_copy_cache = cache;
-                                    spooled_burned_delivery =
-                                        Some((chn_id.to_string(), item.event_id.clone()));
-                                }
-                                Ok((Err(e), cache)) => {
-                                    dlq_copy_cache = cache;
-                                    let spool_err_msg = e.to_string();
+                                // SSE has already burned the sole server copy: preserve the
+                                // authenticated `SealedItem` in `watch-dlq.jsonl` AND save an
+                                // independent encrypted recovery copy under `unstaged_burned`
+                                // BEFORE exiting hard without advancing the cursor, so the
+                                // envelope is recoverable after repairing the spool even if
+                                // MLS keys advance in the meantime.
+                                template.error =
+                                    format!("burned MLS watch spool protection failed: {err}");
+                                template.failed_at_ms = now_unix_ms();
+                                if let Err(dlq_err) = append_watch_dlq_with_retry(
+                                    &watch_cfg.dead_letter_path,
+                                    &template,
+                                )
+                                .await
+                                {
                                     crate::cli_eprintln!(
-                                        "hgy watch: failed protecting burned MLS delivery {} in spool: {spool_err_msg}",
+                                        "hgy watch: failed preserving spool-refused burned delivery {} in DLQ: {dlq_err}",
                                         dec.event_id
                                     );
-                                    // SSE has already burned the sole server copy: preserve the
-                                    // authenticated `SealedItem` in `watch-dlq.jsonl` AND save an
-                                    // independent encrypted recovery copy under `unstaged_burned`
-                                    // BEFORE exiting hard without advancing the cursor, so the
-                                    // envelope is recoverable after repairing the spool even if
-                                    // MLS keys advance in the meantime.
-                                    let mut dlq_fallback = template.clone();
-                                    dlq_fallback.error = format!(
-                                        "burned MLS watch spool protection failed: {spool_err_msg}"
-                                    );
-                                    dlq_fallback.failed_at_ms = now_unix_ms();
-                                    if let Err(dlq_err) = append_watch_dlq_with_retry(
-                                        &watch_cfg.dead_letter_path,
-                                        &dlq_fallback,
-                                    )
-                                    .await
-                                    {
-                                        crate::cli_eprintln!(
-                                            "hgy watch: failed preserving spool-refused burned delivery {} in DLQ: {dlq_err}",
-                                            dec.event_id
-                                        );
-                                    }
-                                    let ks_path = opts.keystore_path.clone();
-                                    let pass_z = Zeroizing::new(pass.clone());
-                                    let agt = agent_id.clone();
-                                    let dev = device_id.clone();
-                                    let orig = recovery_origin.clone();
-                                    let item_clone = item.clone();
-                                    let rec_now = now_unix_ms();
-                                    let rec_srv_now = received_server_now_ms;
-                                    let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
-                                    if let Ok((save_res, returned_cache)) =
-                                        tokio::task::spawn_blocking(move || {
-                                            let rec_ctx =
-                                                crate::inbox_recovery::InboxRecoveryContext {
-                                                    keystore_path: &ks_path,
-                                                    passphrase: &pass_z,
-                                                    agent_id: &agt,
-                                                    device_id: &dev,
-                                                    trusted_origin: &orig,
-                                                    now_ms: rec_now,
-                                                };
-                                            let res = crate::inbox_recovery::save_suppressed_inbox_items_with_cursors_cached(
-                                                &rec_ctx,
-                                                &[(
-                                                    item_clone,
-                                                    crate::inbox_recovery::UNSTAGED_WATCH_BURNED_REASON
-                                                        .to_string(),
-                                                    Vec::new(),
-                                                )],
-                                                rec_srv_now,
-                                                Some(&mut cache_for_job),
-                                            );
-                                            (res, cache_for_job)
-                                        })
-                                        .await
-                                    {
-                                        recovery_key_cache = returned_cache;
-                                        if let Err(rec_err) = save_res {
-                                            crate::cli_eprintln!(
-                                                "hgy watch: failed preserving spool-refused burned delivery {} in encrypted local recovery: {}",
-                                                dec.event_id,
-                                                rec_err.body.message
-                                            );
-                                        }
-                                    }
-                                    if let Some((gid, mid)) = claimed_group_msg.take() {
-                                        let _ = await_group_msg_job_done(
-                                            &gid,
-                                            &mid,
-                                            groups_tx.as_ref(),
-                                            false,
-                                        )
-                                        .await;
-                                    }
-                                    tracker.dlq_write_failed = true;
-                                    tracker.record_failed_blocking(&ev_id);
-                                    exit_loop = true;
-                                    continue;
                                 }
-                                Err(e) => {
-                                    crate::cli_eprintln!(
-                                        "hgy watch: burned MLS spool worker failed for {}: {e}",
-                                        dec.event_id
-                                    );
-                                    let mut dlq_fallback = template.clone();
-                                    dlq_fallback.error =
-                                        format!("burned MLS watch spool worker failed: {e}");
-                                    dlq_fallback.failed_at_ms = now_unix_ms();
-                                    if let Err(dlq_err) = append_watch_dlq_with_retry(
-                                        &watch_cfg.dead_letter_path,
-                                        &dlq_fallback,
+                                keep_refused_burned_item(
+                                    &mut job_sidecars.store,
+                                    &item,
+                                    received_server_now_ms,
+                                    "spool-refused",
+                                )
+                                .await;
+                                if let Some((gid, mid)) = claimed_group_msg.take() {
+                                    let _ = await_group_msg_job_done(
+                                        &gid,
+                                        &mid,
+                                        groups_tx.as_ref(),
+                                        false,
                                     )
-                                    .await
-                                    {
-                                        crate::cli_eprintln!(
-                                            "hgy watch: failed preserving spool-refused burned delivery {} in DLQ: {dlq_err}",
-                                            dec.event_id
-                                        );
-                                    }
-                                    let ks_path = opts.keystore_path.clone();
-                                    let pass_z = Zeroizing::new(pass.clone());
-                                    let agt = agent_id.clone();
-                                    let dev = device_id.clone();
-                                    let orig = recovery_origin.clone();
-                                    let item_clone = item.clone();
-                                    let rec_now = now_unix_ms();
-                                    let rec_srv_now = received_server_now_ms;
-                                    let mut cache_for_job = std::mem::take(&mut recovery_key_cache);
-                                    if let Ok((save_res, returned_cache)) =
-                                        tokio::task::spawn_blocking(move || {
-                                            let rec_ctx =
-                                                crate::inbox_recovery::InboxRecoveryContext {
-                                                    keystore_path: &ks_path,
-                                                    passphrase: &pass_z,
-                                                    agent_id: &agt,
-                                                    device_id: &dev,
-                                                    trusted_origin: &orig,
-                                                    now_ms: rec_now,
-                                                };
-                                            let res = crate::inbox_recovery::save_suppressed_inbox_items_with_cursors_cached(
-                                                &rec_ctx,
-                                                &[(
-                                                    item_clone,
-                                                    crate::inbox_recovery::UNSTAGED_WATCH_BURNED_REASON
-                                                        .to_string(),
-                                                    Vec::new(),
-                                                )],
-                                                rec_srv_now,
-                                                Some(&mut cache_for_job),
-                                            );
-                                            (res, cache_for_job)
-                                        })
-                                        .await
-                                    {
-                                        recovery_key_cache = returned_cache;
-                                        if let Err(rec_err) = save_res {
-                                            crate::cli_eprintln!(
-                                                "hgy watch: failed preserving spool-refused burned delivery {} in encrypted local recovery: {}",
-                                                dec.event_id,
-                                                rec_err.body.message
-                                            );
-                                        }
-                                    }
-                                    if let Some((gid, mid)) = claimed_group_msg.take() {
-                                        let _ = await_group_msg_job_done(
-                                            &gid,
-                                            &mid,
-                                            groups_tx.as_ref(),
-                                            false,
-                                        )
-                                        .await;
-                                    }
-                                    tracker.dlq_write_failed = true;
-                                    tracker.record_failed_blocking(&ev_id);
-                                    exit_loop = true;
-                                    continue;
+                                    .await;
                                 }
+                                tracker.dlq_write_failed = true;
+                                tracker.record_failed_blocking(&ev_id);
+                                exit_loop = true;
+                                continue;
                             }
                         }
                         if let Some(route_cfg) = matched_route {
@@ -5730,17 +4934,7 @@ async fn cmd_watch_inner(
                                 {
                                     Ok(outcome) if outcome.skipped_expired > 0 => {
                                         if let Some(sp) = spooled_burned_delivery.take() {
-                                            release_burned_watch_protection(
-                                                opts,
-                                                &ks,
-                                                &pass,
-                                                &agent_id,
-                                                &device_id,
-                                                &recovery_origin,
-                                                &mut dlq_copy_cache,
-                                                vec![sp],
-                                            )
-                                            .await;
+                                            job_sidecars.store.release_burned(vec![sp]).await;
                                         }
                                         if targeted_group_expiry.is_some()
                                             || live_hook_unscreened.is_some()
@@ -5809,17 +5003,7 @@ async fn cmd_watch_inner(
                                     }
                                     Err(e) => {
                                         if let Some(sp) = spooled_burned_delivery.take() {
-                                            release_burned_watch_protection(
-                                                opts,
-                                                &ks,
-                                                &pass,
-                                                &agent_id,
-                                                &device_id,
-                                                &recovery_origin,
-                                                &mut dlq_copy_cache,
-                                                vec![sp],
-                                            )
-                                            .await;
+                                            job_sidecars.store.release_burned(vec![sp]).await;
                                         }
                                         crate::cli_eprintln!(
                                             "hgy watch: failed writing {dlq_label} DLQ: {e}"
@@ -6025,17 +5209,7 @@ async fn cmd_watch_inner(
                                 {
                                     Ok(out) if out.skipped_expired > 0 => {
                                         if let Some(sp) = spooled_burned_delivery.take() {
-                                            release_burned_watch_protection(
-                                                opts,
-                                                &ks,
-                                                &pass,
-                                                &agent_id,
-                                                &device_id,
-                                                &recovery_origin,
-                                                &mut dlq_copy_cache,
-                                                vec![sp],
-                                            )
-                                            .await;
+                                            job_sidecars.store.release_burned(vec![sp]).await;
                                         }
                                         crate::cli_eprintln!(
                                             "hgy watch: unrouted disappearing event {} expired before stdout-failure DLQ fallback; omitted from DLQ",
@@ -6045,17 +5219,7 @@ async fn cmd_watch_inner(
                                     Ok(_) => {}
                                     Err(dlq_err) => {
                                         if let Some(sp) = spooled_burned_delivery.take() {
-                                            release_burned_watch_protection(
-                                                opts,
-                                                &ks,
-                                                &pass,
-                                                &agent_id,
-                                                &device_id,
-                                                &recovery_origin,
-                                                &mut dlq_copy_cache,
-                                                vec![sp],
-                                            )
-                                            .await;
+                                            job_sidecars.store.release_burned(vec![sp]).await;
                                         }
                                         crate::cli_eprintln!(
                                             "hgy watch: failed preserving unrouted event to DLQ after stdout error: {dlq_err}"
@@ -6079,17 +5243,7 @@ async fn cmd_watch_inner(
                             }
                             stdout_wrote_any.store(true, std::sync::atomic::Ordering::Release);
                             if let Some(sp) = spooled_burned_delivery.take() {
-                                release_burned_watch_protection(
-                                    opts,
-                                    &ks,
-                                    &pass,
-                                    &agent_id,
-                                    &device_id,
-                                    &recovery_origin,
-                                    &mut dlq_copy_cache,
-                                    vec![sp],
-                                )
-                                .await;
+                                job_sidecars.store.release_burned(vec![sp]).await;
                             }
                         }
                     }
@@ -6438,52 +5592,19 @@ struct WatchInFlightSidecars {
     rate_limit_fallbacks: HashMap<u64, CoalescedJobFallbackContext>,
     non_coalesced_abort_handles: HashMap<u64, tokio::task::AbortHandle>,
     stdout_broken_reason: Option<String>,
-    opts: GlobalOpts,
-    ks: LocalKeystoreState,
-    pass: Zeroizing<Vec<u8>>,
-    agent_id: String,
-    device_id: String,
-    recovery_origin: String,
-    dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache,
+    store: DeliveryStore,
 }
 
 impl WatchInFlightSidecars {
-    fn new(
-        opts: GlobalOpts,
-        ks: LocalKeystoreState,
-        pass: Zeroizing<Vec<u8>>,
-        agent_id: String,
-        device_id: String,
-        recovery_origin: String,
-    ) -> Self {
+    fn new(store: DeliveryStore) -> Self {
         Self {
             group_msgs: HashMap::new(),
             burned_spooled: HashMap::new(),
             rate_limit_fallbacks: HashMap::new(),
             non_coalesced_abort_handles: HashMap::new(),
             stdout_broken_reason: None,
-            opts,
-            ks,
-            pass,
-            agent_id,
-            device_id,
-            recovery_origin,
-            dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache::default(),
+            store,
         }
-    }
-
-    async fn release_burned(&mut self, items: Vec<(String, String)>) {
-        release_burned_watch_protection(
-            &self.opts,
-            &self.ks,
-            &self.pass,
-            &self.agent_id,
-            &self.device_id,
-            &self.recovery_origin,
-            &mut self.dlq_copy_cache,
-            items,
-        )
-        .await;
     }
 
     fn abort_non_coalesced(&mut self) {
@@ -6520,7 +5641,7 @@ async fn complete_rate_limited_expired_fallback(
     sidecars: &mut WatchInFlightSidecars,
 ) -> bool {
     if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-        sidecars.release_burned(vec![sp]).await;
+        sidecars.store.release_burned(vec![sp]).await;
     }
     let fallback_opt = sidecars.rate_limit_fallbacks.remove(&job_id);
     let is_targeted_group = fallback_opt.as_ref().is_some_and(|fb| fb.is_targeted_group);
@@ -6604,7 +5725,7 @@ async fn complete_and_ack_job(
             sidecars.rate_limit_fallbacks.remove(&job_id);
             let _ = tracker.complete_job_success(job_id);
             if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                sidecars.release_burned(vec![sp]).await;
+                sidecars.store.release_burned(vec![sp]).await;
             }
             ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await
         }
@@ -6627,7 +5748,7 @@ async fn complete_and_ack_job(
                 );
                 let _ = tracker.finish_not_persisted_done(job_id);
                 if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                    sidecars.release_burned(vec![sp]).await;
+                    sidecars.store.release_burned(vec![sp]).await;
                 }
                 return ack_job_group_msg(job_id, tracker, sidecars, groups_tx).await;
             }
@@ -6648,7 +5769,7 @@ async fn complete_and_ack_job(
                     if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
                         && dlq_state != CompleteJobDlqState::PersistedToDlq
                     {
-                        sidecars.release_burned(vec![sp]).await;
+                        sidecars.store.release_burned(vec![sp]).await;
                     }
                 }
                 Err(e) => {
@@ -6686,14 +5807,14 @@ async fn complete_and_ack_job(
                         if let Some(sp) = sidecars.burned_spooled.remove(&job_id)
                             && dlq_state != CompleteJobDlqState::PersistedToDlq
                         {
-                            sidecars.release_burned(vec![sp]).await;
+                            sidecars.store.release_burned(vec![sp]).await;
                         }
                         false
                     }
                     Err(dlq_err) => {
                         crate::cli_eprintln!("hgy watch: failed writing rate-limit DLQ: {dlq_err}");
                         if let Some(sp) = sidecars.burned_spooled.remove(&job_id) {
-                            sidecars.release_burned(vec![sp]).await;
+                            sidecars.store.release_burned(vec![sp]).await;
                         }
                         if let Some(fb) = sidecars.rate_limit_fallbacks.remove(&job_id)
                             && sidecars.stdout_broken_reason.is_none()
@@ -6846,7 +5967,7 @@ async fn drain_and_flush(
         .filter_map(|(job_id, sp)| (!persisted_dlq_jobs.contains(&job_id)).then_some(sp))
         .collect();
     if !release_after_shutdown.is_empty() {
-        sidecars.release_burned(release_after_shutdown).await;
+        sidecars.store.release_burned(release_after_shutdown).await;
     }
     // Durably acknowledge any targeted group inbox copies that were just dead-lettered while
     // `GroupsWatchPoller` is still alive in its shutdown-drain loop, so restarting `hgy watch`

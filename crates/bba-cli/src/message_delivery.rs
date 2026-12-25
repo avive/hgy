@@ -11,9 +11,13 @@ use crate::blocking_io::run_blocking_with_cache;
 use crate::client::CliError;
 use crate::hooks_runtime::now_unix_ms;
 use crate::hooks_state::{DlqMlsReplay, WatchDlqEntry, normalize_origin_key};
-use crate::inbox_recovery::INBOX_RECOVERY_TTL_MS;
+use crate::inbox_recovery::{
+    INBOX_RECOVERY_TTL_MS, InboxRecoveryContext, InboxRecoveryPreflight, SaveRecoveryOutcome,
+    preflight_inbox_recovery_cached_async, save_suppressed_inbox_items_with_cursors_cached_async,
+    tighten_existing_recovered_inbox_deadlines_cached_async,
+};
 use crate::keystore::LocalKeystoreState;
-use crate::mls_state::BurnedWatchSpoolEntry;
+use crate::mls_state::{BurnedSpoolError, BurnedWatchSpoolEntry};
 use crate::mls_sync::MlsSession;
 use crate::quarantine_retire::{
     QuarantineRetireContext, QuarantinedDeliveryTarget, retire_quarantined_deliveries_async,
@@ -56,12 +60,27 @@ struct Account {
     mls_path: PathBuf,
 }
 
+impl Account {
+    fn recovery(&self, now_ms: u64) -> InboxRecoveryContext<'_> {
+        InboxRecoveryContext {
+            keystore_path: &self.opts.keystore_path,
+            passphrase: &self.pass,
+            agent_id: &self.agent_id,
+            device_id: &self.device_id,
+            trusted_origin: &self.trusted_origin,
+            now_ms,
+        }
+    }
+}
+
 pub(crate) struct DeliveryStore {
     /// The command, as it names itself on stderr.
     command: &'static str,
     account: Arc<Account>,
     /// The key of the dead-letter copies and of the burn-on-read protection.
     copy_key: InboxRecoveryKeyCache,
+    /// The key of the inbox recovery file, which has its own salt.
+    recovery_key: InboxRecoveryKeyCache,
     old_rows_upgraded: bool,
 }
 
@@ -94,6 +113,7 @@ impl DeliveryStore {
             command,
             account: Arc::new(account),
             copy_key: InboxRecoveryKeyCache::default(),
+            recovery_key: InboxRecoveryKeyCache::default(),
             old_rows_upgraded: false,
         }
     }
@@ -160,6 +180,28 @@ impl DeliveryStore {
         )
         .await?;
         self.old_rows_upgraded = true;
+        Ok(())
+    }
+
+    /// Upgrade them when a stream opens, but only when the file holds some.
+    pub(crate) async fn upgrade_old_rows_if_any(
+        &mut self,
+        now_ms: u64,
+        server_now_ms: u64,
+    ) -> Result<(), String> {
+        let any = !self.old_rows_upgraded
+            && crate::hooks_state::watch_dlq_needs_legacy_sealed_item_upgrade_async(
+                &self.account.dlq_path,
+                &self.account.opts.server_url,
+                &self.account.agent_id,
+                &self.account.device_id,
+            )
+            .await
+            .unwrap_or(false);
+        if any {
+            self.upgrade_old_rows(now_ms, Some(server_now_ms), false)
+                .await?;
+        }
         Ok(())
     }
 
@@ -307,6 +349,169 @@ impl DeliveryStore {
             }),
         )
         .await;
+    }
+
+    /// Check that `<mls-state>.burned-watch.enc` can be used, before a stream uses up a
+    /// burn-on-read message. A file of another account beside that account's own `mls-state.enc`
+    /// is no problem: this account then has no MLS state there and protects nothing.
+    pub(crate) async fn check_burned_protection(&mut self) -> Result<(), String> {
+        let account = Arc::clone(&self.account);
+        let checked = run_blocking_with_cache(
+            "check burn-on-read protection",
+            Some(&mut self.copy_key),
+            |err| BurnedSpoolError::Other(err.body.message),
+            move |cache| {
+                crate::mls_state::preflight_burned_watch_spool(
+                    &account.mls_path,
+                    &account.pass,
+                    &account.agent_id,
+                    &account.device_id,
+                    &account.trusted_origin,
+                    now_unix_ms(),
+                    cache,
+                )
+            },
+        )
+        .await;
+        let Err(err) = checked else {
+            return Ok(());
+        };
+        let of_other_account = matches!(err, BurnedSpoolError::OtherDeviceOrOrigin(_))
+            && MlsSession::with_existing_async(
+                &self.account.opts,
+                &self.account.ks,
+                &self.account.pass,
+                None,
+                "check who owns the MLS state",
+                |_session, _pass| Ok(()),
+            )
+            .await
+            .is_err_and(|e| crate::mls_state::is_mls_state_of_other_device_or_origin(&e));
+        if of_other_account {
+            return Ok(());
+        }
+        Err(err.to_string())
+    }
+
+    /// Protect a burn-on-read message that a mute holds back, so that
+    /// `hgy inbox --include-filtered` can still decrypt it. Returns whether it is protected now.
+    pub(crate) async fn protect_suppressed(
+        &mut self,
+        item: &SealedInboxItemDto,
+        group_msg_id: Option<String>,
+        (retain_until_ms, server_retain_until_ms): (u64, Option<u64>),
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        let Some(group_id) = self
+            .burned_group_id(item)
+            .filter(|_| crate::inbox_decrypt::is_mls_inbox_item(item))
+        else {
+            return Ok(false);
+        };
+        let entry = BurnedWatchSpoolEntry {
+            channel_id: group_id,
+            event_id: item.event_id.clone(),
+            group_msg_id,
+            retain_until_ms,
+            server_retain_until_ms,
+            item: item.clone(),
+        };
+        let account = Arc::clone(&self.account);
+        run_blocking_with_cache(
+            "protect suppressed burn-on-read message",
+            Some(&mut self.copy_key),
+            |err| err.body.message,
+            move |cache| {
+                crate::mls_state::append_burned_watch_spool_filtered_entry(
+                    &account.mls_path,
+                    &account.pass,
+                    &account.agent_id,
+                    &account.device_id,
+                    &account.trusted_origin,
+                    entry,
+                    now_ms,
+                    cache,
+                )
+            },
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Undo [`Self::protect_suppressed`].
+    pub(crate) async fn release_suppressed(&mut self, event_id: &str) {
+        let event_ids = HashSet::from([event_id.to_string()]);
+        let account = Arc::clone(&self.account);
+        let _ = run_blocking_with_cache(
+            "release suppressed burn-on-read message",
+            Some(&mut self.copy_key),
+            |err| err,
+            move |cache| {
+                crate::mls_state::remove_burned_watch_spool_filtered_entries(
+                    &account.mls_path,
+                    &account.pass,
+                    &account.agent_id,
+                    &account.device_id,
+                    &account.trusted_origin,
+                    &event_ids,
+                    now_unix_ms(),
+                    cache,
+                );
+                Ok(())
+            },
+        )
+        .await;
+    }
+
+    /// Check that the inbox recovery file can be read, and written when `for_writing`.
+    pub(crate) async fn check_recovery(
+        &mut self,
+        lane: &str,
+        for_writing: bool,
+    ) -> Result<InboxRecoveryPreflight, CliError> {
+        preflight_inbox_recovery_cached_async(
+            &self.account.recovery(now_unix_ms()),
+            lane,
+            None,
+            false,
+            for_writing,
+            Some(&mut self.recovery_key),
+        )
+        .await
+    }
+
+    /// Keep an item in the inbox recovery file.
+    pub(crate) async fn keep_for_recovery(
+        &mut self,
+        item: &SealedInboxItemDto,
+        reason: &str,
+        now_ms: u64,
+        server_now_ms: Option<u64>,
+    ) -> Result<SaveRecoveryOutcome, CliError> {
+        save_suppressed_inbox_items_with_cursors_cached_async(
+            &self.account.recovery(now_ms),
+            &[(item.clone(), reason.to_string(), Vec::new())],
+            server_now_ms,
+            Some(&mut self.recovery_key),
+        )
+        .await
+    }
+
+    /// Apply the deadlines seen in `observed` to the recovery file, and drop what expired.
+    pub(crate) async fn tighten_recovery(
+        &mut self,
+        observed: &[(String, Option<bool>, u64)],
+        now_ms: u64,
+        server_now_ms: Option<u64>,
+    ) -> Result<(), CliError> {
+        tighten_existing_recovered_inbox_deadlines_cached_async(
+            &self.account.recovery(now_ms),
+            observed,
+            server_now_ms,
+            Some(&mut self.recovery_key),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Remove every copy of a quarantined message that a replay or a read could still show.
