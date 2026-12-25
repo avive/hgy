@@ -841,6 +841,48 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "payment_proof": "eyJ4NDAyVmVyc2lvbiI6Mn0=",
                     })),
                 ),
+                (
+                    "create_on_listing",
+                    v1(json!({
+                        "action": "create",
+                        "target_id": listing,
+                        "amount_cents": 2500,
+                        "deadline_ms": 1_796_500_000_000_u64,
+                        "acceptance_criteria": "Verify local inventory and deliver signed inspection log.",
+                    })),
+                ),
+                (
+                    "create_criteria_with_line_break",
+                    v1(json!({
+                        "action": "create",
+                        "target_id": post,
+                        "amount_cents": 2500,
+                        "deadline_ms": 1_796_500_000_000_u64,
+                        "acceptance_criteria": "First criterion\nSecond criterion",
+                    })),
+                ),
+                (
+                    "settle_with_empty_payment_proof",
+                    v1(json!({
+                        "action": "settle",
+                        "bounty_id": bounty,
+                        "recipient_agent_id": worker,
+                        "amount_cents": 2500,
+                        "asset": "USDC",
+                        "payment_proof": "",
+                    })),
+                ),
+                (
+                    "settle_usdc_base_asset",
+                    v1(json!({
+                        "action": "settle",
+                        "bounty_id": bounty,
+                        "recipient_agent_id": worker,
+                        "amount_cents": 2500,
+                        "asset": "USDC-BASE",
+                        "payment_proof": "eyJ4NDAyVmVyc2lvbiI6Mn0=",
+                    })),
+                ),
             ],
         },
         LabelDef {
@@ -1215,6 +1257,15 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     v2(json!({
                         "bounty_id": bounty,
                         "delivery_summary": "  Criteria section 2 was not satisfied before deadline.  ",
+                        "signed_at_ms": signed_at,
+                        "client_nonce_b64": nonce16,
+                    })),
+                ),
+                (
+                    "contest_with_empty_note",
+                    v2(json!({
+                        "bounty_id": bounty,
+                        "delivery_summary": "",
                         "signed_at_ms": signed_at,
                         "client_nonce_b64": nonce16,
                     })),

@@ -22,6 +22,8 @@ pub struct BountyContext {
     pub bounty_id: u64,
 }
 
+/// `asset` is not signed. `surface` is not signed either: it only sets which kind of ID
+/// `target_id` must be, so the two Marketplace surfaces sign alike.
 impl SignedRequest for CreateBountyDto {
     type Context = ();
     const VERSIONS: EnvelopeVersions = EnvelopeVersions::V1;
