@@ -12,7 +12,8 @@ pub(crate) mod scan;
 pub(crate) mod state;
 pub(crate) mod wait;
 
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
+use crate::ctx::Ctx;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
@@ -144,9 +145,8 @@ pub(crate) async fn run_inbox_unread(
             "--include-filtered and --no-filter are mutually exclusive",
         ));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ks).ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ctx.ks).ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
@@ -164,12 +164,8 @@ pub(crate) async fn run_inbox_unread(
     }
     let mut state = loaded.state;
 
-    let client = BbaHttpClient::from_opts(opts);
     let (mut report, mut runtime) = run_unread_scan(
-        opts,
-        &mut ks,
-        pass,
-        &client,
+        &mut ctx,
         &mut state,
         identity.clone(),
         args.max_groups,
@@ -182,10 +178,7 @@ pub(crate) async fn run_inbox_unread(
 
     if !report.has_new && args.wait_secs > 0 {
         run_unread_wait(
-            opts,
-            &mut ks,
-            pass,
-            &client,
+            &mut ctx,
             &mut state,
             &mut runtime,
             &mut report,
@@ -266,13 +259,13 @@ pub(crate) async fn run_inbox_unread(
         if do_ack {
             retire_silent_kept_after_ack(
                 opts,
-                &ks,
-                pass,
+                &ctx.ks,
+                ctx.passphrase,
                 &plan.local_silent_retire_ids,
                 &plan.local_recovered_retire_ids,
             )
             .await;
-            release_acked_latest_pins(opts, &ks, pass, &acked_messages).await;
+            release_acked_latest_pins(opts, &ctx.ks, ctx.passphrase, &acked_messages).await;
         }
     }
 

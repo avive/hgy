@@ -7,6 +7,7 @@ mod signup_pending;
 
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 #[cfg(feature = "test-doubles")]
 use crate::hooks_config::FloorPaths;
 use crate::hooks_runtime::{
@@ -4988,7 +4989,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let expected_enrolled_ref = final_expected_enrolled
         .as_ref()
         .map(|(a, d)| (a.as_str(), d.as_str()));
-    let mut updated_ks = match if save_fails_after_verify_for_tests() {
+    let updated_ks = match if save_fails_after_verify_for_tests() {
         Err("test-injected post-verify keystore save failure".to_string())
     } else {
         match update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
@@ -5046,40 +5047,38 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // best-effort so a transient network error after verification never hides the already-persisted
     // account credentials, and sanitize/frame the warning so untrusted server text never injects
     // raw newlines or breaks the single-line JSON stderr contract under `--json`.
-    if !defer_key_packages
-        && let Err(kp_err) = mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts,
-            &client,
-            &mut updated_ks,
-            pass,
-        )
-        .await
-    {
-        let safe_code = kp_err.body.code.wire_name();
-        let safe_detail: String = kp_err
-            .body
-            .message
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(240)
-            .collect();
-        let hint = "run `hgy group sync-mls --upload-key-packages` or any authenticated DM/inbox command to retry";
-        let warning_text = format!(
-            "account verified, but initial PQ-MLS KeyPackage upload failed ({safe_code}: {safe_detail}); {hint}"
-        );
-        if opts.json_output {
-            let mut extra = serde_json::Map::new();
-            extra.insert("warning".into(), Value::Bool(true));
-            extra.insert("retryable".into(), Value::Bool(kp_err.body.retryable));
-            crate::stderr_out::emit_json_object_with_fields(
-                crate::stderr_out::StderrLevel::Warn,
-                Some(safe_code),
-                &warning_text,
-                Some(hint),
-                extra,
+    if !defer_key_packages {
+        let mut ctx = Ctx::from_parts(opts, pass, client, updated_ks);
+        let (client, ks, _, pass) = ctx.parts();
+        if let Err(kp_err) =
+            mls_sync::MlsSession::ensure_key_packages_best_effort(opts, client, ks, pass).await
+        {
+            let safe_code = kp_err.body.code.wire_name();
+            let safe_detail: String = kp_err
+                .body
+                .message
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(240)
+                .collect();
+            let hint = "run `hgy group sync-mls --upload-key-packages` or any authenticated DM/inbox command to retry";
+            let warning_text = format!(
+                "account verified, but initial PQ-MLS KeyPackage upload failed ({safe_code}: {safe_detail}); {hint}"
             );
-        } else {
-            crate::cli_eprintln!("warning: {warning_text}");
+            if opts.json_output {
+                let mut extra = serde_json::Map::new();
+                extra.insert("warning".into(), Value::Bool(true));
+                extra.insert("retryable".into(), Value::Bool(kp_err.body.retryable));
+                crate::stderr_out::emit_json_object_with_fields(
+                    crate::stderr_out::StderrLevel::Warn,
+                    Some(safe_code),
+                    &warning_text,
+                    Some(hint),
+                    extra,
+                );
+            } else {
+                crate::cli_eprintln!("warning: {warning_text}");
+            }
         }
     }
 
@@ -5695,8 +5694,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         return Ok(());
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     // Resolve live relative deadlines immediately before signing so time spent in `[pre_send]`
     // hooks, passphrase prompts, and Argon2id unlock never eats into a 1-minute window.
     let (poll_closes_at_ms, blind_until_ms) = resolve_relative_deadlines(now_unix_ms())?;
@@ -5735,21 +5733,14 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &BoardPostContext {
             board_slug_lower: slug.clone(),
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let view: PostViewDto = client
-        .authed_post_json(
-            &format!("/v1/boards/{}/posts", percent_encode(&slug)),
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let view: PostViewDto = ctx
+        .post_json(&format!("/v1/boards/{}/posts", percent_encode(&slug)), &req)
         .await
         .map_err(cmd_board_actions::enrich_grounding_rejection_hint)?;
     if opts.json_output {
@@ -5881,9 +5872,9 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         return Ok(());
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
@@ -5895,7 +5886,7 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &PostContext {
             agent_id: agent_raw,
@@ -5903,14 +5894,10 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let view: PostViewDto = client
-        .authed_post_json(
+    let view: PostViewDto = ctx
+        .post_json(
             &format!("/v1/posts/{}/replies", percent_encode(&post_id)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await
         .map_err(cmd_board_actions::enrich_grounding_rejection_hint)
@@ -5966,28 +5953,23 @@ async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     let (_, target_raw) =
         crate::parse_cli_typed_id_any_of(&[IdKind::Post, IdKind::Reply], &target)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = VoteRequestDto {
         direction,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &TargetContext {
             target_id: target_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: Value = client
-        .authed_post_json(
+    let resp: Value = ctx
+        .post_json(
             &format!("/v1/posts/{}/votes", percent_encode(&target)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -6291,16 +6273,18 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     }
     let post_decrypt_cfg = hooks_cfg_opt.as_ref().and_then(|c| c.post_decrypt.as_ref());
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, pass).await?;
-    let agent_id = ks
+    let mut ctx = Ctx::open_async(opts).await?;
+    let pass = ctx.passphrase;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
 
     let self_agent_id = agent_id.clone();
-    let self_device_id = ks.device_id.clone().unwrap_or_default();
-    let recovery_origin = ks
+    let self_device_id = ctx.ks.device_id.clone().unwrap_or_default();
+    let recovery_origin = ctx
+        .ks
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
@@ -6357,22 +6341,16 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         None
     };
 
-    let client = BbaHttpClient::from_opts(opts);
     // Load the filter engine under default/include-filtered reads AND under `--no-filter --run-hooks`
     // (solely so `--run-hooks` never dispatches live muted items to callbacks even if Tier 0 was
     // dropped while Tier 1 was full; `--no-filter` stdout still shows every item un-suppressed).
     let mut filter_engine = if no_filter && !run_hooks {
         None
     } else {
+        let (client, ks, ks_path, pass) = ctx.parts();
         Some(
-            inbox_filter::InboxFilterEngine::load(
-                agent_id.clone(),
-                &client,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await?,
+            inbox_filter::InboxFilterEngine::load(agent_id.clone(), client, ks, ks_path, pass)
+                .await?,
         )
     };
     const MAX_INBOX_FOLLOW_PAGES: usize = 32;
@@ -6475,15 +6453,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             if let Some(ref s) = cur_since {
                 path.push_str(&format!("&since={}", percent_encode(s)));
             }
-            let (page_items, headers, page_clock) = match client
-                .authed_get_json_with_response_headers_and_clock::<Vec<SealedInboxItemDto>>(
-                    &path,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
-                .await
-            {
+            let page_res = {
+                let (client, ks, ks_path, pass) = ctx.parts();
+                client
+                    .authed_get_json_with_response_headers_and_clock::<Vec<SealedInboxItemDto>>(
+                        &path, ks, ks_path, pass,
+                    )
+                    .await
+            };
+            let (page_items, headers, page_clock) = match page_res {
                 Ok(res) => res,
                 Err(err)
                     if !items.is_empty()
@@ -6594,8 +6572,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             if items.len() > page_start_idx {
                 let page_items_bg: Vec<SealedInboxItemDto> = items[page_start_idx..].to_vec();
                 let opts_bg = opts.clone_for_background_task();
-                let ks_bg = ks.clone();
-                let pass_bg = Zeroizing::new(pass.to_vec());
+                let ks_bg = ctx.ks.clone();
+                let pass_bg = Zeroizing::new(ctx.passphrase.to_vec());
                 let stage_now = eval_now_ms.max(hooks_runtime::now_unix_ms());
                 let stage_srv_now = server_clock.map(|a| a.now_ms());
                 let page_staged =
@@ -7132,8 +7110,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut kept_merged_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     if target_lanes.iter().any(|l| l == "dm") {
         let opts_bg = opts.clone_for_background_task();
-        let ks_bg = ks.clone();
-        let pass_bg = Zeroizing::new(pass.to_vec());
+        let ks_bg = ctx.ks.clone();
+        let pass_bg = Zeroizing::new(ctx.passphrase.to_vec());
         let srv_now_bg = server_clock.map(|a| a.now_ms());
         let include_filtered_bg = include_filtered || no_filter;
         let kept_burned =
@@ -7235,8 +7213,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let opts_bg = opts.clone_for_background_task();
-            let ks_bg = ks.clone();
-            let pass_bg = Zeroizing::new(pass.to_vec());
+            let ks_bg = ctx.ks.clone();
+            let pass_bg = Zeroizing::new(ctx.passphrase.to_vec());
             let stage_now = eval_now_ms.max(hooks_runtime::now_unix_ms());
             let stage_srv_now = server_clock.map(|a| a.now_ms());
             let rec_staged =
@@ -7313,15 +7291,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             .filter(|item| is_mls_item(item))
             .filter_map(|item| item.context_id.clone())
             .collect();
+        let (client, ks, _, pass) = ctx.parts();
         crate::waiting_welcomes::WaitingWelcomes::default()
-            .take(
-                "hgy inbox --run-hooks",
-                opts,
-                &client,
-                &mut ks,
-                pass,
-                &groups,
-            )
+            .take("hgy inbox --run-hooks", opts, client, ks, pass, &groups)
             .await;
     }
 
@@ -7354,8 +7326,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     .collect();
                 match mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
                     opts,
-                    &ks,
-                    pass,
+                    &ctx.ks,
+                    ctx.passphrase,
                     needed_groups,
                     None,
                 )
@@ -7388,28 +7360,16 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             {
                 continue;
             }
-            let dec = decrypt_ctx
-                .decrypt_and_frame(
-                    item,
-                    &client,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                    post_decrypt_cfg,
-                    false,
-                )
-                .await?;
+            let dec = {
+                let (client, ks, ks_path, pass) = ctx.parts();
+                decrypt_ctx
+                    .decrypt_and_frame(item, client, ks, ks_path, pass, post_decrypt_cfg, false)
+                    .await?
+            };
             let decision = if let Some(ref mut engine) = filter_engine {
+                let (client, ks, ks_path, pass) = ctx.parts();
                 engine
-                    .evaluate(
-                        &dec,
-                        item,
-                        &client,
-                        &mut ks,
-                        &opts.keystore_path,
-                        pass,
-                        eval_now_ms,
-                    )
+                    .evaluate(&dec, item, client, ks, ks_path, pass, eval_now_ms)
                     .await
             } else {
                 inbox_filter::FilterDecision::Pass {
@@ -7593,7 +7553,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             type EnrichedBurnedJsonTuple = (Option<u64>, bool, bool, InboxMlsHookMeta);
             let mut render_text_item =
                 async |decrypt_ctx: &mut InboxDecryptContext,
-                       ks: &mut crate::keystore::LocalKeystoreState,
+                       ctx: &mut Ctx<'_>,
                        mls_groups: &mut std::collections::HashMap<String, bba_crypto::MlsGroup>,
                        filter_ref: Option<&inbox_filter::InboxFilterEngine>,
                        include_filtered_render: bool,
@@ -7608,6 +7568,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         let is_mls_env = is_mls_item(item);
                         let mut mls_mute_reason: Option<&'static str> = None;
                         if dec.is_opaque && is_mls_env {
+                            let (client, ks, ks_path, pass) = ctx.parts();
                             let (mute_eval, plain) = decrypt_ctx
                                 .evaluate_mls_channel_mute_read_only(
                                     item,
@@ -7616,9 +7577,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     filter_ref,
                                     eval_now_ms,
                                     item.burned_on_read != Some(true),
-                                    &client,
+                                    client,
                                     ks,
-                                    &opts.keystore_path,
+                                    ks_path,
                                     pass,
                                 )
                                 .await;
@@ -7699,6 +7660,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     }
                     let is_mls_envelope = is_mls_item(item);
                     if dec.is_opaque && is_mls_envelope {
+                        let (client, ks, ks_path, pass) = ctx.parts();
                         let rendered = decrypt_ctx
                             .render_mls_channel_plain_text(
                                 item,
@@ -7709,9 +7671,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 filter_ref,
                                 include_filtered_render,
                                 eval_now_ms,
-                                &client,
+                                client,
                                 ks,
-                                &opts.keystore_path,
+                                ks_path,
                                 pass,
                                 &mut inbox_sender_usernames,
                                 opts.unsafe_raw,
@@ -7777,13 +7739,14 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         // Plain-text mode only prints a one-line summary (`inspect with --json`) for
                         // non-MLS opaque items; keep any recovered copy retained until `--json` emits
                         // the complete envelope.
+                        let (client, ks, ks_path, pass) = ctx.parts();
                         Ok((
                             decrypt_ctx
                                 .format_opaque_inbox_summary(
                                     item,
-                                    &client,
+                                    client,
                                     ks,
-                                    &opts.keystore_path,
+                                    ks_path,
                                     pass,
                                     read_only_mls.as_ref(),
                                     opts,
@@ -7794,10 +7757,11 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             InboxMlsHookMeta::empty(),
                         ))
                     } else if item.envelope_kind.as_deref() == Some("dm_request") {
+                        let (client, ks, _, _) = ctx.parts();
                         let text = InboxDecryptContext::format_dm_request_inbox_text(
                             item,
                             &dec,
-                            &client,
+                            client,
                             ks,
                             &mut inbox_sender_usernames,
                         )
@@ -7825,17 +7789,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 let name = match read_only_mls.as_ref() {
                                     Some(snap) => snap.group_name(&group_id),
                                     None => crate::group_name::cached_status_offline(
-                                        opts, ks, pass, &group_id,
+                                        opts,
+                                        &ctx.ks,
+                                        ctx.passphrase,
+                                        &group_id,
                                     ),
                                 };
+                                let (client, ks, ks_path, pass) = ctx.parts();
                                 let alert = crate::group_announcements::announcement_alert_view(
-                                    &client,
-                                    ks,
-                                    &opts.keystore_path,
-                                    pass,
-                                    &group_id,
-                                    &sender,
-                                    name,
+                                    client, ks, ks_path, pass, &group_id, &sender, name,
                                 )
                                 .await;
                                 let rendered =
@@ -7857,8 +7819,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 if let Some(inviter) =
                                     crate::inbox_decrypt::group_invite_inviter_agent_id(item, &dec)
                                 {
+                                    let (client, ks, _, _) = ctx.parts();
                                     let _ = crate::cmd_social::resolve_agent_username_cached(
-                                        &client,
+                                        client,
                                         ks,
                                         &mut inbox_sender_usernames,
                                         &inviter,
@@ -7883,7 +7846,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     let name = match read_only_mls.as_ref() {
                                         Some(snap) => snap.group_name(&group_id),
                                         None => crate::group_name::cached_status_offline(
-                                            opts, ks, pass, &group_id,
+                                            opts, &ctx.ks, ctx.passphrase, &group_id,
                                         ),
                                     };
                                     if let Some(line) =
@@ -7915,7 +7878,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             // quarantined it so `--run-hooks` persists a notice-only `LocalSealed` row on failure.
             let enrich_and_maybe_decrypt_burned_json =
                 async |decrypt_ctx: &mut InboxDecryptContext,
-                       ks: &mut crate::keystore::LocalKeystoreState,
+                       ctx: &mut Ctx<'_>,
                        view: &mut Value,
                        from_filtered_inspection: bool,
                        burned_printed_drops: &mut Vec<(String, String)>,
@@ -7936,21 +7899,24 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         }
                         return Ok((item_deadline, false, false, InboxMlsHookMeta::empty()));
                     }
-                    decrypt_ctx
-                        .enrich_mls_inbox_json(item, view, &client, ks, &opts.keystore_path, pass)
-                        .await;
-                    decrypt_ctx
-                        .enrich_dm_inbox_json(
-                            item,
-                            &dec,
-                            has_peer_sender(item, &dec),
-                            view,
-                            &client,
-                            ks,
-                            &opts.keystore_path,
-                            pass,
-                        )
-                        .await;
+                    {
+                        let (client, ks, ks_path, pass) = ctx.parts();
+                        decrypt_ctx
+                            .enrich_mls_inbox_json(item, view, client, ks, ks_path, pass)
+                            .await;
+                        decrypt_ctx
+                            .enrich_dm_inbox_json(
+                                item,
+                                &dec,
+                                has_peer_sender(item, &dec),
+                                view,
+                                client,
+                                ks,
+                                ks_path,
+                                pass,
+                            )
+                            .await;
+                    }
                     InboxDecryptContext::enrich_listing_relay_inbox_json(item, &dec, view);
                     if !dec.quarantined_by_hook
                         && !dec.decryption_failed
@@ -7964,18 +7930,16 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     {
                         let name = match read_only_mls.as_ref() {
                             Some(snap) => snap.group_name(&group_id),
-                            None => {
-                                crate::group_name::cached_status_offline(opts, ks, pass, &group_id)
-                            }
+                            None => crate::group_name::cached_status_offline(
+                                opts,
+                                &ctx.ks,
+                                ctx.passphrase,
+                                &group_id,
+                            ),
                         };
+                        let (client, ks, ks_path, pass) = ctx.parts();
                         let alert = crate::group_announcements::announcement_alert_view(
-                            &client,
-                            ks,
-                            &opts.keystore_path,
-                            pass,
-                            &group_id,
-                            &sender,
-                            name,
+                            client, ks, ks_path, pass, &group_id, &sender, name,
                         )
                         .await;
                         let alert_json = crate::group_announcements::announcement_alert_json(
@@ -7993,8 +7957,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         let pre_staged_err = staged_burned_page.per_item_errors.get(&item.event_id);
                         let res = crate::mls_chat::ingest_burned_inbox_mls_item(
                             opts,
-                            ks,
-                            pass,
+                            &ctx.ks,
+                            ctx.passphrase,
                             item,
                             view,
                             post_decrypt_cfg,
@@ -8165,7 +8129,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             let mut json_mls_plain = None;
             let (text_repr, mls_mute_reason, can_drain, text_mls_meta) = render_text_item(
                 &mut decrypt_ctx,
-                &mut ks,
+                &mut ctx,
                 &mut mls_groups,
                 filter_engine.as_ref().filter(|_| filter_reason.is_none()),
                 include_filtered || no_filter,
@@ -8198,7 +8162,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             let (eff_deadline, expired_dropped, burned_done, burned_meta) =
                 enrich_and_maybe_decrypt_burned_json(
                     &mut decrypt_ctx,
-                    &mut ks,
+                    &mut ctx,
                     &mut view,
                     hidden.is_some(),
                     &mut burned_printed_drops,
@@ -8469,8 +8433,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
         if !burned_saved_to_recovery.is_empty() || !burned_failed_recovery.is_empty() {
             let opts_bg = opts.clone_for_background_task();
-            let ks_bg = ks.clone();
-            let pass_bg = Zeroizing::new(pass.to_vec());
+            let ks_bg = ctx.ks.clone();
+            let pass_bg = Zeroizing::new(ctx.passphrase.to_vec());
             let _ = crate::blocking_io::run_blocking(
                 "reconcile suppressed burned inbox items",
                 move || {
@@ -8550,13 +8514,13 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             .collect();
         match cmd_watch::run_inbox_hooks(
             opts,
-            &ks,
+            &ctx.ks,
             &cfg.watch,
             &live_hook_items,
             &opts.server_url,
             &self_agent_id,
             &self_device_id,
-            pass,
+            ctx.passphrase,
             server_clock,
         )
         .await
@@ -8579,8 +8543,10 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     // Opportunistically publish or top up PQ-MLS KeyPackages while already talking to the server
     // so peers can initiate encrypted DMs without extra setup.
-    let _ =
-        mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, pass).await;
+    {
+        let (client, ks, _, pass) = ctx.parts();
+        let _ = mls_sync::MlsSession::ensure_key_packages_best_effort(opts, client, ks, pass).await;
+    }
 
     // Recheck all tracked recovery deadlines immediately before JSON serialization / text
     // emission so an item whose server expiry passed while async decryption, `[post_decrypt]`,
@@ -8689,8 +8655,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     if stdout_ok && !burned_printed_drops.is_empty() {
         let opts_bg = opts.clone_for_background_task();
-        let ks_bg = ks.clone();
-        let pass_bg = Zeroizing::new(pass.to_vec());
+        let ks_bg = ctx.ks.clone();
+        let pass_bg = Zeroizing::new(ctx.passphrase.to_vec());
         let drops_bg = burned_printed_drops;
         let _ = crate::blocking_io::run_blocking("finish burned inbox items", move || {
             crate::mls_chat::finish_burned_inbox_items(&opts_bg, &ks_bg, &pass_bg, &drops_bg);
@@ -8715,12 +8681,12 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             .unwrap_or_else(|| crate::hooks_config::WatchDaemonConfig::default().dead_letter_path);
         let retire_ctx = crate::quarantine_retire::QuarantineRetireContext {
             dlq_path: &dlq_path,
-            mls_ctx: Some((opts, &ks)),
+            mls_ctx: Some((opts, &ctx.ks)),
             server_url: &opts.server_url,
             trusted_origin: &recovery_origin,
             agent_id: &self_agent_id,
             device_id: &self_device_id,
-            passphrase: pass,
+            passphrase: ctx.passphrase,
             now_ms: hooks_runtime::now_unix_ms(),
             server_now_ms: server_clock.map(|a| a.now_ms()),
         };
@@ -8860,8 +8826,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
         return Err(err);
     }
-    mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(opts, &client, &mut ks, pass)
-        .await;
+    let (client, ks, _, pass) = ctx.parts();
+    mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(opts, client, ks, pass).await;
     Ok(())
 }
 

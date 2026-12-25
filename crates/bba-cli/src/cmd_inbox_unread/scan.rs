@@ -7,17 +7,16 @@
 //! decryption or advances receive ratchets; opens an existing local `mls-state.enc` only on a
 //! best-effort basis to read cached group names.
 
-use crate::GlobalOpts;
-use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
+use crate::client::{AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
 use crate::cmd_inbox_unread::state::{
     ActiveMuteSnapshot, PendingAckDelta, STORED_INBOX_LANES, StreamAckDelta, StreamCompaction,
     UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
     pick_higher_event_id,
 };
+use crate::ctx::Ctx;
 use crate::group_name::{CachedNameHookGate, GroupNameStatus};
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_filter::InboxFilterEngine;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_proto::{
@@ -451,10 +450,7 @@ fn remaining_lock_wait(deadline: Option<Instant>) -> Option<Duration> {
     reason = "Phase 1 unread scan takes explicit borrowed runtime handles to avoid cloning keystore/state"
 )]
 pub(crate) async fn run_unread_scan(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     state: &mut UnreadStateFile,
     identity: UnreadStateIdentity,
     max_groups: usize,
@@ -476,9 +472,12 @@ pub(crate) async fn run_unread_scan(
         "/v1/agents/me/export?section=groups&limit=100",
     ));
     wave1_specs.push(AuthedGetSpec::new("/v1/groups/invites?limit=200"));
-    let wave1_results = client
-        .authed_get_raw_batch(&wave1_specs, ks, &opts.keystore_path, pass)
-        .await?;
+    let wave1_results = {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        client
+            .authed_get_raw_batch(&wave1_specs, ks, ks_path, pass)
+            .await?
+    };
     let mut wave1_iter = wave1_results.into_iter();
     let filter_engine = if no_filter {
         None
@@ -497,7 +496,7 @@ pub(crate) async fn run_unread_scan(
         });
         match InboxFilterEngine::from_raw_state_responses(
             identity.agent_id.clone(),
-            ks,
+            &ctx.ks,
             mutes_res,
             dm_prefs_res,
         ) {
@@ -555,8 +554,7 @@ pub(crate) async fn run_unread_scan(
     // 1a. Batched DM inventory (non-consuming, zero per-DM calls; follows `next_cursor` even on
     //     short 3 MiB-capped pages so active DMs are never misclassified as group hints).
     let dms_p1: DmListResponseDto = dms_p1_res?.decode_json()?;
-    let (all_dms, mut dm_inventory_truncated) =
-        finish_dms_pages(opts, ks, pass, client, dms_p1).await?;
+    let (all_dms, mut dm_inventory_truncated) = finish_dms_pages(ctx, dms_p1).await?;
     if dm_inventory_truncated {
         truncated_sources.insert("dms".to_string());
     }
@@ -658,7 +656,7 @@ pub(crate) async fn run_unread_scan(
     //     `grp_...` IDs (for example a DM omitted past `MAX_DMS_MAP_PAGES` or created mid-scan).
     let export_p1: AgentExportPageDto = export_p1_res?.decode_json()?;
     let (memberships, group_inventory_truncated) =
-        finish_group_memberships_pages(opts, ks, pass, client, export_p1).await?;
+        finish_group_memberships_pages(ctx, export_p1).await?;
     if group_inventory_truncated {
         truncated_sources.insert("groups_inventory".to_string());
     }
@@ -736,10 +734,13 @@ pub(crate) async fn run_unread_scan(
         wave2_specs.push(AuthedGetSpec::new(path));
     }
     wave2_specs.push(AuthedGetSpec::new(&following_p1_path));
-    let mut wave2_iter = client
-        .authed_get_raw_batch(&wave2_specs, ks, &opts.keystore_path, pass)
-        .await?
-        .into_iter();
+    let mut wave2_iter = {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        client
+            .authed_get_raw_batch(&wave2_specs, ks, ks_path, pass)
+            .await?
+            .into_iter()
+    };
     let mut lane_p1_results: Vec<Result<RawHttpJsonResponse, CliError>> =
         Vec::with_capacity(STORED_INBOX_LANES.len());
     for _ in STORED_INBOX_LANES {
@@ -767,10 +768,7 @@ pub(crate) async fn run_unread_scan(
         let lane_p1_clock = lane_raw.server_clock;
         let lane_p1: UnreadMetaPageDto = lane_raw.decode_json()?;
         let (lane_items, lane_has_more, lane_srv_now) = finish_lane_unread_meta_pages(
-            opts,
-            ks,
-            pass,
-            client,
+            ctx,
             lane,
             fetch_since.as_deref(),
             page_limit,
@@ -854,8 +852,7 @@ pub(crate) async fn run_unread_scan(
                 && !dm_refreshed_once
             {
                 dm_refreshed_once = true;
-                let (refreshed_dms, refreshed_truncated) =
-                    fetch_all_dms(opts, ks, pass, client).await?;
+                let (refreshed_dms, refreshed_truncated) = fetch_all_dms(ctx).await?;
                 if refreshed_truncated {
                     dm_inventory_truncated = true;
                     truncated_sources.insert("dms".to_string());
@@ -1858,9 +1855,9 @@ pub(crate) async fn run_unread_scan(
     // looking like zero kept items.
     let (readonly_mls_snapshot, mls_state_load_failed) =
         match ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
-            opts,
-            ks,
-            pass,
+            ctx.opts,
+            &ctx.ks,
+            ctx.passphrase,
             BTreeSet::new(),
             remaining_lock_wait(deadline),
         )
@@ -1969,10 +1966,7 @@ pub(crate) async fn run_unread_scan(
     let following_p1: PostPageDto = following_p1_res?.decode_json()?;
     let (following_summary, following_compaction, following_has_more, following_silent_gap) =
         finish_following_unread(
-            opts,
-            ks,
-            pass,
-            client,
+            ctx,
             &state.following,
             following_fetch_since,
             following_default_invalidated,
@@ -2005,11 +1999,12 @@ pub(crate) async fn run_unread_scan(
     // 5. Bounded non-consuming group metadata scan (`--max-groups`) with bounded `next_cursor`
     //    continuation through non-reportable pages (self-authored, silent, muted, already-acked).
     let (mls_rec_path, _) =
-        crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path);
-    let mls_rec_origin = ks
+        crate::inbox_recovery::resolve_inbox_recovery_paths(&ctx.opts.keystore_path);
+    let mls_rec_origin = ctx
+        .ks
         .trusted_origin_str()
         .map(str::to_string)
-        .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+        .unwrap_or_else(|| crate::keystore::normalize_server_origin(&ctx.opts.server_url));
     let mls_rec_key_cache = bba_crypto::InboxRecoveryKeyCache::default();
     let mut recovered_mls_by_group: BTreeMap<
         String,
@@ -2018,8 +2013,8 @@ pub(crate) async fn run_unread_scan(
     let mut recovery_load_failed = false;
     if mls_rec_path.exists() {
         let rec_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
-            keystore_path: opts.keystore_path.clone(),
-            passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+            keystore_path: ctx.opts.keystore_path.clone(),
+            passphrase: zeroize::Zeroizing::new(ctx.passphrase.to_vec()),
             agent_id: identity.agent_id.clone(),
             device_id: identity.device_id.clone(),
             trusted_origin: mls_rec_origin.clone(),
@@ -2088,7 +2083,7 @@ pub(crate) async fn run_unread_scan(
     };
 
     let group_join_epochs = crate::cmd_inbox_unread::join_epochs::load_group_join_epochs(
-        &opts.keystore_path,
+        &ctx.opts.keystore_path,
         &identity,
     )
     .await?;
@@ -2206,7 +2201,7 @@ pub(crate) async fn run_unread_scan(
     report.scan.groups_deferred = groups_deferred;
     report.scan.more_groups = groups_deferred > 0;
 
-    let mut name_gate = CachedNameHookGate::new(opts);
+    let mut name_gate = CachedNameHookGate::new(ctx.opts);
 
     struct MergedGroupMetaCandidate {
         dto: UnreadMetaItemDto,
@@ -2263,8 +2258,9 @@ pub(crate) async fn run_unread_scan(
             .iter()
             .map(|q| AuthedGetSpec::new(&q.path))
             .collect();
+        let (client, ks, ks_path, pass) = ctx.parts();
         client
-            .authed_get_raw_batch(&group_specs, ks, &opts.keystore_path, pass)
+            .authed_get_raw_batch(&group_specs, ks, ks_path, pass)
             .await?
     };
     let mut group_p1_iter = group_p1_results.into_iter();
@@ -2296,10 +2292,7 @@ pub(crate) async fn run_unread_scan(
             Ok(raw) => {
                 let page1: UnreadMetaPageDto = raw.decode_json()?;
                 finish_group_unread_meta_pages(
-                    opts,
-                    ks,
-                    pass,
-                    client,
+                    ctx,
                     grp_id,
                     fetch_since.as_deref(),
                     GROUP_META_LIMIT,
@@ -2927,10 +2920,13 @@ pub(crate) async fn run_unread_scan(
             .iter()
             .map(|(_, path)| AuthedGetSpec::new(path))
             .collect();
-        if let Ok(jr_results) = client
-            .authed_get_raw_batch(&jr_specs, ks, &opts.keystore_path, pass)
-            .await
-        {
+        let jr_res = {
+            let (client, ks, ks_path, pass) = ctx.parts();
+            client
+                .authed_get_raw_batch(&jr_specs, ks, ks_path, pass)
+                .await
+        };
+        if let Ok(jr_results) = jr_res {
             for ((grp_id, _), raw_res) in staff_jr_targets.into_iter().zip(jr_results) {
                 let Ok(raw) = raw_res else {
                     continue;
@@ -3079,15 +3075,8 @@ fn dm_status_label(status: DmStatus) -> &'static str {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "continues bounded sequential pagination from a pre-fetched lane page 1"
-)]
 async fn finish_lane_unread_meta_pages(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     lane: &str,
     since: Option<&str>,
     limit: usize,
@@ -3109,10 +3098,12 @@ async fn finish_lane_unread_meta_pages(
             path.push_str("&since=");
             path.push_str(&percent_encode(cur));
         }
-        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) =
+        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) = {
+            let (client, ks, ks_path, pass) = ctx.parts();
             client
-                .authed_get_json_with_clock(&path, ks, &opts.keystore_path, pass)
-                .await?;
+                .authed_get_json_with_clock(&path, ks, ks_path, pass)
+                .await?
+        };
         if let Some(anchor) = clock_opt {
             let srv_now = anchor.now_ms();
             latest_server_now_ms =
@@ -3134,15 +3125,8 @@ async fn finish_lane_unread_meta_pages(
     Ok((items, true, latest_server_now_ms))
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "continues bounded sequential pagination from a pre-fetched group page 1"
-)]
 async fn finish_group_unread_meta_pages(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     since: Option<&str>,
     limit: usize,
@@ -3168,10 +3152,12 @@ async fn finish_group_unread_meta_pages(
             path.push_str("&since=");
             path.push_str(&percent_encode(cur));
         }
-        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) =
+        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) = {
+            let (client, ks, ks_path, pass) = ctx.parts();
             client
-                .authed_get_json_with_clock(&path, ks, &opts.keystore_path, pass)
-                .await?;
+                .authed_get_json_with_clock(&path, ks, ks_path, pass)
+                .await?
+        };
         if let Some(anchor) = clock_opt {
             let srv_now = anchor.now_ms();
             latest_server_now_ms =
@@ -3195,10 +3181,7 @@ async fn finish_group_unread_meta_pages(
 }
 
 async fn finish_dms_pages(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     page1: DmListResponseDto,
 ) -> Result<(Vec<DmViewDto>, bool), CliError> {
     let mut out = page1.dms;
@@ -3210,9 +3193,7 @@ async fn finish_dms_pages(
     };
     for page_idx in 1..MAX_DMS_MAP_PAGES {
         let path = format!("/v1/dms?limit=200&before={}", percent_encode(&before));
-        let page: DmListResponseDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
+        let page: DmListResponseDto = ctx.get_json(&path).await?;
         out.extend(page.dms);
         let Some(next) = page.next_cursor else {
             return Ok((out, false));
@@ -3228,23 +3209,13 @@ async fn finish_dms_pages(
     Ok((out, true))
 }
 
-async fn fetch_all_dms(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
-) -> Result<(Vec<DmViewDto>, bool), CliError> {
-    let page1: DmListResponseDto = client
-        .authed_get_json("/v1/dms?limit=200", ks, &opts.keystore_path, pass)
-        .await?;
-    finish_dms_pages(opts, ks, pass, client, page1).await
+async fn fetch_all_dms(ctx: &mut Ctx<'_>) -> Result<(Vec<DmViewDto>, bool), CliError> {
+    let page1: DmListResponseDto = ctx.get_json("/v1/dms?limit=200").await?;
+    finish_dms_pages(ctx, page1).await
 }
 
 async fn finish_group_memberships_pages(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     page1: AgentExportPageDto,
 ) -> Result<(Vec<ExportGroupMembershipDto>, bool), CliError> {
     let mut out = Vec::new();
@@ -3264,9 +3235,7 @@ async fn finish_group_memberships_pages(
             "/v1/agents/me/export?section=groups&limit=100&after={}",
             percent_encode(&cursor)
         );
-        let page: AgentExportPageDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
+        let page: AgentExportPageDto = ctx.get_json(&path).await?;
         let batch: Vec<ExportGroupMembershipDto> =
             serde_json::from_value(page.data).unwrap_or_default();
         for entry in batch {
@@ -3293,10 +3262,7 @@ async fn finish_group_memberships_pages(
     reason = "following unread check continues sequentially from pre-fetched page 1 using borrowed filter/auth context"
 )]
 async fn finish_following_unread(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     marker: &crate::cmd_inbox_unread::state::FollowingUnreadMarker,
     fetch_since: Option<String>,
     default_invalidated: bool,
@@ -3335,9 +3301,7 @@ async fn finish_following_unread(
                     "/v1/posts?scope=following&after={}&limit={FOLLOWING_SCAN_LIMIT}&tier=glance",
                     percent_encode(&after_cursor)
                 );
-                let page: PostPageDto = client
-                    .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                    .await?;
+                let page: PostPageDto = ctx.get_json(&path).await?;
                 let fallback_next = page.items.last().map(|i| i.event_id.clone());
                 all_items.extend(page.items);
                 if !page.has_more {

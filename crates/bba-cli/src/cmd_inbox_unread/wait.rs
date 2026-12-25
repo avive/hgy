@@ -7,13 +7,12 @@
 //! non-consuming Phase 1 metadata scan under ONE absolute deadline with a non-resetting
 //! 3-reconnect budget.
 
-use crate::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
 use crate::cmd_inbox_unread::scan::{UnreadReport, UnreadScanRuntime, run_unread_scan};
 use crate::cmd_inbox_unread::state::{
     STORED_INBOX_LANES, UnreadStateFile, event_id_raw, pick_higher_event_id,
 };
-use crate::keystore::LocalKeystoreState;
+use crate::ctx::Ctx;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::watch_stream::{SseStreamParser, build_sse_stream_path_with_hints};
 use bba_proto::{ErrorCode, SealedInboxItemDto};
@@ -106,15 +105,8 @@ fn is_already_acked_sse_item(
 /// Uses ONE absolute deadline across connect, stream reads, backoff sleeps, and wakeup rescans,
 /// never resets the 3-reconnect cap on immediate EOF, and propagates initial connect failures and
 /// non-retryable proxy/TLS/auth errors instead of silently returning `has_new: false`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Phase 2 SSE wait uses borrowed CLI/auth handles and updates scan state and report in place"
-)]
 pub(crate) async fn run_unread_wait(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     state: &mut UnreadStateFile,
     runtime: &mut UnreadScanRuntime,
     report: &mut UnreadReport,
@@ -145,17 +137,20 @@ pub(crate) async fn run_unread_wait(
         }
         let remaining = hard_deadline.saturating_duration_since(now);
 
-        let bearer = tokio::time::timeout(
-            remaining,
-            client.ensure_session_token_with_deadline(ks, &opts.keystore_path, pass, hard_deadline),
-        )
-        .await
-        .map_err(|_| {
-            CliError::local(
-                ErrorCode::ServiceUnavailable,
-                format!("timed out refreshing session during --wait ({wait_secs}s)"),
+        let bearer = {
+            let (client, ks, ks_path, pass) = ctx.parts();
+            tokio::time::timeout(
+                remaining,
+                client.ensure_session_token_with_deadline(ks, ks_path, pass, hard_deadline),
             )
-        })??;
+            .await
+            .map_err(|_| {
+                CliError::local(
+                    ErrorCode::ServiceUnavailable,
+                    format!("timed out refreshing session during --wait ({wait_secs}s)"),
+                )
+            })??
+        };
 
         let remaining_connect = hard_deadline.saturating_duration_since(Instant::now());
         if remaining_connect.is_zero() {
@@ -170,7 +165,8 @@ pub(crate) async fn run_unread_wait(
 
         let connect_res = tokio::time::timeout(
             remaining_connect,
-            client.open_sse_stream(&sse_path, stream_cursor.as_deref(), &bearer),
+            ctx.client()
+                .open_sse_stream(&sse_path, stream_cursor.as_deref(), &bearer),
         )
         .await;
 
@@ -367,10 +363,7 @@ pub(crate) async fn run_unread_wait(
             let rescan = tokio::time::timeout(
                 scan_timeout,
                 run_unread_scan(
-                    opts,
-                    ks,
-                    pass,
-                    client,
+                    ctx,
                     state,
                     runtime.identity.clone(),
                     runtime.max_groups,
@@ -428,10 +421,7 @@ pub(crate) async fn run_unread_wait(
         let final_scan = tokio::time::timeout(
             FINAL_DEADLINE_RESCAN_TIMEOUT,
             run_unread_scan(
-                opts,
-                ks,
-                pass,
-                client,
+                ctx,
                 state,
                 runtime.identity.clone(),
                 runtime.max_groups,
