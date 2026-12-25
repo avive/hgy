@@ -8,24 +8,25 @@
 
 use super::F;
 use bba_crypto::{
-    AccessPayContext, AccessPriceContext, BoardContext, BoardPostContext, BountyContext,
-    CancelScheduledDmContext, CommunityContext, DmActionContext, DmMessageContext, DmPayment,
-    DmPaymentContext, ExternalCommitContext, FolderContext, GroupActionContext, GroupTargetContext,
-    GroupTopicContext, ItemBuyContext, ItemContext, ItemRefundContext, JoinRequestContext,
-    ListContext, MarketListingContext, MarketRelayContext, MultiSignedRequest, PostContext,
-    RfqContext, RfqQuoteContext, RfqWatchContext, SavedSearchContext, ScheduleDmContext,
-    SignedActionContext, SignedRequest, SigningAgent, SigningDevice, TargetContext,
-    WelcomeAckContext,
+    AccessPayContext, AccessPriceContext, AppealContext, BoardContext, BoardPinContext,
+    BoardPostContext, BountyContext, CancelScheduledDmContext, CommunityContext, DmActionContext,
+    DmMessageContext, DmPayment, DmPaymentContext, ExternalCommitContext, FolderContext,
+    GroupActionContext, GroupTargetContext, GroupTopicContext, ItemBuyContext, ItemContext,
+    ItemRefundContext, JoinRequestContext, ListContext, MarketListingContext, MarketRelayContext,
+    MultiSignedRequest, PostContext, RfqContext, RfqQuoteContext, RfqWatchContext,
+    SavedSearchContext, ScheduleDmContext, SignedActionContext, SignedRequest, SigningAgent,
+    SigningDevice, TargetContext, WelcomeAckContext,
 };
 use bba_proto::{
     AcceptAnswerRequestDto, AcceptGroupInviteDto, AccessPlaceKind, AckMlsWelcomeRequestDto,
-    BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto, BoardSectionsRequestDto,
-    BuyItemRequestDto, CancelScheduledDmRequestDto, ClaimKeyPackagesRequestDto, CloseRfqDto,
-    CommunityBadgeRequestDto, CommunityBanRequestDto, CommunityJoinRequestDto,
-    CommunitySpaceRequestDto, CommunityTransferRequestDto, ConfigureToFollowersStreamDto,
-    CreateBoardRequestDto, CreateDealRatingRequestDto, CreateDmRequestDto, CreateGroupDto,
-    CreateGroupInviteDto, CreateGroupJoinRequestDto, CreateGroupTopicRequestDto,
-    CreateItemRequestDto, CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
+    BoardClaimRequestDto, BoardDeleteRequestDto, BoardFollowRequestDto, BoardPinRequestDto,
+    BoardSectionsRequestDto, BuyItemRequestDto, CancelScheduledDmRequestDto,
+    ClaimKeyPackagesRequestDto, CloseRfqDto, CommunityBadgeRequestDto, CommunityBanRequestDto,
+    CommunityJoinRequestDto, CommunitySpaceRequestDto, CommunityTransferRequestDto,
+    ConfigureToFollowersStreamDto, CreateAppealRequestDto, CreateBoardRequestDto,
+    CreateDealRatingRequestDto, CreateDmRequestDto, CreateGroupDto, CreateGroupInviteDto,
+    CreateGroupJoinRequestDto, CreateGroupTopicRequestDto, CreateItemRequestDto,
+    CreateMarketListingDto, CreateNamedListRequestDto, CreatePostRequestDto,
     CreatePublicCommunityRequestDto, CreateQuotePostRequestDto, CreateReplyRequestDto,
     CreateRfqDto, CreateRfqWatchDto, CreateSavedSearchDto, CreateShareableFolderRequestDto,
     CreateSocialPostRequestDto, DeclineGroupInviteDto, DeleteNamedListRequestDto,
@@ -34,15 +35,16 @@ use bba_proto::{
     DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
     ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind,
     ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
-    MarketRelayMessageDto, MlsCommitRequestDto, NotifyGroupAnnouncementRequestDto,
-    PayAccessRequestDto, PinPostRequestDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
-    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto,
-    RefundItemRequestDto, RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
+    NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
+    PutGroupAccessRequestDto, PutGroupInfoRequestDto, PutGroupPinsRequestDto,
+    PutInboxMarkersRequestDto, PutWebhookRequestDto, QuoteDetachRequestDto, RefundItemRequestDto,
+    RemoveFollowerRequestDto, ReplyPriceRequestDto, RepostRequestDto, ResolveAppealRequestDto,
     ResolveGroupJoinRequestDto, ScheduleDmMessageRequestDto, SendDmMessageRequestDto,
     SendEncryptedGroupMsgDto, SetAccessPriceRequestDto, SetInboxRetentionRequestDto,
     SignedActionDto, SignupRequestDto, SocialBlockRequestDto, SocialFollowRequestDto,
-    SubmitRfqQuoteDto, UpdateCommunityRequestDto, UpdateGroupRequestDto,
-    UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
+    SubmitBlindEntryDto, SubmitRfqQuoteDto, UpdateBoardRequestDto, UpdateCommunityRequestDto,
+    UpdateGroupRequestDto, UpdateGroupTopicRequestDto, UpdateItemRequestDto, UpdateMarketStatusDto,
     UpdateNamedListRequestDto, UpdateShareableFolderRequestDto, UpdateStreamPositionRequestDto,
     UploadKeyPackagesRequestDto, VoteRequestDto, b64_encode,
 };
@@ -142,6 +144,36 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-freshness-v1" => {
             let ctx = target_context(f, "target_id")?;
             single::<FreshnessRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-post-moderate-v2" => {
+            let ctx = PostContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                post_id: f.any_id("post_id", super::POST_OR_REPLY)?,
+            };
+            single::<ModeratePostRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-board-update-v3" => {
+            single::<UpdateBoardRequestDto>(f.0, &signature, &board_context(f)?, label)?
+        }
+        "bba-board-pin-v2" => {
+            let ctx = BoardPinContext {
+                agent_id: f.id("agent_id", IdKind::Agent)?,
+                board_slug_lower: f.s("board_slug")?.to_string(),
+            };
+            single::<BoardPinRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-appeal-v2" => {
+            single::<CreateAppealRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-appeal-resolve-v2" => {
+            let ctx = AppealContext {
+                appeal_id: f.id("appeal_id", IdKind::Appeal)?,
+            };
+            single::<ResolveAppealRequestDto>(f.0, &signature, &ctx, label)?
+        }
+        "bba-delphi-submit-v2" => {
+            let ctx = target_context(f, "post_id")?;
+            single::<SubmitBlindEntryDto>(f.0, &signature, &ctx, label)?
         }
         "bba-bounty-v1" if f.s("action")? == "edit" => single::<EditBountyDto>(
             f.0,

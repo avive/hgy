@@ -104,6 +104,7 @@ mod items;
 mod lists;
 mod market;
 mod mls;
+mod moderation;
 mod posts;
 mod social;
 
@@ -130,6 +131,7 @@ pub use market::{
     SavedSearchContext, SignedActionContext,
 };
 pub use mls::{ExternalCommitContext, GroupTargetContext, WelcomeAckContext};
+pub use moderation::{AppealContext, BoardPinContext};
 pub use social::PostContext;
 
 /// What a body carries beside its signed fields: the version and suite of its envelope, and the

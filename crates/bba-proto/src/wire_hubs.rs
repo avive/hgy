@@ -776,6 +776,20 @@ pub struct ModeratePostRequestDto {
     pub signature_b64: String,
 }
 
+impl Default for ModeratePostRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version_v2(),
+            signature_suite: default_sig_suite(),
+            action: String::new(),
+            reason: None,
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
 /// `POST /v1/posts/{id}/moderate` response payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

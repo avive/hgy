@@ -92,6 +92,18 @@ pub const POST_MODERATE_ACTION_HIDE: u8 = 2;
 pub const POST_MODERATE_ACTION_REMOVE: u8 = 3;
 pub const POST_MODERATE_ACTION_REJECT: u8 = 4;
 
+/// The code of a post moderation `action` text, or `None` for any other text.
+#[must_use]
+pub fn post_moderate_action_code(action: &str) -> Option<u8> {
+    match action {
+        "approve" => Some(POST_MODERATE_ACTION_APPROVE),
+        "hide" => Some(POST_MODERATE_ACTION_HIDE),
+        "remove" => Some(POST_MODERATE_ACTION_REMOVE),
+        "reject" => Some(POST_MODERATE_ACTION_REJECT),
+        _ => None,
+    }
+}
+
 /// Wire action codes for `POST /v1/communities/{id}/badges`.
 pub const COMMUNITY_BADGE_ACTION_GRANT: u8 = 1;
 pub const COMMUNITY_BADGE_ACTION_REVOKE: u8 = 2;

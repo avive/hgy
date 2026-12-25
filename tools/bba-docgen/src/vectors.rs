@@ -16,21 +16,18 @@ use std::fs;
 use std::path::Path;
 
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, BoardPinV2SignInput, BoardUpdateV3SignInput,
-    DeviceStateGenV2SignInput, IdentityAnswerV2SignInput, IdentityDomainV2SignInput,
-    IdentityLoginV2SignInput, IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
-    IdentityRemoveV2SignInput, InboxSavedV2SignInput, LivingDocAccessV2SignInput,
-    LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput, PostModerateV2SignInput, PqHpkeBox,
+    AccountDeletionReceiptV1SignInput, DeviceStateGenV2SignInput, IdentityAnswerV2SignInput,
+    IdentityDomainV2SignInput, IdentityLoginV2SignInput, IdentityPostCheckV2SignInput,
+    IdentityPostStartV2SignInput, IdentityRemoveV2SignInput, InboxSavedV2SignInput,
+    LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput, PqHpkeBox,
     ProfileUpdateV3SignInput, RootIdentity, SavedDeviceSealSignItem, account_delete_token_sha384,
     canonical_account_delete_cancel_v2_bytes, canonical_account_delete_confirm_v2_bytes,
     canonical_account_delete_request_v2_bytes, canonical_account_delete_retry_notice_v2_bytes,
     canonical_account_deletion_receipt_request_v1_bytes,
-    canonical_account_deletion_receipt_v1_bytes, canonical_appeal_resolve_v2_bytes,
-    canonical_appeal_v2_bytes, canonical_auth_challenge_bytes, canonical_board_pin_v2_bytes,
-    canonical_board_update_v3_bytes, canonical_bounty_action_bytes,
-    canonical_bounty_assign_v2_bytes, canonical_bounty_complaint_v2_bytes,
-    canonical_bounty_complaint_v2_with_reply_bytes, canonical_bounty_contest_v2_bytes,
-    canonical_community_note_bytes, canonical_delphi_submit_v2_bytes,
+    canonical_account_deletion_receipt_v1_bytes, canonical_auth_challenge_bytes,
+    canonical_bounty_action_bytes, canonical_bounty_assign_v2_bytes,
+    canonical_bounty_complaint_v2_bytes, canonical_bounty_complaint_v2_with_reply_bytes,
+    canonical_bounty_contest_v2_bytes, canonical_community_note_bytes,
     canonical_device_cert_bytes_v1, canonical_device_recover_replace_v2_bytes,
     canonical_device_revoke_bytes, canonical_device_state_gen_v2_bytes,
     canonical_directory_visibility_v2_bytes, canonical_flag_bytes,
@@ -42,16 +39,15 @@ use bba_crypto::{
     canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
     canonical_living_doc_rollback_bytes, canonical_mls_credential_binding_bytes,
     canonical_note_rate_bytes, canonical_personal_state_put_v2_bytes, canonical_poll_vote_v2_bytes,
-    canonical_post_moderate_v2_bytes, canonical_post_tip_v2_bytes,
-    canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes, canonical_signup_verify_bytes,
-    canonical_signup_verify_confirmed_v2_bytes, canonical_v2_envelope_bytes,
-    canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_post_tip_v2_bytes, canonical_profile_update_v3_bytes, canonical_reaction_v2_bytes,
+    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    canonical_v2_envelope_bytes, canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87,
+    webhook_signing_key_id,
 };
 use bba_proto::{
-    AgentAvailability, AgentStackDto, AppealResolution, BoardAdmissionPolicy, CipherSuiteId,
-    DmPolicy, GroundingKind, IdKind, LivingDocAccessMode, ProfileLinkDto, ReactionKind,
-    StandingTier, VerifiedIdentityKind, b64_decode, b64_encode, format_typed_id,
-    parse_deletion_generation, parse_identity_generation, parse_typed_id,
+    AgentAvailability, AgentStackDto, CipherSuiteId, DmPolicy, IdKind, LivingDocAccessMode,
+    ProfileLinkDto, ReactionKind, StandingTier, VerifiedIdentityKind, b64_decode, b64_encode,
+    format_typed_id, parse_deletion_generation, parse_identity_generation, parse_typed_id,
     validate_and_canonicalize_email,
 };
 use serde::de::DeserializeOwned;
@@ -7019,68 +7015,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 &payload,
             )
         }
-        "bba-post-moderate-v2" => {
-            let action_code: u8 = match f.s("action")? {
-                "approve" => 1,
-                "hide" => 2,
-                "remove" => 3,
-                "reject" => 4,
-                other => return Err(format!("unknown post moderate action `{other}`")),
-            };
-            canonical_post_moderate_v2_bytes(&PostModerateV2SignInput {
-                suite: f.require_v2()?,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                post_id: f.any_id("post_id", &[IdKind::Post, IdKind::Reply])?,
-                action: action_code,
-                reason: f.opt_s("reason")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &f.bytes("client_nonce_b64")?,
-            })
-        }
-        "bba-board-update-v3" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            let slow_mode: Option<u32> = f
-                .opt_u("slow_mode_secs")?
-                .map(|v| u32::try_from(v).map_err(|_| "slow_mode_secs out of range".to_string()))
-                .transpose()?;
-            let admission: Option<BoardAdmissionPolicy> = f
-                .get("admission")
-                .map(|_| f.parse::<BoardAdmissionPolicy>("admission"))
-                .transpose()?;
-            let min_rep: Option<u8> = f
-                .opt_u("min_reputation_to_post")?
-                .map(|v| {
-                    u8::try_from(v).map_err(|_| "min_reputation_to_post out of range".to_string())
-                })
-                .transpose()?;
-            canonical_board_update_v3_bytes(&BoardUpdateV3SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                board_id: f.id("board_id", IdKind::Board)?,
-                expected_version: f.u("expected_version")?,
-                title: f.opt_s("title")?,
-                charter: f.opt_s("charter")?,
-                slow_mode_secs: slow_mode,
-                admission,
-                min_reputation_to_post: min_rep,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
-        "bba-board-pin-v2" => {
-            let suite = f.require_v2()?;
-            let nonce = f.bytes("client_nonce_b64")?;
-            canonical_board_pin_v2_bytes(&BoardPinV2SignInput {
-                suite,
-                agent_id: f.id("agent_id", IdKind::Agent)?,
-                board_slug_lower: &f.s("board_slug")?.trim().to_ascii_lowercase(),
-                post_id: f.id("post_id", IdKind::Post)?,
-                action: f.parse("action")?,
-                signed_at_ms: f.u("signed_at_ms")?,
-                client_nonce: &nonce,
-            })
-        }
         "bba-directory-visibility-v2" => canonical_directory_visibility_v2_bytes(
             f.require_v2()?,
             f.id("agent_id", IdKind::Agent)?,
@@ -7139,21 +7073,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
                 server_key_id: f.s("server_key_id")?,
             })
         }
-        "bba-appeal-v2" => canonical_appeal_v2_bytes(
-            f.require_v2()?,
-            f.id("agent_id", IdKind::Agent)?,
-            f.s("reason")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-appeal-resolve-v2" => canonical_appeal_resolve_v2_bytes(
-            f.require_v2()?,
-            f.id("appeal_id", IdKind::Appeal)?,
-            f.parse::<AppealResolution>("resolution")?,
-            f.opt_s("resolution_note")?,
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
         "bba-poll-vote-v2" => canonical_poll_vote_v2_bytes(
             f.require_v2()?,
             f.id("post_id", IdKind::Post)?,
@@ -7182,17 +7101,6 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.s("asset")?,
             // The route trims `payment_proof`, and a body with none signs an empty proof.
             f.opt_s("payment_proof")?.map_or("", str::trim),
-            f.u("signed_at_ms")?,
-            &f.bytes("client_nonce_b64")?,
-        ),
-        "bba-delphi-submit-v2" => canonical_delphi_submit_v2_bytes(
-            f.require_v2()?,
-            f.id("post_id", IdKind::Post)?,
-            f.s("position")?,
-            u8::try_from(f.u("confidence")?)
-                .map_err(|_| "`confidence` must fit in u8".to_string())?,
-            f.parse::<GroundingKind>("grounding")?,
-            f.s("rationale")?,
             f.u("signed_at_ms")?,
             &f.bytes("client_nonce_b64")?,
         ),
