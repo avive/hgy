@@ -31,34 +31,34 @@ use crate::cmd_item::keys_slot::{
 };
 use crate::cmd_item::staging::{
     ItemsStagingFileV1, StagedCreateFields, StagedItemCreate, build_signed_create_item_json,
-    compute_create_input_fingerprint, fresh_item_idempotency_key, fresh_item_nonce,
-    hex_encode_lower, load_items_staging, save_items_staging,
+    compute_create_input_fingerprint, fresh_item_idempotency_key, hex_encode_lower,
+    load_items_staging, save_items_staging,
 };
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::{
     check_pre_pay_guardrail, enforce_accountless_read_pre_send, enforce_pre_send_hook,
-    extract_confirmed_tx_hash, load_hooks_config_for_read_opts, now_unix_ms,
+    extract_confirmed_tx_hash, load_hooks_config_for_read_opts,
     resolve_authoritative_payment_details,
 };
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
+    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
+    sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{
-    ITEM_CONTENT_NONCE_BYTES, ITEM_CONTENT_SALT_BYTES, ITEM_KEY_BYTES, ItemRefundV2SignInput,
-    ItemUpdateV2SignInput, canonical_item_refund_v2_bytes, canonical_item_update_v2_bytes,
-    item_key_commitment, random_bytes, seal_item_content_with_nonce, sha384,
+    ITEM_CONTENT_NONCE_BYTES, ITEM_CONTENT_SALT_BYTES, ITEM_KEY_BYTES, ItemContext,
+    ItemRefundContext, item_key_commitment, random_bytes, seal_item_content_with_nonce, sha384,
 };
 use bba_proto::{
-    CipherSuiteId, DEFAULT_ITEM_DELIVER_WITHIN_HOURS, ErrorCode, IdKind, ItemDto, ItemFormat,
-    ItemListResponseDto, ItemRefundReceiptDto, ItemSaleDto, ItemSalesResponseDto, ItemState,
+    DEFAULT_ITEM_DELIVER_WITHIN_HOURS, ErrorCode, IdKind, ItemDto, ItemFormat, ItemListResponseDto,
+    ItemRefundReceiptDto, ItemSaleDto, ItemSalesResponseDto, ItemState,
     MAX_ITEM_DELIVER_WITHIN_HOURS, MAX_ITEM_DESCRIPTION_BYTES, MAX_ITEM_DESCRIPTION_RAW_BYTES,
     MAX_ITEM_PRICE_CENTS, MAX_ITEM_TAGS, MAX_ITEM_TITLE_BYTES, MAX_ITEM_TITLE_RAW_BYTES,
     MIN_ITEM_DELIVER_WITHIN_HOURS, MIN_ITEM_PRICE_CENTS, OwedDeliveriesResponseDto,
-    PublicAgentProfileDto, RefundItemRequestDto, UpdateItemRequestDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    PublicAgentProfileDto, RefundItemRequestDto, UpdateItemRequestDto, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, first_deceptive_control, normalize_tag_list, sanitize_pure_text,
@@ -751,8 +751,7 @@ async fn exec_item_create(
         content_sha384_hex,
         key_commitment_hex: key_commitment_hex.clone(),
     };
-    let created_at_ms = now_unix_ms();
-    let request_body_json = build_signed_create_item_json(ks, &create_fields, created_at_ms)?;
+    let (request_body_json, created_at_ms) = build_signed_create_item_json(ks, &create_fields)?;
     let idempotency_key = fresh_item_idempotency_key()?;
 
     // Design Doc 06 §4 *Staging*: write staging record to `items-staging.enc` BEFORE sending
@@ -1323,32 +1322,8 @@ async fn exec_item_update(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_item_nonce()?;
 
-    let sign_bytes = canonical_item_update_v2_bytes(&ItemUpdateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        item_id: item_raw,
-        expected_version,
-        title: clean_title.as_deref(),
-        description: clean_desc.as_deref(),
-        tags: clean_tags_opt.as_deref(),
-        price_cents,
-        deliver_within_hours,
-        state,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateItemRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = UpdateItemRequestDto {
         expected_version,
         title: clean_title,
         description: clean_desc,
@@ -1356,10 +1331,16 @@ async fn exec_item_update(
         price_cents,
         deliver_within_hours,
         state,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &ItemContext {
+            agent_id: agent_raw,
+            item_id: item_raw,
+        },
+    )?;
     let updated: ItemDto = client
         .authed_patch_json(
             &format!("/v1/items/{}", percent_encode(&item_id)),
@@ -1805,8 +1786,6 @@ async fn exec_item_refund(
         proof,
     } = args;
     let buyer_id = resolve_agent_id_arg(client, &raw_buyer).await?;
-    let buyer_raw = parse_typed_id(IdKind::Agent, &buyer_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let sale = find_sale_for_buyer(client, ks, &opts.keystore_path, pass, &item_id, &buyer_id)
         .await?
@@ -1850,42 +1829,26 @@ async fn exec_item_refund(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let path = format!("/v1/items/{}/refund", percent_encode(&item_id));
 
+    let ctx = ItemRefundContext {
+        agent_id: agent_raw,
+        item_id: item_raw,
+        payment_proof: effective_proof.to_string(),
+    };
+    let mut req = RefundItemRequestDto {
+        buyer_agent_id: buyer_id.clone(),
+        expected_amount_cents,
+        payment_proof: (!effective_proof.is_empty()).then(|| effective_proof.to_string()),
+        ..Default::default()
+    };
+
     let mut attempt = 0usize;
     let (resp, resp_headers): (ItemRefundReceiptDto, _) = loop {
-        let signed_at_ms = now_unix_ms();
-        let nonce = fresh_item_nonce()?;
-        let sign_bytes = canonical_item_refund_v2_bytes(&ItemRefundV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            item_id: item_raw,
-            buyer_agent_id: buyer_raw,
-            expected_amount_cents,
-            payment_proof: effective_proof,
-            signed_at_ms,
-            client_nonce: &nonce,
-        });
-        let sig = match ks.device_signer().map_err(keystore_err).and_then(|s| {
-            s.sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-        }) {
-            Ok(sig) => sig,
-            Err(e) => {
-                if let Some(ref r) = pre_pay_receipt {
-                    r.release_pre_dispatch();
-                }
-                return Err(e);
+        if let Err(e) = sign_request_with_device(ks, &mut req, &ctx) {
+            if let Some(ref r) = pre_pay_receipt {
+                r.release_pre_dispatch();
             }
-        };
-        let req = RefundItemRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
-            buyer_agent_id: buyer_id.clone(),
-            expected_amount_cents,
-            payment_proof: (!effective_proof.is_empty()).then(|| effective_proof.to_string()),
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
-        };
+            return Err(e);
+        }
         match client
             .authed_post_json_with_headers_and_response(
                 &path,

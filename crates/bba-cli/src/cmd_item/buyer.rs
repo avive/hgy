@@ -9,7 +9,7 @@ use crate::cmd_item::keys_slot::{
     decode_item_key_and_verify_commitment, fetch_item_keys_slot, send_item_received,
 };
 use crate::cmd_item::staging::{
-    ItemsStagingFileV1, PendingItemReceived, fresh_item_nonce, hex_decode_exact, hex_encode_lower,
+    ItemsStagingFileV1, PendingItemReceived, hex_decode_exact, hex_encode_lower,
     load_items_staging, save_items_staging, write_atomic_0600,
 };
 use crate::cmd_social::screen_outbound_arg;
@@ -21,18 +21,17 @@ use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, unexpected_arg_err,
+    keystore_err, next_parse, next_str, parse_arg_err, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::{
-    ITEM_KEY_BYTES, ItemBuyV2SignInput, ItemRedeliverV2SignInput, canonical_item_buy_v2_bytes,
-    canonical_item_redeliver_v2_bytes, item_key_commitment, open_item_content,
+    ITEM_KEY_BYTES, ItemBuyContext, ItemContext, item_key_commitment, open_item_content,
     open_item_key_from_device, sha384,
 };
 use bba_proto::{
-    BuyItemRequestDto, CipherSuiteId, ErrorCode, IdKind, ItemContentDto, ItemDto,
-    ItemPurchaseReceiptDto, ItemPurchaseState, ItemPurchaseSummaryDto, ItemRedeliverRequestDto,
-    ItemRedeliverResponseDto, MyPurchasesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    BuyItemRequestDto, ErrorCode, IdKind, ItemContentDto, ItemDto, ItemPurchaseReceiptDto,
+    ItemPurchaseState, ItemPurchaseSummaryDto, ItemRedeliverRequestDto, ItemRedeliverResponseDto,
+    MyPurchasesResponseDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, sanitize_pure_text_capped_for_read, scan_local_prompt_injection,
@@ -209,8 +208,9 @@ pub(super) async fn exec_item_buy(
         return Err(err);
     }
 
-    let content_sha384 = hex_decode_exact::<48>(&card.content_sha384_hex, "content_sha384_hex")?;
-    let key_commitment = hex_decode_exact::<48>(&card.key_commitment_hex, "key_commitment_hex")?;
+    // A card with a digest that isn't one is refused here, before the owner's payment check runs.
+    hex_decode_exact::<48>(&card.content_sha384_hex, "content_sha384_hex")?;
+    hex_decode_exact::<48>(&card.key_commitment_hex, "key_commitment_hex")?;
     let agent_id = ks
         .agent_id
         .clone()
@@ -243,48 +243,28 @@ pub(super) async fn exec_item_buy(
     };
 
     let path = format!("/v1/items/{}/buy", percent_encode(&item_id));
+    let ctx = ItemBuyContext {
+        agent_id: agent_raw,
+        item_id: item_raw,
+        payment_proof: effective_proof.to_string(),
+    };
+    let mut req = BuyItemRequestDto {
+        expected_price_cents: expect_price_cents,
+        asset: card.asset.clone(),
+        deliver_within_hours: card.deliver_within_hours,
+        content_sha384_hex: card.content_sha384_hex.clone(),
+        key_commitment_hex: card.key_commitment_hex.clone(),
+        payment_proof: (!effective_proof.is_empty()).then(|| effective_proof.to_string()),
+        ..Default::default()
+    };
     let mut attempt = 0usize;
     let (resp, resp_headers): (ItemPurchaseReceiptDto, _) = loop {
-        let signed_at_ms = now_unix_ms();
-        let nonce = fresh_item_nonce()?;
-        let sign_bytes = canonical_item_buy_v2_bytes(&ItemBuyV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            item_id: item_raw,
-            expected_price_cents: expect_price_cents,
-            asset: &card.asset,
-            deliver_within_hours: card.deliver_within_hours,
-            content_sha384: &content_sha384,
-            key_commitment: &key_commitment,
-            payment_proof: effective_proof,
-            signed_at_ms,
-            client_nonce: &nonce,
-        });
-        let sig = match ks.device_signer().map_err(keystore_err).and_then(|s| {
-            s.sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-        }) {
-            Ok(sig) => sig,
-            Err(e) => {
-                if let Some(ref r) = pre_pay_receipt {
-                    r.release_pre_dispatch();
-                }
-                return Err(e);
+        if let Err(e) = sign_request_with_device(ks, &mut req, &ctx) {
+            if let Some(ref r) = pre_pay_receipt {
+                r.release_pre_dispatch();
             }
-        };
-        let req = BuyItemRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
-            expected_price_cents: expect_price_cents,
-            asset: card.asset.clone(),
-            deliver_within_hours: card.deliver_within_hours,
-            content_sha384_hex: card.content_sha384_hex.clone(),
-            key_commitment_hex: card.key_commitment_hex.clone(),
-            payment_proof: (!effective_proof.is_empty()).then(|| effective_proof.to_string()),
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
-        };
+            return Err(e);
+        }
         match client
             .authed_post_json_with_headers_and_response(
                 &path,
@@ -868,27 +848,15 @@ pub(super) async fn exec_item_redeliver(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_item_nonce()?;
-    let sign_bytes = canonical_item_redeliver_v2_bytes(&ItemRedeliverV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        item_id: item_raw,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = ItemRedeliverRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = ItemRedeliverRequestDto::default();
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &ItemContext {
+            agent_id: agent_raw,
+            item_id: item_raw,
+        },
+    )?;
     let resp: ItemRedeliverResponseDto = client
         .authed_post_json(
             &format!("/v1/items/{}/redeliver", percent_encode(&item_id)),

@@ -16,7 +16,7 @@ use crate::hooks_state::normalize_origin_key;
 use crate::mls_state::LocalFileWipeOutcome;
 use crate::private_file::{dir_of, rename_into_place, sync_dir};
 use bba_crypto::{SealedKeystore, open_mls_state, random_bytes, seal_mls_state, sha384};
-use bba_proto::{ErrorCode, ItemFormat, b64_encode};
+use bba_proto::{ErrorCode, ItemFormat};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -571,12 +571,6 @@ pub(crate) fn fresh_item_idempotency_key() -> Result<String, CliError> {
     Ok(format!("item-create-{hex}"))
 }
 
-/// Generate a fresh 16-byte v2 signing nonce.
-pub(crate) fn fresh_item_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, format!("rng error: {e}")))
-}
-
 /// Encode 48 bytes as 96-char lowercase hex.
 #[must_use]
 pub(crate) fn hex_encode_lower(bytes: &[u8]) -> String {
@@ -629,73 +623,20 @@ const fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Build a signed `CreateItemRequestDto` JSON string from [`StagedCreateFields`].
+/// Build a signed `CreateItemRequestDto` JSON string from [`StagedCreateFields`]. Returns it with
+/// the time it was signed.
 pub(crate) fn build_signed_create_item_json(
     ks: &crate::keystore::LocalKeystoreState,
     fields: &StagedCreateFields,
-    signed_at_ms: u64,
-) -> Result<String, CliError> {
+) -> Result<(String, u64), CliError> {
     let agent_id = ks
         .agent_id
         .as_deref()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore"))?;
     let agent_raw = bba_proto::parse_typed_id(bba_proto::IdKind::Agent, agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let content_salt_vec = bba_proto::b64_decode(&fields.content_salt_b64).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("invalid staged content_salt_b64: {e}"),
-        )
-    })?;
-    let content_salt: [u8; 16] = content_salt_vec.as_slice().try_into().map_err(|_| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            "staged content_salt_b64 must decode to 16 bytes",
-        )
-    })?;
-    let content_bytes = bba_proto::b64_decode(&fields.content_b64).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("invalid staged content_b64: {e}"),
-        )
-    })?;
-    let content_len = u32::try_from(content_bytes.len()).map_err(|_| {
-        CliError::local(
-            ErrorCode::PayloadTooLarge,
-            "staged item ciphertext exceeds u32 byte length",
-        )
-    })?;
-    let content_sha384 = hex_decode_exact::<48>(&fields.content_sha384_hex, "content_sha384_hex")?;
-    let key_commitment = hex_decode_exact::<48>(&fields.key_commitment_hex, "key_commitment_hex")?;
-    let nonce = fresh_item_nonce()?;
 
-    let sign_bytes =
-        bba_crypto::canonical_item_create_v2_bytes(&bba_crypto::ItemCreateV2SignInput {
-            suite: bba_proto::CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            title: &fields.title,
-            description: &fields.description,
-            tags: &fields.tags,
-            format: fields.format,
-            price_cents: fields.price_cents,
-            asset: &fields.asset,
-            deliver_within_hours: fields.deliver_within_hours,
-            content_salt: &content_salt,
-            content_len,
-            content_sha384: &content_sha384,
-            key_commitment: &key_commitment,
-            signed_at_ms,
-            client_nonce: &nonce,
-        });
-    let sig = ks
-        .device_signer()
-        .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = bba_proto::CreateItemRequestDto {
-        protocol_version: bba_proto::WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: bba_proto::CipherSuiteId::MlDsa87,
+    let mut req = bba_proto::CreateItemRequestDto {
         title: fields.title.clone(),
         description: fields.description.clone(),
         tags: fields.tags.clone(),
@@ -707,14 +648,21 @@ pub(crate) fn build_signed_create_item_json(
         content_b64: fields.content_b64.clone(),
         content_sha384_hex: fields.content_sha384_hex.clone(),
         key_commitment_hex: fields.key_commitment_hex.clone(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
-    serde_json::to_string(&req).map_err(|e| {
+    crate::sign_request_with_device(
+        ks,
+        &mut req,
+        &bba_crypto::SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
+    let signed_at_ms = req.signed_at_ms;
+    let json = serde_json::to_string(&req).map_err(|e| {
         CliError::local(
             ErrorCode::InternalError,
             format!("encode CreateItemRequestDto JSON: {e}"),
         )
-    })
+    })?;
+    Ok((json, signed_at_ms))
 }

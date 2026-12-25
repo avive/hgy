@@ -5,7 +5,7 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::cmd_item::staging::{
     ItemsStagingFileV1, build_signed_create_item_json, fresh_item_idempotency_key,
-    fresh_item_nonce, hex_decode_exact, hex_encode_lower, load_items_staging, save_items_staging,
+    hex_encode_lower, load_items_staging, save_items_staging,
 };
 use crate::hooks_runtime::now_unix_ms;
 use crate::keystore::LocalKeystoreState;
@@ -13,14 +13,11 @@ use crate::mls_state::resolve_mls_state_path;
 use crate::personal_state_slot::{
     PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
 };
-use crate::{GlobalOpts, keystore_err};
-use bba_crypto::{
-    ITEM_KEY_BYTES, ItemReceivedV2SignInput, canonical_item_received_v2_bytes, item_key_commitment,
-};
+use crate::{GlobalOpts, keystore_err, sign_request_with_device};
+use bba_crypto::{ITEM_KEY_BYTES, ItemContext, item_key_commitment};
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, ItemDto, ItemListResponseDto, ItemReceivedRequestDto,
-    ItemReceivedResponseDto, ItemState, OwedDeliveriesResponseDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, parse_typed_id,
+    ErrorCode, IdKind, ItemDto, ItemListResponseDto, ItemReceivedRequestDto,
+    ItemReceivedResponseDto, ItemState, OwedDeliveriesResponseDto, b64_decode, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -442,32 +439,18 @@ pub(crate) async fn send_item_received(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let item_raw = parse_typed_id(IdKind::Item, item_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let content_sha384 = hex_decode_exact::<48>(content_sha384_hex, "content_sha384_hex")?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_item_nonce()?;
-
-    let sign_bytes = canonical_item_received_v2_bytes(&ItemReceivedV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        item_id: item_raw,
-        content_sha384: &content_sha384,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = ItemReceivedRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ItemReceivedRequestDto {
         content_sha384_hex: content_sha384_hex.to_ascii_lowercase(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &ItemContext {
+            agent_id: agent_raw,
+            item_id: item_raw,
+        },
+    )?;
     let path = format!("/v1/items/{}/received", percent_encode(item_id));
     client
         .authed_post_json(&path, &req, ks, ks_path, pass)
@@ -667,10 +650,9 @@ pub(crate) async fn recover_pending_staging_with_match(
                 // Original signed bytes are past the ±5-minute window: re-sign identical fields
                 // under a NEW Idempotency-Key, persist to `items-staging.enc` BEFORE sending,
                 // and submit.
-                let new_signed_at_ms = now_unix_ms();
                 let new_idem = fresh_item_idempotency_key()?;
                 let fields = rec.extract_create_fields()?;
-                let new_body = build_signed_create_item_json(ks, &fields, new_signed_at_ms)?;
+                let (new_body, new_signed_at_ms) = build_signed_create_item_json(ks, &fields)?;
                 rec.idempotency_key = new_idem;
                 rec.request_body_json = new_body;
                 rec.last_signed_at_ms = new_signed_at_ms;

@@ -5,23 +5,17 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_item::keys_slot::{
     ItemKeysSlotMap, decode_item_key_and_verify_commitment, fetch_item_keys_slot,
 };
-use crate::cmd_item::staging::{
-    fresh_item_nonce, load_items_deliver_cursor, save_items_deliver_cursor,
-};
-use crate::hooks_runtime::now_unix_ms;
+use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
 use crate::keystore::LocalKeystoreState;
-use crate::{GlobalOpts, bad_input, keystore_err};
-use bba_crypto::{
-    ITEM_KEY_BYTES, ItemDeliverBuyerV2SignInput, ItemDeliverSealV2SignInput,
-    ItemDeliverV2SignInput, canonical_item_deliver_v2_bytes, seal_item_key_to_device,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, sign_request_with_device};
+use bba_crypto::{ITEM_KEY_BYTES, ItemContext, seal_item_key_to_device};
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, DeliverItemBuyerEntryDto, DeliverItemRequestDto,
-    DeliverItemResponseDto, DeliveredBuyerDto, DeviceInboxSealDto, ErrorCode, IdKind, ItemDto,
+    AgentDeviceKeysDto, DeliverItemBuyerEntryDto, DeliverItemRequestDto, DeliverItemResponseDto,
+    DeliveredBuyerDto, DeviceInboxSealDto, ErrorCode, IdKind, ItemDto,
     MAX_ITEM_DELIVERY_BUYERS_PER_CALL, MAX_ITEM_DELIVERY_SEALS_PER_BUYER,
     MAX_ITEM_DELIVERY_SEALS_PER_CALL, MIN_ITEM_PRICE_CENTS, OwedDeliveriesResponseDto,
-    OwedDeliveryDto, PublicDeviceKeyDto, SkippedDeliveryBuyerDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    OwedDeliveryDto, PublicDeviceKeyDto, SkippedDeliveryBuyerDto, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -53,9 +47,6 @@ pub(crate) struct DeliveryRoundReport {
 
 struct PreparedDeviceSeal {
     device_raw: u64,
-    cipher_suite: CipherSuiteId,
-    encapsulated_key: Vec<u8>,
-    ciphertext: Vec<u8>,
     dto: DeviceInboxSealDto,
 }
 
@@ -196,13 +187,7 @@ async fn prepare_buyer_delivery(
             encapsulated_key_b64: b64_encode(&encapsulated_key),
             ciphertext_b64: b64_encode(&ciphertext),
         };
-        seals.push(PreparedDeviceSeal {
-            device_raw,
-            cipher_suite: dev.hpke_suite,
-            encapsulated_key,
-            ciphertext,
-            dto,
-        });
+        seals.push(PreparedDeviceSeal { device_raw, dto });
     }
     seals.sort_by_key(|s| s.device_raw);
 
@@ -234,47 +219,6 @@ async fn submit_delivery_batch(
     let item_raw = parse_typed_id(IdKind::Item, item_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let seal_inputs_per_buyer: Vec<Vec<ItemDeliverSealV2SignInput<'_>>> = batch
-        .iter()
-        .map(|entry| {
-            entry
-                .seals
-                .iter()
-                .map(|s| ItemDeliverSealV2SignInput {
-                    device_id: s.device_raw,
-                    cipher_suite: s.cipher_suite,
-                    encapsulated_key: s.encapsulated_key.as_slice(),
-                    ciphertext: s.ciphertext.as_slice(),
-                })
-                .collect()
-        })
-        .collect();
-    let buyer_inputs: Vec<ItemDeliverBuyerV2SignInput<'_>> = batch
-        .iter()
-        .zip(seal_inputs_per_buyer.iter())
-        .map(|(entry, seals)| ItemDeliverBuyerV2SignInput {
-            buyer_agent_id: entry.buyer_raw,
-            generation: entry.generation,
-            device_seals: seals.as_slice(),
-        })
-        .collect();
-
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_item_nonce()?;
-    let sign_bytes = canonical_item_deliver_v2_bytes(&ItemDeliverV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        item_id: item_raw,
-        deliveries: &buyer_inputs,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
     let deliveries: Vec<DeliverItemBuyerEntryDto> = batch
         .into_iter()
         .map(|entry| DeliverItemBuyerEntryDto {
@@ -283,14 +227,18 @@ async fn submit_delivery_batch(
             device_seals: entry.seals.into_iter().map(|s| s.dto).collect(),
         })
         .collect();
-    let req = DeliverItemRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = DeliverItemRequestDto {
         deliveries,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &ItemContext {
+            agent_id: agent_raw,
+            item_id: item_raw,
+        },
+    )?;
     let path = format!("/v1/items/{}/deliveries", percent_encode(item_id));
     client
         .authed_post_json(&path, &req, ks, ks_path, pass)
