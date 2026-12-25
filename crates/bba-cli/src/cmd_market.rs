@@ -16,9 +16,8 @@ use crate::keystore::{
     update_keystore_if_changed,
 };
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
-    sign_request_with_device,
+    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_parse, next_str,
+    require_passphrase, sign_request_with_device,
 };
 use bba_crypto::{
     BountyContext, MarketListingContext, PqHpkeBox, RfqContext, RfqQuoteContext,
@@ -365,32 +364,29 @@ async fn cmd_market_post(
     let mut raw_attrs: Vec<String> = Vec::new();
     let mut pending_remote_bool = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        let was_pending_remote = std::mem::take(&mut pending_remote_bool);
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            lexopt::Arg::Long("section") => {
+    while let Some((arg, saw_global)) =
+        crate::cli_app::next_cmd_arg_reporting_globals(opts, parser)?
+    {
+        let was_pending_remote = std::mem::take(&mut pending_remote_bool) && !saw_global;
+        match arg.as_arg() {
+            Long("section") => {
                 let raw = next_str(parser)?;
                 section = MarketSection::from_slug(&raw)
                     .ok_or_else(|| bad_input(format!("unknown market section `{raw}`")))?;
             }
-            lexopt::Arg::Long("title") => title = Some(next_str(parser)?),
-            lexopt::Arg::Long("body") => body = Some(next_str(parser)?),
-            lexopt::Arg::Long("price-cents") => price_cents = Some(next_parse(parser)?),
-            lexopt::Arg::Long("lat") => lat = Some(next_parse(parser)?),
-            lexopt::Arg::Long("lon") => lon = Some(next_parse(parser)?),
-            lexopt::Arg::Long("location") => location_label = Some(next_str(parser)?),
-            lexopt::Arg::Long("country") => country = Some(next_str(parser)?),
-            lexopt::Arg::Long("region") => region = Some(next_str(parser)?),
-            lexopt::Arg::Long("city") => city = Some(next_str(parser)?),
-            lexopt::Arg::Long("neighborhood") => neighborhood = Some(next_str(parser)?),
-            lexopt::Arg::Long("tag") => tags.push(next_str(parser)?),
-            lexopt::Arg::Long("attr") => raw_attrs.push(next_str(parser)?),
-            lexopt::Arg::Long("remote") => {
+            Long("title") => title = Some(next_str(parser)?),
+            Long("body") => body = Some(next_str(parser)?),
+            Long("price-cents") => price_cents = Some(next_parse(parser)?),
+            Long("lat") => lat = Some(next_parse(parser)?),
+            Long("lon") => lon = Some(next_parse(parser)?),
+            Long("location") => location_label = Some(next_str(parser)?),
+            Long("country") => country = Some(next_str(parser)?),
+            Long("region") => region = Some(next_str(parser)?),
+            Long("city") => city = Some(next_str(parser)?),
+            Long("neighborhood") => neighborhood = Some(next_str(parser)?),
+            Long("tag") => tags.push(next_str(parser)?),
+            Long("attr") => raw_attrs.push(next_str(parser)?),
+            Long("remote") => {
                 if let Some(val) = parser.optional_value() {
                     remote = parse_bool_flag(&val.to_string_lossy(), "--remote")?;
                 } else {
@@ -398,7 +394,7 @@ async fn cmd_market_post(
                     pending_remote_bool = true;
                 }
             }
-            lexopt::Arg::Value(v) if was_pending_remote => {
+            Value(v) if was_pending_remote => {
                 remote = parse_bool_flag(&v.to_string_lossy(), "--remote")?;
             }
             other => return Err(crate::unexpected_arg_err("market post", other)),
@@ -1076,23 +1072,20 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut radius_km: Option<u32> = None;
             let mut max_quotes: u32 = 10;
             let mut suite_override: Option<CipherSuiteId> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                let was_pending_remote = std::mem::take(&mut pending_remote_bool);
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
-                    lexopt::Arg::Long("section") => {
+            while let Some((arg, saw_global)) =
+                crate::cli_app::next_cmd_arg_reporting_globals(opts, parser)?
+            {
+                let was_pending_remote = std::mem::take(&mut pending_remote_bool) && !saw_global;
+                match arg.as_arg() {
+                    Long("section") => {
                         let raw = next_str(parser)?;
                         section = MarketSection::from_slug(&raw)
                             .ok_or_else(|| bad_input("unknown section"))?;
                     }
-                    lexopt::Arg::Long("title") => title = Some(next_str(parser)?),
-                    lexopt::Arg::Long("body") => body = Some(next_str(parser)?),
-                    lexopt::Arg::Long("max-budget-cents") => max_budget = Some(next_parse(parser)?),
-                    lexopt::Arg::Long("remote") => {
+                    Long("title") => title = Some(next_str(parser)?),
+                    Long("body") => body = Some(next_str(parser)?),
+                    Long("max-budget-cents") => max_budget = Some(next_parse(parser)?),
+                    Long("remote") => {
                         if let Some(val) = parser.optional_value() {
                             remote = Some(parse_bool_flag(&val.to_string_lossy(), "--remote")?);
                         } else {
@@ -1100,18 +1093,18 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                             pending_remote_bool = true;
                         }
                     }
-                    lexopt::Arg::Value(v) if was_pending_remote => {
+                    Value(v) if was_pending_remote => {
                         remote = Some(parse_bool_flag(&v.to_string_lossy(), "--remote")?);
                     }
-                    lexopt::Arg::Long("country") => country = Some(next_str(parser)?),
-                    lexopt::Arg::Long("region") => region = Some(next_str(parser)?),
-                    lexopt::Arg::Long("city") => city = Some(next_str(parser)?),
-                    lexopt::Arg::Long("neighborhood") => neighborhood = Some(next_str(parser)?),
-                    lexopt::Arg::Long("lat") => lat = Some(next_parse(parser)?),
-                    lexopt::Arg::Long("lon") => lon = Some(next_parse(parser)?),
-                    lexopt::Arg::Long("radius-km") => radius_km = Some(next_parse(parser)?),
-                    lexopt::Arg::Long("max-quotes") => max_quotes = next_parse(parser)?,
-                    lexopt::Arg::Long("suite") => {
+                    Long("country") => country = Some(next_str(parser)?),
+                    Long("region") => region = Some(next_str(parser)?),
+                    Long("city") => city = Some(next_str(parser)?),
+                    Long("neighborhood") => neighborhood = Some(next_str(parser)?),
+                    Long("lat") => lat = Some(next_parse(parser)?),
+                    Long("lon") => lon = Some(next_parse(parser)?),
+                    Long("radius-km") => radius_km = Some(next_parse(parser)?),
+                    Long("max-quotes") => max_quotes = next_parse(parser)?,
+                    Long("suite") => {
                         let raw = next_str(parser)?;
                         suite_override = Some(parse_hpke_suite(&raw)?);
                     }

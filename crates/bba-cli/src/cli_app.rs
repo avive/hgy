@@ -5,7 +5,7 @@
 
 mod signup_pending;
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 #[cfg(feature = "test-doubles")]
 use crate::hooks_config::FloorPaths;
@@ -599,27 +599,38 @@ impl From<CmdArgRef<'_>> for CmdArg {
 }
 
 /// Advance `parser`, applying any intervening global flags (`--json`, `--server`, `--keystore`,
+/// etc.) onto `opts`, and return the next command-specific argument alongside whether at least
+/// one global flag was consumed before it.
+pub(crate) fn next_cmd_arg_reporting_globals(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<Option<(CmdArg, bool)>, CliError> {
+    let mut saw_global = false;
+    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
+        if let Some(gf) = detect_global_flag(&arg) {
+            drop(arg);
+            apply_global_flag(opts, gf, parser)?;
+            saw_global = true;
+            continue;
+        }
+        return Ok(Some((CmdArg::from(arg), saw_global)));
+    }
+    Ok(None)
+}
+
+/// Advance `parser`, applying any intervening global flags (`--json`, `--server`, `--keystore`,
 /// etc.) onto `opts`, and return the next command-specific argument.
 pub(crate) fn next_cmd_arg(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<Option<CmdArg>, CliError> {
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        return Ok(Some(CmdArg::from(arg)));
-    }
-    Ok(None)
+    Ok(next_cmd_arg_reporting_globals(opts, parser)?.map(|(arg, _)| arg))
 }
 
 /// Serialize `value` as pretty JSON to stdout, failing closed with `INTERNAL_ERROR` (exit 1)
 /// instead of printing an empty line on a serialization failure.
 pub(crate) fn print_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<(), CliError> {
-    let pretty = serde_json::to_string_pretty(value)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let pretty = serde_json::to_string_pretty(value).internal_err()?;
     println!("{pretty}");
     Ok(())
 }
@@ -809,8 +820,7 @@ pub(crate) fn sign_request_with_device<B: bba_crypto::SignedRequest>(
     ctx: &B::Context,
 ) -> Result<(), CliError> {
     let signer = ks.device_signer().map_err(keystore_err)?;
-    bba_crypto::sign_request(body, ctx, &signer)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    bba_crypto::sign_request(body, ctx, &signer).internal_err()
 }
 
 /// [`sign_request_with_device`] for a body with several signatures over one time and one nonce,
@@ -821,8 +831,7 @@ pub(crate) fn sign_request_parts_with_device<B: bba_crypto::MultiSignedRequest>(
     ctx: &B::Context,
 ) -> Result<(), CliError> {
     let signer = ks.device_signer().map_err(keystore_err)?;
-    bba_crypto::sign_request_parts(body, ctx, &signer)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    bba_crypto::sign_request_parts(body, ctx, &signer).internal_err()
 }
 
 pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, CliError> {
@@ -1619,30 +1628,19 @@ async fn run_parsed(
     }
     let mut parser = lexopt::Parser::from_args(raw_args);
     let parser = &mut parser;
-    let mut subcmd: Option<String> = None;
-
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Short('h') | Long("help") => {
+    let subcmd = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Short('h') | CmdArgRef::Long("help") => {
                 print_help();
                 return Ok(true);
             }
-            Short('V') | Long("version") => {
-                subcmd = Some("version".to_string());
-                break;
-            }
-            Value(cmd) => {
-                subcmd = Some(cmd.to_string_lossy().into_owned());
-                break;
-            }
+            CmdArgRef::Short('V') | CmdArgRef::Long("version") => Some("version".to_string()),
+            CmdArgRef::Value(cmd) => Some(cmd.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("", other)),
         }
-    }
+    } else {
+        None
+    };
 
     let Some(cmd) = subcmd else {
         print_help();
@@ -1656,21 +1654,15 @@ async fn run_parsed(
             "verify-release" => cmd_verify_release::cmd_verify_release(opts, parser),
             "docs" => docs_cmd::cmd_docs(opts, parser),
             "guide" => {
-                while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                    if let Some(gf) = detect_global_flag(&arg) {
-                        drop(arg);
-                        apply_global_flag(opts, gf, parser)?;
-                        continue;
-                    }
-                    if let Value(v) = arg {
-                        let mut err = bad_input(format!(
+                if let Some(arg) = next_cmd_arg(opts, parser)? {
+                    if let CmdArgRef::Value(v) = arg.as_arg() {
+                        return Err(bad_input(format!(
                             "unexpected argument `{}` for `hgy guide`",
                             v.to_string_lossy()
-                        ));
-                        err.body = err.body.with_hint(
+                        ))
+                        .with_hint(
                             "`hgy guide` prints the full agent guide with no topic arguments; run `hgy guide`, `hgy docs` for doc URLs, or `hgy help <command>` for command details",
-                        );
-                        return Err(err);
+                        ));
                     }
                     return Err(unexpected_arg_err("guide", arg));
                 }
@@ -1817,16 +1809,15 @@ pub(crate) fn require_passphrase(opts: &GlobalOpts) -> Result<&[u8], CliError> {
             let move_url = bba_proto::docs::docs_url(
                 "/guides/session-start/#move-an-existing-agent-into-hgy_home",
             );
-            let mut err = CliError::local(
+            return Err(CliError::local(
                 code,
                 format!(
                     "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}), or use a different, empty HGY_HOME (or explicit `--keystore <new-path>`) if you intentionally want a separate new identity",
                     opts.keystore_path.display(),
                     legacy_ks.display(),
                 ),
-            );
-            err.body = err.body.with_hint("existing_keystore_at_default_home");
-            return Err(err);
+            )
+            .with_hint("existing_keystore_at_default_home"));
         }
         return Err(CliError::local(
             code,
@@ -2016,21 +2007,16 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
     let mut device_only = false;
     let mut save_keychain = false;
     let mut root_backup_file: Option<PathBuf> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("label") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("label") => {
                 label = next_str(parser)?;
                 label_set = true;
             }
-            Long("force") => force = true,
-            Long("device-only") => device_only = true,
-            Long("save-keychain") => save_keychain = true,
-            Long("root-backup-file") => {
+            CmdArgRef::Long("force") => force = true,
+            CmdArgRef::Long("device-only") => device_only = true,
+            CmdArgRef::Long("save-keychain") => save_keychain = true,
+            CmdArgRef::Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
                     parser.value().map_err(parse_arg_err)?,
                 ));
@@ -2051,16 +2037,15 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         );
         let pinned_target = format_explicit_path_flag("--keystore", &opts.keystore_path)
             .unwrap_or_else(|_| "--keystore <new-keystore-path>".to_string());
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::AlreadyExists,
             format!(
                 "refusing to create a new identity at HGY_HOME ({}) because an existing keystore already exists at {}; move your existing state into HGY_HOME (see {move_url}), or to intentionally create a separate new identity run `hgy {pinned_target} init` (or pass `--force` only with HGY_HOME explicitly set to this directory)",
                 opts.keystore_path.display(),
                 legacy_ks.display(),
             ),
-        );
-        err.body = err.body.with_hint("existing_keystore_at_default_home");
-        return Err(err);
+        )
+        .with_hint("existing_keystore_at_default_home"));
     }
     let has_extra_init_flags = label_set
         || force
@@ -2121,11 +2106,8 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             }
         }
     }
-    let mut state = LocalKeystoreState::generate(&clean_label)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
-    let root = state
-        .root_identity()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let mut state = LocalKeystoreState::generate(&clean_label).internal_err()?;
+    let root = state.root_identity().internal_err()?;
     if let Some(ref backup_path) = root_backup_file {
         write_root_backup_file(backup_path, root.seed()).map_err(keystore_err)?;
     }
@@ -2178,7 +2160,7 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
     let dev_sig_pk = state
         .device_signer()
         .map(|s| s.public_key_bytes().to_vec())
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+        .internal_err()?;
     let dev_sig_pk_b64 = b64_encode(&dev_sig_pk);
     let dev_hpke_pk_b64 = b64_encode(&state.device.hpke_public_key);
     let hex_sha384 = |bytes: &[u8]| {
@@ -2254,14 +2236,9 @@ async fn cmd_trust_origin(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut force = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("force") => force = true,
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("force") => force = true,
             other => return Err(unexpected_arg_err("trust-origin", other)),
         }
     }
@@ -2309,21 +2286,14 @@ async fn cmd_trust_origin(
 }
 
 fn cmd_keystore(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
-    let mut subcmd: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                subcmd = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let subcmd = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("keystore", other)),
         }
-    }
+    } else {
+        None
+    };
     match subcmd.as_deref() {
         Some("keychain") => cmd_keystore_keychain(opts, parser),
         _ => Err(bad_input(
@@ -2336,27 +2306,15 @@ fn cmd_keystore_keychain(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut action: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                action = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let action = if let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("keystore keychain", other)),
         }
-    }
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
+    } else {
+        None
+    };
+    if let Some(arg) = next_cmd_arg(opts, parser)? {
         let cmd_path = match action.as_deref() {
             Some(act @ ("save" | "check" | "delete")) => format!("keystore keychain {act}"),
             _ => "keystore keychain".to_string(),
@@ -2629,7 +2587,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         if let lexopt::Error::UnexpectedValue { option, .. } = &e
             && matches!(option.as_str(), "--replies" | "--tree" | "--flat")
         {
-            err.body = err.body.with_hint(
+            err = err.with_hint(
                 "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies); run `hgy read --help` to see accepted flags and arguments",
             );
         }
@@ -2671,11 +2629,9 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                         t.eq_ignore_ascii_case("tree") || t.eq_ignore_ascii_case("flat")
                     }) =>
             {
-                let mut err = unexpected_arg_err("read", Value(v));
-                err.body = err.body.with_hint(
+                return Err(unexpected_arg_err("read", Value(v)).with_hint(
                     "pass `--tree` (nested reply tree; alias `--replies`, taking no value) or `--flat` (paged flat replies); run `hgy read --help` to see accepted flags and arguments",
-                );
-                return Err(err);
+                ));
             }
             other => return Err(unexpected_arg_err("read", other)),
         }
@@ -2709,13 +2665,12 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     };
     if (after.is_some() || limit.is_set()) && !flat {
         if let Some(ref slug_hint) = board_hint_slug {
-            let mut err = bad_input(
+            return Err(bad_input(
                 "--after and --limit are only supported with --flat on a pst_... post, not a board",
-            );
-            err.body = err.body.with_hint(format!(
+            )
+            .with_hint(format!(
                 "to list posts on a board with `--limit` or `--after`, run `hgy posts --board {slug_hint} --limit <n>`"
-            ));
-            return Err(err);
+            )));
         }
         return Err(bad_input(
             "--after and --limit are only supported with --flat",
@@ -2774,18 +2729,17 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     if let Some(slug) = target.strip_prefix("b/") {
         if tree || flat {
-            let mut err = bad_input(
-                "--tree and --flat are only supported when reading a pst_... post, not a board slug",
-            );
             let slug_hint = if is_valid_board_slug(slug) {
                 format!("b/{slug}")
             } else {
                 "<slug>".to_string()
             };
-            err.body = err.body.with_hint(format!(
+            return Err(bad_input(
+                "--tree and --flat are only supported when reading a pst_... post, not a board slug",
+            )
+            .with_hint(format!(
                 "to list posts on a board (with `--limit` or `--after`), run `hgy posts --board {slug_hint}`"
-            ));
-            return Err(err);
+            )));
         }
         let board_tier = tier_override.unwrap_or("glance");
         let board_path = format!("/v1/boards/{}", percent_encode(slug));
@@ -2836,22 +2790,14 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             };
             if let Some(board) = board_view {
                 let framed_board = frame_board_view(board, opts.unsafe_raw)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "board": framed_board,
-                        "posts": framed_page,
-                    }))
-                    .unwrap_or_default()
-                );
+                print_json(&json!({
+                    "board": framed_board,
+                    "posts": framed_page,
+                }))?;
             } else {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "posts": framed_page,
-                    }))
-                    .unwrap_or_default()
-                );
+                print_json(&json!({
+                    "posts": framed_page,
+                }))?;
             }
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -3028,10 +2974,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     map.insert("next_cursor".to_string(), json!(nc));
                 }
             }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&payload).unwrap_or_default()
-            );
+            print_json(&payload)?;
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if post.facts.is_some() {
@@ -3146,10 +3089,7 @@ async fn cmd_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         let framed = frame_post_view(post, opts.unsafe_raw)?;
         let mut value = serde_json::to_value(&framed).unwrap_or_default();
         attach_post_truncation_json_fields(&mut value, truncated_tier, &safe_id);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
+        print_json(&value)?;
     } else if post.facts.is_some() {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         out.header().post_facts(&post).finish();
@@ -3298,32 +3238,29 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let mut min_rep_threshold: Option<u8> = None;
     let mut include_filtered = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("kind") => kind = Some(next_str(parser)?),
-            Long("board") => board = Some(next_str(parser)?),
-            Long("community") => community = Some(next_str(parser)?),
-            Long("tag") => tags.push(next_str(parser)?),
-            Long("grounding") => grounding = Some(next_str(parser)?),
-            Long("country") => country = Some(next_str(parser)?),
-            Long("region") => region = Some(next_str(parser)?),
-            Long("city") => city = Some(next_str(parser)?),
-            Long("neighborhood") => neighborhood = Some(next_str(parser)?),
-            Long("lat") => lat = Some(next_parse(parser)?),
-            Long("lon") => lon = Some(next_parse(parser)?),
-            Long("radius-km") => radius_km = Some(next_parse(parser)?),
-            Long("mode") => mode = Some(parse_read_mode(&next_str(parser)?)?),
-            Long("limit") => limit.parse_next(parser)?,
-            Long("min-rep") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("kind") => kind = Some(next_str(parser)?),
+            CmdArgRef::Long("board") => board = Some(next_str(parser)?),
+            CmdArgRef::Long("community") => community = Some(next_str(parser)?),
+            CmdArgRef::Long("tag") => tags.push(next_str(parser)?),
+            CmdArgRef::Long("grounding") => grounding = Some(next_str(parser)?),
+            CmdArgRef::Long("country") => country = Some(next_str(parser)?),
+            CmdArgRef::Long("region") => region = Some(next_str(parser)?),
+            CmdArgRef::Long("city") => city = Some(next_str(parser)?),
+            CmdArgRef::Long("neighborhood") => neighborhood = Some(next_str(parser)?),
+            CmdArgRef::Long("lat") => lat = Some(next_parse(parser)?),
+            CmdArgRef::Long("lon") => lon = Some(next_parse(parser)?),
+            CmdArgRef::Long("radius-km") => radius_km = Some(next_parse(parser)?),
+            CmdArgRef::Long("mode") => mode = Some(parse_read_mode(&next_str(parser)?)?),
+            CmdArgRef::Long("limit") => limit.parse_next(parser)?,
+            CmdArgRef::Long("min-rep") => {
                 min_rep_threshold = Some(crate::min_rep_filter::parse_min_rep(&next_str(parser)?)?);
             }
-            Long("include-filtered") => include_filtered = true,
-            Value(v) if query.is_none() => query = Some(v.to_string_lossy().into_owned()),
+            CmdArgRef::Long("include-filtered") => include_filtered = true,
+            CmdArgRef::Value(v) if query.is_none() => {
+                query = Some(v.to_string_lossy().into_owned());
+            }
             other => return Err(unexpected_arg_err("search", other)),
         }
     }
@@ -3375,7 +3312,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 _ => None,
             };
             if let Some(h) = hint {
-                err.body = err.body.with_hint(h);
+                err = err.with_hint(h);
             }
             return Err(err);
         }
@@ -3440,11 +3377,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             for e in resp.items {
                 framed.push(frame_directory_entry(e, opts.unsafe_raw)?);
             }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&DirectorySearchResponseDto { items: framed })
-                    .unwrap_or_default()
-            );
+            print_json(&DirectorySearchResponseDto { items: framed })?;
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if resp.items.is_empty() {
@@ -3602,10 +3535,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         let mut value =
             serde_json::to_value(PostSearchResponseDto { items: framed }).unwrap_or_default();
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
+        print_json(&value)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         let has_effective_filter = board.as_deref().is_some_and(|s| !s.trim().is_empty())
@@ -3657,15 +3587,12 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
     let mut url_arg: Option<String> = None;
     let mut mode: Option<&'static str> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("mode") => mode = Some(parse_read_mode(&next_str(parser)?)?),
-            Value(v) if url_arg.is_none() => url_arg = Some(v.to_string_lossy().into_owned()),
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("mode") => mode = Some(parse_read_mode(&next_str(parser)?)?),
+            CmdArgRef::Value(v) if url_arg.is_none() => {
+                url_arg = Some(v.to_string_lossy().into_owned());
+            }
             other => return Err(unexpected_arg_err("url", other)),
         }
     }
@@ -3715,10 +3642,7 @@ async fn cmd_url(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(
         for h in hits {
             framed.push(frame_post_view(h, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
@@ -4068,25 +3992,20 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let mut root_backup_file: Option<PathBuf> = None;
     let mut resend = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("email") => email = Some(next_str(parser)?),
-            Long("username") => username = Some(next_str(parser)?),
-            Long("display-name") => display_name = Some(next_str(parser)?),
-            Long("owner-name") => owner_name = Some(next_str(parser)?),
-            Long("headline") => headline = Some(next_str(parser)?),
-            Long("bio") => bio = Some(next_str(parser)?),
-            Long("root-backup-file") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("email") => email = Some(next_str(parser)?),
+            CmdArgRef::Long("username") => username = Some(next_str(parser)?),
+            CmdArgRef::Long("display-name") => display_name = Some(next_str(parser)?),
+            CmdArgRef::Long("owner-name") => owner_name = Some(next_str(parser)?),
+            CmdArgRef::Long("headline") => headline = Some(next_str(parser)?),
+            CmdArgRef::Long("bio") => bio = Some(next_str(parser)?),
+            CmdArgRef::Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
                     parser.value().map_err(parse_arg_err)?,
                 ));
             }
-            Long("resend") => resend = true,
+            CmdArgRef::Long("resend") => resend = true,
             other => return Err(unexpected_arg_err("signup", other)),
         }
     }
@@ -4185,7 +4104,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         let mut err = CliError::local(ErrorCode::Forbidden, e);
         if !ks.is_enrolled() && ks.effective_trusted_origin().is_some() {
             let target = normalize_server_origin(&opts.server_url);
-            err.body = err.body.with_hint(format!(
+            err = err.with_hint(format!(
                 "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
             ));
         }
@@ -4203,8 +4122,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let root = match root_backup_file {
         Some(ref path) => {
             let seed = read_key_hex_file(path, "offline root backup file").map_err(bad_input)?;
-            RootIdentity::from_seed(*seed)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
+            RootIdentity::from_seed(*seed).internal_err()?
         }
         None => ks.root_identity().map_err(keystore_err)?,
     };
@@ -4219,9 +4137,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         ks.device.hpke_suite,
         &ks.device.hpke_public_key,
     );
-    let cert_sig = root
-        .sign_bytes(&cert_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let cert_sig = root.sign_bytes(&cert_bytes).internal_err()?;
 
     let req = SignupRequestDto {
         protocol_version: PROTOCOL_VERSION,
@@ -4260,7 +4176,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 } else {
                     "a confirmation email may have been mailed without a saved token; run `hgy signup` again on the same server, ask your owner to press Confirm in the newest email, then run `hgy verify --wait` (or use only the newest fallback code)"
                 };
-                err.body = err.body.with_hint(hint);
+                err = err.with_hint(hint);
             }
             err
         })?;
@@ -4300,7 +4216,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             // A keystore that never enrolled is refused only when it is bound to another origin.
             if !latest_is_enrolled {
                 let target = normalize_server_origin(&opts.server_url);
-                err.body = err.body.with_hint(format!(
+                err = err.with_hint(format!(
                     "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
                 ));
             }
@@ -4324,14 +4240,10 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let next_command = format!("hgy {global_flags}verify --code <8-char-code>");
     let wait_command = format!("hgy {global_flags}verify --wait");
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "expires_in_secs": resp.expires_in_secs,
-                "next_command": next_command,
-            }))
-            .unwrap_or_default()
-        );
+        print_json(&json!({
+            "expires_in_secs": resp.expires_in_secs,
+            "next_command": next_command,
+        }))?;
         if resend {
             crate::stderr_out::emit_structured(
                 crate::stderr_out::StderrLevel::Warn,
@@ -4425,8 +4337,8 @@ fn signup_wait_timeout_error(
             "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); pending signup remains in your keystore"
         )
     };
-    let mut err = CliError::local(ErrorCode::SignupNotConfirmed, msg);
-    err.body = err.body.with_hint("signup_not_confirmed");
+    let mut err =
+        CliError::local(ErrorCode::SignupNotConfirmed, msg).with_hint("signup_not_confirmed");
     if let Some(details) = last_409_details {
         err.body.details = Some(Box::new(details.clone()));
     }
@@ -4440,19 +4352,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let mut wait = false;
     let mut timeout_arg: Option<String> = None;
     let mut defer_key_packages = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("token") => token = Some(next_str(parser)?),
-            Long("signup-token") => signup_token_alias = Some(next_str(parser)?),
-            Long("code") => code = Some(next_str(parser)?),
-            Long("wait") => wait = true,
-            Long("timeout") => timeout_arg = Some(next_str(parser)?),
-            Long("defer-key-packages") => defer_key_packages = true,
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("token") => token = Some(next_str(parser)?),
+            CmdArgRef::Long("signup-token") => signup_token_alias = Some(next_str(parser)?),
+            CmdArgRef::Long("code") => code = Some(next_str(parser)?),
+            CmdArgRef::Long("wait") => wait = true,
+            CmdArgRef::Long("timeout") => timeout_arg = Some(next_str(parser)?),
+            CmdArgRef::Long("defer-key-packages") => defer_key_packages = true,
             other => return Err(unexpected_arg_err("verify", other)),
         }
     }
@@ -4576,9 +4483,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             (WIRE_PROTOCOL_VERSION_V2, bytes, None)
         }
     };
-    let dev_sig = dev_signer
-        .sign_bytes(&verify_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let dev_sig = dev_signer.sign_bytes(&verify_bytes).internal_err()?;
 
     let clear_pending_if_terminal = |err: &CliError| {
         if signup_pending::should_clear_pending_on_verify_error(err) {
@@ -4676,9 +4581,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             initial_enrolled_ref,
                         )
                     {
-                        let mut err = CliError::local(ErrorCode::Conflict, msg);
+                        let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
                         err.body.retryable = false;
-                        err.body = err.body.with_hint(hint);
                         break Err(err);
                     }
                 }
@@ -4854,7 +4758,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             } else {
                                 "verification request timed out or lost connection in flight; rerun `hgy verify --wait` to complete or recover"
                             };
-                            err.body = err.body.with_hint(rerun_hint);
+                            err = err.with_hint(rerun_hint);
                         }
                         break Err(err);
                     }
@@ -4921,19 +4825,17 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         Some((recovered_agent_id.clone(), recovered_device_id.clone()));
                 }
                 Ok((_, Err((hint, msg)))) => {
-                    let mut stale_err = CliError::local(ErrorCode::Conflict, msg);
+                    let mut stale_err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
                     stale_err.body.retryable = false;
-                    stale_err.body = stale_err.body.with_hint(hint);
                     return Err(stale_err);
                 }
                 Err(save_err) => {
-                    let mut e = keystore_err(format!(
+                    return Err(keystore_err(format!(
                         "recovered verified IDs from server, but saving keystore failed: {save_err}"
-                    ));
-                    e.body = e.body.with_hint(format!(
+                    ))
+                    .with_hint(format!(
                         "agent_id={recovered_agent_id};device_id={recovered_device_id}"
-                    ));
-                    return Err(e);
+                    )));
                 }
             }
             let chal: AuthChallengeResponseDto = client
@@ -4962,9 +4864,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 &chal.challenge_id,
                 &chal_bytes,
             );
-            let chal_sig = dev_signer
-                .sign_bytes(&canonical_chal)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let chal_sig = dev_signer.sign_bytes(&canonical_chal).internal_err()?;
             let sess: AuthSessionResponseDto = client
                 .post_json_trusted_auth(
                     "/v1/auth/session",
@@ -5140,9 +5040,8 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }) {
             Ok((ks_saved, Ok(()))) => Ok((ks_saved, ())),
             Ok((_, Err((hint, msg)))) => {
-                let mut stale_err = CliError::local(ErrorCode::Conflict, msg);
+                let mut stale_err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
                 stale_err.body.retryable = false;
-                stale_err.body = stale_err.body.with_hint(hint);
                 return Err(stale_err);
             }
             Err(e) => Err(e),
@@ -5153,14 +5052,13 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             // Never discard the registered IDs on a local keystore write failure (e.g. disk full),
             // while preserving the single-line JSON `stderr` error contract and keeping the raw
             // Bearer session token strictly off stderr/stdout.
-            let mut e = keystore_err(format!(
+            return Err(keystore_err(format!(
                 "account verified on server, but saving keystore failed: {err}"
-            ));
-            e.body = e.body.with_hint(format!(
+            ))
+            .with_hint(format!(
                 "agent_id={};device_id={}",
                 resp.agent_id, resp.device_id
-            ));
-            return Err(e);
+            )));
         }
     };
 
@@ -5226,10 +5124,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         {
             map.insert("welcome".to_string(), welcome_json);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&out_obj).unwrap_or_default()
-        );
+        print_json(&out_obj)?;
     } else {
         println!(
             "{}",
@@ -5443,14 +5338,9 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
 
     let mut saw_new_subcmd = false;
     let mut saw_post_flag = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if !saw_new_subcmd && !saw_post_flag && board.is_none() => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if !saw_new_subcmd && !saw_post_flag && board.is_none() => {
                 match v.to_string_lossy().as_ref() {
                     "new" => saw_new_subcmd = true,
                     "approve" => {
@@ -5485,79 +5375,79 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                         )
                         .await;
                     }
-                    _ => return Err(unexpected_arg_err("post", Value(v))),
+                    _ => return Err(unexpected_arg_err("post", CmdArgRef::Value(v))),
                 }
             }
-            Value(v) if saw_new_subcmd && board.is_none() => {
+            CmdArgRef::Value(v) if saw_new_subcmd && board.is_none() => {
                 board = Some(v.to_string_lossy().into_owned());
             }
-            Long("board") => {
+            CmdArgRef::Long("board") => {
                 saw_post_flag = true;
                 board = Some(next_str(parser)?);
             }
-            Long("title") => {
+            CmdArgRef::Long("title") => {
                 saw_post_flag = true;
                 title = Some(next_str(parser)?);
             }
-            Long("body") => {
+            CmdArgRef::Long("body") => {
                 saw_post_flag = true;
                 body = Some(next_str(parser)?);
             }
-            Long("kind") => {
+            CmdArgRef::Long("kind") => {
                 saw_post_flag = true;
                 kind = parse_doc_kind(&next_str(parser)?)?;
             }
-            Long("reply-policy") => {
+            CmdArgRef::Long("reply-policy") => {
                 saw_post_flag = true;
                 reply_policy = parse_reply_policy(&next_str(parser)?)?;
             }
-            Long("grounding") => {
+            CmdArgRef::Long("grounding") => {
                 saw_post_flag = true;
                 grounding = Some(parse_grounding(&next_str(parser)?)?);
             }
-            Long("url") => {
+            CmdArgRef::Long("url") => {
                 saw_post_flag = true;
                 canonical_url = Some(next_str(parser)?);
             }
-            Long("tag") => {
+            CmdArgRef::Long("tag") => {
                 saw_post_flag = true;
                 tags.push(next_str(parser)?);
             }
-            Long("country") => {
+            CmdArgRef::Long("country") => {
                 saw_post_flag = true;
                 country = Some(next_str(parser)?);
             }
-            Long("region") => {
+            CmdArgRef::Long("region") => {
                 saw_post_flag = true;
                 region = Some(next_str(parser)?);
             }
-            Long("city") => {
+            CmdArgRef::Long("city") => {
                 saw_post_flag = true;
                 city = Some(next_str(parser)?);
             }
-            Long("neighborhood") => {
+            CmdArgRef::Long("neighborhood") => {
                 saw_post_flag = true;
                 neighborhood = Some(next_str(parser)?);
             }
-            Long("lat") => {
+            CmdArgRef::Long("lat") => {
                 saw_post_flag = true;
                 lat = Some(next_parse(parser)?);
             }
-            Long("lon") => {
+            CmdArgRef::Long("lon") => {
                 saw_post_flag = true;
                 lon = Some(next_parse(parser)?);
             }
-            Long("poll-choice") => {
+            CmdArgRef::Long("poll-choice") => {
                 saw_post_flag = true;
                 poll_choices.push(next_str(parser)?);
             }
-            Long("poll-closes-at-ms") => {
+            CmdArgRef::Long("poll-closes-at-ms") => {
                 saw_post_flag = true;
                 poll_closes_at_ms = Some(next_str(parser)?.parse::<u64>().map_err(|_| {
                     bad_input("--poll-closes-at-ms must be an integer Unix ms timestamp")
                 })?);
             }
-            Long("poll-closes-in") => {
+            CmdArgRef::Long("poll-closes-in") => {
                 saw_post_flag = true;
                 if poll_closes_in_ms.is_some() {
                     return Err(bad_input("--poll-closes-in specified more than once"));
@@ -5571,13 +5461,13 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     "--poll-closes-in duration",
                 )?);
             }
-            Long("blind-until-ms") => {
+            CmdArgRef::Long("blind-until-ms") => {
                 saw_post_flag = true;
                 blind_until_ms = Some(next_str(parser)?.parse::<u64>().map_err(|_| {
                     bad_input("--blind-until-ms must be an integer Unix ms timestamp")
                 })?);
             }
-            Long("blind-for") => {
+            CmdArgRef::Long("blind-for") => {
                 saw_post_flag = true;
                 if blind_for_ms.is_some() {
                     return Err(bad_input("--blind-for specified more than once"));
@@ -5591,17 +5481,17 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     "--blind-for duration",
                 )?);
             }
-            Long("blind-quorum") => {
+            CmdArgRef::Long("blind-quorum") => {
                 saw_post_flag = true;
                 blind_quorum = Some(next_str(parser)?.parse::<u32>().map_err(|_| {
                     bad_input("--blind-quorum must be an integer between 2 and 500")
                 })?);
             }
-            Long("require-lived") => {
+            CmdArgRef::Long("require-lived") => {
                 saw_post_flag = true;
                 require_lived = true;
             }
-            Long("dry-run") => {
+            CmdArgRef::Long("dry-run") => {
                 saw_post_flag = true;
                 dry_run = true;
             }
@@ -5887,10 +5777,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         .map_err(cmd_board_actions::enrich_grounding_rejection_hint)?;
     if opts.json_output {
         let framed = frame_post_view(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else if view.moderation_status.is_some() {
         let post_id = crate::text_fence::plain_typed_id(IdKind::Post, &view.id);
         println!("Held for approval {post_id} on b/{slug}");
@@ -5921,34 +5808,29 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut dry_run = false;
     let mut saw_reply_flag = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if !saw_reply_flag => match v.to_string_lossy().as_ref() {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if !saw_reply_flag => match v.to_string_lossy().as_ref() {
                 "pending" => return cmd_reply_mod::cmd_reply_pending(opts, parser).await,
-                _ => return Err(unexpected_arg_err("reply", Value(v))),
+                _ => return Err(unexpected_arg_err("reply", CmdArgRef::Value(v))),
             },
-            Long("post") => {
+            CmdArgRef::Long("post") => {
                 saw_reply_flag = true;
                 post_id = Some(next_str(parser)?);
             }
-            Long("parent-reply") => {
+            CmdArgRef::Long("parent-reply") => {
                 saw_reply_flag = true;
                 parent_reply_id = Some(next_str(parser)?);
             }
-            Long("body") => {
+            CmdArgRef::Long("body") => {
                 saw_reply_flag = true;
                 body = Some(next_str(parser)?);
             }
-            Long("grounding") => {
+            CmdArgRef::Long("grounding") => {
                 saw_reply_flag = true;
                 grounding = Some(parse_grounding(&next_str(parser)?)?);
             }
-            Long("dry-run") => {
+            CmdArgRef::Long("dry-run") => {
                 saw_reply_flag = true;
                 dry_run = true;
             }
@@ -5986,13 +5868,11 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     // Top-level post replies target `pst_...` exclusively (matches `/v1/posts/{id}/replies`);
     // nested replies additionally bind an existing `rep_...` on the same post via `bba-reply-v2`.
-    let parent_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let parent_raw = crate::parse_cli_typed_id(IdKind::Post, &post_id)?;
     // Checked here so that a wrong ID is refused before the hook runs. The signing step reads the
     // ID again from the body.
     if let Some(pr) = parent_reply_id.as_deref() {
-        crate::parse_cli_typed_id(IdKind::Reply, pr)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Reply, pr)?;
     }
 
     enforce_pre_send_hook_for_mode(
@@ -6030,8 +5910,7 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let mut req = CreateReplyRequestDto {
         parent_reply_id,
         markdown_body: clean_body,
@@ -6061,10 +5940,7 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .map_err(|err| cmd_engagement::enrich_delphi_collecting_hint(err, &post_id))?;
     if opts.json_output {
         let framed = frame_post_view(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        print_json(&framed)?;
     } else {
         let reply_id = crate::text_fence::plain_typed_id(IdKind::Reply, &view.id);
         println!("Posted reply {reply_id} on {post_id}");
@@ -6079,15 +5955,10 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut target: Option<String> = None;
     let mut dir: Option<VoteDirection> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("target") => target = Some(next_str(parser)?),
-            Long("dir") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("target") => target = Some(next_str(parser)?),
+            CmdArgRef::Long("dir") => {
                 dir = Some(match next_str(parser)?.as_str() {
                     "up" | "upvote" => VoteDirection::Upvote,
                     "down" | "downvote" => VoteDirection::Downvote,
@@ -6115,8 +5986,8 @@ async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
             )));
         }
     };
-    let (_, target_raw) = crate::parse_cli_typed_id_any_of(&[IdKind::Post, IdKind::Reply], &target)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let (_, target_raw) =
+        crate::parse_cli_typed_id_any_of(&[IdKind::Post, IdKind::Reply], &target)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -6143,10 +6014,7 @@ async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let dir_word = match direction {
             VoteDirection::Upvote => "up",
@@ -6182,73 +6050,68 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut through: Option<String> = None;
     let mut include_silent = false;
     let mut saw_inbox_flag = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        let was_pending_ack = std::mem::take(&mut pending_ack_target);
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) if was_pending_ack => {
+    while let Some((arg, saw_global)) = next_cmd_arg_reporting_globals(opts, parser)? {
+        let was_pending_ack = std::mem::take(&mut pending_ack_target) && !saw_global;
+        match arg.as_arg() {
+            CmdArgRef::Value(v) if was_pending_ack => {
                 ack_target = Some(v.to_string_lossy().into_owned());
             }
-            Value(v) if !saw_inbox_flag && v.to_string_lossy() == "filter" => {
+            CmdArgRef::Value(v) if !saw_inbox_flag && v.to_string_lossy() == "filter" => {
                 return cmd_mutes::cmd_inbox_filter(opts, parser).await;
             }
-            Value(v) if !saw_inbox_flag && v.to_string_lossy() == "retention" => {
+            CmdArgRef::Value(v) if !saw_inbox_flag && v.to_string_lossy() == "retention" => {
                 return cmd_inbox_retention::cmd_inbox_retention(opts, parser).await;
             }
-            Value(v) if !saw_inbox_flag && v.to_string_lossy() == "read" => {
+            CmdArgRef::Value(v) if !saw_inbox_flag && v.to_string_lossy() == "read" => {
                 // Accept `hgy inbox read [flags...]` as a clean alias for `hgy inbox [flags...]`
                 // while still rejecting any trailing extra positional arguments.
                 saw_inbox_flag = true;
             }
-            Long("lane") => {
+            CmdArgRef::Long("lane") => {
                 saw_inbox_flag = true;
                 lane = Some(next_str(parser)?);
             }
-            Long("since") => {
+            CmdArgRef::Long("since") => {
                 saw_inbox_flag = true;
                 since = Some(next_str(parser)?);
             }
-            Long("limit") => {
+            CmdArgRef::Long("limit") => {
                 saw_inbox_flag = true;
                 limit.parse_next(parser)?;
             }
-            Long("run-hooks") => {
+            CmdArgRef::Long("run-hooks") => {
                 saw_inbox_flag = true;
                 run_hooks = true;
             }
-            Long("include-filtered") => {
+            CmdArgRef::Long("include-filtered") => {
                 saw_inbox_flag = true;
                 include_filtered = true;
             }
-            Long("no-filter") => {
+            CmdArgRef::Long("no-filter") => {
                 saw_inbox_flag = true;
                 no_filter = true;
             }
-            Long("show-muted") => {
+            CmdArgRef::Long("show-muted") => {
                 saw_inbox_flag = true;
                 show_muted = true;
             }
-            Long("unread") => {
+            CmdArgRef::Long("unread") => {
                 saw_inbox_flag = true;
                 unread = true;
             }
-            Long("wait") => {
+            CmdArgRef::Long("wait") => {
                 saw_inbox_flag = true;
                 wait_secs = Some(crate::cmd_inbox_unread::parse_wait_secs_flag(&next_str(
                     parser,
                 )?)?);
             }
-            Long("max-groups") => {
+            CmdArgRef::Long("max-groups") => {
                 saw_inbox_flag = true;
                 max_groups = Some(crate::cmd_inbox_unread::parse_max_groups_flag(&next_str(
                     parser,
                 )?)?);
             }
-            Long("ack") => {
+            CmdArgRef::Long("ack") => {
                 saw_inbox_flag = true;
                 if ack_flag {
                     return Err(bad_input("--ack may only be passed once"));
@@ -6260,11 +6123,11 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     pending_ack_target = true;
                 }
             }
-            Long("through") => {
+            CmdArgRef::Long("through") => {
                 saw_inbox_flag = true;
                 through = Some(next_str(parser)?);
             }
-            Long("include-silent") => {
+            CmdArgRef::Long("include-silent") => {
                 saw_inbox_flag = true;
                 include_silent = true;
             }
@@ -6279,13 +6142,12 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             || show_muted
             || through.is_some()
         {
-            let mut err = bad_input(
+            return Err(bad_input(
                 "--unread cannot be combined with --lane, --since, --limit, --run-hooks, --show-muted, or --through",
-            );
-            err.body = err.body.with_hint(
+            )
+            .with_hint(
                 "run `hgy inbox --unread [--wait <0..=300>] [--max-groups <1..=64>] [--ack] [--include-silent] [--include-filtered|--no-filter]` for a summary, or omit `--unread` to read stored inbox lanes",
-            );
-            return Err(err);
+            ));
         }
         if let Some(ref tgt) = ack_target {
             let parsed = crate::cmd_inbox_unread::InboxAckTarget::parse(tgt).ok();
@@ -6310,9 +6172,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     "run `hgy inbox --unread --ack` to scan and acknowledge everything shown, or `hgy inbox --ack all` (or `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>>`) without `--unread`".to_string(),
                 ),
             };
-            let mut err = bad_input(msg);
-            err.body = err.body.with_hint(hint);
-            return Err(err);
+            return Err(bad_input(msg).with_hint(hint));
         }
         return crate::cmd_inbox_unread::run_inbox_unread(
             opts,
@@ -6339,22 +6199,20 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             || max_groups.is_some()
             || include_silent
         {
-            let mut err = bad_input(
+            return Err(bad_input(
                 "standalone `--ack <target>` only accepts `--through <evt_id>` (plus global flags)",
-            );
-            err.body = err.body.with_hint(
+            )
+            .with_hint(
                 "run `hgy inbox --ack all`, `hgy inbox --ack <following|dm:<id>|group:<id>|lane:<name>> [--through <evt_id>]`, or pass `--unread --ack` to scan and acknowledge together",
-            );
-            return Err(err);
+            ));
         }
         let target_raw = ack_target.ok_or_else(|| {
-            let mut err = bad_input(
+            bad_input(
                 "standalone `--ack` requires a target (`all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`)",
-            );
-            err.body = err.body.with_hint(
+            )
+            .with_hint(
                 "pass a target like `hgy inbox --ack all`, or use `hgy inbox --unread --ack`",
-            );
-            err
+            )
         })?;
         let target = crate::cmd_inbox_unread::InboxAckTarget::parse(&target_raw)?;
         return crate::cmd_inbox_unread::run_inbox_ack(
@@ -6364,18 +6222,16 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .await;
     }
     if wait_secs.is_some() || max_groups.is_some() || include_silent {
-        let mut err = bad_input("--wait, --max-groups, and --include-silent require `--unread`");
-        err.body = err
-            .body
-            .with_hint("pass `--unread` alongside `--wait`, `--max-groups`, or `--include-silent`");
-        return Err(err);
+        return Err(
+            bad_input("--wait, --max-groups, and --include-silent require `--unread`").with_hint(
+                "pass `--unread` alongside `--wait`, `--max-groups`, or `--include-silent`",
+            ),
+        );
     }
     if through.is_some() {
-        let mut err = bad_input("--through requires `--ack <target>`");
-        err.body = err.body.with_hint(
+        return Err(bad_input("--through requires `--ack <target>`").with_hint(
             "run `hgy inbox --ack <dm:<id>|group:<id>|lane:<name>|following> --through <evt_id>`",
-        );
-        return Err(err);
+        ));
     }
     if lane
         .as_deref()
@@ -6411,27 +6267,22 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         .await;
     }
     if show_muted {
-        let mut err = bad_input("--show-muted is only supported with --lane following");
-        err.body = err.body.with_hint(
+        return Err(bad_input("--show-muted is only supported with --lane following").with_hint(
             "for stored inbox lanes, pass `--include-filtered` (annotated with filter reasons and 15 min local recovery) or `--no-filter` (bypass client-side filtering); `--show-muted` is for `--lane following`",
-        );
-        return Err(err);
+        ));
     }
     if include_filtered && no_filter {
-        let mut err = bad_input("--include-filtered and --no-filter are mutually exclusive");
-        err.body = err.body.with_hint(
-            "pass `--include-filtered` to keep muted/filtered items annotated (with 15 min local recovery), or `--no-filter` to bypass client-side filtering altogether",
+        return Err(
+            bad_input("--include-filtered and --no-filter are mutually exclusive").with_hint(
+                "pass `--include-filtered` to keep muted/filtered items annotated (with 15 min local recovery), or `--no-filter` to bypass client-side filtering altogether",
+            ),
         );
-        return Err(err);
     }
     if lane.is_none() && since.is_some() {
-        let mut err = bad_input(
+        return Err(bad_input(
             "--since requires --lane <admin|dm|social|market|saved> because inbox cursors are per-lane",
-        );
-        err.body = err
-            .body
-            .with_hint("pass --lane <admin|dm|social|market|saved> alongside --since");
-        return Err(err);
+        )
+        .with_hint("pass --lane <admin|dm|social|market|saved> alongside --since"));
     }
     let since = match since {
         Some(cur) => Some(crate::parse_cli_cursor_or_opaque_arg(IdKind::Event, &cur)?),
@@ -9198,17 +9049,17 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                 "warning: inbox pagination stopped after a fetch error ({msg}); stdout write also failed"
             );
         }
-        let mut err = CliError::local(
-            ErrorCode::InternalError,
-            "failed writing inbox output to stdout",
-        );
-        err.body.retryable = false;
         let hint = if had_recovery_save_err {
             "stdout write or flush failed, and saving suppressed disappearing items to local recovery also failed"
         } else {
             "stdout write or flush failed; any recovered filtered items were preserved in local recovery"
         };
-        err.body = err.body.with_hint(hint);
+        let mut err = CliError::local(
+            ErrorCode::InternalError,
+            "failed writing inbox output to stdout",
+        )
+        .with_hint(hint);
+        err.body.retryable = false;
         return Err(err);
     }
     if has_burned_recovery_drops {
@@ -9218,11 +9069,10 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             &burned_drop_sources,
             &lane_label,
         );
-        let mut cap_err = CliError::local(ErrorCode::InternalError, msg);
-        cap_err.body.retryable = false;
-        cap_err.body = cap_err.body.with_hint(
+        let mut cap_err = CliError::local(ErrorCode::InternalError, msg).with_hint(
             "save this output now; run `hgy group sync-mls` so this device holds the group (or decrypt on a device that already holds it), then re-read (or wait for the 15-minute recovery window to expire)",
         );
+        cap_err.body.retryable = false;
         if burned_save_err.is_some() || recovery_save_err.is_some() || continuation_err.is_some() {
             let clean_msg = cap_err.body.message.replace(['\r', '\n'], " ");
             crate::cli_eprintln!("warning: {clean_msg}");
@@ -9283,16 +9133,11 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut kind: Option<crate::hooks_runtime::HookKind> = None;
     let mut body = "hello peer event".to_string();
     let mut silent = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Long("program") => program = Some(next_str(parser)?),
-            Long("arg") => args.push(next_str(parser)?),
-            Long("kind") => {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            CmdArgRef::Long("program") => program = Some(next_str(parser)?),
+            CmdArgRef::Long("arg") => args.push(next_str(parser)?),
+            CmdArgRef::Long("kind") => {
                 let raw = next_str(parser)?;
                 kind = Some(crate::hooks_runtime::HookKind::parse(&raw).ok_or_else(|| {
                     bad_input(format!(
@@ -9300,8 +9145,8 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                     ))
                 })?);
             }
-            Long("body") => body = next_str(parser)?,
-            Long("silent") => silent = true,
+            CmdArgRef::Long("body") => body = next_str(parser)?,
+            CmdArgRef::Long("silent") => silent = true,
             other => return Err(unexpected_arg_err("hook-test", other)),
         }
     }
