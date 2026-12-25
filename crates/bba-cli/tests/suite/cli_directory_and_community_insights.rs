@@ -194,7 +194,10 @@ async fn directory_list_search_fencing_facts_only_and_local_validation() -> Test
             let poisoned = path.contains("poison");
             let facts_only = path.contains("mode=facts_only");
             let entry = sample_board_entry(100, !facts_only || poisoned);
-            let resp = DirectorySearchResponseDto { items: vec![entry] };
+            let resp = DirectorySearchResponseDto {
+                items: vec![entry],
+                partial_match: false,
+            };
             return (200, serde_json::to_string(&resp).unwrap_or_default());
         }
         if path.starts_with("/v1/directory") {

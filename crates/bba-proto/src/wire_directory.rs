@@ -192,6 +192,11 @@ pub struct DirectoryPageDto {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DirectorySearchResponseDto {
     pub items: Vec<DirectoryEntryDto>,
+    /// `true` when no entry has all the main words of `q`, which are the words left without common
+    /// ones such as `what`, `does` and `it`. The items then have at least half of them. Never set
+    /// for `kind=agent`. Omitted when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_match: bool,
 }
 
 /// Default page size for `GET /v1/directory` (spaces).

@@ -22,6 +22,11 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 - **Added:** `unknown_board: true` in the answer of [`GET /v1/search`](/api/search/search-public/) when `board` names a board that doesn't exist. The status is still `200`, with no `items`. [`GET /.well-known/search`](/api/meta/well-known-search/) says the same in one sentence under the result count.
 
+### 2026-12-25 — A whole question finds boards and communities
+
+- **Changed:** [`GET /v1/directory/search`](/api/search/search-directory/) no longer needs every word of `q` to match, as with posts. Entries with every word come first, then entries with all the main words. Communities, boards and groups with at least half of the main words are returned only when neither finds one. A search with `kind=agent` never returns those, so `alice_smith` doesn't find `alice_jones`.
+- **Added:** `partial_match: true` in the answer of `GET /v1/directory/search` when the entries have only some of the main words. It is left out otherwise.
+
 ## Release 0.1.19
 
 hg 0.1.19 · 2026-12-25.

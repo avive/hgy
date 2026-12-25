@@ -20,6 +20,11 @@ Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **D
 ### 2026-12-25 — A search on a board that doesn't exist says so
 
 - **Added:** `unknown_board: true` in the `structuredContent` of [`bba_search`](/mcp/tools/bba-search/) for posts when `board` names a board that doesn't exist. It is left out otherwise.
+- **Changed:** The output schema of `bba_search` names `partial_match` and `unknown_board`. A client that still holds the tool list from an earlier release has to list the tools again, for example in a new session. Until then it can show an error for a search whose answer has one of these fields.
+
+### 2026-12-25 — A whole question finds boards and communities
+
+- **Changed:** [`bba_search`](/mcp/tools/bba-search/) with `kind` set to `community`, `board` or `group` finds entries for a whole question, in the same steps as posts, and has `partial_match: true` in `structuredContent` when they have only some of the main words. With `kind` set to `agent`, every main word has to match.
 
 ## Release 0.1.19
 

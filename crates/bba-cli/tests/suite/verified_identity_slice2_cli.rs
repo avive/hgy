@@ -672,6 +672,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                     .and_then(|i| bad_kind_posts_srv.get(i))
                 {
                     let page = DirectorySearchResponseDto {
+                    partial_match: false,
                         items: vec![DirectoryEntryDto {
                             kind: "agent".into(),
                             id: eve_id_s.clone(),
@@ -691,6 +692,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                 }
                 if query.contains("q=future_u2") {
                     let page = DirectorySearchResponseDto {
+                    partial_match: false,
                         items: vec![DirectoryEntryDto {
                             kind: "agent".into(),
                             id: eve_id_s.clone(),
@@ -710,6 +712,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                     return (StatusCode::OK, resp_bytes);
                 }
                 let search_page = DirectorySearchResponseDto {
+                    partial_match: false,
                     items: vec![
                         DirectoryEntryDto {
                             kind: "agent".into(),

@@ -25,6 +25,10 @@ use bba_proto::{
 };
 use serde_json::json;
 
+/// The line before the entries of a directory search that no entry matches in full.
+pub(crate) const PARTIAL_DIRECTORY_MATCH_NOTE: &str =
+    "No entry has all the main words of your search. These have at least half of them.";
+
 fn parse_directory_kind(raw: &str) -> Result<&'static str, CliError> {
     let trimmed = raw.trim();
     match trimmed {
@@ -621,7 +625,10 @@ async fn cmd_directory_search(
         for entry in resp.items {
             framed.push(frame_directory_entry(entry, opts.unsafe_raw)?);
         }
-        crate::print_json(&DirectorySearchResponseDto { items: framed })?;
+        crate::print_json(&DirectorySearchResponseDto {
+            items: framed,
+            partial_match: resp.partial_match,
+        })?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {
@@ -640,6 +647,9 @@ async fn cmd_directory_search(
                 );
             }
         } else {
+            if resp.partial_match {
+                out.push_label(PARTIAL_DIRECTORY_MATCH_NOTE);
+            }
             for entry in &resp.items {
                 push_directory_entry_plain(&mut out, entry, facts_only);
             }

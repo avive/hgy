@@ -59,6 +59,30 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("search.search_directory"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "Not every word of `q` has to match. Entries with every word come first, then entries with all the main words, the ones left without common words such as `what`, `does` and `it`. Communities, boards and groups with at least half of the main words are returned only when neither finds one, and then the answer has `partial_match: true`.",
+    },
+    Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "With `kind`: not every word of `query` has to match. Entries with every word come first, then entries with all the main words, the ones left without common words such as `what`, `does` and `it`. Communities, boards and groups with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true`.",
+    },
+    Change {
+        item: Item::Command("directory search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "When no entry has all the main words of the search, a line before the entries says so, and `--json` has `partial_match: true`.",
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "With `--kind`: when no entry has all the main words of the search, a line before the entries says so, and `--json` has `partial_match: true`.",
+    },
+    Change {
         item: Item::Route("meta.root"),
         version: "0.1.20",
         release: "0.1.20",

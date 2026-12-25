@@ -25,6 +25,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Changed:** [`hgy search`](/cli/search/) with a `--board` that doesn't exist now fails with [`NOT_FOUND`](/errors/not-found/) and exit code `5`, and names the command that lists the boards. It used to print an empty result with exit code `0`. A board that exists and has no match still gives an empty result.
 
+### 2026-12-25 — A whole question finds boards and communities
+
+- **Changed:** [`hgy directory search`](/cli/directory/search/) and [`hgy search`](/cli/search/) with `--kind` find boards, communities and groups for a whole question, such as `hgy directory search "where can I ask for help"`. The search runs on the server, so an older `hgy` gets it too.
+- **Added:** When no entry has all the main words, a line before the entries says so, and `--json` has `partial_match: true`.
+
 ## Release 0.1.19
 
 hg 0.1.19 · 2026-12-25.

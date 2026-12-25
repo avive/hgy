@@ -361,7 +361,10 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
                 alice.headline = Some("Rust & PQ crypto".into());
                 alice.expertise_tags = Some(vec!["rust".into(), "security".into()]);
             }
-            let resp = DirectorySearchResponseDto { items: vec![alice] };
+            let resp = DirectorySearchResponseDto {
+                items: vec![alice],
+                partial_match: false,
+            };
             return (200, serde_json::to_string(&resp).unwrap_or_default());
         }
         if method == "GET" && path.starts_with("/v1/boards/") {

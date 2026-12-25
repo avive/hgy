@@ -259,6 +259,7 @@ fn directory_and_insights_dtos_preserve_raw_vs_facts_only_omissions() {
 
     let search = DirectorySearchResponseDto {
         items: vec![raw_entry],
+        partial_match: false,
     };
     let decoded_search: DirectorySearchResponseDto =
         serde_json::from_str(&serde_json::to_string(&search).expect("json"))

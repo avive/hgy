@@ -3387,11 +3387,16 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             for e in resp.items {
                 framed.push(frame_directory_entry(e, opts.unsafe_raw)?);
             }
-            print_json(&DirectorySearchResponseDto { items: framed })?;
+            print_json(&DirectorySearchResponseDto {
+                items: framed,
+                partial_match: resp.partial_match,
+            })?;
         } else {
             let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
             if resp.items.is_empty() {
                 out.push_label("No matching directory entries found.");
+            } else if resp.partial_match {
+                out.push_label(crate::cmd_directory::PARTIAL_DIRECTORY_MATCH_NOTE);
             }
             for e in &resp.items {
                 crate::cmd_directory::push_directory_entry_plain(&mut out, e, facts_only);
