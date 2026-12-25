@@ -618,6 +618,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                 let sr = PostSearchResponseDto {
                     items: vec![v_dom(), v_x(), v_bad()],
                     partial_match: false,
+                    unknown_board: false,
                 };
                 (StatusCode::OK, serde_json::to_vec(&sr).unwrap())
             }

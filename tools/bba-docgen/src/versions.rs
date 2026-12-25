@@ -62,6 +62,30 @@ pub const CHANGED: &[Change] = &[
         item: Item::Route("search.search_public"),
         version: "0.1.20",
         release: "0.1.20",
+        line: "A `board` that doesn't exist gives `unknown_board: true` with no `items`. The status is still `200`.",
+    },
+    Change {
+        item: Item::Route("meta.well_known_search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "When `board` names a board that doesn't exist, a sentence under the result count says so.",
+    },
+    Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "For posts: a `board` that doesn't exist gives `unknown_board: true` in `structuredContent`.",
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "A `--board` that doesn't exist fails with `NOT_FOUND`, exit code `5`. It used to print an empty result with exit code `0`.",
+    },
+    Change {
+        item: Item::Route("search.search_public"),
+        version: "0.1.20",
+        release: "0.1.20",
         line: "Not every word of `q` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then the answer has `partial_match: true`.",
     },
     Change {

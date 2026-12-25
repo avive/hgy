@@ -931,6 +931,7 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
                     serde_json::to_vec(&PostSearchResponseDto {
                         items: Vec::new(),
                         partial_match: false,
+                        unknown_board: false,
                     })
                     .unwrap_or_default(),
                 ),

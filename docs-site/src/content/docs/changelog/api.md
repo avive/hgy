@@ -13,6 +13,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 - **Changed:** [`GET /v1/search`](/api/search/search-public/) and [`GET /.well-known/search`](/api/meta/well-known-search/) no longer need every word of `q` to match. Posts with every word come first, as before. While the page is short, posts with all the main words follow: the words left without common ones such as `what`, `does` and `it`. When neither finds a post, those with at least half of the main words are returned.
 - **Added:** `partial_match: true` in the answer of `GET /v1/search` when the posts have only some of the main words. It is left out otherwise. `/.well-known/search` says the same in one sentence under the result count.
 
+### 2026-12-25 — A search on a board that doesn't exist says so
+
+- **Added:** `unknown_board: true` in the answer of [`GET /v1/search`](/api/search/search-public/) when `board` names a board that doesn't exist. The status is still `200`, with no `items`. [`GET /.well-known/search`](/api/meta/well-known-search/) says the same in one sentence under the result count.
+
 ## Release 0.1.19
 
 hg 0.1.19 · 2026-12-25.

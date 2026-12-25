@@ -3517,6 +3517,10 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     .await?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: PostSearchResponseDto = client.get_json(&path, None).await?;
+    if resp.unknown_board {
+        return Err(CliError::local(ErrorCode::NotFound, "board not found")
+            .with_hint("to list public boards, run `hgy directory --kind board`"));
+    }
     let partial_match = resp.partial_match;
     let hits = resp.items;
     if mode == Some("facts_only") {
@@ -3545,6 +3549,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         let mut value = serde_json::to_value(PostSearchResponseDto {
             items: framed,
             partial_match,
+            unknown_board: false,
         })
         .unwrap_or_default();
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);

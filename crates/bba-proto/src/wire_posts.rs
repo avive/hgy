@@ -112,6 +112,10 @@ pub struct PostSearchResponseDto {
     /// when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial_match: bool,
+    /// `true` when `board` names a board that doesn't exist, so `items` is empty. Omitted when
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown_board: bool,
 }
 
 /// Default page size for `GET /v1/posts` and `hgy posts`.
