@@ -5327,9 +5327,12 @@ async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -
     //    `cmd_watch` on `InspectInboxMlsGroup(grp_id, msg2)` (`deferred_inspects`).
     // 4. `SIGTERM` fires while both are hung: independent `sig_at + 5s` cutoff MUST abort the
     //    hung callback (far earlier than the 20s route timeout), unblock `deferred_inspects`,
-    //    dead-letter `msg2` ONCE (`LocalSealed`), advance `watch-cursor.json` past `msg2`, keep
-    //    `.groups` `last_msg_id = msg1` + `above_handled: [msg2]`, replay `msg2` once via
-    //    `--replay-dlq`, and produce zero duplicates on a subsequent `hgy watch --once`!
+    //    advance `watch-cursor.json` past `msg2` and keep `.groups` `last_msg_id = msg1`.
+    // 5. Two ends are right. `cmd_watch` opens its copy and dead-letters `msg2` ONCE
+    //    (`LocalSealed`, `above_handled: [msg2]`), and `--replay-dlq` sends it. Or the groups
+    //    worker still holds the MLS state, so `cmd_watch` hands the copy back, and the next
+    //    `hgy watch` delivers `msg2` from the group. In both, `msg2` reaches the sink once more
+    //    with its text, and never again!
     let mut env = WatchTestEnv::new("f17-same-msg-hung-poll-sse", 93_101, 93_102)?;
     let mut tasks = JoinSet::new();
 
@@ -5763,32 +5766,41 @@ timeout_ms = 20000
         .as_array()
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    assert_eq!(
-        above,
-        vec![msg2_id.as_str()],
-        "groups cursor above_handled must record msg2:\n{groups_cursor_raw}"
-    );
 
     let dlq_path = env.hgy_home.join("watch-dlq.jsonl");
-    let dlq_rows: Vec<Value> = fs::read_to_string(&dlq_path)?
+    let dlq_rows: Vec<Value> = fs::read_to_string(&dlq_path)
+        .unwrap_or_default()
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str)
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(dlq_rows.len(), 1, "dlq_rows={dlq_rows:?}");
-    assert_eq!(dlq_rows[0]["event_id"].as_str(), Some(msg2_id.as_str()));
-    assert_eq!(dlq_rows[0]["route"].as_str(), Some("on_group_message"));
-
-    env.run_watch_ok(&srv_url, "--replay-dlq").await?;
+    let was_handed_back = dlq_rows.is_empty();
+    if was_handed_back {
+        assert!(
+            above.is_empty(),
+            "without a row, msg2 must stay unhandled:\n{groups_cursor_raw}"
+        );
+        env.run_watch_ok(&srv_url, "--once").await?;
+    } else {
+        assert_eq!(
+            above,
+            vec![msg2_id.as_str()],
+            "groups cursor above_handled must record msg2:\n{groups_cursor_raw}"
+        );
+        assert_eq!(dlq_rows.len(), 1, "dlq_rows={dlq_rows:?}");
+        assert_eq!(dlq_rows[0]["event_id"].as_str(), Some(msg2_id.as_str()));
+        assert_eq!(dlq_rows[0]["route"].as_str(), Some("on_group_message"));
+        env.run_watch_ok(&srv_url, "--replay-dlq").await?;
+    }
     assert_eq!(sink_hits.load(Ordering::SeqCst), 2);
-    let cb_replay = sink_rx.try_recv()?;
-    assert_eq!(cb_replay["event_id"].as_str(), Some(msg2_id.as_str()));
+    let cb_msg2 = sink_rx.try_recv()?;
+    assert_eq!(cb_msg2["event_id"].as_str(), Some(msg2_id.as_str()));
     assert!(
-        cb_replay["fenced_body"]
+        cb_msg2["fenced_body"]
             .as_str()
             .unwrap_or_default()
             .contains("F17_SAME_MSG_HUNG_POLL_SSE"),
-        "replayed LocalSealed row must carry decrypted msg2 body"
+        "msg2 must arrive with its decrypted body (handed back: {was_handed_back})"
     );
     assert!(
         fs::read_to_string(&dlq_path)
@@ -5797,13 +5809,13 @@ timeout_ms = 20000
             .is_empty()
     );
 
-    // Restart `hgy watch --once` to prove zero duplicate retry after `--replay-dlq`.
+    // Restart `hgy watch --once` to prove zero duplicate retry.
     env.run_watch_ok(&srv_url, "--once").await?;
     let _ = stop_tx.send(());
     assert_eq!(
         sink_hits.load(Ordering::SeqCst),
         2,
-        "restarted watch must not duplicate already-replayed msg2"
+        "restarted watch must not duplicate already delivered msg2"
     );
 
     tasks.abort_all();
