@@ -3,11 +3,11 @@
 //! DM messages (`hgy dm schedule|scheduled|cancel-scheduled`).
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_dm::resolve_active_dm_target;
 use crate::cmd_mutes::mutate_dm_prefs_state;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
-use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::{MlsChatTarget, MlsSendArgs};
 use crate::mls_payload_codec::mls_payload_pre_send_hook_fields;
 use crate::mls_state::{CachedMlsMessage, PENDING_SCHEDULED_DM_TTL_MS, PendingScheduledDmRequest};
@@ -17,7 +17,7 @@ use crate::mls_sync::{
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
-    print_json, require_passphrase,
+    print_json,
 };
 use bba_crypto::{CancelScheduledDmContext, ScheduleDmContext, sha384};
 use bba_proto::{
@@ -28,13 +28,9 @@ use bba_proto::{
     parse_typed_id,
 };
 use serde_json::json;
-use std::path::Path;
 
 async fn lookup_active_dm_channel_id(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     dm_id: &str,
 ) -> Result<Option<String>, CliError> {
     // `GET /v1/dms?view=active` scans newest-first strictly below `before` (`max_dm_id = before - 1`),
@@ -47,7 +43,7 @@ async fn lookup_active_dm_channel_id(
         ),
         None => "/v1/dms?view=active&limit=1".to_string(),
     };
-    let page: DmListResponseDto = client.authed_get_json(&path, ks, ks_path, pass).await?;
+    let page: DmListResponseDto = ctx.get_json(&path).await?;
     Ok(page
         .dms
         .into_iter()
@@ -82,29 +78,27 @@ pub(crate) async fn cmd_dm_archive(
         dm_id.ok_or_else(|| bad_input("usage: hgy dm archive <dm_id> [--stay-archived]"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let unarchive_on_new_message = !stay_archived;
-    let (_state, version) =
-        mutate_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass, |s, now| {
-            if !s.archived_dms.contains_key(&dm_id) && s.archived_dms.len() >= MAX_DM_PREFS {
-                return Err(CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!("archived_dms limit reached ({MAX_DM_PREFS})"),
-                ));
-            }
-            s.archived_dms.insert(
-                dm_id.clone(),
-                DmArchiveEntry {
-                    archived_at_ms: now,
-                    unarchive_on_new_message,
-                },
-            );
-            Ok(())
-        })
-        .await?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, now| {
+        if !s.archived_dms.contains_key(&dm_id) && s.archived_dms.len() >= MAX_DM_PREFS {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                format!("archived_dms limit reached ({MAX_DM_PREFS})"),
+            ));
+        }
+        s.archived_dms.insert(
+            dm_id.clone(),
+            DmArchiveEntry {
+                archived_at_ms: now,
+                unarchive_on_new_message,
+            },
+        );
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -139,17 +133,15 @@ pub(crate) async fn cmd_dm_unarchive(
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm unarchive <dm_id>"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut removed = false;
-    let (_state, version) =
-        mutate_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass, |s, _now| {
-            removed = s.archived_dms.remove(&dm_id).is_some();
-            Ok(())
-        })
-        .await?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, _now| {
+        removed = s.archived_dms.remove(&dm_id).is_some();
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -187,37 +179,34 @@ pub(crate) async fn cmd_dm_mute(
     let duration_ms = parse_mute_duration_ms(&duration_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let resolved_channel_id =
-        lookup_active_dm_channel_id(&client, &mut ks, &opts.keystore_path, pass, &dm_id).await?;
+    let resolved_channel_id = lookup_active_dm_channel_id(&mut ctx, &dm_id).await?;
 
-    let (_state, version) =
-        mutate_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass, |s, now| {
-            if !s.muted_dms.contains_key(&dm_id) && s.muted_dms.len() >= MAX_DM_PREFS {
-                return Err(CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!("muted_dms limit reached ({MAX_DM_PREFS})"),
-                ));
-            }
-            let channel_id = resolved_channel_id.clone().or_else(|| {
-                s.muted_dms
-                    .get(&dm_id)
-                    .and_then(|existing| existing.group_id.clone())
-            });
-            s.muted_dms.insert(
-                dm_id.clone(),
-                DmMuteEntry {
-                    muted_at_ms: now,
-                    expires_at_ms: duration_ms.map(|d| now.saturating_add(d)),
-                    group_id: channel_id,
-                },
-            );
-            Ok(())
-        })
-        .await?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, now| {
+        if !s.muted_dms.contains_key(&dm_id) && s.muted_dms.len() >= MAX_DM_PREFS {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                format!("muted_dms limit reached ({MAX_DM_PREFS})"),
+            ));
+        }
+        let channel_id = resolved_channel_id.clone().or_else(|| {
+            s.muted_dms
+                .get(&dm_id)
+                .and_then(|existing| existing.group_id.clone())
+        });
+        s.muted_dms.insert(
+            dm_id.clone(),
+            DmMuteEntry {
+                muted_at_ms: now,
+                expires_at_ms: duration_ms.map(|d| now.saturating_add(d)),
+                group_id: channel_id,
+            },
+        );
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -250,17 +239,15 @@ pub(crate) async fn cmd_dm_unmute(
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm unmute <dm_id>"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut removed = false;
-    let (_state, version) =
-        mutate_dm_prefs_state(&client, &mut ks, &opts.keystore_path, pass, |s, _now| {
-            removed = s.muted_dms.remove(&dm_id).is_some();
-            Ok(())
-        })
-        .await?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (_state, version) = mutate_dm_prefs_state(client, ks, ks_path, pass, |s, _now| {
+        removed = s.muted_dms.remove(&dm_id).is_some();
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -358,16 +345,16 @@ pub(crate) async fn cmd_dm_schedule(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let mut session = MlsSession::open(opts, &ks, pass)?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let mut session = MlsSession::open(opts, ks, pass)?;
     let payload_sha384 = sha384(&payload_bytes).to_vec();
 
     // Check any persisted idempotent request BEFORE hitting the network (`resolve_active_dm_target`)
@@ -454,23 +441,15 @@ pub(crate) async fn cmd_dm_schedule(
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
     let (mut group, bundle_managed) = session
-        .prepare_channel_group_for_write(
-            &client,
-            &mut ks,
-            opts,
-            pass,
-            &channel_id,
-            &preflight,
-            None,
-        )
+        .prepare_channel_group_for_write(client, ks, opts, pass, &channel_id, &preflight, None)
         .await?;
     session.refuse_if_unsettled_removal_commit(&channel_id, "dm schedule")?;
 
     if !MlsSession::group_has_agent_leaf(&group, peer_raw) {
         let _ = session
             .commit_add_agents(
-                &client,
-                &mut ks,
+                client,
+                ks,
                 opts,
                 pass,
                 &channel_id,
@@ -544,7 +523,7 @@ pub(crate) async fn cmd_dm_schedule(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                ks,
                 &mut req,
                 &ScheduleDmContext {
                     agent_id: self_agent_raw,
@@ -589,8 +568,8 @@ pub(crate) async fn cmd_dm_schedule(
                 &path,
                 &req_bytes,
                 &header_refs,
-                &mut ks,
-                &opts.keystore_path,
+                ks,
+                ks_path,
                 pass,
             )
             .await;
@@ -685,8 +664,8 @@ pub(crate) async fn cmd_dm_schedule(
             {
                 if let Err(catch_err) = session
                     .catch_up_commits(
-                        &client,
-                        &mut ks,
+                        client,
+                        ks,
                         opts,
                         pass,
                         &channel_id,
@@ -747,13 +726,9 @@ pub(crate) async fn cmd_dm_scheduled(
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm scheduled <dm_id>"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let path = format!("/v1/dms/{}/scheduled", percent_encode(&dm_id));
-    let items: Vec<ScheduledDmViewDto> = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let items: Vec<ScheduledDmViewDto> = ctx.get_json(&path).await?;
     if opts.json_output {
         print_json(&items)?;
     } else if items.is_empty() {
@@ -795,9 +770,9 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
     let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
     let sched_raw = crate::parse_cli_typed_id(IdKind::Event, &sched_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -805,7 +780,7 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
 
     let mut req = CancelScheduledDmRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &CancelScheduledDmContext {
             agent_id: self_agent_raw,
@@ -813,21 +788,18 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
             scheduled_id: sched_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
     let path = format!(
         "/v1/dms/{}/scheduled/{}/cancel",
         percent_encode(&dm_id),
         percent_encode(&sched_id)
     );
-    let resp: CancelScheduledDmResponseDto = client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: CancelScheduledDmResponseDto = ctx.post_json(&path, &req).await?;
     // Remove any locally cached plaintext for this cancelled scheduled DM so deleted drafts do
     // not linger in `mls-state.enc`.
-    if let Ok(Some(mut session)) = MlsSession::open_if_exists(opts, &ks, pass)
+    if let Ok(Some(mut session)) = MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
         && session.state.remove_cached_message(&sched_id)
     {
-        let _ = session.save(pass);
+        let _ = session.save(ctx.passphrase);
     }
     if opts.json_output {
         print_json(&resp)?;

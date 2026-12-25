@@ -4,14 +4,14 @@
 
 use super::{frame_own_verified_identity, push_own_identity_text};
 use crate::cli_app::{format_signup_next_command_globals, next_guarded_option_value};
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::http_date::format_iso8601_utc_ms;
-use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    print_json, require_passphrase, sign_request_with_device, unexpected_arg_err,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, print_json,
+    sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -233,11 +233,11 @@ pub(super) async fn cmd_identity_post(
         None
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not signed up; run `hgy signup` and `hgy verify` first",
@@ -311,21 +311,22 @@ pub(super) async fn cmd_identity_post(
             ..Default::default()
         };
         sign_request_with_device(
-            &ks,
+            &ctx.ks,
             &mut req,
             &SigningAgent {
                 agent_id: agent_raw,
             },
         )?;
 
-        let check_client = BbaHttpClient::from_opts(opts).with_timeout(POST_CHECK_TIMEOUT);
+        let (client, ks, ks_path, pass) = ctx.parts();
+        let check_client = client.with_timeout(POST_CHECK_TIMEOUT);
         let deadline = Instant::now() + POST_CHECK_TIMEOUT;
         let (resp, _): (CheckIdentityPostResponseDto, _) = match check_client
             .authed_post_json_with_clock_until(
                 "/v1/agents/me/identities/post/check",
                 &req,
-                &mut ks,
-                &opts.keystore_path,
+                ks,
+                ks_path,
                 pass,
                 deadline,
             )
@@ -590,38 +591,29 @@ pub(super) async fn cmd_identity_post(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: StartIdentityPostResponseDto = match client
-        .authed_post_json(
-            "/v1/agents/me/identities/post",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            let mut err = clear_site_not_enabled_uncertainty(err);
-            if err.delivery_uncertain && !err.parsed_from_api_error {
-                err.body.retryable = true;
-                if err.body.hint.is_none() {
-                    err = err.with_hint(format!(
-                        "re-run `{start_cmd}` for a fresh verification code{omitted_suffix}"
-                    ));
+    let resp: StartIdentityPostResponseDto =
+        match ctx.post_json("/v1/agents/me/identities/post", &req).await {
+            Ok(r) => r,
+            Err(err) => {
+                let mut err = clear_site_not_enabled_uncertainty(err);
+                if err.delivery_uncertain && !err.parsed_from_api_error {
+                    err.body.retryable = true;
+                    if err.body.hint.is_none() {
+                        err = err.with_hint(format!(
+                            "re-run `{start_cmd}` for a fresh verification code{omitted_suffix}"
+                        ));
+                    }
                 }
+                return Err(err);
             }
-            return Err(err);
-        }
-    };
+        };
 
     let code_ok = is_valid_identity_post_code(&resp.code);
     let meta_tag =

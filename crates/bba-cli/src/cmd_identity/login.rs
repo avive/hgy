@@ -8,14 +8,13 @@ use super::{
     push_own_identity_text,
 };
 use crate::cli_app::next_guarded_option_value;
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook_with_timeout_cap_timed, now_unix_ms};
 use crate::hooks_state::canonicalize_server_origin;
 use crate::http_date::{ServerClockAnchor, format_iso8601_utc_ms};
-use crate::keystore::{
-    LocalKeystoreState, load_keystore, normalize_server_origin, try_load_keystore_within,
-};
+use crate::keystore::{LocalKeystoreState, normalize_server_origin, try_load_keystore_within};
 use crate::stderr_out::{
     StderrLevel, emit_json_object_with_fields, emit_structured, flush as flush_stderr,
     is_json_mode, write_raw_line,
@@ -684,16 +683,9 @@ fn budget_timeout_error(ctx: AttemptTimeoutCtx<'_>) -> CliError {
     err
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "reads current identity slot within shared wall-clock login budget"
-)]
 async fn snapshot_kind_slot(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     kind: VerifiedIdentityKind,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
     timeout_ctx: AttemptTimeoutCtx<'_>,
     budget: &mut LoginBudget,
 ) -> Result<PreCommitSlot, CliError> {
@@ -701,11 +693,12 @@ async fn snapshot_kind_slot(
     if remaining.is_zero() {
         return Err(budget_timeout_error(timeout_ctx));
     }
+    let (client, ks, ks_path, pass) = ctx.parts();
     let scoped = client.with_timeout(scoped_request_timeout(remaining));
     let fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
         "/v1/agents/me/identities",
         ks,
-        &opts.keystore_path,
+        ks_path,
         pass,
         budget.deadline,
     );
@@ -912,15 +905,8 @@ fn print_answer_output(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "reconciles approved attempt with pinned identity and server list inside shared wait budget"
-)]
 async fn recover_approved_identity(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     attempt_id: &str,
     expected: Option<ExpectedRequest<'_>>,
     pinned: Option<&IdentityLoginAccountDto>,
@@ -972,11 +958,12 @@ async fn recover_approved_identity(
     if remaining.is_zero() {
         return Err(budget_timeout_error(timeout_ctx));
     }
+    let (client, ks, ks_path, pass) = ctx.parts();
     let scoped = client.with_timeout(scoped_request_timeout(remaining));
     let fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
         "/v1/agents/me/identities",
         ks,
-        &opts.keystore_path,
+        ks_path,
         pass,
         budget.deadline,
     );
@@ -1038,15 +1025,8 @@ fn expired_inconclusive_error(
 /// or `PreCommitSlot::Occupied`). `PreCommitSlot::Unknown`, failed settlement reads, unchanged
 /// same-ID renewals, or absences after an uncertain write never claim expiry proof or success —
 /// they return an inconclusive error directing the caller to `hgy identity list`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "checks settled identity on expired status after an in-flight approval write"
-)]
 async fn recover_expired_settlement(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     attempt_id: &str,
     st: &IdentityLoginStatusResponseDto,
     pin: &IdentityLoginAccountDto,
@@ -1073,11 +1053,12 @@ async fn recover_expired_settlement(
     };
     let probe_deadline_std = Instant::now() + probe_cap;
     let probe_deadline = tokio::time::Instant::from_std(probe_deadline_std);
+    let (client, ks, ks_path, pass) = ctx.parts();
     let scoped = client.with_timeout(probe_cap);
     let probe_fut = scoped.authed_get_json_with_clock_until::<OwnVerifiedIdentitiesDto>(
         "/v1/agents/me/identities",
         ks,
-        &opts.keystore_path,
+        ks_path,
         pass,
         probe_deadline_std,
     );
@@ -1144,10 +1125,7 @@ async fn recover_expired_settlement(
     reason = "shared status-recovery and signed answer loop for both --wait and manual approve/refuse"
 )]
 async fn drive_attempt_to_answer(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     anchor: &KeystoreIdentityAnchor,
     attempt_id: &str,
     approve: bool,
@@ -1157,6 +1135,7 @@ async fn drive_attempt_to_answer(
     pre_start_slot: Option<&PreCommitSlot>,
     budget: &mut LoginBudget,
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
     let status_path = format!("/v1/agents/me/identities/login/{attempt_id}");
     let answer_path = format!("/v1/agents/me/identities/login/{attempt_id}/answer");
     let verb = if approve {
@@ -1183,17 +1162,19 @@ async fn drive_attempt_to_answer(
             return Err(budget_timeout_error(timeout_ctx));
         }
 
-        *ks = revalidate_keystore_identity(opts, pass, anchor, timeout_ctx, budget).await?;
+        ctx.ks =
+            revalidate_keystore_identity(opts, ctx.passphrase, anchor, timeout_ctx, budget).await?;
         let remaining = budget.remaining();
         if remaining.is_zero() {
             return Err(budget_timeout_error(timeout_ctx));
         }
 
+        let (client, ks, ks_path, pass) = ctx.parts();
         let scoped = client.with_timeout(scoped_request_timeout(remaining));
         let status_fut = scoped.authed_get_json_with_clock_until::<IdentityLoginStatusResponseDto>(
             &status_path,
             ks,
-            &opts.keystore_path,
+            ks_path,
             pass,
             budget.deadline,
         );
@@ -1270,10 +1251,7 @@ async fn drive_attempt_to_answer(
                     return Err(status_terminal_error(attempt_id, &st, approve));
                 }
                 let (matched, acct) = recover_approved_identity(
-                    client,
-                    ks,
-                    opts,
-                    pass,
+                    ctx,
                     attempt_id,
                     expected,
                     pinned.as_ref(),
@@ -1324,10 +1302,7 @@ async fn drive_attempt_to_answer(
                     && let Some(ref pin) = pinned
                 {
                     let matched = recover_expired_settlement(
-                        client,
-                        ks,
-                        opts,
-                        pass,
+                        ctx,
                         attempt_id,
                         &st,
                         pin,
@@ -1368,16 +1343,8 @@ async fn drive_attempt_to_answer(
 
                 if approve {
                     if !posted_this_run {
-                        let pre_ans = snapshot_kind_slot(
-                            client,
-                            confirmed_kind,
-                            ks,
-                            opts,
-                            pass,
-                            timeout_ctx,
-                            budget,
-                        )
-                        .await?;
+                        let pre_ans =
+                            snapshot_kind_slot(ctx, confirmed_kind, timeout_ctx, budget).await?;
                         last_pre_slot = merge_pre_slots(pre_start_slot, pre_ans);
                     }
                 } else {
@@ -1410,12 +1377,13 @@ async fn drive_attempt_to_answer(
                 }
 
                 let answer_req =
-                    sign_answer_request(ks, anchor.agent_raw, attempt_id, approve, account)?;
+                    sign_answer_request(&ctx.ks, anchor.agent_raw, attempt_id, approve, account)?;
                 let remaining = budget.remaining();
                 if remaining.is_zero() {
                     return Err(budget_timeout_error(timeout_ctx));
                 }
 
+                let (client, ks, ks_path, pass) = ctx.parts();
                 let scoped = client.with_timeout(scoped_request_timeout(remaining));
                 posted_this_run = true;
                 let post_fut = scoped
@@ -1423,7 +1391,7 @@ async fn drive_attempt_to_answer(
                         &answer_path,
                         &answer_req,
                         ks,
-                        &opts.keystore_path,
+                        ks_path,
                         pass,
                         budget.deadline,
                     );
@@ -1622,16 +1590,17 @@ pub(super) async fn cmd_identity_login(
     let mut budget = LoginBudget::from_now(wait_max, test_interval_override);
 
     let pass = require_passphrase(opts)?;
-    let mut ks = if wait {
+    let mut ctx = if wait {
         if budget.is_exhausted() {
             return Err(budget_timeout_error(pre_link_ctx));
         }
-        load_keystore_within_budget(opts, pass, &budget).await?
+        let ks = load_keystore_within_budget(opts, pass, &budget).await?;
+        Ctx::from_keystore(opts, pass, ks)
     } else {
-        load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?
+        Ctx::open(opts)?
     };
 
-    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not signed up; run `hgy signup` and `hgy verify` first",
@@ -1639,12 +1608,12 @@ pub(super) async fn cmd_identity_login(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let expected_origin = expected_server_origin(&ks, opts);
+    let expected_origin = expected_server_origin(&ctx.ks, opts);
     let anchor = KeystoreIdentityAnchor {
         agent_id: agent_id.clone(),
         agent_raw,
         expected_origin: expected_origin.clone(),
-        signing_pubkey: ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
+        signing_pubkey: ctx.ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
     };
 
     let hook_cap = wait.then(|| budget.remaining());
@@ -1665,7 +1634,6 @@ pub(super) async fn cmd_identity_login(
     .await;
     hook_res?;
 
-    let base_client = BbaHttpClient::from_opts(opts);
     if wait && budget.is_exhausted() {
         return Err(budget_timeout_error(pre_link_ctx));
     }
@@ -1676,7 +1644,7 @@ pub(super) async fn cmd_identity_login(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
@@ -1689,12 +1657,13 @@ pub(super) async fn cmd_identity_login(
             if rem.is_zero() {
                 return Err(budget_timeout_error(pre_link_ctx));
             }
-            let start_client = base_client.with_timeout(scoped_request_timeout(rem));
+            let (client, ks, ks_path, pass) = ctx.parts();
+            let start_client = client.with_timeout(scoped_request_timeout(rem));
             let post_fut = start_client.authed_post_json_with_clock_until(
                 "/v1/agents/me/identities/login",
                 &req,
-                &mut ks,
-                &opts.keystore_path,
+                ks,
+                ks_path,
                 pass,
                 budget.deadline,
             );
@@ -1724,12 +1693,13 @@ pub(super) async fn cmd_identity_login(
                 }
             }
         } else {
-            BbaHttpClient::from_opts(opts)
+            let (client, ks, ks_path, pass) = ctx.parts();
+            client
                 .authed_post_json_with_clock(
                     "/v1/agents/me/identities/login",
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
+                    ks,
+                    ks_path,
                     pass,
                 )
                 .await
@@ -1807,27 +1777,14 @@ pub(super) async fn cmd_identity_login(
     }
     flush_stderr();
 
-    let pre_start_slot = Some(
-        snapshot_kind_slot(
-            &base_client,
-            kind,
-            &mut ks,
-            opts,
-            pass,
-            post_link_ctx,
-            &mut budget,
-        )
-        .await?,
-    );
+    let pre_start_slot =
+        Some(snapshot_kind_slot(&mut ctx, kind, post_link_ctx, &mut budget).await?);
     if budget.is_exhausted() {
         return Err(budget_timeout_error(post_link_ctx));
     }
 
     drive_attempt_to_answer(
-        opts,
-        &base_client,
-        &mut ks,
-        pass,
+        &mut ctx,
         &anchor,
         &attempt_id,
         true,
@@ -1886,8 +1843,9 @@ pub(super) async fn cmd_identity_answer(
             last_post_uncertain: false,
         }));
     }
-    let mut ks = load_keystore_within_budget(opts, pass, &budget).await?;
-    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let ks = load_keystore_within_budget(opts, pass, &budget).await?;
+    let mut ctx = Ctx::from_keystore(opts, pass, ks);
+    let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not signed up; run `hgy signup` and `hgy verify` first",
@@ -1895,20 +1853,16 @@ pub(super) async fn cmd_identity_answer(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
-    let expected_origin = expected_server_origin(&ks, opts);
+    let expected_origin = expected_server_origin(&ctx.ks, opts);
     let anchor = KeystoreIdentityAnchor {
         agent_id,
         agent_raw,
         expected_origin,
-        signing_pubkey: ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
+        signing_pubkey: ctx.ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
     };
-    let client = BbaHttpClient::from_opts(opts);
 
     drive_attempt_to_answer(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         &anchor,
         &attempt_id,
         approve,

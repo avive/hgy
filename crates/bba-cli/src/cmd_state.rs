@@ -13,14 +13,12 @@
 //! `hgy mute ls`).
 
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::personal_state_slot::{decrypt_slot_plain, put_slot_plain};
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, parse_arg_err};
 use bba_crypto::MAX_PERSONAL_STATE_CIPHERTEXT_BYTES;
 use bba_proto::{ErrorCode, PersonalStateViewDto, PutPersonalStateResponseDto, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -249,23 +247,20 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let slot = slot.ok_or_else(|| bad_input("usage: hgy state get <slot>"))?;
     validate_slot_name(&slot)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/state/{slot}");
-    let view: PersonalStateViewDto = match client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let view: PersonalStateViewDto = match ctx.get_json(&path).await {
         Ok(view) => view,
         Err(err) if err.body.code == ErrorCode::NotFound => {
             if !opts.json_output {
@@ -277,7 +272,7 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
         Err(err) => return Err(err),
     };
-    let (plain, version) = decrypt_slot_plain(&agent_id, &device_id, &slot, &ks, &view)?;
+    let (plain, version) = decrypt_slot_plain(&agent_id, &device_id, &slot, &ctx.ks, &view)?;
 
     if opts.json_output {
         let mut out = json!({
@@ -408,18 +403,13 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let effective_expected_version = match expected_version {
         Some(v) => v,
         None => {
             let path = format!("/v1/state/{slot}");
-            match client
-                .authed_get_json::<PersonalStateViewDto>(&path, &mut ks, &opts.keystore_path, pass)
-                .await
-            {
+            match ctx.get_json::<PersonalStateViewDto>(&path).await {
                 Ok(view) => view.version,
                 Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => 0,
                 Err(e) => return Err(e),
@@ -427,10 +417,11 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
     };
 
+    let (client, ks, ks_path, pass) = ctx.parts();
     match put_slot_plain(
-        &client,
-        &mut ks,
-        &opts.keystore_path,
+        client,
+        ks,
+        ks_path,
         pass,
         &slot,
         effective_expected_version,
@@ -486,35 +477,25 @@ async fn cmd_state_sync(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ks
+    let device_id = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/state/{slot}");
 
     for attempt in 0..3 {
-        let view: PersonalStateViewDto = client
-            .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-            .await?;
-        let (plain, cur_version) = decrypt_slot_plain(&agent_id, &device_id, &slot, &ks, &view)?;
-        match put_slot_plain(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-            &slot,
-            cur_version,
-            &plain,
-        )
-        .await
-        {
+        let view: PersonalStateViewDto = ctx.get_json(&path).await?;
+        let (plain, cur_version) =
+            decrypt_slot_plain(&agent_id, &device_id, &slot, &ctx.ks, &view)?;
+        let (client, ks, ks_path, pass) = ctx.parts();
+        match put_slot_plain(client, ks, ks_path, pass, &slot, cur_version, &plain).await {
             Ok(resp) => {
                 emit_sync_output(opts, &resp)?;
                 return Ok(());

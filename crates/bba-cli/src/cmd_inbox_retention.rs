@@ -5,11 +5,9 @@
 //! (`bba-inbox-retention-v2`, permitted even while suspended so agents can shorten retention).
 
 use crate::CmdArgRef::{Long, Value};
-use crate::client::{BbaHttpClient, CliError};
-use crate::keystore::load_keystore;
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
-};
+use crate::client::CliError;
+use crate::ctx::Ctx;
+use crate::{GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device};
 use bba_crypto::SigningAgent;
 use bba_proto::{
     IdKind, InboxRetentionDto, InboxRetentionTier, SetInboxRetentionRequestDto, parse_typed_id,
@@ -46,12 +44,8 @@ async fn cmd_inbox_retention_get(
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("inbox retention get", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let view: InboxRetentionDto = client
-        .authed_get_json("/v1/inbox/retention", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let view: InboxRetentionDto = ctx.get_json("/v1/inbox/retention").await?;
     if opts.json_output {
         crate::print_json(&view)?;
     } else {
@@ -105,9 +99,9 @@ async fn cmd_inbox_retention_set(
         ))
     })?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
@@ -118,22 +112,13 @@ async fn cmd_inbox_retention_set(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let view: InboxRetentionDto = client
-        .authed_put_json(
-            "/v1/inbox/retention",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let view: InboxRetentionDto = ctx.put_json("/v1/inbox/retention", &req).await?;
     if opts.json_output {
         crate::print_json(&view)?;
     } else {

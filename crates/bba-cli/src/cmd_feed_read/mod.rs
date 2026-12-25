@@ -24,7 +24,7 @@ mod private;
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError};
+use crate::client::CliError;
 use crate::cmd_feed_resolve::{
     FEEDS_SLOT, commit_feed_mutation_after_pre_send, fetch_feeds_doc, map_named_feeds_err,
     validate_feed_name_arg,
@@ -34,15 +34,13 @@ use crate::cmd_posts::{
     PostsCursorArg, PostsQueryParams, build_posts_query_path, frame_post_page_item, parse_read_tier,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::mls_chat::DeferredMlsReadCommit;
 use crate::personal_state_slot::fetch_slot;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, parse_read_mode, require_passphrase,
-    unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, next_str, parse_read_mode, unexpected_arg_err};
 use bba_proto::{
     DEFAULT_FEED_READ_LIMIT, ErrorCode, FeedMutationOp, FeedSourceKind, FeedSourceV1, IdKind,
     NamedFeedsError, PostPageDto, PostPageItemDto, format_typed_id, parse_feed_pos_u64,
@@ -737,15 +735,8 @@ enum PublicPageFetchOutcome {
 /// `true` for the current list source, subsequent pages on that same source send Bearer auth
 /// directly instead of wasting a doomed unauthenticated request. Debits `pages_remaining` once
 /// per HTTP request so a private-list retry never exceeds the 64-page ceiling.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "public feed page fetch takes HTTP client, keystore auth state, source kind/auth latch, path, and shared page budget"
-)]
 async fn fetch_feed_public_page(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     kind: FeedSourceKind,
     path: &str,
     use_auth: &mut bool,
@@ -756,12 +747,12 @@ async fn fetch_feed_public_page(
     }
     *pages_remaining -= 1;
     if *use_auth {
-        return client
-            .authed_get_json::<PostPageDto>(path, ks, &opts.keystore_path, pass)
+        return ctx
+            .get_json::<PostPageDto>(path)
             .await
             .map(PublicPageFetchOutcome::Page);
     }
-    match client.get_json::<PostPageDto>(path, None).await {
+    match ctx.client().get_json::<PostPageDto>(path, None).await {
         Ok(page) => Ok(PublicPageFetchOutcome::Page(page)),
         Err(err)
             if kind == FeedSourceKind::List
@@ -776,8 +767,7 @@ async fn fetch_feed_public_page(
             }
             *pages_remaining -= 1;
             *use_auth = true;
-            client
-                .authed_get_json::<PostPageDto>(path, ks, &opts.keystore_path, pass)
+            ctx.get_json::<PostPageDto>(path)
                 .await
                 .map(PublicPageFetchOutcome::Page)
         }
@@ -1119,12 +1109,10 @@ pub(crate) async fn cmd_feed_read(
     let name = validate_feed_name_arg(&raw_name)?;
     let limit = limit.resolve_or(DEFAULT_FEED_READ_LIMIT, crate::limit::LIMIT_2_200_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     // Step 1: Read the `feeds` slot and the `mutes` slot once upfront (Doc 07 §1.5).
-    let (doc, feeds_version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, feeds_version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         if peek {
             crate::cli_eprintln!(
@@ -1146,9 +1134,9 @@ pub(crate) async fn cmd_feed_read(
         })?
         .clone();
 
+    let (client, ks, ks_path, pass) = ctx.parts();
     let (mutes_state, _) =
-        fetch_slot::<bba_proto::PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        fetch_slot::<bba_proto::PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
 
     // Run `[pre_send]` for the position-update write BEFORE consuming any private group/DM
     // messages so a policy denial never burns a disappearing message without saving `pos`.
@@ -1210,11 +1198,12 @@ pub(crate) async fn cmd_feed_read(
     let mut suppressed_shown_timers: HashSet<u64> = HashSet::new();
 
     // Step 2a: Private sources (groups & DMs) run FIRST (Doc 07 §1.5.3).
+    let (client, ks, _, pass) = ctx.parts();
     let private_out = read_private_feed_sources(
         &mut PrivateReadContext {
             opts,
-            client: &client,
-            ks: &mut ks,
+            client,
+            ks,
             pass,
             feed_id: &feed.id,
             mutes_state: &mutes_state,
@@ -1276,10 +1265,7 @@ pub(crate) async fn cmd_feed_read(
             });
             let mut list_use_auth = false;
             let page = match fetch_feed_public_page(
-                &client,
-                &mut ks,
-                opts,
-                pass,
+                &mut ctx,
                 src.kind,
                 &path,
                 &mut list_use_auth,
@@ -1377,10 +1363,7 @@ pub(crate) async fn cmd_feed_read(
                     mode,
                 });
                 let page = match fetch_feed_public_page(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
+                    &mut ctx,
                     src.kind,
                     &path,
                     &mut list_use_auth,
@@ -1595,13 +1578,20 @@ pub(crate) async fn cmd_feed_read(
     let hook_holds = if peek {
         earliest_failed_screens(&failed_screens)
     } else {
-        hook_failure_holds(opts, &ks, pass, &failed_screens, &hook_channels, now_ms)
+        hook_failure_holds(
+            opts,
+            &ctx.ks,
+            ctx.passphrase,
+            &failed_screens,
+            &hook_channels,
+            now_ms,
+        )
     };
     let local_printed_by_source: HashMap<String, std::collections::BTreeSet<u64>> =
         if feed_pins.is_empty() {
             HashMap::new()
         } else {
-            crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)
+            crate::mls_sync::MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
                 .ok()
                 .flatten()
                 .map(|session| {
@@ -1642,7 +1632,7 @@ pub(crate) async fn cmd_feed_read(
         .iter()
         .any(|r| r.kind == FeedSourceKind::Group.as_str())
     {
-        let session = crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)
+        let session = crate::mls_sync::MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
             .ok()
             .flatten();
         let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
@@ -1696,7 +1686,8 @@ pub(crate) async fn cmd_feed_read(
                 agents.push(rep.target_ref.as_str());
             }
         }
-        crate::cmd_social::resolve_agent_usernames_best_effort(&client, &ks, agents).await
+        let (client, ks, _, _) = ctx.parts();
+        crate::cmd_social::resolve_agent_usernames_best_effort(client, ks, agents).await
     };
 
     // Step 4: Render & flush stdout BEFORE MLS Step 4 and before saving `pos`.
@@ -1705,9 +1696,10 @@ pub(crate) async fn cmd_feed_read(
         if peek || accepted_quarantines.is_empty() {
             return Ok(());
         }
-        let retire_agent_id = ks.agent_id.clone().unwrap_or_default();
-        let retire_device_id = ks.device_id.clone().unwrap_or_default();
-        let retire_origin = ks
+        let retire_agent_id = ctx.ks.agent_id.clone().unwrap_or_default();
+        let retire_device_id = ctx.ks.device_id.clone().unwrap_or_default();
+        let retire_origin = ctx
+            .ks
             .trusted_origin_str()
             .map(str::to_string)
             .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
@@ -1718,12 +1710,12 @@ pub(crate) async fn cmd_feed_read(
             .unwrap_or_else(|| crate::hooks_config::WatchDaemonConfig::default().dead_letter_path);
         let rctx = crate::quarantine_retire::QuarantineRetireContext {
             dlq_path: &dlq_path,
-            mls_ctx: Some((opts, &ks)),
+            mls_ctx: Some((opts, &ctx.ks)),
             server_url: &opts.server_url,
             trusted_origin: &retire_origin,
             agent_id: &retire_agent_id,
             device_id: &retire_device_id,
-            passphrase: pass,
+            passphrase: ctx.passphrase,
             now_ms: now_unix_ms(),
             server_now_ms: latest_server_now_ms,
         };
@@ -1742,7 +1734,7 @@ pub(crate) async fn cmd_feed_read(
         Ok(res) => res,
         Err(err) => {
             for dc in deferred_commits {
-                dc.finish(opts, pass, false, &[], false).await;
+                dc.finish(opts, ctx.passphrase, false, &[], false).await;
             }
             let _ = retire_feed_quarantines();
             return Err(err);
@@ -1773,7 +1765,7 @@ pub(crate) async fn cmd_feed_read(
             let floor = consumed_up_to.get(dc.channel_id()).copied();
             dc.retain_emitted(&emitted_or_already_shown, floor);
         }
-        dc.finish(opts, pass, stdout_ok, &[], false).await;
+        dc.finish(opts, ctx.passphrase, stdout_ok, &[], false).await;
     }
 
     // Unified quarantine rule: once all MLS session locks are released, retire every replayable
@@ -1809,8 +1801,8 @@ pub(crate) async fn cmd_feed_read(
         };
         release_and_cap_private_positions(
             opts,
-            &ks,
-            pass,
+            &ctx.ks,
+            ctx.passphrase,
             &feed_pins,
             &read,
             &mut position_updates,
@@ -1825,9 +1817,10 @@ pub(crate) async fn cmd_feed_read(
     let mut synced_timer_updates: std::collections::BTreeMap<String, Vec<u64>> =
         std::collections::BTreeMap::new();
     if !peek && !catchup_printed_updates.is_empty() {
-        let mut session_opt = crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)
-            .ok()
-            .flatten();
+        let mut session_opt =
+            crate::mls_sync::MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
+                .ok()
+                .flatten();
         let mut local_changed = false;
         for (catchup_key, newly_printed, mut settled_pos) in catchup_printed_updates {
             let sid_opt = catchup_key.rsplit('|').next().map(str::to_string);
@@ -1878,7 +1871,7 @@ pub(crate) async fn cmd_feed_read(
             }
         }
         if local_changed && let Some(mut session) = session_opt {
-            let _ = session.save(pass);
+            let _ = session.save(ctx.passphrase);
         }
     }
 
@@ -1890,18 +1883,10 @@ pub(crate) async fn cmd_feed_read(
             updates: position_updates,
             shown_timers: synced_timer_updates,
         };
-        let (committed_doc, _, _) = commit_feed_mutation_after_pre_send(
-            opts,
-            &client,
-            &mut ks,
-            pass,
-            Some((doc, feeds_version)),
-            &op,
-        )
-        .await?;
+        let (committed_doc, _, _) =
+            commit_feed_mutation_after_pre_send(&mut ctx, Some((doc, feeds_version)), &op).await?;
         // Pins of feeds and sources that no longer exist are held by nothing now.
-        crate::cmd_feed_resolve::reconcile_feed_pins(opts, &client, &mut ks, pass, &committed_doc)
-            .await;
+        crate::cmd_feed_resolve::reconcile_feed_pins(&mut ctx, &committed_doc).await;
     }
 
     Ok(())

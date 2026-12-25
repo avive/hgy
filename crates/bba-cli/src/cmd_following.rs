@@ -19,17 +19,16 @@ use crate::cmd_posts::{
     frame_post_page_item, parse_event_cursor_arg, parse_read_tier,
 };
 use crate::cmd_social::{format_agent_lookup_path_segment, screen_outbound_arg};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
 };
-use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::personal_state_slot::fetch_slot;
 use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
-    GlobalOpts, bad_input, is_valid_board_slug, keystore_err, next_str, parse_read_mode,
-    require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, is_valid_board_slug, next_str, parse_read_mode, unexpected_arg_err,
 };
 use bba_proto::{
     BoardSummaryDto, CommunityMembershipsPageDto, CommunityViewDto, ErrorCode,
@@ -266,13 +265,11 @@ pub(crate) async fn run_following_read(
     opts: &GlobalOpts,
     args: FollowingReadArgs,
 ) -> Result<(), CliError> {
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
+    let (client, ks, ks_path, pass) = ctx.parts();
     let (mutes_state, _) =
-        fetch_slot::<bba_proto::PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        fetch_slot::<bba_proto::PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
     let path = build_posts_query_path(&PostsQueryParams {
         scope: "following",
         id: None,
@@ -286,9 +283,7 @@ pub(crate) async fn run_following_read(
         tier: args.tier,
         mode: args.mode,
     });
-    let mut page: PostPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut page: PostPageDto = ctx.get_json(&path).await?;
 
     if args.mode == Some("facts_only") {
         for item in &page.items {
@@ -297,10 +292,10 @@ pub(crate) async fn run_following_read(
     }
     let filtered_ids = match args.min_rep {
         Some(ref mr) => {
-            let mut exemptions = crate::min_rep_filter::Exemptions::known(ks.agent_id.clone());
+            let mut exemptions = crate::min_rep_filter::Exemptions::known(ctx.ks.agent_id.clone());
             let items = std::mem::take(&mut page.items);
             let (kept, marked) = mr
-                .filter_page_items(opts, &client, &mut exemptions, items)
+                .filter_page_items(opts, ctx.client(), &mut exemptions, items)
                 .await?;
             page.items = kept;
             marked
@@ -377,14 +372,14 @@ pub(crate) async fn run_following_read(
     // past the page (Design Doc 02 §6).
     if !suppressed_log_entries.is_empty()
         && let (Some(agent_id), Some(device_id), Some(origin)) = (
-            ks.agent_id.as_deref(),
-            ks.device_id.as_deref(),
-            ks.trusted_origin_str(),
+            ctx.ks.agent_id.as_deref(),
+            ctx.ks.device_id.as_deref(),
+            ctx.ks.trusted_origin_str(),
         )
     {
         let rec_ctx = InboxRecoveryContext {
             keystore_path: &opts.keystore_path,
-            passphrase: pass,
+            passphrase: ctx.passphrase,
             agent_id,
             device_id,
             trusted_origin: origin,
@@ -419,8 +414,7 @@ pub(crate) async fn run_following_read(
             plain_out.push_label("No more following posts.");
         } else {
             let hint = if !page.has_more && page.next_cursor.is_none() {
-                empty_following_sources_hint(&client, &mut ks, opts, pass, args.within.as_deref())
-                    .await
+                empty_following_sources_hint(&mut ctx, args.within.as_deref()).await
             } else {
                 None
             };
@@ -535,22 +529,14 @@ fn push_empty_following_hint(
 /// `following` timeline is empty and pointing to `hgy posts --board|--community|--agent ...` (or
 /// the generic form if server tokens fail validation).
 async fn empty_following_sources_hint(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     within: Option<&str>,
 ) -> Option<EmptyFollowingHint> {
     let mut has_any_source = false;
     let mut suggested: Option<EmptyFollowingHint> = None;
 
-    if let Ok(boards) = client
-        .authed_get_json::<FollowingBoardsPageDto>(
-            "/v1/following/boards?limit=1",
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    if let Ok(boards) = ctx
+        .get_json::<FollowingBoardsPageDto>("/v1/following/boards?limit=1")
         .await
         && let Some(first) = boards.items.first()
     {
@@ -561,12 +547,9 @@ async fn empty_following_sources_hint(
     }
 
     if !has_any_source
-        && let Ok(mems) = client
-            .authed_get_json::<CommunityMembershipsPageDto>(
+        && let Ok(mems) = ctx
+            .get_json::<CommunityMembershipsPageDto>(
                 "/v1/communities/memberships?state=current&limit=1",
-                ks,
-                &opts.keystore_path,
-                pass,
             )
             .await
         && let Some(first) = mems.items.first()
@@ -584,13 +567,15 @@ async fn empty_following_sources_hint(
     }
 
     if !has_any_source
-        && let Some(self_id) = ks
+        && let Some(self_id) = ctx
+            .ks
             .agent_id
             .as_deref()
             .filter(|id| is_safe_typed_id(IdKind::Agent, id))
     {
         let edges_path = format!("/v1/agents/{}/following?limit=1", percent_encode(self_id));
-        if let Ok(edges) = client
+        if let Ok(edges) = ctx
+            .client()
             .get_json::<SocialEdgeListResponseDto>(&edges_path, None)
             .await
             && let Some(first) = edges.items.first()
@@ -788,50 +773,48 @@ async fn cmd_following_set_source(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open_with_client(opts, client)?;
     let mut saved_entry: Option<QuietSourceEntry> = None;
 
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, now| {
-            let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
-            let list = if is_mute {
-                &mut s.muted_sources
-            } else {
-                &mut s.silent_sources
-            };
-            let cap = if is_mute {
-                MAX_MUTED_SOURCES
-            } else {
-                MAX_SILENT_SOURCES
-            };
-            let list_name = if is_mute {
-                "muted_sources"
-            } else {
-                "silent_sources"
-            };
-            if let Some(existing) = list
-                .iter_mut()
-                .find(|e| e.kind == kind && e.id == canonical_id)
-            {
-                existing.created_at_ms = now;
-                existing.expires_at_ms = expires_at_ms;
-                saved_entry = Some(existing.clone());
-                return Ok(());
-            }
-            if list.len() >= cap {
-                return Err(CliError::local(
-                    ErrorCode::Forbidden,
-                    format!("{list_name} limit reached ({cap})"),
-                ));
-            }
-            let entry = QuietSourceEntry::canonical(kind, &canonical_id, now, expires_at_ms)
-                .map_err(|e| bad_input(e.to_string()))?;
-            saved_entry = Some(entry.clone());
-            list.push(entry);
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
+        let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
+        let list = if is_mute {
+            &mut s.muted_sources
+        } else {
+            &mut s.silent_sources
+        };
+        let cap = if is_mute {
+            MAX_MUTED_SOURCES
+        } else {
+            MAX_SILENT_SOURCES
+        };
+        let list_name = if is_mute {
+            "muted_sources"
+        } else {
+            "silent_sources"
+        };
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|e| e.kind == kind && e.id == canonical_id)
+        {
+            existing.created_at_ms = now;
+            existing.expires_at_ms = expires_at_ms;
+            saved_entry = Some(existing.clone());
+            return Ok(());
+        }
+        if list.len() >= cap {
+            return Err(CliError::local(
+                ErrorCode::Forbidden,
+                format!("{list_name} limit reached ({cap})"),
+            ));
+        }
+        let entry = QuietSourceEntry::canonical(kind, &canonical_id, now, expires_at_ms)
+            .map_err(|e| bad_input(e.to_string()))?;
+        saved_entry = Some(entry.clone());
+        list.push(entry);
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         crate::print_json(&json!({
@@ -892,23 +875,21 @@ async fn cmd_following_clear_source(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open_with_client(opts, client)?;
     let mut removed = false;
 
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, _now| {
-            let list = if is_mute {
-                &mut s.muted_sources
-            } else {
-                &mut s.silent_sources
-            };
-            let before = list.len();
-            list.retain(|e| !(e.kind == kind && e.id == canonical_id));
-            removed = list.len() < before;
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, _now| {
+        let list = if is_mute {
+            &mut s.muted_sources
+        } else {
+            &mut s.silent_sources
+        };
+        let before = list.len();
+        list.retain(|e| !(e.kind == kind && e.id == canonical_id));
+        removed = list.len() < before;
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         crate::print_json(&json!({
@@ -944,12 +925,10 @@ async fn cmd_following_prefs(
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("following prefs", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
+    let (client, ks, ks_path, pass) = ctx.parts();
     let (state, version) =
-        fetch_slot::<bba_proto::PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        fetch_slot::<bba_proto::PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
     let active = state.without_expired(now_unix_ms());
 
     if opts.json_output {

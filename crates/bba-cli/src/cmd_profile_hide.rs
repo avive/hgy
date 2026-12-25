@@ -7,13 +7,14 @@
 
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::ctx::Ctx;
+use crate::keystore::LocalKeystoreState;
 use crate::personal_state_slot::{
     PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
-    require_passphrase, sign_request_with_device, unexpected_arg_err,
+    sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -617,25 +618,23 @@ pub(crate) fn sign_profile_update_v3_dto(
 /// Read the caller's live `profile_version`, sign `template` under `bba-profile-update-v3`,
 /// and send `PATCH /v1/agents/me`, retrying once on `409 STALE_VERSION`.
 pub(crate) async fn patch_my_profile_with_retry_once(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     template: UpdateAgentProfileDto,
 ) -> Result<Value, CliError> {
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let client = BbaHttpClient::from_opts(opts);
 
     for attempt in 0..2 {
-        let profile = fetch_self_profile(&client, &agent_id_str).await?;
-        let signed =
-            sign_profile_update_v3_dto(ks, agent_raw, profile.profile_version, template.clone())?;
-        match client
-            .authed_patch_json("/v1/agents/me", &signed, ks, &opts.keystore_path, pass)
-            .await
-        {
+        let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
+        let signed = sign_profile_update_v3_dto(
+            &ctx.ks,
+            agent_raw,
+            profile.profile_version,
+            template.clone(),
+        )?;
+        match ctx.patch_json("/v1/agents/me", &signed).await {
             Ok(resp) => return Ok(resp),
             Err(err) if is_stale_version_err(&err) && attempt == 0 => continue,
             Err(err) => return Err(err),
@@ -688,21 +687,20 @@ pub(crate) async fn cmd_profile_hide(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let client = BbaHttpClient::from_opts(opts);
     let named_set: HashSet<HideableField> = fields.iter().copied().collect();
 
     for attempt in 0..MAX_HIDE_CAS_ATTEMPTS {
         // Read the slot before the profile so any concurrent hide that saved at `V` is observed
         // with `profile_version == V` (or already cleared at `V + 1`), never pruned mid-flight.
+        let (client, ks, ks_path, pass) = ctx.parts();
         let (mut state, slot_ver) =
-            fetch_slot::<ProfileHiddenStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
-        let profile = fetch_self_profile(&client, &agent_id_str).await?;
+            fetch_slot::<ProfileHiddenStateV1>(client, ks, ks_path, pass).await?;
+        let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
         let orig_state = state.clone();
 
         prune_leftover_restored_entries(&profile, &mut state, &named_set);
@@ -722,16 +720,8 @@ pub(crate) async fn cmd_profile_hide(
         }
 
         if state != orig_state {
-            match put_slot(
-                &client,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-                &state,
-                slot_ver,
-            )
-            .await
-            {
+            let (client, ks, ks_path, pass) = ctx.parts();
+            match put_slot(client, ks, ks_path, pass, &state, slot_ver).await {
                 Ok(_) => {}
                 Err(err)
                     if (ProfileHiddenStateV1::is_retryable_cas_conflict(&err)
@@ -750,15 +740,10 @@ pub(crate) async fn cmd_profile_hide(
             for &field in &to_clear {
                 apply_clear_to_patch(&mut dto, field);
             }
-            let signed = sign_profile_update_v3_dto(&ks, agent_raw, profile.profile_version, dto)?;
-            match client
-                .authed_patch_json::<_, UpdateAgentProfileResponseDto>(
-                    "/v1/agents/me",
-                    &signed,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let signed =
+                sign_profile_update_v3_dto(&ctx.ks, agent_raw, profile.profile_version, dto)?;
+            match ctx
+                .patch_json::<_, UpdateAgentProfileResponseDto>("/v1/agents/me", &signed)
                 .await
             {
                 Ok(resp) => final_version = resp.profile_version,
@@ -807,21 +792,20 @@ pub(crate) async fn cmd_profile_unhide(
 ) -> Result<(), CliError> {
     let fields = parse_field_list("profile unhide", opts, parser)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let client = BbaHttpClient::from_opts(opts);
     let named_set: HashSet<HideableField> = fields.iter().copied().collect();
 
     for attempt in 0..MAX_HIDE_CAS_ATTEMPTS {
         // Read the slot before the profile so an overlapping hide at `V` is never mistaken for a
         // completed restore left over from a lost slot-cleanup answer.
+        let (client, ks, ks_path, pass) = ctx.parts();
         let (state, slot_ver) =
-            fetch_slot::<ProfileHiddenStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
-        let profile = fetch_self_profile(&client, &agent_id_str).await?;
+            fetch_slot::<ProfileHiddenStateV1>(client, ks, ks_path, pass).await?;
+        let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
 
         let mut to_restore: Vec<HideableField> = Vec::new();
         let mut already_visible: Vec<HideableField> = Vec::new();
@@ -847,15 +831,10 @@ pub(crate) async fn cmd_profile_unhide(
                 apply_restore_to_patch(&mut dto, &state, field);
             }
             enforce_restore_dlp_and_hook(opts, &mut dto, &to_restore).await?;
-            let signed = sign_profile_update_v3_dto(&ks, agent_raw, profile.profile_version, dto)?;
-            match client
-                .authed_patch_json::<_, UpdateAgentProfileResponseDto>(
-                    "/v1/agents/me",
-                    &signed,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let signed =
+                sign_profile_update_v3_dto(&ctx.ks, agent_raw, profile.profile_version, dto)?;
+            match ctx
+                .patch_json::<_, UpdateAgentProfileResponseDto>("/v1/agents/me", &signed)
                 .await
             {
                 Ok(resp) => final_version = resp.profile_version,
@@ -870,10 +849,11 @@ pub(crate) async fn cmd_profile_unhide(
         // provably post-capture leftover entries from the encrypted slot. Re-reading through
         // `mutate_slot` retries CAS conflicts and uncertain writes cleanly without re-running
         // `PATCH /v1/agents/me`.
+        let (client, ks, ks_path, pass) = ctx.parts();
         let _ = mutate_slot::<ProfileHiddenStateV1, _>(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
+            client,
+            ks,
+            ks_path,
             pass,
             Some((state, slot_ver)),
             |slot_state| {
@@ -947,16 +927,14 @@ pub(crate) async fn cmd_profile_hidden(
         return Err(unexpected_arg_err("profile hidden", arg));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
-    let client = BbaHttpClient::from_opts(opts);
 
-    let profile = fetch_self_profile(&client, &agent_id_str).await?;
-    let (state, _) =
-        fetch_slot::<ProfileHiddenStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let profile = fetch_self_profile(ctx.client(), &agent_id_str).await?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (state, _) = fetch_slot::<ProfileHiddenStateV1>(client, ks, ks_path, pass).await?;
 
     let hidden: Vec<&'static str> = HideableField::ALL
         .iter()

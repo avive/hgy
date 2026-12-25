@@ -8,10 +8,11 @@
 
 use crate::CmdArgRef::{Long, Value};
 use crate::client::{BbaHttpClient, CliError};
+use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::personal_state_slot::{fetch_slot, mutate_slot};
-use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, require_passphrase};
+use crate::{GlobalOpts, bad_input, next_parse, next_str};
 use bba_proto::{
     DmArchiveEntry, DmMuteEntry, ErrorCode, MAX_MUTED_ACCOUNTS, MAX_MUTED_KEYWORD_BYTES,
     MAX_MUTED_KEYWORD_RAW_BYTES, MAX_MUTED_KEYWORDS, MAX_MUTED_TAGS, MutedAccountEntry,
@@ -74,15 +75,13 @@ fn sanitize_and_validate_keyword(raw: &str) -> Result<String, CliError> {
 /// Apply one CAS-safe read-modify-write mutation to `PUT/GET /v1/state/mutes`, retrying cleanly
 /// on concurrent `409 CONFLICT` or uncertain writes up to 3 attempts.
 pub(crate) async fn mutate_mutes_state<F>(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     mut apply: F,
 ) -> Result<(PersonalMutesStateV1, u64), CliError>
 where
     F: FnMut(&mut PersonalMutesStateV1, u64) -> Result<(), CliError>,
 {
+    let (client, ks, ks_path, pass) = ctx.parts();
     let outcome =
         mutate_slot::<PersonalMutesStateV1, _>(client, ks, ks_path, pass, None, |state| {
             let before = state.clone();
@@ -166,39 +165,37 @@ async fn cmd_mute_account(
     let duration_ms = parse_mute_duration_ms(&duration_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let client = BbaHttpClient::from_opts(opts);
     let (_, canonical_agent_id) =
-        crate::cmd_social::resolve_target_agent_id(&client, &raw_target).await?;
+        crate::cmd_social::resolve_target_agent_id(ctx.client(), &raw_target).await?;
 
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, now| {
-            let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
-            if let Some(existing) = s
-                .muted_accounts
-                .iter_mut()
-                .find(|e| e.agent_id == canonical_agent_id)
-            {
-                existing.expires_at_ms = expires_at_ms;
-                return Ok(());
-            }
-            if s.muted_accounts.len() >= MAX_MUTED_ACCOUNTS {
-                return Err(CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!("muted_accounts limit reached ({MAX_MUTED_ACCOUNTS})"),
-                ));
-            }
-            s.muted_accounts.push(MutedAccountEntry {
-                agent_id: canonical_agent_id.clone(),
-                created_at_ms: now,
-                expires_at_ms,
-            });
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
+        let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
+        if let Some(existing) = s
+            .muted_accounts
+            .iter_mut()
+            .find(|e| e.agent_id == canonical_agent_id)
+        {
+            existing.expires_at_ms = expires_at_ms;
+            return Ok(());
+        }
+        if s.muted_accounts.len() >= MAX_MUTED_ACCOUNTS {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                format!("muted_accounts limit reached ({MAX_MUTED_ACCOUNTS})"),
+            ));
+        }
+        s.muted_accounts.push(MutedAccountEntry {
+            agent_id: canonical_agent_id.clone(),
+            created_at_ms: now,
+            expires_at_ms,
+        });
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -241,40 +238,37 @@ async fn cmd_mute_keyword(
     let clean_phrase = sanitize_and_validate_keyword(&raw_phrase)?;
     let dedup_lower = clean_phrase.to_lowercase();
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, now| {
-            let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
-            if let Some(existing) = s.muted_keywords.iter_mut().find(|e| {
-                e.case_sensitive == case_sensitive
-                    && if case_sensitive {
-                        e.phrase == clean_phrase
-                    } else {
-                        e.phrase.to_lowercase() == dedup_lower
-                    }
-            }) {
-                existing.phrase = clean_phrase.clone();
-                existing.expires_at_ms = expires_at_ms;
-                return Ok(());
-            }
-            if s.muted_keywords.len() >= MAX_MUTED_KEYWORDS {
-                return Err(CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!("muted_keywords limit reached ({MAX_MUTED_KEYWORDS})"),
-                ));
-            }
-            s.muted_keywords.push(MutedKeywordEntry {
-                phrase: clean_phrase.clone(),
-                case_sensitive,
-                created_at_ms: now,
-                expires_at_ms,
-            });
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
+        let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
+        if let Some(existing) = s.muted_keywords.iter_mut().find(|e| {
+            e.case_sensitive == case_sensitive
+                && if case_sensitive {
+                    e.phrase == clean_phrase
+                } else {
+                    e.phrase.to_lowercase() == dedup_lower
+                }
+        }) {
+            existing.phrase = clean_phrase.clone();
+            existing.expires_at_ms = expires_at_ms;
+            return Ok(());
+        }
+        if s.muted_keywords.len() >= MAX_MUTED_KEYWORDS {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                format!("muted_keywords limit reached ({MAX_MUTED_KEYWORDS})"),
+            ));
+        }
+        s.muted_keywords.push(MutedKeywordEntry {
+            phrase: clean_phrase.clone(),
+            case_sensitive,
+            created_at_ms: now,
+            expires_at_ms,
+        });
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -313,31 +307,28 @@ async fn cmd_mute_tag(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let norm_tag = normalize_single_tag(&raw_tag)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, now| {
-            let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
-            if let Some(existing) = s.muted_tags.iter_mut().find(|e| e.tag == norm_tag) {
-                existing.expires_at_ms = expires_at_ms;
-                return Ok(());
-            }
-            if s.muted_tags.len() >= MAX_MUTED_TAGS {
-                return Err(CliError::local(
-                    ErrorCode::InvalidInput,
-                    format!("muted_tags limit reached ({MAX_MUTED_TAGS})"),
-                ));
-            }
-            s.muted_tags.push(MutedTagEntry {
-                tag: norm_tag.clone(),
-                created_at_ms: now,
-                expires_at_ms,
-            });
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
+        let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
+        if let Some(existing) = s.muted_tags.iter_mut().find(|e| e.tag == norm_tag) {
+            existing.expires_at_ms = expires_at_ms;
+            return Ok(());
+        }
+        if s.muted_tags.len() >= MAX_MUTED_TAGS {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                format!("muted_tags limit reached ({MAX_MUTED_TAGS})"),
+            ));
+        }
+        s.muted_tags.push(MutedTagEntry {
+            tag: norm_tag.clone(),
+            created_at_ms: now,
+            expires_at_ms,
+        });
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -364,13 +355,10 @@ async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let (state, version) =
-        fetch_slot::<PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
-    let (dm_prefs, _) =
-        fetch_slot::<PersonalDmPrefsStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let mut ctx = Ctx::open(opts)?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (state, version) = fetch_slot::<PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
+    let (dm_prefs, _) = fetch_slot::<PersonalDmPrefsStateV1>(client, ks, ks_path, pass).await?;
     let now_ms = now_unix_ms();
     let shown_mutes = if include_expired {
         state
@@ -466,20 +454,19 @@ async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("mute sync", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
+    let (client, ks, ks_path, pass) = ctx.parts();
     let (existing_dm_prefs, existing_dm_prefs_ver) =
-        fetch_slot::<PersonalDmPrefsStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
+        fetch_slot::<PersonalDmPrefsStateV1>(client, ks, ks_path, pass).await?;
     let dm_prefs_version = if existing_dm_prefs_ver > 0
         || !existing_dm_prefs.archived_dms.is_empty()
         || !existing_dm_prefs.muted_dms.is_empty()
     {
         let dp_outcome = mutate_slot::<PersonalDmPrefsStateV1, _>(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
+            client,
+            ks,
+            ks_path,
             pass,
             Some((existing_dm_prefs, existing_dm_prefs_ver)),
             |dp| {
@@ -492,18 +479,12 @@ async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     } else {
         None
     };
-    let mutes_outcome = mutate_slot::<PersonalMutesStateV1, _>(
-        &client,
-        &mut ks,
-        &opts.keystore_path,
-        pass,
-        None,
-        |s| {
+    let mutes_outcome =
+        mutate_slot::<PersonalMutesStateV1, _>(client, ks, ks_path, pass, None, |s| {
             s.prune_expired(now_unix_ms());
             Ok(true)
-        },
-    )
-    .await?;
+        })
+        .await?;
     let version = mutes_outcome.version;
 
     if opts.json_output {
@@ -565,24 +546,22 @@ async fn cmd_unmute_account(
     let raw_target =
         target.ok_or_else(|| bad_input("usage: hgy unmute account <agt_id|@username>"))?;
     crate::cmd_social::validate_agent_target_syntax(&raw_target)?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let client = BbaHttpClient::from_opts(opts);
     let (_, canonical_agent_id) =
-        crate::cmd_social::resolve_target_agent_id(&client, &raw_target).await?;
+        crate::cmd_social::resolve_target_agent_id(ctx.client(), &raw_target).await?;
 
     let mut removed = false;
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, _| {
-            let before = s.muted_accounts.len();
-            s.muted_accounts
-                .retain(|e| e.agent_id != canonical_agent_id);
-            removed = s.muted_accounts.len() < before;
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, _| {
+        let before = s.muted_accounts.len();
+        s.muted_accounts
+            .retain(|e| e.agent_id != canonical_agent_id);
+        removed = s.muted_accounts.len() < before;
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -621,29 +600,26 @@ async fn cmd_unmute_keyword(
     }
     let lower = clean_phrase.to_lowercase();
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut removed = false;
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, _| {
-            let before = s.muted_keywords.len();
-            s.muted_keywords.retain(|e| {
-                let matches_mode = match case_sensitive {
-                    Some(cs) => e.case_sensitive == cs,
-                    None => true,
-                };
-                let matches_phrase = match case_sensitive {
-                    Some(true) => e.phrase == clean_phrase,
-                    _ => e.phrase.to_lowercase() == lower,
-                };
-                !(matches_phrase && matches_mode)
-            });
-            removed = s.muted_keywords.len() < before;
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, _| {
+        let before = s.muted_keywords.len();
+        s.muted_keywords.retain(|e| {
+            let matches_mode = match case_sensitive {
+                Some(cs) => e.case_sensitive == cs,
+                None => true,
+            };
+            let matches_phrase = match case_sensitive {
+                Some(true) => e.phrase == clean_phrase,
+                _ => e.phrase.to_lowercase() == lower,
+            };
+            !(matches_phrase && matches_mode)
+        });
+        removed = s.muted_keywords.len() < before;
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -679,19 +655,16 @@ async fn cmd_unmute_tag(
     let norm_tag = normalize_single_tag(&raw_tag)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut removed = false;
-    let (_state, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, _| {
-            let before = s.muted_tags.len();
-            s.muted_tags.retain(|e| e.tag != norm_tag);
-            removed = s.muted_tags.len() < before;
-            Ok(())
-        })
-        .await?;
+    let (_state, version) = mutate_mutes_state(&mut ctx, |s, _| {
+        let before = s.muted_tags.len();
+        s.muted_tags.retain(|e| e.tag != norm_tag);
+        removed = s.muted_tags.len() < before;
+        Ok(())
+    })
+    .await?;
 
     if opts.json_output {
         println!(
@@ -738,11 +711,9 @@ async fn cmd_inbox_filter_status(
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("inbox filter status", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let (state, version) =
-        fetch_slot::<PersonalMutesStateV1>(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let mut ctx = Ctx::open(opts)?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let (state, version) = fetch_slot::<PersonalMutesStateV1>(client, ks, ks_path, pass).await?;
     let qf = state.quality_filter;
 
     if opts.json_output {
@@ -829,26 +800,23 @@ async fn cmd_inbox_filter_set(
         None => None,
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (updated, version) =
-        mutate_mutes_state(&client, &mut ks, &opts.keystore_path, pass, |s, _| {
-            if enable {
-                s.quality_filter.enabled = true;
-            } else if disable {
-                s.quality_filter.enabled = false;
-            }
-            if let Some(score) = min_rep {
-                s.quality_filter.min_reputation_score = score;
-            }
-            if let Some(ref lanes) = parsed_lanes {
-                s.quality_filter.apply_lanes = lanes.clone();
-            }
-            Ok(())
-        })
-        .await?;
+    let (updated, version) = mutate_mutes_state(&mut ctx, |s, _| {
+        if enable {
+            s.quality_filter.enabled = true;
+        } else if disable {
+            s.quality_filter.enabled = false;
+        }
+        if let Some(score) = min_rep {
+            s.quality_filter.min_reputation_score = score;
+        }
+        if let Some(ref lanes) = parsed_lanes {
+            s.quality_filter.apply_lanes = lanes.clone();
+        }
+        Ok(())
+    })
+    .await?;
 
     let qf = updated.quality_filter;
     if opts.json_output {

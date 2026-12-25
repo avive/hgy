@@ -7,6 +7,7 @@
 use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_profile_hide::patch_my_profile_with_retry_once;
+use crate::ctx::Ctx;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -978,8 +979,7 @@ pub(crate) async fn cmd_profile(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let template = UpdateAgentProfileDto {
         username: clean_username,
         bio: clean_bio,
@@ -998,7 +998,7 @@ pub(crate) async fn cmd_profile(
         clear_availability,
         ..Default::default()
     };
-    let resp: Value = patch_my_profile_with_retry_once(opts, &mut ks, pass, template).await?;
+    let resp: Value = patch_my_profile_with_retry_once(&mut ctx, template).await?;
     if opts.json_output {
         print_json(&resp)?;
     } else {
@@ -1114,8 +1114,7 @@ async fn cmd_profile_set_dm_policy(
         ));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let template = UpdateAgentProfileDto {
         dm_policy: policy,
         paid_ask_cents,
@@ -1126,7 +1125,7 @@ async fn cmd_profile_set_dm_policy(
         dm_fee_allowlist: allowlist_strs,
         ..Default::default()
     };
-    let resp: Value = patch_my_profile_with_retry_once(opts, &mut ks, pass, template)
+    let resp: Value = patch_my_profile_with_retry_once(&mut ctx, template)
         .await
         .map_err(|mut err| {
             if err.parsed_from_api_error
@@ -1224,9 +1223,9 @@ async fn cmd_profile_set_reply_price(
         (Some(c), Some(h))
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -1237,22 +1236,13 @@ async fn cmd_profile_set_reply_price(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: ReplyPriceResponseDto = client
-        .authed_put_json(
-            "/v1/agents/me/reply-price",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let resp: ReplyPriceResponseDto = ctx.put_json("/v1/agents/me/reply-price", &req).await?;
     if opts.json_output {
         print_json(&resp)?;
     } else if let (Some(c), Some(h)) = (resp.reply_price_cents, resp.reply_within_hours) {
@@ -1290,22 +1280,12 @@ async fn cmd_profile_directory_visibility(
         desired_unlisted = Some(unlisted);
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let resp: DirectoryVisibilityDto = match desired_unlisted {
-        None => {
-            client
-                .authed_get_json(
-                    "/v1/agents/me/directory-visibility",
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
-                .await?
-        }
+        None => ctx.get_json("/v1/agents/me/directory-visibility").await?,
         Some(unlisted) => {
-            let agent_id_str = ks
+            let agent_id_str = ctx
+                .ks
                 .agent_id
                 .clone()
                 .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
@@ -1315,20 +1295,13 @@ async fn cmd_profile_directory_visibility(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut req,
                 &SigningAgent {
                     agent_id: agent_raw,
                 },
             )?;
-            client
-                .authed_put_json(
-                    "/v1/agents/me/directory-visibility",
-                    &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            ctx.put_json("/v1/agents/me/directory-visibility", &req)
                 .await?
         }
     };

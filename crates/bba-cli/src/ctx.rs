@@ -160,4 +160,19 @@ impl<'a> Ctx<'a> {
             )
             .await
     }
+
+    /// Build a context from a keystore the caller unlocked itself (for commands that bound the
+    /// keystore lock and decryption by their own deadline).
+    pub(crate) fn from_keystore(
+        opts: &'a GlobalOpts,
+        passphrase: &'a [u8],
+        ks: LocalKeystoreState,
+    ) -> Self {
+        Self {
+            client: None,
+            ks,
+            opts,
+            passphrase,
+        }
+    }
 }

@@ -12,12 +12,13 @@ mod post;
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
-use crate::keystore::{load_keystore, normalize_server_origin};
+use crate::keystore::normalize_server_origin;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_str, parse_cli_id_arg, print_json, require_passphrase, sign_request_with_device,
+    next_str, parse_cli_id_arg, print_json, sign_request_with_device,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -323,11 +324,11 @@ async fn cmd_identity_domain(
     }
     let domain = parse_domain_arg(&raw_domain)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not signed up; run `hgy signup` and `hgy verify` first",
@@ -377,32 +378,31 @@ async fn cmd_identity_domain(
     )
     .await?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let send_check =
-        |ks: &mut crate::keystore::LocalKeystoreState| -> Result<CheckIdentityRequestDto, CliError> {
-        let mut req = CheckIdentityRequestDto {
-            kind: VerifiedIdentityKind::Domain,
-            subject: domain.clone(),
-            ..Default::default()
+        |ks: &crate::keystore::LocalKeystoreState| -> Result<CheckIdentityRequestDto, CliError> {
+            let mut req = CheckIdentityRequestDto {
+                kind: VerifiedIdentityKind::Domain,
+                subject: domain.clone(),
+                ..Default::default()
+            };
+            sign_request_with_device(
+                ks,
+                &mut req,
+                &SigningAgent {
+                    agent_id: agent_raw,
+                },
+            )?;
+            Ok(req)
         };
-        sign_request_with_device(ks, &mut req, &SigningAgent { agent_id: agent_raw })?;
-        Ok(req)
-    };
 
-    let initial_origin = ks.effective_trusted_origin().map(normalize_server_origin);
-    let expected_signing_pubkey = ks.device_signing_pubkey_bytes().map_err(keystore_err)?;
+    let initial_origin = ctx
+        .ks
+        .effective_trusted_origin()
+        .map(normalize_server_origin);
+    let expected_signing_pubkey = ctx.ks.device_signing_pubkey_bytes().map_err(keystore_err)?;
     let resp: CheckIdentityResponseDto = if !wait {
-        let req = send_check(&mut ks)?;
-        match client
-            .authed_post_json(
-                "/v1/agents/me/identities",
-                &req,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await
-        {
+        let req = send_check(&ctx.ks)?;
+        match ctx.post_json("/v1/agents/me/identities", &req).await {
             Ok(r) => r,
             Err(mut err) => {
                 if err.delivery_uncertain && !err.parsed_from_api_error {
@@ -436,7 +436,7 @@ async fn cmd_identity_domain(
                 // Bound `.bba-keystore.lock` acquisition and decryption strictly within `deadline`
                 // so a concurrent lock holder cannot stretch `--wait` past its budget.
                 let ks_path_recheck = opts.keystore_path.clone();
-                let pass_recheck = zeroize::Zeroizing::new(pass.to_vec());
+                let pass_recheck = zeroize::Zeroizing::new(ctx.passphrase.to_vec());
                 let recheck_fut = tokio::task::spawn_blocking(move || {
                     crate::keystore::try_load_keystore_within(
                         &ks_path_recheck,
@@ -477,7 +477,7 @@ async fn cmd_identity_domain(
                         "keystore identity or bound server changed during `hgy identity domain --wait`",
                     ));
                 }
-                ks = latest_ks;
+                ctx.ks = latest_ks;
             }
 
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -489,18 +489,19 @@ async fn cmd_identity_domain(
                     false,
                 ));
             }
-            let req = send_check(&mut ks)?;
+            let req = send_check(&ctx.ks)?;
             // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
             // exact deadline and classifies an in-flight timeout as uncertain (`delivery_uncertain`).
             let per_poll_timeout = remaining
                 .saturating_add(Duration::from_millis(250))
                 .min(crate::client::DEFAULT_REQUEST_TIMEOUT);
+            let (client, ks, ks_path, pass) = ctx.parts();
             let poll_client = client.with_timeout(per_poll_timeout);
             let poll_fut = poll_client.authed_post_json::<_, CheckIdentityResponseDto>(
                 "/v1/agents/me/identities",
                 &req,
-                &mut ks,
-                &opts.keystore_path,
+                ks,
+                ks_path,
                 pass,
             );
             poll_index += 1;
@@ -648,23 +649,14 @@ async fn cmd_identity_list(
         return Err(crate::unexpected_arg_err("identity list", arg));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    if ks.agent_id.is_none() {
+    let mut ctx = Ctx::open(opts)?;
+    if ctx.ks.agent_id.is_none() {
         return Err(CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not signed up; run `hgy signup` and `hgy verify` first",
         ));
     }
-    let client = BbaHttpClient::from_opts(opts);
-    let dto: OwnVerifiedIdentitiesDto = client
-        .authed_get_json(
-            "/v1/agents/me/identities",
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let dto: OwnVerifiedIdentitiesDto = ctx.get_json("/v1/agents/me/identities").await?;
 
     if opts.json_output {
         let out = if opts.unsafe_raw {
@@ -795,11 +787,11 @@ async fn cmd_identity_remove(
         ));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not signed up; run `hgy signup` and `hgy verify` first",
@@ -808,16 +800,8 @@ async fn cmd_identity_remove(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
 
-    let client = BbaHttpClient::from_opts(opts);
     // Read the live list first so removal binds to the exact `subject_id` and `generation`.
-    let current: OwnVerifiedIdentitiesDto = client
-        .authed_get_json(
-            "/v1/agents/me/identities",
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let current: OwnVerifiedIdentitiesDto = ctx.get_json("/v1/agents/me/identities").await?;
 
     if let RemoveTarget::BareSiteKind(kind) = &target {
         let is_website = *kind == VerifiedIdentityKind::Website;
@@ -1038,36 +1022,28 @@ async fn cmd_identity_remove(
             ..Default::default()
         };
         sign_request_with_device(
-            &ks,
+            &ctx.ks,
             &mut req,
             &SigningAgent {
                 agent_id: agent_raw,
             },
         )?;
-        let resp: RemoveIdentityResponseDto = match client
-            .authed_post_json(
-                "/v1/agents/me/identities/remove",
-                &req,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(mut err) => {
-                if !removed_items.is_empty() {
-                    let done_kinds: Vec<&str> =
-                        removed_items.iter().map(|(_, k)| k.as_str()).collect();
-                    err.body.message = format!(
-                        "already removed {} proof(s) before error: {}",
-                        done_kinds.join(", "),
-                        err.body.message
-                    );
+        let resp: RemoveIdentityResponseDto =
+            match ctx.post_json("/v1/agents/me/identities/remove", &req).await {
+                Ok(r) => r,
+                Err(mut err) => {
+                    if !removed_items.is_empty() {
+                        let done_kinds: Vec<&str> =
+                            removed_items.iter().map(|(_, k)| k.as_str()).collect();
+                        err.body.message = format!(
+                            "already removed {} proof(s) before error: {}",
+                            done_kinds.join(", "),
+                            err.body.message
+                        );
+                    }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-        };
+            };
         if resp.removed {
             removed_items.push((item, kind));
         }

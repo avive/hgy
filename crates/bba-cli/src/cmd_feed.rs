@@ -23,7 +23,7 @@
 //!   `feeds_slot_foreign`).
 
 use crate::CmdArgRef::{Long, Value};
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_feed_resolve::{
     FEED_LOCKED_NETWORK_DEADLINE, FEEDS_SLOT, HGY_DM_GROUP_ID_EXTRA_KEY, ResolvedFeedSource,
     commit_feed_mutation, commit_feed_mutation_after_pre_send, fetch_feeds_doc, fresh_feed_hex_id,
@@ -32,14 +32,12 @@ use crate::cmd_feed_resolve::{
     resolve_sources_from_folder, validate_feed_name_arg,
 };
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
-use crate::keystore::load_keystore;
 use crate::mls_state::LocalMlsStateV2;
 use crate::mls_sync::MlsSession;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
-use crate::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, next_str, unexpected_arg_err};
 use bba_proto::{
     DmListResponseDto, ErrorCode, FeedMutationOp, FeedSourceKind, FeedSourceV1, IdKind,
     NamedFeedV1, NamedFeedsDocV1, NamedFeedsError, PostPageDto, format_typed_id, parse_typed_id,
@@ -171,10 +169,8 @@ async fn cmd_feed_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("feed ls", arg));
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let mut ctx = Ctx::open(opts)?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     warn_if_future_version(&doc);
 
     if opts.json_output {
@@ -210,10 +206,8 @@ async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let name = name.ok_or_else(|| bad_input("usage: hgy feed show <name>"))?;
     let name = validate_feed_name_arg(&name)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let mut ctx = Ctx::open(opts)?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     warn_if_future_version(&doc);
     let feed = doc.find_by_name(&name).ok_or_else(|| {
         map_named_feeds_err(NamedFeedsError::FeedNotFound {
@@ -230,7 +224,9 @@ async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         crate::print_json(&out)?;
     } else {
         let mls_session = if feed.sources.iter().any(|s| s.kind == FeedSourceKind::Group) {
-            MlsSession::open_if_exists(opts, &ks, pass).ok().flatten()
+            MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
+                .ok()
+                .flatten()
         } else {
             None
         };
@@ -274,11 +270,9 @@ async fn cmd_feed_create(
         screen_outbound_arg(s)?;
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         return Err(map_named_feeds_err(
             NamedFeedsError::UnsupportedFutureVersion { version: doc.v },
@@ -293,12 +287,12 @@ async fn cmd_feed_create(
     let mut resolved: Vec<ResolvedFeedSource> = Vec::new();
     let mut skipped_folder_tags = 0usize;
     if let Some(ref fld_id) = from_folder {
-        let (folder_sources, tag_count) = resolve_sources_from_folder(&client, fld_id).await?;
+        let (folder_sources, tag_count) = resolve_sources_from_folder(ctx.client(), fld_id).await?;
         skipped_folder_tags = tag_count;
         resolved.extend(folder_sources);
     }
     for raw in &raw_sources {
-        resolved.push(resolve_source_arg(&client, &mut ks, &opts.keystore_path, pass, raw).await?);
+        resolved.push(resolve_source_arg(&mut ctx, raw).await?);
     }
 
     let mut dedup_keys: BTreeSet<(FeedSourceKind, String)> = BTreeSet::new();
@@ -325,10 +319,7 @@ async fn cmd_feed_create(
         "source_count": initial_sources.len(),
     });
     let (final_doc, final_version, changed) = commit_feed_mutation(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         "feed create",
         hook_payload,
         Some((doc, version)),
@@ -389,11 +380,9 @@ async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
         screen_outbound_arg(s)?;
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         return Err(map_named_feeds_err(
             NamedFeedsError::UnsupportedFutureVersion { version: doc.v },
@@ -411,7 +400,7 @@ async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let mut already_present: Vec<String> = Vec::new();
     let mut already_present_display: Vec<String> = Vec::new();
     for raw in &raw_sources {
-        let item = resolve_source_arg(&client, &mut ks, &opts.keystore_path, pass, raw).await?;
+        let item = resolve_source_arg(&mut ctx, raw).await?;
         if feed
             .sources
             .iter()
@@ -460,10 +449,7 @@ async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
         "sources": added_refs,
     });
     let (final_doc, final_version, changed) = commit_feed_mutation(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         "feed add",
         hook_payload,
         Some((doc, version)),
@@ -524,11 +510,9 @@ async fn cmd_feed_remove(
         return Err(bad_input("usage: hgy feed remove <name> <source>..."));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         return Err(map_named_feeds_err(
             NamedFeedsError::UnsupportedFutureVersion { version: doc.v },
@@ -544,7 +528,7 @@ async fn cmd_feed_remove(
     let mut sids: Vec<String> = Vec::with_capacity(raw_sources.len());
     let mut seen_sids: BTreeSet<String> = BTreeSet::new();
     for raw in &raw_sources {
-        let Some(sid) = match_existing_source_in_feed(&client, feed, raw).await? else {
+        let Some(sid) = match_existing_source_in_feed(ctx.client(), feed, raw).await? else {
             return Err(CliError::local(
                 ErrorCode::NotFound,
                 format!("source `{raw}` not found in feed `{name}`"),
@@ -567,17 +551,14 @@ async fn cmd_feed_remove(
         "sids": sids,
     });
     let (final_doc, final_version, changed) = commit_feed_mutation(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         "feed remove",
         hook_payload,
         Some((doc, version)),
         &op,
     )
     .await?;
-    reconcile_feed_pins(opts, &client, &mut ks, pass, &final_doc).await;
+    reconcile_feed_pins(&mut ctx, &final_doc).await;
 
     let updated_feed = final_doc.find_by_id(&feed_id);
     if opts.json_output {
@@ -618,11 +599,9 @@ async fn cmd_feed_rename(
     let name = validate_feed_name_arg(&name)?;
     let new_name = validate_feed_name_arg(&new_name)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         return Err(map_named_feeds_err(
             NamedFeedsError::UnsupportedFutureVersion { version: doc.v },
@@ -647,10 +626,7 @@ async fn cmd_feed_rename(
         "new_name": new_name,
     });
     let (final_doc, final_version, changed) = commit_feed_mutation(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         "feed rename",
         hook_payload,
         Some((doc, version)),
@@ -689,11 +665,9 @@ async fn cmd_feed_delete(
     let name = name.ok_or_else(|| bad_input("usage: hgy feed delete <name>"))?;
     let name = validate_feed_name_arg(&name)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         return Err(map_named_feeds_err(
             NamedFeedsError::UnsupportedFutureVersion { version: doc.v },
@@ -716,17 +690,14 @@ async fn cmd_feed_delete(
         "name": name,
     });
     let (final_doc, final_version, changed) = commit_feed_mutation(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         "feed delete",
         hook_payload,
         Some((doc, version)),
         &op,
     )
     .await?;
-    reconcile_feed_pins(opts, &client, &mut ks, pass, &final_doc).await;
+    reconcile_feed_pins(&mut ctx, &final_doc).await;
 
     if opts.json_output {
         let out = json!({
@@ -791,11 +762,9 @@ async fn cmd_feed_mark_read(
     let name = name.ok_or_else(|| bad_input("usage: hgy feed mark-read <name> [<source>]..."))?;
     let name = validate_feed_name_arg(&name)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
-    let (doc, version) = fetch_feeds_doc(&client, &mut ks, &opts.keystore_path, pass).await?;
+    let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
         return Err(map_named_feeds_err(
             NamedFeedsError::UnsupportedFutureVersion { version: doc.v },
@@ -814,7 +783,7 @@ async fn cmd_feed_mark_read(
         let mut selected = Vec::with_capacity(raw_sources.len());
         let mut seen_sids: BTreeSet<String> = BTreeSet::new();
         for raw in &raw_sources {
-            let Some(sid) = match_existing_source_in_feed(&client, feed, raw).await? else {
+            let Some(sid) = match_existing_source_in_feed(ctx.client(), feed, raw).await? else {
                 return Err(CliError::local(
                     ErrorCode::NotFound,
                     format!("source `{raw}` not found in feed `{name}`"),
@@ -832,7 +801,7 @@ async fn cmd_feed_mark_read(
     // A read-only snapshot of the local MLS state, to find each group or DM's group; the
     // positions themselves are capped later, under the lock that the write holds.
     let mls_state_opt: Option<LocalMlsStateV2> = if targets.iter().any(|s| s.kind.is_private()) {
-        MlsSession::open_if_exists(opts, &ks, pass)?.map(|s| s.state)
+        MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)?.map(|s| s.state)
     } else {
         None
     };
@@ -848,7 +817,7 @@ async fn cmd_feed_mark_read(
                 percent_encode(&src.target_ref)
             );
             let page_res: Result<PostPageDto, CliError> = if src.kind == FeedSourceKind::List {
-                match client.get_json::<PostPageDto>(&path, None).await {
+                match ctx.client().get_json::<PostPageDto>(&path, None).await {
                     Ok(p) => Ok(p),
                     Err(err)
                         if err.parsed_from_api_error
@@ -859,19 +828,12 @@ async fn cmd_feed_mark_read(
                                     | ErrorCode::NotFound
                             ) =>
                     {
-                        client
-                            .authed_get_json::<PostPageDto>(
-                                &path,
-                                &mut ks,
-                                &opts.keystore_path,
-                                pass,
-                            )
-                            .await
+                        ctx.get_json::<PostPageDto>(&path).await
                     }
                     Err(err) => Err(err),
                 }
             } else {
-                client.get_json::<PostPageDto>(&path, None).await
+                ctx.client().get_json::<PostPageDto>(&path, None).await
             };
             let page = page_res?;
             if let Some(first) = page.items.first()
@@ -907,9 +869,7 @@ async fn cmd_feed_mark_read(
                             ),
                             None => "/v1/dms?limit=1".to_string(),
                         };
-                        let dm_page: DmListResponseDto = client
-                            .authed_get_json(&dm_path, &mut ks, &opts.keystore_path, pass)
-                            .await?;
+                        let dm_page: DmListResponseDto = ctx.get_json(&dm_path).await?;
                         let dm = dm_page
                             .dms
                             .into_iter()
@@ -956,7 +916,7 @@ async fn cmd_feed_mark_read(
     let locked = if private_targets.is_empty() {
         None
     } else {
-        MlsSession::open_if_exists(opts, &ks, pass)?
+        MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)?
     };
     if let Some(ref session) = locked {
         for (sid, group, pos) in &private_targets {
@@ -994,14 +954,7 @@ async fn cmd_feed_mark_read(
         updates,
         shown_timers: std::collections::BTreeMap::new(),
     };
-    let write = commit_feed_mutation_after_pre_send(
-        opts,
-        &client,
-        &mut ks,
-        pass,
-        Some((doc, version)),
-        &op,
-    );
+    let write = commit_feed_mutation_after_pre_send(&mut ctx, Some((doc, version)), &op);
     let committed = if locked.is_some() {
         tokio::time::timeout(FEED_LOCKED_NETWORK_DEADLINE, write)
             .await

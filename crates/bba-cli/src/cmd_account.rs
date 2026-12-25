@@ -11,6 +11,7 @@
 
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, NoticePendingDeletionContext};
 use crate::cmd_account_wipe::cmd_account_delete_wipe_local;
+use crate::ctx::Ctx;
 use crate::hooks_config::AccountLifecycleAction;
 use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_hook};
 use crate::keystore::{LocalKeystoreState, load_keystore, read_key_hex_file};
@@ -801,11 +802,8 @@ async fn cmd_account_delete(
 async fn cmd_account_delete_status(opts: &GlobalOpts) -> Result<(), CliError> {
     let client = BbaHttpClient::from_opts(opts);
     let _ = client.validate_transport_policy()?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let status: AccountDeletionStatusDto = client
-        .authed_get_json("/v1/agents/me/delete", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let status: AccountDeletionStatusDto = ctx.get_json("/v1/agents/me/delete").await?;
     print_status_dto(opts, &status)
 }
 
@@ -835,10 +833,10 @@ async fn cmd_account_delete_request_or_confirm(
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let root = load_root_identity_for_account(Some(&ks), root_seed_file)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -846,15 +844,13 @@ async fn cmd_account_delete_request_or_confirm(
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let canonical_agent_id = format_typed_id(IdKind::Agent, agent_raw);
 
-    let status: AccountDeletionStatusDto = client
-        .authed_get_json("/v1/agents/me/delete", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let status: AccountDeletionStatusDto = ctx.get_json("/v1/agents/me/delete").await?;
     check_live_blockers(&status)?;
 
     let expected_username = status
         .username
         .as_deref()
-        .or(ks.username.as_deref())
+        .or(ctx.ks.username.as_deref())
         .map(normalize_confirm_username)
         .transpose()?
         .ok_or_else(|| {
@@ -912,10 +908,7 @@ async fn cmd_account_delete_request_or_confirm(
         .await?;
         let email = resolve_required_email(opts, email_file, email_stdin).await?;
         return submit_account_delete_confirm(
-            opts,
-            &client,
-            &mut ks,
-            pass,
+            &mut ctx,
             &root,
             agent_raw,
             &confirmed_user,
@@ -953,14 +946,9 @@ async fn cmd_account_delete_request_or_confirm(
         },
     )?;
 
+    let (client, ks, ks_path, pass) = ctx.parts();
     let (resp, http_status, _headers): (RequestAccountDeletionResponseDto, StatusCode, _) = client
-        .authed_post_json_with_status(
-            "/v1/agents/me/delete/request",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+        .authed_post_json_with_status("/v1/agents/me/delete/request", &req, ks, ks_path, pass)
         .await?;
 
     let interactive_two_phase = !opts.json_output && has_interactive_tty(opts);
@@ -1034,10 +1022,7 @@ async fn cmd_account_delete_request_or_confirm(
     .await?;
 
     submit_account_delete_confirm(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         &root,
         agent_raw,
         &confirmed_user,
@@ -1054,10 +1039,7 @@ async fn cmd_account_delete_request_or_confirm(
     reason = "Root-signed Step 2 confirmation binds agent, username, email, token, generation, and verification code"
 )]
 async fn submit_account_delete_confirm(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     root: &RootIdentity,
     agent_raw: u64,
     confirmed_user: &str,
@@ -1082,17 +1064,11 @@ async fn submit_account_delete_confirm(
         },
     )?;
 
-    match client
-        .authed_post_json::<_, AccountDeletionStatusDto>(
-            "/v1/agents/me/delete/confirm",
-            &req,
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, AccountDeletionStatusDto>("/v1/agents/me/delete/confirm", &req)
         .await
     {
-        Ok(confirmed) => print_status_dto(opts, &confirmed),
+        Ok(confirmed) => print_status_dto(ctx.opts, &confirmed),
         Err(err) => {
             let is_notice_pending_503 = err.server_http_status == Some(503)
                 && err
@@ -1130,10 +1106,10 @@ async fn cmd_account_delete_retry_notice(
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let root = load_root_identity_for_account(Some(&ks), root_seed_file)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
@@ -1141,9 +1117,7 @@ async fn cmd_account_delete_retry_notice(
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let canonical_agent_id = format_typed_id(IdKind::Agent, agent_raw);
 
-    let status: AccountDeletionStatusDto = client
-        .authed_get_json("/v1/agents/me/delete", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let status: AccountDeletionStatusDto = ctx.get_json("/v1/agents/me/delete").await?;
 
     if !matches!(
         status.state,
@@ -1183,7 +1157,7 @@ async fn cmd_account_delete_retry_notice(
         "retry_notice",
         &canonical_origin,
         &canonical_agent_id,
-        status.username.as_deref().or(ks.username.as_deref()),
+        status.username.as_deref().or(ctx.ks.username.as_deref()),
         Some(&status),
     )
     .await?;
@@ -1201,14 +1175,8 @@ async fn cmd_account_delete_retry_notice(
             agent_id: agent_raw,
         },
     )?;
-    let resp: AccountDeletionStatusDto = client
-        .authed_post_json(
-            "/v1/agents/me/delete/retry-notice",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let resp: AccountDeletionStatusDto = ctx
+        .post_json("/v1/agents/me/delete/retry-notice", &req)
         .await?;
     print_status_dto(opts, &resp)
 }
@@ -1265,23 +1233,21 @@ async fn cmd_account_delete_cancel(
             .await?
     } else {
         // Bearer + Root-signed cancel (`POST /v1/agents/me/delete/cancel`).
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        ks.ensure_trusted_origin(&opts.server_url)
+        let mut ctx = Ctx::open_with_client(opts, client)?;
+        ctx.ks
+            .ensure_trusted_origin(&opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-        let root = load_root_identity_for_account(Some(&ks), root_seed_file)?;
-        let agent_id_str = ks
-            .agent_id
-            .clone()
-            .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "keystore is not signed up"))?;
+        let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file)?;
+        let agent_id_str =
+            ctx.ks.agent_id.clone().ok_or_else(|| {
+                CliError::local(ErrorCode::Unauthorized, "keystore is not signed up")
+            })?;
         let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
             .map_err(|_| bad_input("invalid agent_id in keystore"))?;
         let raw_gen = match generation_flag {
             Some(g) => g.trim().to_string(),
             None => {
-                let status: AccountDeletionStatusDto = client
-                    .authed_get_json("/v1/agents/me/delete", &mut ks, &opts.keystore_path, pass)
-                    .await?;
+                let status: AccountDeletionStatusDto = ctx.get_json("/v1/agents/me/delete").await?;
                 status.deletion_generation.ok_or_else(|| {
                     CliError::local(
                         ErrorCode::NotFound,
@@ -1304,15 +1270,7 @@ async fn cmd_account_delete_cancel(
                 agent_id: agent_raw,
             },
         )?;
-        client
-            .authed_post_json(
-                "/v1/agents/me/delete/cancel",
-                &req,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await?
+        ctx.post_json("/v1/agents/me/delete/cancel", &req).await?
     };
 
     if opts.json_output {

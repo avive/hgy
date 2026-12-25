@@ -6,8 +6,8 @@
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_state::LocalMlsStateV2;
 use crate::personal_state_slot::{PersonalStateSlot, fetch_slot, mutate_slot};
 use crate::{bad_input, is_valid_board_slug};
@@ -20,7 +20,6 @@ use bba_proto::{
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp, validate_username_lookup_syntax};
 use serde_json::Value;
-use std::path::Path;
 use zeroize::Zeroizing;
 
 pub(crate) const FEEDS_SLOT: &str = "feeds";
@@ -120,12 +119,8 @@ impl PersonalStateSlot for NamedFeedsDocV1 {
 }
 
 /// Fetch and decrypt `GET /v1/state/feeds`, returning `(NamedFeedsDocV1::default(), 0)` on `404`.
-pub(crate) async fn fetch_feeds_doc(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
-) -> Result<(NamedFeedsDocV1, u64), CliError> {
+pub(crate) async fn fetch_feeds_doc(ctx: &mut Ctx<'_>) -> Result<(NamedFeedsDocV1, u64), CliError> {
+    let (client, ks, ks_path, pass) = ctx.parts();
     fetch_slot::<NamedFeedsDocV1>(client, ks, ks_path, pass).await
 }
 
@@ -185,44 +180,31 @@ fn op_converged_after_ambiguous_write(doc: &NamedFeedsDocV1, op: &FeedMutationOp
 /// `CONFLICT`, and ambiguous write outcomes where the server may already have applied the op.
 ///
 /// Returns `(final_doc, final_version, changed)`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shares HTTP client, keystore, pre-send hook metadata, initial snapshot, and ID-bound mutation op"
-)]
 pub(crate) async fn commit_feed_mutation(
-    opts: &crate::GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     cmd_label: &str,
     hook_payload: Value,
     initial_snapshot: Option<(NamedFeedsDocV1, u64)>,
     op: &FeedMutationOp,
 ) -> Result<(NamedFeedsDocV1, u64, bool), CliError> {
-    enforce_pre_send_hook(opts, cmd_label, "PUT /v1/state/feeds", hook_payload).await?;
-    commit_feed_mutation_after_pre_send(opts, client, ks, pass, initial_snapshot, op).await
+    enforce_pre_send_hook(ctx.opts, cmd_label, "PUT /v1/state/feeds", hook_payload).await?;
+    commit_feed_mutation_after_pre_send(ctx, initial_snapshot, op).await
 }
 
 /// Apply one ID-bound [`FeedMutationOp`] across up to 3 CAS attempts after the caller has already
 /// run `[pre_send]` for `PUT /v1/state/feeds` (used by `hgy feed read` so `[pre_send]` is enforced
 /// before consuming any private group/DM messages).
 pub(crate) async fn commit_feed_mutation_after_pre_send(
-    opts: &crate::GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     initial_snapshot: Option<(NamedFeedsDocV1, u64)>,
     op: &FeedMutationOp,
 ) -> Result<(NamedFeedsDocV1, u64, bool), CliError> {
-    let outcome = mutate_slot::<NamedFeedsDocV1, _>(
-        client,
-        ks,
-        &opts.keystore_path,
-        pass,
-        initial_snapshot,
-        |doc| doc.apply_op(op).map_err(map_named_feeds_err),
-    )
-    .await?;
+    let (client, ks, ks_path, pass) = ctx.parts();
+    let outcome =
+        mutate_slot::<NamedFeedsDocV1, _>(client, ks, ks_path, pass, initial_snapshot, |doc| {
+            doc.apply_op(op).map_err(map_named_feeds_err)
+        })
+        .await?;
     let changed = outcome.wrote
         || (outcome.saw_ambiguous_write && op_converged_after_ambiguous_write(&outcome.value, op));
     Ok((outcome.value, outcome.version, changed))
@@ -237,10 +219,7 @@ pub(crate) async fn commit_feed_mutation_after_pre_send(
 /// `lst_...` retries with Bearer auth only after an accountless miss (for the caller's private
 /// list).
 pub(crate) async fn resolve_source_arg(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     raw: &str,
 ) -> Result<ResolvedFeedSource, CliError> {
     screen_outbound_arg(raw)?;
@@ -255,7 +234,8 @@ pub(crate) async fn resolve_source_arg(
                 "invalid community slug `{trimmed}` (expected c/<slug>)"
             )));
         }
-        let view: CommunityViewDto = client
+        let view: CommunityViewDto = ctx
+            .client()
             .get_json(&format!("/v1/communities/{}", percent_encode(&slug)), None)
             .await?;
         let cmy_raw = parse_typed_id(IdKind::Community, &view.community.community_id)?;
@@ -270,7 +250,8 @@ pub(crate) async fn resolve_source_arg(
     if trimmed.starts_with("cmy_") {
         let cmy_raw = crate::parse_cli_typed_id(IdKind::Community, trimmed)?;
         let canonical = format_typed_id(IdKind::Community, cmy_raw);
-        let view: CommunityViewDto = client
+        let view: CommunityViewDto = ctx
+            .client()
             .get_json(
                 &format!("/v1/communities/{}", percent_encode(&canonical)),
                 None,
@@ -290,7 +271,8 @@ pub(crate) async fn resolve_source_arg(
                 "invalid board slug `{trimmed}` (expected b/<slug>)"
             )));
         }
-        let board: BoardSummaryDto = client
+        let board: BoardSummaryDto = ctx
+            .client()
             .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
             .await?;
         let brd_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
@@ -315,10 +297,7 @@ pub(crate) async fn resolve_source_arg(
         // or followers-only streams (Doc 07 §1.4: a `grp_` is a group if the agent is a member,
         // otherwise `NOT_FOUND`).
         let path = format!("/v1/groups/{}/access", percent_encode(&canonical));
-        match client
-            .authed_get_json::<GroupAccessDto>(&path, ks, ks_path, pass)
-            .await
-        {
+        match ctx.get_json::<GroupAccessDto>(&path).await {
             Ok(_) => {
                 return Ok(ResolvedFeedSource::simple(
                     FeedSourceKind::Group,
@@ -348,7 +327,7 @@ pub(crate) async fn resolve_source_arg(
             ),
             None => "/v1/dms?limit=1".to_string(),
         };
-        let page: DmListResponseDto = client.authed_get_json(&path, ks, ks_path, pass).await?;
+        let page: DmListResponseDto = ctx.get_json(&path).await?;
         let Some(dm) = page.dms.into_iter().find(|d| d.dm_id == canonical) else {
             return Err(CliError::local(
                 ErrorCode::NotFound,
@@ -368,19 +347,20 @@ pub(crate) async fn resolve_source_arg(
         let path = format!("/v1/lists/{}", percent_encode(&canonical));
         // Accountless first so adding a public list never identifies the caller (Design Doc 07
         // §1.7); retry with Bearer auth only when the accountless lookup misses (private list).
-        let _view: NamedListViewDto = match client.get_json::<NamedListViewDto>(&path, None).await {
-            Ok(v) => v,
-            Err(err)
-                if err.parsed_from_api_error
-                    && matches!(
-                        err.body.code,
-                        ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
-                    ) =>
-            {
-                client.authed_get_json(&path, ks, ks_path, pass).await?
-            }
-            Err(err) => return Err(err),
-        };
+        let _view: NamedListViewDto =
+            match ctx.client().get_json::<NamedListViewDto>(&path, None).await {
+                Ok(v) => v,
+                Err(err)
+                    if err.parsed_from_api_error
+                        && matches!(
+                            err.body.code,
+                            ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
+                        ) =>
+                {
+                    ctx.get_json(&path).await?
+                }
+                Err(err) => return Err(err),
+            };
         return Ok(ResolvedFeedSource::simple(
             FeedSourceKind::List,
             canonical,
@@ -390,7 +370,8 @@ pub(crate) async fn resolve_source_arg(
     if let Some(after_at) = trimmed.strip_prefix('@') {
         let lower =
             validate_username_lookup_syntax(after_at).map_err(|e| bad_input(e.to_string()))?;
-        let profile: PublicAgentProfileDto = client
+        let profile: PublicAgentProfileDto = ctx
+            .client()
             .get_json(
                 &format!("/v1/agents/{}", percent_encode(&format!("@{lower}"))),
                 None,
@@ -408,7 +389,8 @@ pub(crate) async fn resolve_source_arg(
     if trimmed.starts_with("agt_") {
         let agt_raw = crate::parse_cli_typed_id(IdKind::Agent, trimmed)?;
         let canonical = format_typed_id(IdKind::Agent, agt_raw);
-        let profile: PublicAgentProfileDto = client
+        let profile: PublicAgentProfileDto = ctx
+            .client()
             .get_json(&format!("/v1/agents/{}", percent_encode(&canonical)), None)
             .await?;
         let label = profile.username.map(|u| format!("@{u}"));
@@ -603,18 +585,14 @@ pub(crate) const FEED_LOCKED_NETWORK_DEADLINE: std::time::Duration =
 /// MLS state lock held, so the check is safe against concurrent writes: a pin made before the lock
 /// came from a read whose source that fetch includes, and none can be made while it is held. Best
 /// effort, bounded by [`FEED_LOCKED_NETWORK_DEADLINE`]: a failure leaves the pins for a later run.
-pub(crate) async fn reconcile_feed_pins(
-    opts: &crate::GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    known: &NamedFeedsDocV1,
-) {
+pub(crate) async fn reconcile_feed_pins(ctx: &mut Ctx<'_>, known: &NamedFeedsDocV1) {
     let is_live = |doc: &NamedFeedsDocV1, feed_id: &str, sid: &str| {
         doc.find_by_id(feed_id)
             .is_some_and(|feed| feed.sources.iter().any(|src| src.sid == sid))
     };
-    let Ok(Some(mut session)) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) else {
+    let Ok(Some(mut session)) =
+        crate::mls_sync::MlsSession::open_if_exists(ctx.opts, &ctx.ks, ctx.passphrase)
+    else {
         return;
     };
     let suspect = session.state.feed_cache_pins.keys().any(|key| {
@@ -624,11 +602,7 @@ pub(crate) async fn reconcile_feed_pins(
     if !suspect {
         return;
     }
-    let fetched = tokio::time::timeout(
-        FEED_LOCKED_NETWORK_DEADLINE,
-        fetch_feeds_doc(client, ks, &opts.keystore_path, pass),
-    )
-    .await;
+    let fetched = tokio::time::timeout(FEED_LOCKED_NETWORK_DEADLINE, fetch_feeds_doc(ctx)).await;
     let Ok(Ok((live, _))) = fetched else {
         return;
     };

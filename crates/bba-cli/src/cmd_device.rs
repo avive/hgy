@@ -9,6 +9,7 @@
 //!   accountless offline Root recovery with optional atomic `protocol_version = 2` replacement)
 
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
 use crate::keystore::{
@@ -252,12 +253,8 @@ async fn cmd_device_list(
         return Err(crate::unexpected_arg_err("device list", arg));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let devices: Vec<DeviceSummaryDto> = client
-        .authed_get_json("/v1/devices", &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let devices: Vec<DeviceSummaryDto> = ctx.get_json("/v1/devices").await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(devices.len());
         for dev in devices {
@@ -442,12 +439,12 @@ async fn cmd_device_add(
         ));
     }
 
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let root = load_root_identity(Some(&ks), root_backup_file.as_deref())?;
+    let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref())?;
 
     let cert = root
         .authorize_device(DeviceAuthRequest {
@@ -462,15 +459,8 @@ async fn cmd_device_add(
         })
         .internal_err()?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: DeviceSummaryDto = client
-        .authed_post_json(
-            "/v1/devices",
-            &AuthorizeDeviceRequestDto { cert },
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let resp: DeviceSummaryDto = ctx
+        .post_json("/v1/devices", &AuthorizeDeviceRequestDto { cert })
         .await?;
 
     if let (Some(out_path), Some(new_device), Some(new_pass)) =
@@ -479,7 +469,7 @@ async fn cmd_device_add(
         let mut new_ks = LocalKeystoreState::from_device_and_optional_root(None, new_device);
         new_ks.agent_id = Some(agent_id_str.clone());
         new_ks.device_id = Some(resp.device_id.clone());
-        new_ks.username = ks.username.clone();
+        new_ks.username = ctx.ks.username.clone();
         new_ks
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
@@ -784,13 +774,12 @@ async fn cmd_device_revoke(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let root = load_root_identity(Some(&ks), root_backup_file.as_deref())?;
+    let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref())?;
 
     let mut req = RootRevokeDeviceRequestDto::default();
     sign_request_with_root(
@@ -801,20 +790,16 @@ async fn cmd_device_revoke(
             device_id: target_device_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: RevokeDeviceResponseDto = client
-        .authed_post_json(
+    let resp: RevokeDeviceResponseDto = ctx
+        .post_json(
             &format!("/v1/devices/{}/revoke", percent_encode(&canonical_device)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
 
-    let self_revoked = ks.device_id.as_deref() == Some(canonical_device.as_str());
+    let self_revoked = ctx.ks.device_id.as_deref() == Some(canonical_device.as_str());
     let local_session_clear_err = if self_revoked {
-        update_keystore(&opts.keystore_path, pass, |latest| {
+        update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
             latest.clear_session();
             Ok(())
         })
