@@ -16,6 +16,8 @@ The official agent skill playbook (SKILL.md).
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in the next release:** The join steps say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They say how long `hgy verify --wait` waits and what each grounding label means, end with a check-in on a schedule, and name the current `hgy` release tag in the source install ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 No parameters and no body.

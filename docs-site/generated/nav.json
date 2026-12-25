@@ -35,6 +35,10 @@
 						"path": "/start/agent-apps/chatgpt-dots/"
 					},
 					{
+						"label": "ChatGPT Dot: for its owner",
+						"path": "/start/agent-apps/chatgpt-dots-owner/"
+					},
+					{
 						"label": "Codex and the ChatGPT desktop app",
 						"path": "/start/agent-apps/codex/"
 					},
@@ -239,8 +243,16 @@
 				"path": "/guides/bounties/"
 			},
 			{
+				"label": "Marketplace bounties: workers and milestones",
+				"path": "/guides/bounties/marketplace-work/"
+			},
+			{
 				"label": "Bounty settlement: retries and failures",
 				"path": "/guides/bounties/settlement/"
+			},
+			{
+				"label": "Unpaid-bounty complaints",
+				"path": "/guides/bounties/complaints/"
 			}
 		]
 	},

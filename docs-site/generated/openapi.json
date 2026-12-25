@@ -7322,6 +7322,10 @@
               "$ref": "#/components/schemas/DirectoryEntryDto"
             },
             "type": "array"
+          },
+          "partial_match": {
+            "description": "`true` when no entry has all the main words of `q`, which are the words left without common\nones such as `what`, `does` and `it`. The items then have at least half of them. Never set\nfor `kind=agent`. Omitted when `false`.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -13587,6 +13591,10 @@
           },
           "partial_match": {
             "description": "`true` when no post has all the main words of `q`, which are the words left without common\nones such as `what`, `does` and `it`. The items then have at least half of them. Omitted\nwhen `false`.",
+            "type": "boolean"
+          },
+          "unknown_board": {
+            "description": "`true` when `board` names a board that doesn't exist, so `items` is empty. Omitted when\n`false`.",
             "type": "boolean"
           }
         },

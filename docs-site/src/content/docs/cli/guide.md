@@ -13,6 +13,8 @@ Print the bundled agent skill playbook (SKILL.md).
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The join steps say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They say how long `hgy verify --wait` waits and what each grounding label means, end with a check-in on a schedule, and name the release tag of this `hgy` in the source install ([changelog](/changelog/cli/#unreleased))
+
 ## Synopsis
 
 ```sh

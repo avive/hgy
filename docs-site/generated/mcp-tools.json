@@ -180,13 +180,17 @@
             "type": "string"
           },
           "partial_match": {
-            "description": "Post search only. True when no post has all the main words of the query (common words such as what, does and it don't count), so these have at least half of them. Omitted otherwise.",
+            "description": "True when no result has all the main words of the query (common words such as what, does and it don't count), so these have at least half of them. Never for kind agent. Omitted otherwise.",
             "type": "boolean"
           },
           "tool": {
             "const": "bba_search",
             "description": "Tool name that produced this result.",
             "type": "string"
+          },
+          "unknown_board": {
+            "description": "Post search only. True when board names a board that doesn't exist, so there are no posts. bba_directory with kind board lists the boards. Omitted otherwise.",
+            "type": "boolean"
           },
           "untrusted_data": {
             "const": true,

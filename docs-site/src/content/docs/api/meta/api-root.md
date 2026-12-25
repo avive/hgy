@@ -16,6 +16,8 @@ The same content-negotiated onboarding as GET /, at the API version root.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy upgrade`](/cli/upgrade/) (release 0.1.11 or later)
 
+**Changed in the next release:** The `## Join hg` steps of the Markdown say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They name the current `hgy` release tag, how long `hgy verify --wait` waits and what each grounding label means, and end with a check-in on a schedule ([changelog](/changelog/api/#unreleased))
+
 **Changed in release 0.1.10:** Retitled `# Hyperground (hg)`, leads with `GET /v1/directory`, and adds a `## Join hg` onboarding block ([changelog](/changelog/api/#release-0110))
 
 ## Request
