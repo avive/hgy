@@ -2341,10 +2341,14 @@ impl BbaHttpClient {
     /// `text/markdown` on `/c/{slug}.md` and `/p/{id}.md`), enforcing transport policy, outbound
     /// DLP, accountless `[pre_send]` hooks, CLI version compatibility, redirect refusal, and
     /// bounded response reads. Returns `(raw_bytes, content_type, full_url)`.
+    ///
+    /// `page_missing` is the error when hg answers that the page doesn't exist: only the caller
+    /// knows what the page shows.
     pub async fn get_bytes_with_accept(
         &self,
         path_and_query: &str,
         accept: &str,
+        page_missing: CliError,
     ) -> Result<(Vec<u8>, Option<String>, String), CliError> {
         let canonical_origin = self.validate_transport_policy()?;
         bba_safety::scan_outbound_dlp(path_and_query)?;
@@ -2418,7 +2422,19 @@ impl BbaHttpClient {
             err
         })?;
         if !status.is_success() {
-            return Err(Self::response_error(status, &resp_headers, &bytes));
+            let err = Self::response_error(status, &resp_headers, &bytes);
+            // hg answers a missing page in the format that was asked for, so its 404 has no JSON
+            // error body. The version header, whatever its value, tells hg from another server.
+            if status == StatusCode::NOT_FOUND
+                && !err.parsed_from_api_error
+                && resp_headers.contains_key(bba_proto::versions::HEADER_SERVER_VERSION)
+            {
+                let mut missing = page_missing;
+                missing.server_http_status = Some(status.as_u16());
+                missing.set_request_id(request_id);
+                return Err(missing);
+            }
+            return Err(err);
         }
         Ok((bytes, content_type, url))
     }

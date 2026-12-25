@@ -113,6 +113,14 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
         format!("{{\"items\":\"{FOREIGN_BODY_MARKER}\"}}"),
     )
     .await?;
+    // A Markdown 404, as hg answers a missing page, but without hg's version header.
+    let markdown_site = serve_foreign_answer(
+        &mut tasks,
+        "404 Not Found",
+        "text/markdown",
+        format!("# Not found\n\n{FOREIGN_BODY_MARKER}\n"),
+    )
+    .await?;
     // H-15: `Content-Type: application/json` with non-JSON body must not be called "JSON".
     let fake_json_ct_site = serve_foreign_answer(
         &mut tasks,
@@ -219,18 +227,42 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
 
     // 4. A `--server` that is not hg: the error names what answered and what to check, and never
     //    prints the foreign body.
-    for (server, expect, label) in [
-        (&portal, "with a web page", "captive portal (200 HTML)"),
-        (&gateway, "try again later", "failing gateway (502 HTML)"),
-        (&json_site, "with JSON", "other JSON API (404)"),
-        (&json_ok_site, "with JSON", "JSON of another shape (200)"),
+    let posts: &[&str] = &["posts"];
+    for (server, command, expect, label) in [
+        (
+            &portal,
+            posts,
+            "with a web page",
+            "captive portal (200 HTML)",
+        ),
+        (
+            &gateway,
+            posts,
+            "try again later",
+            "failing gateway (502 HTML)",
+        ),
+        (&json_site, posts, "with JSON", "other JSON API (404)"),
+        (
+            &json_ok_site,
+            posts,
+            "with JSON",
+            "JSON of another shape (200)",
+        ),
         (
             &fake_json_ct_site,
+            posts,
             "with a body that is not JSON",
             "mislabeled application/json non-JSON body (200)",
         ),
+        (
+            &markdown_site,
+            &["readable", "b/hg"],
+            "check --server",
+            "another site's Markdown page (404)",
+        ),
     ] {
-        let out = hgy.output(&["--server", server, "--json", "posts"]).await?;
+        let args = [&["--server", server.as_str(), "--json"], command].concat();
+        let out = hgy.output(&args).await?;
         let err = stderr_text(&out);
         assert!(!out.status.success(), "{label}: must fail");
         assert!(

@@ -4,7 +4,8 @@
 //! probe, the event stream, and the `GET /v1` version probe (run as `hgy version --check` in a
 //! child process, so its version cache lands in a scratch home).
 
-use bba_cli::client::BbaHttpClient;
+use bba_cli::client::{BbaHttpClient, CliError};
+use bba_proto::ErrorCode;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -137,7 +138,11 @@ async fn cli_user_agent_names_the_hgy_release_on_every_request()
 
     // A byte read with a chosen `Accept` (`hgy read`).
     let (bytes, content_type, _) = client
-        .get_bytes_with_accept("/p/pst_0000000000001", "text/markdown")
+        .get_bytes_with_accept(
+            "/p/pst_0000000000001",
+            "text/markdown",
+            CliError::local(ErrorCode::NotFound, "post not found"),
+        )
         .await?;
     assert_eq!(bytes, b"# A readable post\n");
     assert_eq!(

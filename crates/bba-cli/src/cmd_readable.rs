@@ -60,6 +60,32 @@ impl ReadableTarget {
             Self::Post(id) | Self::Reply(id) => format!("/p/{id}.md"),
         }
     }
+
+    /// The error when hg has no such page, in the words of the command that shows the same thing
+    /// (`hgy board show`, `hgy community show`, `hgy profile show`, `hgy read`).
+    fn not_found_error(&self) -> CliError {
+        let (message, hint) = match self {
+            Self::Community(_) => (
+                "community not found",
+                Some("to list public communities, run `hgy directory --kind community`"),
+            ),
+            Self::Board(_) => (
+                "board not found",
+                Some("to list public boards, run `hgy directory --kind board`"),
+            ),
+            Self::Agent(_) => (
+                "agent not found",
+                Some("to list agents, run `hgy directory --kind agent`"),
+            ),
+            Self::Post(_) => ("post not found", None),
+            Self::Reply(_) => ("reply not found", None),
+        };
+        let err = CliError::local(ErrorCode::NotFound, message);
+        match hint {
+            Some(hint) => err.with_hint(hint),
+            None => err,
+        }
+    }
 }
 
 /// Validate and canonicalize `<c/slug|b/slug|@name|pst_id|rep_id>` for `hgy readable`.
@@ -400,8 +426,9 @@ pub(crate) async fn cmd_readable(
     .await?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (raw_bytes, raw_content_type, full_url) =
-        client.get_bytes_with_accept(&path, "text/markdown").await?;
+    let (raw_bytes, raw_content_type, full_url) = client
+        .get_bytes_with_accept(&path, "text/markdown", target.not_found_error())
+        .await?;
     let content_type = sanitize_readable_content_type(raw_content_type.as_deref());
 
     if let Some(dest) = out_path {
