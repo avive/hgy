@@ -9,15 +9,15 @@ use crate::keystore::{
     LocalKeystoreState, normalize_server_origin, try_update_keystore_if_changed_within,
     update_keystore_if_changed,
 };
+use crate::sign_request_with_device;
 use bba_crypto::{
-    CliCaBundleInspect, PROTOCOL_VERSION, PqTlsProfile, TlsIssuerSlot, TlsLeafIssuer,
-    build_cli_pq_tls_client_config, canonical_auth_challenge_bytes, find_tls_unknown_issuer_error,
-    inspect_cli_tls_ca_candidate, read_cli_tls_ca_pem_file,
+    ChallengeContext, CliCaBundleInspect, PqTlsProfile, TlsIssuerSlot, TlsLeafIssuer,
+    build_cli_pq_tls_client_config, find_tls_unknown_issuer_error, inspect_cli_tls_ca_candidate,
+    read_cli_tls_ca_pem_file,
 };
 use bba_proto::{
     ApiErrorBody, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
-    AuthSessionResponseDto, CipherSuiteId, ErrorCode, IdKind, b64_decode, b64_encode,
-    parse_typed_id,
+    AuthSessionResponseDto, ErrorCode, IdKind, b64_decode, parse_typed_id,
 };
 use bba_safety::SafetyError;
 use http::{HeaderMap, Method, Request, StatusCode};
@@ -2531,9 +2531,9 @@ impl BbaHttpClient {
                 "missing device_id in keystore (run `hgy signup` + `hgy verify`)",
             )
         })?;
-        let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
+        parse_typed_id(IdKind::Agent, &agent_id_str)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        let device_raw = parse_typed_id(IdKind::Device, &device_id_str)
+        parse_typed_id(IdKind::Device, &device_id_str)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
         let chal_client = self.scoped_until(deadline)?;
@@ -2564,29 +2564,26 @@ impl BbaHttpClient {
             )
         })?;
 
-        let canonical = canonical_auth_challenge_bytes(
-            PROTOCOL_VERSION,
-            CipherSuiteId::MlDsa87,
-            agent_raw,
-            device_raw,
-            &chal.challenge_id,
-            &chal_bytes,
-        );
-        let dev_signer = ks.device_signer().map_err(crate::keystore_err)?;
-        let expected_signing_pubkey = dev_signer.public_key_bytes().to_vec();
-        let sig = dev_signer
-            .sign_bytes(&canonical)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let expected_signing_pubkey = ks
+            .device_signer()
+            .map_err(crate::keystore_err)?
+            .public_key_bytes()
+            .to_vec();
 
         let sess_client = self.scoped_until(deadline)?;
-        let sess_req = AuthSessionRequestDto {
-            protocol_version: PROTOCOL_VERSION,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut sess_req = AuthSessionRequestDto {
             challenge_id: chal.challenge_id,
             agent_id: agent_id_str.clone(),
             device_id: device_id_str.clone(),
-            device_signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_device(
+            ks,
+            &mut sess_req,
+            &ChallengeContext {
+                challenge_bytes: chal_bytes,
+            },
+        )?;
         let sess_fut = sess_client
             .post_json_trusted_auth::<_, AuthSessionResponseDto>("/v1/auth/session", &sess_req);
         let sess: AuthSessionResponseDto = match deadline {

@@ -2,25 +2,22 @@
 //! - `hgy identity post <x|linkedin> --account <name> [--check --url '<address>']`
 //! - `hgy identity post website --account <host> [--check]`
 
-use super::{frame_own_verified_identity, fresh_v2_nonce, now_unix_ms, push_own_identity_text};
+use super::{frame_own_verified_identity, push_own_identity_text};
 use crate::cli_app::{format_signup_next_command_globals, next_guarded_option_value};
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
+use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::http_date::format_iso8601_utc_ms;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    print_json, require_passphrase, unexpected_arg_err,
+    print_json, require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{
-    IdentityPostCheckV2SignInput, IdentityPostStartV2SignInput,
-    canonical_identity_post_check_v2_bytes, canonical_identity_post_start_v2_bytes,
-};
+use bba_crypto::SigningAgent;
 use bba_proto::{
-    CheckIdentityPostRequestDto, CheckIdentityPostResponseDto, CipherSuiteId, ErrorCode, IdKind,
+    CheckIdentityPostRequestDto, CheckIdentityPostResponseDto, ErrorCode, IdKind,
     IdentityPostResult, StartIdentityPostRequestDto, StartIdentityPostResponseDto,
-    VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    VerifiedIdentityKind, parse_typed_id,
 };
 use bba_safety::{
     identity_shown_name, is_valid_identity_name, is_valid_identity_post_code,
@@ -307,29 +304,19 @@ pub(super) async fn cmd_identity_post(
         )
         .await?;
 
-        let ts = now_unix_ms();
-        let nonce = fresh_v2_nonce()?;
-        let sign_bytes = canonical_identity_post_check_v2_bytes(&IdentityPostCheckV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            kind,
-            name: &account_name,
-            post_id: post_id.as_deref().unwrap_or(""),
-            signed_at_ms: ts,
-            client_nonce: &nonce,
-        });
-        let dev = ks.device_signer().map_err(keystore_err)?;
-        let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
-        let req = CheckIdentityPostRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = CheckIdentityPostRequestDto {
             kind,
             name: account_name.clone(),
             post_id,
-            signed_at_ms: ts,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_device(
+            &ks,
+            &mut req,
+            &SigningAgent {
+                agent_id: agent_raw,
+            },
+        )?;
 
         let check_client = BbaHttpClient::from_opts(opts).with_timeout(POST_CHECK_TIMEOUT);
         let deadline = Instant::now() + POST_CHECK_TIMEOUT;
@@ -597,27 +584,18 @@ pub(super) async fn cmd_identity_post(
     )
     .await?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_identity_post_start_v2_bytes(&IdentityPostStartV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        kind,
-        name: &account_name,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
-    let req = StartIdentityPostRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = StartIdentityPostRequestDto {
         kind,
         name: account_name.clone(),
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let resp: StartIdentityPostResponseDto = match client

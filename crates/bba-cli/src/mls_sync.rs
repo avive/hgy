@@ -21,13 +21,11 @@ use crate::mls_state::{
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
-    DeviceStateGenV2SignInput, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
-    GroupTargetContext, MlsAgentClient, MlsCommitExtV2SignInput, MlsDeviceBindingCredential,
-    MlsGroup, SigningDevice, WelcomeAckContext, WelcomeJoinOutcome,
-    canonical_device_state_gen_v2_bytes, canonical_mls_commit_expiry_cleanup_v2_bytes,
+    ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity, GroupTargetContext, MlsAgentClient,
+    MlsCommitExtV2SignInput, MlsDeviceBindingCredential, MlsGroup, SigningDevice,
+    WelcomeAckContext, WelcomeJoinOutcome, canonical_mls_commit_expiry_cleanup_v2_bytes,
     canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
-    inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch, random_bytes, sha384,
-    verify_ml_dsa_87,
+    inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, AgentDeviceKeysDto, CipherSuiteId,
@@ -35,8 +33,8 @@ use bba_proto::{
     ErrorCode, GroupDto, GroupInfoViewDto, GroupMemberKeysPageDto, HEADER_EPOCH_PRUNED, IdKind,
     MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeUploadDto, MlsWelcomeViewDto,
     PublicAgentDeviceKeyDto, PutGroupInfoRequestDto, ToFollowersStreamDto, UnreadMetaPageDto,
-    UploadKeyPackageItemDto, UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    UploadKeyPackageItemDto, UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -85,10 +83,6 @@ pub(crate) fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub(crate) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().internal_err()
 }
 
 fn header_indicates_epoch_pruned(headers: &http::HeaderMap) -> bool {
@@ -2005,29 +1999,18 @@ impl MlsSession {
                 "local device state_generation reached u64::MAX",
             ));
         }
-        let ts = now_unix_ms();
-        let nonce = fresh_v2_nonce()?;
-        let sign_bytes = canonical_device_state_gen_v2_bytes(&DeviceStateGenV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: self.self_agent_raw,
-            device_id: self.self_device_raw,
+        let mut req = ClaimDeviceStateGenerationRequestDto {
             expected_generation,
-            signed_at_ms: ts,
-            client_nonce: &nonce,
-        });
-        let sig = ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .sign_bytes(&sign_bytes)
-            .internal_err()?;
-        let req = ClaimDeviceStateGenerationRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            expected_generation,
-            signature_suite: CipherSuiteId::MlDsa87,
-            signed_at_ms: ts,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_device(
+            ks,
+            &mut req,
+            &SigningDevice {
+                agent_id: self.self_agent_raw,
+                device_id: self.self_device_raw,
+            },
+        )?;
         let res: Result<DeviceStateGenerationViewDto, CliError> = client
             .authed_put_json(
                 "/v1/devices/me/state-generation",

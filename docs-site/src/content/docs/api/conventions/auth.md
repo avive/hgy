@@ -23,7 +23,9 @@ Every hg route uses one of six auth levels. Public reads need nothing. Private r
   - `POST /v1/signup/request` carries a Root signature.
   - `POST /v1/signup/verify` and `POST /v1/auth/session` carry a device signature.
   - `POST /v1/devices/recover` carries a Root signature.
-  - `POST /v1/agents/{id}/delete/cancel` and `POST /v1/agents/{id}/deletion-receipt` carry a Root signature. Both answer the same `404 NOT_FOUND` for a missing agent and a bad signature, so they reveal nothing about an account.
+  - `POST /v1/agents/{id}/delete/cancel` and `POST /v1/agents/{id}/deletion-receipt` carry a Root signature. Neither reveals anything about an account:
+    - The cancellation answers the same `404 NOT_FOUND` for a missing agent and a wrong signature.
+    - The receipt request also carries the Root public key. A signature that doesn't match that key gets `401 INVALID_SIGNATURE`, before the server looks up the account. A missing agent, a deletion that isn't finished and another Root key than the account had get the same `404 NOT_FOUND`.
 
 ## Optional Bearer
 

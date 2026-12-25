@@ -16,7 +16,7 @@
 //! `spend-ledger.json` and `hooks.toml`.
 
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
-use crate::cmd_account::{load_root_identity_for_account, normalize_confirm_username, now_unix_ms};
+use crate::cmd_account::{load_root_identity_for_account, normalize_confirm_username};
 use crate::cmd_item::staging::{wipe_items_deliver_cursor_if_owned, wipe_items_staging_if_owned};
 use crate::hooks_config::{
     AccountLifecycleAction, WatchDaemonConfig, derive_wake_cursor_path, os_passwd_home_dir,
@@ -24,6 +24,7 @@ use crate::hooks_config::{
 };
 use crate::hooks_runtime::{
     enforce_account_lifecycle_floor, enforce_pre_delete_hook, load_hooks_config_for_read_opts,
+    now_unix_ms,
 };
 use crate::hooks_state::{
     normalize_origin_key, watch_dlq_seal_state_path, wipe_watch_dlq_for_account,
@@ -39,11 +40,11 @@ use crate::watch_stream::{
     wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned,
     wipe_watch_cursor_if_owned,
 };
-use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase};
+use crate::{
+    GlobalOpts, bad_input, keystore_err, print_json, require_passphrase, sign_request_with_root,
+};
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, PROTOCOL_VERSION,
-    canonical_account_deletion_receipt_request_v1_bytes, random_bytes,
-    verify_account_deletion_receipt_v1,
+    AccountDeletionReceiptV1SignInput, SigningAgent, verify_account_deletion_receipt_v1,
 };
 use bba_proto::{
     AccountDeletionReceiptDto, AccountDeletionReceiptRequestDto, AccountDeletionReceiptState,
@@ -172,23 +173,17 @@ async fn fetch_and_verify_deletion_receipt(
     root_seed_file: Option<&Path>,
 ) -> Result<AccountDeletionReceiptDto, CliError> {
     let root = load_root_identity_for_account(Some(ks), root_seed_file)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>().internal_err()?;
-    let sign_bytes = canonical_account_deletion_receipt_request_v1_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
-    let req = AccountDeletionReceiptRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = AccountDeletionReceiptRequestDto {
         root_pubkey_b64: b64_encode(root.public_key_bytes()),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_root(
+        &root,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let receipt: AccountDeletionReceiptDto = client
         .post_json(
             &format!("/v1/agents/{agent_id}/deletion-receipt"),

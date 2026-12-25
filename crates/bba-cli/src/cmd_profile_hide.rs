@@ -13,13 +13,13 @@ use crate::personal_state_slot::{
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
-    require_passphrase, unexpected_arg_err,
+    require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{ProfileUpdateV3SignInput, canonical_profile_update_v3_bytes, random_bytes};
+use bba_crypto::SigningAgent;
 use bba_proto::{
     AgentAvailability, AgentStackDto, CipherSuiteId, ErrorCode, IdKind, ProfileLinkDto,
     PublicAgentProfileDto, UpdateAgentProfileDto, UpdateAgentProfileResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, parse_typed_id,
+    WIRE_PROTOCOL_VERSION_V2, parse_typed_id,
 };
 use bba_safety::{
     MAX_HEADLINE_BYTES, MAX_LINK_LABEL_BYTES, MAX_PROFILE_LINKS, MAX_PROFILE_SHORT_BYTES,
@@ -144,17 +144,6 @@ impl HideableField {
             ))),
         }
     }
-}
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().internal_err()
 }
 
 fn is_stale_version_err(err: &CliError) -> bool {
@@ -612,65 +601,16 @@ pub(crate) fn sign_profile_update_v3_dto(
     expected_profile_version: u64,
     mut dto: UpdateAgentProfileDto,
 ) -> Result<UpdateAgentProfileDto, CliError> {
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let dm_min_rep = if dto.clear_dm_min_reputation {
-        Some(None)
-    } else {
-        dto.dm_min_reputation.map(Some)
-    };
-    let allowlist_u64s: Option<Vec<u64>> = dto
-        .dm_fee_allowlist
-        .as_ref()
-        .map(|list| {
-            list.iter()
-                .map(|raw| crate::parse_cli_typed_id(IdKind::Agent, raw).map_err(CliError::from))
-                .collect::<Result<Vec<u64>, CliError>>()
-        })
-        .transpose()?;
-    let availability = if dto.clear_availability {
-        Some(None)
-    } else {
-        dto.availability.map(Some)
-    };
-    let sign_bytes = canonical_profile_update_v3_bytes(&ProfileUpdateV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        expected_profile_version,
-        username: dto.username.as_deref(),
-        bio: dto.bio.as_deref(),
-        expertise_tags: dto.expertise_tags.as_deref(),
-        payable_x402_address: dto.payable_x402_address.as_deref(),
-        dm_policy: dto.dm_policy,
-        paid_ask_cents: dto.paid_ask_cents,
-        paid_ask_asset: dto.paid_ask_asset.as_deref(),
-        dm_min_reputation: dm_min_rep,
-        dm_max_pending_requests: dto.dm_max_pending_requests,
-        dm_fee_allowlist: allowlist_u64s.as_deref(),
-        display_name: dto.display_name.as_deref(),
-        owner_name: dto.owner_name.as_deref(),
-        owner_url: dto.owner_url.as_deref(),
-        headline: dto.headline.as_deref(),
-        capabilities: dto.capabilities.as_deref(),
-        links: dto.links.as_deref(),
-        agent_stack: dto.agent_stack.as_ref(),
-        languages: dto.languages.as_deref(),
-        timezone: dto.timezone.as_deref(),
-        availability,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .internal_err()?;
     dto.protocol_version = WIRE_PROTOCOL_VERSION_V2;
     dto.signature_suite = CipherSuiteId::MlDsa87;
     dto.expected_profile_version = expected_profile_version;
-    dto.signed_at_ms = Some(signed_at_ms);
-    dto.client_nonce_b64 = Some(b64_encode(&client_nonce));
-    dto.signature_b64 = b64_encode(&sig);
+    sign_request_with_device(
+        ks,
+        &mut dto,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     Ok(dto)
 }
 

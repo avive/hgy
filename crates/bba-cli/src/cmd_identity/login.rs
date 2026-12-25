@@ -4,13 +4,13 @@
 //! - `hgy identity refuse <attempt_id>`
 
 use super::{
-    frame_own_verified_identity, fresh_v2_nonce, is_valid_subject_id_for_kind, login_wait_timings,
-    now_unix_ms, push_own_identity_text,
+    frame_own_verified_identity, is_valid_subject_id_for_kind, login_wait_timings,
+    push_own_identity_text,
 };
 use crate::cli_app::next_guarded_option_value;
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
+use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
-use crate::hooks_runtime::enforce_pre_send_hook_with_timeout_cap_timed;
+use crate::hooks_runtime::{enforce_pre_send_hook_with_timeout_cap_timed, now_unix_ms};
 use crate::hooks_state::canonicalize_server_origin;
 use crate::http_date::{ServerClockAnchor, format_iso8601_utc_ms};
 use crate::keystore::{
@@ -23,19 +23,16 @@ use crate::stderr_out::{
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
-    require_passphrase, unexpected_arg_err,
+    require_passphrase, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{
-    IdentityAnswerV2SignInput, IdentityLoginV2SignInput, canonical_identity_answer_v2_bytes,
-    canonical_identity_login_v2_bytes,
-};
+use bba_crypto::{IdentityAnswerContext, SigningAgent};
 use bba_proto::{
-    AnswerIdentityLoginRequestDto, AnswerIdentityLoginResponseDto, CipherSuiteId, ErrorCode,
+    AnswerIdentityLoginRequestDto, AnswerIdentityLoginResponseDto, ErrorCode,
     IDENTITY_LOGIN_POLL_RETRY_AFTER_MS, IDENTITY_LOGIN_TTL_MS, IdKind, IdentityLoginAccountDto,
     IdentityLoginRefusalReason, IdentityLoginState, IdentityLoginStatusResponseDto,
     OwnVerifiedIdentitiesDto, OwnVerifiedIdentityDto, StartIdentityLoginRequestDto,
-    StartIdentityLoginResponseDto, VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    is_valid_identity_hex_token, parse_typed_id,
+    StartIdentityLoginResponseDto, VerifiedIdentityKind, is_valid_identity_hex_token,
+    parse_typed_id,
 };
 use bba_safety::is_valid_identity_name;
 use serde_json::json;
@@ -303,30 +300,21 @@ fn sign_answer_request(
     approve: bool,
     account: &IdentityLoginAccountDto,
 ) -> Result<AnswerIdentityLoginRequestDto, CliError> {
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_identity_answer_v2_bytes(&IdentityAnswerV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        attempt_id,
-        approve,
-        subject_id: &account.subject_id,
-        name: &account.name,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
-    Ok(AnswerIdentityLoginRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = AnswerIdentityLoginRequestDto {
         approve,
         subject_id: account.subject_id.clone(),
         name: account.name.clone(),
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
-    })
+        ..Default::default()
+    };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &IdentityAnswerContext {
+            agent_id: agent_raw,
+            attempt_id: attempt_id.to_string(),
+        },
+    )?;
+    Ok(req)
 }
 
 fn refusal_reason_word(reason: Option<IdentityLoginRefusalReason>) -> &'static str {
@@ -1682,27 +1670,18 @@ pub(super) async fn cmd_identity_login(
         return Err(budget_timeout_error(pre_link_ctx));
     }
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_identity_login_v2_bytes(&IdentityLoginV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        kind,
-        name: &account_name,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let dev = ks.device_signer().map_err(keystore_err)?;
-    let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
-    let req = StartIdentityLoginRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = StartIdentityLoginRequestDto {
         kind,
         name: account_name.clone(),
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
 
     let (start_resp, start_clock): (StartIdentityLoginResponseDto, Option<ServerClockAnchor>) =
         if wait {

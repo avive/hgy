@@ -38,9 +38,7 @@ use crate::{
     hooks_runtime, inbox_filter, inbox_recovery, mls_sync,
 };
 use bba_crypto::{
-    BoardPostContext, PROTOCOL_VERSION, PostContext, RootIdentity, TargetContext,
-    canonical_auth_challenge_bytes, canonical_device_bootstrap_bytes,
-    canonical_signup_verify_bytes, canonical_signup_verify_confirmed_v2_bytes,
+    BoardPostContext, ChallengeContext, PROTOCOL_VERSION, PostContext, RootIdentity, TargetContext,
 };
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -821,6 +819,16 @@ pub(crate) fn sign_request_with_device<B: bba_crypto::SignedRequest>(
 ) -> Result<(), CliError> {
     let signer = ks.device_signer().map_err(keystore_err)?;
     bba_crypto::sign_request(body, ctx, &signer).internal_err()
+}
+
+/// Signs a request body with the agent's Root key, over the bytes the body maps itself to: signup,
+/// revoking or recovering a device, and account deletion.
+pub(crate) fn sign_request_with_root<B: bba_crypto::SignedRequest>(
+    root: &RootIdentity,
+    body: &mut B,
+    ctx: &B::Context,
+) -> Result<(), CliError> {
+    bba_crypto::sign_request(body, ctx, root).internal_err()
 }
 
 /// [`sign_request_with_device`] for a body with several signatures over one time and one nonce,
@@ -4128,33 +4136,21 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     };
     let dev_signer = ks.device_signer().map_err(keystore_err)?;
 
-    let cert_bytes = canonical_device_bootstrap_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        &normalized_email,
-        &ks.device.label,
-        dev_signer.public_key_bytes(),
-        ks.device.hpke_suite,
-        &ks.device.hpke_public_key,
-    );
-    let cert_sig = root.sign_bytes(&cert_bytes).internal_err()?;
-
-    let req = SignupRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = SignupRequestDto {
         email: normalized_email,
         root_pubkey_b64: b64_encode(root.public_key_bytes()),
         device_label: ks.device.label.clone(),
         device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
         device_hpke_suite: ks.device.hpke_suite,
         device_hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
-        root_device_cert_signature_b64: b64_encode(&cert_sig),
         username: Some(normalized_username),
         display_name: clean_display_name,
         owner_name: clean_owner_name,
         headline: clean_headline,
         bio: clean_bio,
+        ..Default::default()
     };
+    sign_request_with_root(&root, &mut req, &())?;
     // Send `/v1/signup/request` BEFORE persisting `trusted_origin` so a connection error or
     // server rejection on a fresh unenrolled keystore never strands it on an unreachable or
     // default origin. Once `/v1/signup/request` succeeds, pin the validated origin atomically
@@ -4467,23 +4463,18 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         .as_ref()
         .zip(ks.device_id.as_ref())
         .map(|(a, d)| (a.clone(), d.clone()));
-    let (protocol_version, verify_bytes, verification_code) = match &verify_mode {
-        VerifyMode::Code(code_str) => {
-            let bytes = canonical_signup_verify_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                &signup_token,
-                code_str,
-            );
-            (PROTOCOL_VERSION, bytes, Some(code_str.clone()))
-        }
-        VerifyMode::Wait { .. } => {
-            let bytes =
-                canonical_signup_verify_confirmed_v2_bytes(CipherSuiteId::MlDsa87, &signup_token);
-            (WIRE_PROTOCOL_VERSION_V2, bytes, None)
-        }
+    let (protocol_version, verification_code) = match &verify_mode {
+        VerifyMode::Code(code_str) => (PROTOCOL_VERSION, Some(code_str.clone())),
+        VerifyMode::Wait { .. } => (WIRE_PROTOCOL_VERSION_V2, None),
     };
-    let dev_sig = dev_signer.sign_bytes(&verify_bytes).internal_err()?;
+    let mut verify_dto = SignupVerifyDto {
+        protocol_version,
+        signature_suite: CipherSuiteId::MlDsa87,
+        signup_token,
+        verification_code,
+        device_signature_b64: String::new(),
+    };
+    sign_request_with_device(&ks, &mut verify_dto, &())?;
 
     let clear_pending_if_terminal = |err: &CliError| {
         if signup_pending::should_clear_pending_on_verify_error(err) {
@@ -4498,14 +4489,6 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 Ok((cleared, ()))
             });
         }
-    };
-
-    let verify_dto = SignupVerifyDto {
-        protocol_version,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signup_token,
-        verification_code,
-        device_signature_b64: b64_encode(&dev_sig),
     };
 
     let verify_result: Result<SignupVerifyResponseDto, CliError> = match verify_mode {
@@ -4788,7 +4771,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 clear_pending_if_terminal(&err);
                 return Err(err);
             };
-            let (Ok(agent_raw), Ok(device_raw)) = (
+            let (Ok(_), Ok(_)) = (
                 parse_typed_id(IdKind::Agent, &recovered_agent_id),
                 parse_typed_id(IdKind::Device, &recovered_device_id),
             ) else {
@@ -4856,27 +4839,21 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         "invalid challenge_b64 from server",
                     )
                 })?;
-            let canonical_chal = canonical_auth_challenge_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                agent_raw,
-                device_raw,
-                &chal.challenge_id,
-                &chal_bytes,
-            );
-            let chal_sig = dev_signer.sign_bytes(&canonical_chal).internal_err()?;
+            let mut sess_req = AuthSessionRequestDto {
+                challenge_id: chal.challenge_id,
+                agent_id: recovered_agent_id.clone(),
+                device_id: recovered_device_id.clone(),
+                ..Default::default()
+            };
+            sign_request_with_device(
+                &ks,
+                &mut sess_req,
+                &ChallengeContext {
+                    challenge_bytes: chal_bytes,
+                },
+            )?;
             let sess: AuthSessionResponseDto = client
-                .post_json_trusted_auth(
-                    "/v1/auth/session",
-                    &AuthSessionRequestDto {
-                        protocol_version: PROTOCOL_VERSION,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        challenge_id: chal.challenge_id,
-                        agent_id: recovered_agent_id.clone(),
-                        device_id: recovered_device_id.clone(),
-                        device_signature_b64: b64_encode(&chal_sig),
-                    },
-                )
+                .post_json_trusted_auth("/v1/auth/session", &sess_req)
                 .await?;
             let profile: PublicAgentProfileDto = client
                 .get_json(

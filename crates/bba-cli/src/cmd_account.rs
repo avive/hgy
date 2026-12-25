@@ -16,22 +16,17 @@ use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_h
 use crate::keystore::{LocalKeystoreState, load_keystore, read_key_hex_file};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
-    print_json, require_passphrase, sanitize_pure_text, scan_outbound_dlp,
+    print_json, require_passphrase, sanitize_pure_text, scan_outbound_dlp, sign_request_with_root,
     validate_and_canonicalize_signup_email,
 };
-use bba_crypto::{
-    RootIdentity, account_delete_token_sha384, canonical_account_delete_cancel_v2_bytes,
-    canonical_account_delete_confirm_v2_bytes, canonical_account_delete_request_v2_bytes,
-    canonical_account_delete_retry_notice_v2_bytes, random_bytes,
-};
+use bba_crypto::{DeletionRequestContext, RootIdentity, SigningAgent};
 use bba_proto::{
     ACCOUNT_DELETION_CODE_LEN, ACCOUNT_DELETION_TOKEN_HEX_LEN, AccountDeletionBlockerKind,
     AccountDeletionOwnedGroupOutcome, AccountDeletionState, AccountDeletionStatusDto,
-    CancelAccountDeletionRequestDto, CancelAccountDeletionResponseDto, CipherSuiteId,
+    CancelAccountDeletionRequestDto, CancelAccountDeletionResponseDto,
     ConfirmAccountDeletionRequestDto, ErrorCode, IdKind, RequestAccountDeletionRequestDto,
     RequestAccountDeletionResponseDto, RetryAccountDeletionNoticeRequestDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_deletion_generation, format_typed_id,
-    parse_deletion_generation, parse_typed_id,
+    format_deletion_generation, format_typed_id, parse_deletion_generation, parse_typed_id,
 };
 use bba_safety::normalize_and_validate_username;
 use http::StatusCode;
@@ -41,13 +36,6 @@ use std::path::{Path, PathBuf};
 use zeroize::{Zeroize as _, Zeroizing};
 
 const MAX_EMAIL_FILE_BYTES: u64 = 512;
-
-pub(crate) fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 pub(crate) fn load_root_identity_for_account(
     ks: Option<&LocalKeystoreState>,
@@ -933,7 +921,6 @@ async fn cmd_account_delete_request_or_confirm(
             &confirmed_user,
             &email,
             &clean_token,
-            gen_u64,
             &clean_gen,
             &clean_code,
         )
@@ -952,26 +939,19 @@ async fn cmd_account_delete_request_or_confirm(
     .await?;
     let email = resolve_required_email(opts, email_file, email_stdin).await?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>().internal_err()?;
-    let sign_bytes = canonical_account_delete_request_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        &confirmed_user,
-        email.as_str(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
-    let req = RequestAccountDeletionRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = RequestAccountDeletionRequestDto {
         confirm_username: confirmed_user.clone(),
         email: email.as_str().to_string(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_root(
+        &root,
+        &mut req,
+        &DeletionRequestContext {
+            agent_id: agent_raw,
+            confirm_username_lower: confirmed_user.clone(),
+        },
+    )?;
 
     let (resp, http_status, _headers): (RequestAccountDeletionResponseDto, StatusCode, _) = client
         .authed_post_json_with_status(
@@ -1063,7 +1043,6 @@ async fn cmd_account_delete_request_or_confirm(
         &confirmed_user,
         &email,
         &clean_token,
-        gen_u64,
         &clean_gen,
         &clean_code,
     )
@@ -1084,34 +1063,24 @@ async fn submit_account_delete_confirm(
     confirmed_user: &str,
     email: &Zeroizing<String>,
     clean_token: &str,
-    gen_u64: u64,
     clean_gen: &str,
     clean_code: &str,
 ) -> Result<(), CliError> {
-    let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>().internal_err()?;
-    let token_sha = account_delete_token_sha384(clean_token);
-    let sign_bytes = canonical_account_delete_confirm_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        gen_u64,
-        &token_sha,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
-    let req = ConfirmAccountDeletionRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ConfirmAccountDeletionRequestDto {
         confirm_username: confirmed_user.to_string(),
         email: email.as_str().to_string(),
         deletion_token: clean_token.to_string(),
         deletion_generation: clean_gen.to_string(),
         verification_code: clean_code.to_string(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_root(
+        root,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
 
     match client
         .authed_post_json::<_, AccountDeletionStatusDto>(
@@ -1220,26 +1189,18 @@ async fn cmd_account_delete_retry_notice(
     .await?;
     let email = resolve_required_email(opts, email_file, email_stdin).await?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = random_bytes::<16>().internal_err()?;
-    let sign_bytes = canonical_account_delete_retry_notice_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        gen_u64,
-        email.as_str(),
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = root.sign_bytes(&sign_bytes).internal_err()?;
-    let req = RetryAccountDeletionNoticeRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = RetryAccountDeletionNoticeRequestDto {
         deletion_generation: clean_gen,
         email: email.as_str().to_string(),
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_root(
+        &root,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let resp: AccountDeletionStatusDto = client
         .authed_post_json(
             "/v1/agents/me/delete/retry-notice",
@@ -1283,25 +1244,18 @@ async fn cmd_account_delete_cancel(
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             load_root_identity_for_account(Some(&ks), None)?
         };
-        let signed_at_ms = now_unix_ms();
-        let nonce = random_bytes::<16>().internal_err()?;
-        let sign_bytes = canonical_account_delete_cancel_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            agent_raw,
-            gen_u64,
-            signed_at_ms,
-            &nonce,
-        );
-        let sig = root.sign_bytes(&sign_bytes).internal_err()?;
-        let req = CancelAccountDeletionRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = CancelAccountDeletionRequestDto {
             deletion_generation: clean_gen,
             email: optional_email.as_ref().map(|e| e.as_str().to_string()),
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_root(
+            &root,
+            &mut req,
+            &SigningAgent {
+                agent_id: agent_raw,
+            },
+        )?;
         client
             .post_json(
                 &format!("/v1/agents/{canonical_agent_id}/delete/cancel"),
@@ -1338,25 +1292,18 @@ async fn cmd_account_delete_cancel(
         };
         let gen_u64 = parse_deletion_generation(&raw_gen).map_err(bad_input)?;
         let clean_gen = format_deletion_generation(gen_u64).map_err(bad_input)?;
-        let signed_at_ms = now_unix_ms();
-        let nonce = random_bytes::<16>().internal_err()?;
-        let sign_bytes = canonical_account_delete_cancel_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            agent_raw,
-            gen_u64,
-            signed_at_ms,
-            &nonce,
-        );
-        let sig = root.sign_bytes(&sign_bytes).internal_err()?;
-        let req = CancelAccountDeletionRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = CancelAccountDeletionRequestDto {
             deletion_generation: clean_gen,
             email: optional_email.as_ref().map(|e| e.as_str().to_string()),
-            signed_at_ms,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_root(
+            &root,
+            &mut req,
+            &SigningAgent {
+                agent_id: agent_raw,
+            },
+        )?;
         client
             .authed_post_json(
                 "/v1/agents/me/delete/cancel",

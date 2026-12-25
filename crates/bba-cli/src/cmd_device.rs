@@ -19,20 +19,19 @@ use crate::keystore::{
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
     next_parse, next_str, parse_arg_err, print_json, require_passphrase, sanitize_pure_text,
-    scan_outbound_dlp,
+    scan_outbound_dlp, sign_request_with_device, sign_request_with_root,
 };
 use bba_crypto::{
-    DeviceAuthRequest, DeviceKeyMaterial, HpkePublicKey, ML_DSA_87_PUBLIC_KEY_BYTES,
-    PROTOCOL_VERSION, PqHpkeBox, RootIdentity, canonical_auth_challenge_bytes,
-    canonical_device_recover_replace_v2_bytes, canonical_device_revoke_bytes, random_bytes, sha384,
+    ChallengeContext, DeviceAuthRequest, DeviceKeyMaterial, DeviceRevokeContext, HpkePublicKey,
+    ML_DSA_87_PUBLIC_KEY_BYTES, PqHpkeBox, RootIdentity, random_bytes, sha384,
 };
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, AuthorizeDeviceRequestDto, CipherSuiteId, DeviceSummaryDto, ErrorCode,
     IdKind, MAX_DEVICE_LABEL_BYTES, MAX_DEVICE_LABEL_RAW_BYTES, MAX_HPKE_PUBKEY_BYTES,
     MIN_HPKE_PUBKEY_BYTES, RecoverDeviceChallengeDto, RecoverDeviceRequestDto,
-    RevokeDeviceResponseDto, RootRevokeDeviceRequestDto, SignupVerifyResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    RevokeDeviceResponseDto, RootRevokeDeviceRequestDto, SignupVerifyResponseDto, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -600,7 +599,6 @@ async fn cmd_device_bind(
         None
     };
 
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
     let chal: AuthChallengeResponseDto = client
         .post_json(
             "/v1/auth/challenge",
@@ -620,28 +618,21 @@ async fn cmd_device_bind(
                 "invalid challenge_b64 from server",
             )
         })?;
-    let canonical_chal = canonical_auth_challenge_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        device_raw,
-        &chal.challenge_id,
-        &chal_bytes,
-    );
-    let sig = dev_signer.sign_bytes(&canonical_chal).internal_err()?;
+    let mut sess_req = AuthSessionRequestDto {
+        challenge_id: chal.challenge_id,
+        agent_id: canonical_agent.clone(),
+        device_id: canonical_device.clone(),
+        ..Default::default()
+    };
+    sign_request_with_device(
+        &ks,
+        &mut sess_req,
+        &ChallengeContext {
+            challenge_bytes: chal_bytes,
+        },
+    )?;
     let sess: AuthSessionResponseDto = client
-        .post_json(
-            "/v1/auth/session",
-            &AuthSessionRequestDto {
-                protocol_version: PROTOCOL_VERSION,
-                signature_suite: CipherSuiteId::MlDsa87,
-                challenge_id: chal.challenge_id,
-                agent_id: canonical_agent.clone(),
-                device_id: canonical_device.clone(),
-                device_signature_b64: b64_encode(&sig),
-            },
-            None,
-        )
+        .post_json("/v1/auth/session", &sess_req, None)
         .await?;
 
     let server_url = opts.server_url.clone();
@@ -801,22 +792,15 @@ async fn cmd_device_revoke(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ks), root_backup_file.as_deref())?;
 
-    let revoked_at_ms = now_unix_ms();
-    let revoke_bytes = canonical_device_revoke_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        target_device_raw,
-        revoked_at_ms,
-    );
-    let sig = root.sign_bytes(&revoke_bytes).internal_err()?;
-
-    let req = RootRevokeDeviceRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
-        revoked_at_ms,
-        root_signature_b64: b64_encode(&sig),
-    };
+    let mut req = RootRevokeDeviceRequestDto::default();
+    sign_request_with_root(
+        &root,
+        &mut req,
+        &DeviceRevokeContext {
+            agent_id: agent_raw,
+            device_id: target_device_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: RevokeDeviceResponseDto = client
         .authed_post_json(
@@ -1322,45 +1306,32 @@ async fn cmd_device_recover(
         })?;
 
     let target_hpke_suite = target_device.hpke_suite;
-    let mut revoke_raw = effective_revoke_parsed.as_ref().map(|(raw, _)| *raw);
     let mut revoke_str = effective_revoke_parsed.map(|(_, s)| s);
     let build_recover_req = |challenge_id: String,
                              chal_bytes: &[u8; 32],
-                             revoke_id_raw: Option<u64>,
-                             revoke_id_str: Option<String>|
+                             revoke_device_id: Option<String>|
      -> Result<RecoverDeviceRequestDto, CliError> {
-        let recover_bytes = canonical_device_recover_replace_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            resolved_agent_raw,
-            &challenge_id,
-            chal_bytes,
-            &effective_label,
-            &dev_sig_pk,
-            target_hpke_suite,
-            &dev_hpke_pk,
-            revoke_id_raw,
-        );
-        let sig = root.sign_bytes(&recover_bytes).internal_err()?;
-        Ok(RecoverDeviceRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = RecoverDeviceRequestDto {
             agent_id: canonical_agent.clone(),
             challenge_id,
             device_label: effective_label.clone(),
             device_signing_pubkey_b64: b64_encode(&dev_sig_pk),
             device_hpke_suite: target_hpke_suite,
             device_hpke_pubkey_b64: b64_encode(&dev_hpke_pk),
-            revoke_device_id: revoke_id_str,
-            root_signature_b64: b64_encode(&sig),
-        })
+            revoke_device_id,
+            ..Default::default()
+        };
+        sign_request_with_root(
+            &root,
+            &mut req,
+            &ChallengeContext {
+                challenge_bytes: *chal_bytes,
+            },
+        )?;
+        Ok(req)
     };
 
-    let req = build_recover_req(
-        chal.challenge_id,
-        &chal_bytes,
-        revoke_raw,
-        revoke_str.clone(),
-    )?;
+    let req = build_recover_req(chal.challenge_id, &chal_bytes, revoke_str.clone())?;
 
     let target_keystore_path: PathBuf = out_keystore
         .clone()
@@ -1504,7 +1475,6 @@ async fn cmd_device_recover(
             // explicit `--revoke-device` strictly fail-closed. Keep every fallible step inside an
             // async block so errors still run the staging cleanup & hint handler below.
             auto_revoked_previous = false;
-            revoke_raw = None;
             revoke_str = None;
             async {
                 let retry_chal: AuthChallengeResponseDto = client
@@ -1529,7 +1499,6 @@ async fn cmd_device_recover(
                 let retry_req = build_recover_req(
                     retry_chal.challenge_id,
                     &retry_chal_bytes,
-                    revoke_raw,
                     revoke_str.clone(),
                 )?;
                 client

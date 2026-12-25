@@ -13,14 +13,13 @@ use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
     next_parse, next_str, print_json, require_passphrase,
 };
-use bba_crypto::{SigningAgent, canonical_directory_visibility_v2_bytes, random_bytes};
+use bba_crypto::SigningAgent;
 use bba_proto::{
-    AgentAvailability, AgentStackDto, CipherSuiteId, DEFAULT_REPLY_WITHIN_HOURS,
-    DirectoryVisibilityDto, DmPolicy, ErrorCode, IdKind, MAX_PAID_ACCESS_CENTS,
-    MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS, ProfileLinkDto,
-    PublicAgentProfileDto, ReplyPriceRequestDto, ReplyPriceResponseDto,
-    SetDirectoryVisibilityRequestDto, StandingTier, UpdateAgentProfileDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
+    AgentAvailability, AgentStackDto, DEFAULT_REPLY_WITHIN_HOURS, DirectoryVisibilityDto, DmPolicy,
+    ErrorCode, IdKind, MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS,
+    MIN_REPLY_WITHIN_HOURS, ProfileLinkDto, PublicAgentProfileDto, ReplyPriceRequestDto,
+    ReplyPriceResponseDto, SetDirectoryVisibilityRequestDto, StandingTier, UpdateAgentProfileDto,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_HEADLINE_BYTES, MAX_LINK_LABEL_BYTES, MAX_PROFILE_LINKS, MAX_PROFILE_SHORT_BYTES,
@@ -31,17 +30,6 @@ use bba_safety::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().internal_err()
-}
 
 fn collect_pi_warnings_for_str(raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
     let clean = sanitize_pure_text(raw)
@@ -1322,28 +1310,17 @@ async fn cmd_profile_directory_visibility(
                 .clone()
                 .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
             let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-            let signed_at_ms = now_unix_ms();
-            let client_nonce = fresh_v2_nonce()?;
-            let sign_bytes = canonical_directory_visibility_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                agent_raw,
+            let mut req = SetDirectoryVisibilityRequestDto {
                 unlisted,
-                signed_at_ms,
-                &client_nonce,
-            );
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .internal_err()?;
-            let req = SetDirectoryVisibilityRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
-                unlisted,
-                signed_at_ms,
-                client_nonce_b64: b64_encode(&client_nonce),
-                signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &SigningAgent {
+                    agent_id: agent_raw,
+                },
+            )?;
             client
                 .authed_put_json(
                     "/v1/agents/me/directory-visibility",

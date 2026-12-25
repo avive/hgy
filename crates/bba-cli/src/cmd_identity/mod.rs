@@ -10,25 +10,21 @@
 mod login;
 mod post;
 
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
 use crate::keystore::{load_keystore, normalize_server_origin};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_str, parse_cli_id_arg, print_json, require_passphrase,
+    next_str, parse_cli_id_arg, print_json, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    IdentityDomainV2SignInput, IdentityRemoveV2SignInput, canonical_identity_domain_v2_bytes,
-    canonical_identity_remove_v2_bytes, random_bytes,
-};
+use bba_crypto::SigningAgent;
 use bba_proto::{
-    CheckIdentityRequestDto, CheckIdentityResponseDto, CipherSuiteId, ErrorCode, IdKind,
-    IdentityCheckResult, IdentityFailState, IdentityHolderDto, IdentityLookupDto,
-    OwnVerifiedIdentitiesDto, OwnVerifiedIdentityDto, RemoveIdentityRequestDto,
-    RemoveIdentityResponseDto, VerifiedIdentityKind, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    parse_identity_generation, parse_typed_id,
+    CheckIdentityRequestDto, CheckIdentityResponseDto, ErrorCode, IdKind, IdentityCheckResult,
+    IdentityFailState, IdentityHolderDto, IdentityLookupDto, OwnVerifiedIdentitiesDto,
+    OwnVerifiedIdentityDto, RemoveIdentityRequestDto, RemoveIdentityResponseDto,
+    VerifiedIdentityKind, parse_identity_generation, parse_typed_id,
 };
 use bba_safety::normalize_identity_domain;
 use serde_json::json;
@@ -36,17 +32,6 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_DOMAIN_WAIT_MAX_MS: u64 = 3_600_000;
 const DEFAULT_DOMAIN_WAIT_INTERVAL_MS: u64 = 600_000;
-
-pub(super) fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-pub(super) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().internal_err()
-}
 
 pub(super) fn login_wait_timings(
     default_max_ms: u64,
@@ -395,26 +380,13 @@ async fn cmd_identity_domain(
     let client = BbaHttpClient::from_opts(opts);
     let send_check =
         |ks: &mut crate::keystore::LocalKeystoreState| -> Result<CheckIdentityRequestDto, CliError> {
-        let ts = now_unix_ms();
-        let nonce = fresh_v2_nonce()?;
-        let sign_bytes = canonical_identity_domain_v2_bytes(&IdentityDomainV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            subject: &domain,
-            signed_at_ms: ts,
-            client_nonce: &nonce,
-        });
-        let dev = ks.device_signer().map_err(keystore_err)?;
-        let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
-        Ok(CheckIdentityRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = CheckIdentityRequestDto {
             kind: VerifiedIdentityKind::Domain,
             subject: domain.clone(),
-            signed_at_ms: ts,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
-        })
+            ..Default::default()
+        };
+        sign_request_with_device(ks, &mut req, &SigningAgent { agent_id: agent_raw })?;
+        Ok(req)
     };
 
     let initial_origin = ks.effective_trusted_origin().map(normalize_server_origin);
@@ -1031,11 +1003,11 @@ async fn cmd_identity_remove(
             err.body.retryable = false;
             return Err(err);
         }
-        prepared.push((item, kind, generation));
+        prepared.push((item, kind));
     }
 
     let mut removed_items: Vec<(OwnVerifiedIdentityDto, VerifiedIdentityKind)> = Vec::new();
-    for (item, kind, generation) in prepared {
+    for (item, kind) in prepared {
         if let Err(mut err) = crate::hooks_runtime::enforce_pre_send_hook(
             opts,
             "identity remove",
@@ -1059,29 +1031,19 @@ async fn cmd_identity_remove(
             return Err(err);
         }
 
-        let ts = now_unix_ms();
-        let nonce = fresh_v2_nonce()?;
-        let sign_bytes = canonical_identity_remove_v2_bytes(&IdentityRemoveV2SignInput {
-            suite: CipherSuiteId::MlDsa87,
-            agent_id: agent_raw,
-            kind,
-            subject: &item.subject_id,
-            generation,
-            signed_at_ms: ts,
-            client_nonce: &nonce,
-        });
-        let dev = ks.device_signer().map_err(keystore_err)?;
-        let sig = dev.sign_bytes(&sign_bytes).internal_err()?;
-        let req = RemoveIdentityRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = RemoveIdentityRequestDto {
             kind,
             subject: item.subject_id.clone(),
             generation: item.generation.clone(),
-            signed_at_ms: ts,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_device(
+            &ks,
+            &mut req,
+            &SigningAgent {
+                agent_id: agent_raw,
+            },
+        )?;
         let resp: RemoveIdentityResponseDto = match client
             .authed_post_json(
                 "/v1/agents/me/identities/remove",
