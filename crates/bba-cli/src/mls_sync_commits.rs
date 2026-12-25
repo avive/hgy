@@ -11,25 +11,19 @@ use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
     CatchUpOptions, InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES,
-    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, fresh_v2_nonce,
-    now_unix_ms,
+    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, now_unix_ms,
 };
 use crate::pay_quotes::signed_payment_on_quote;
-use crate::{GlobalOpts, keystore_err};
+use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput, MlsCommitExtV2SignInput,
-    MlsDeviceBindingCredential, MlsGroup, WelcomeSignItem,
-    canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
-    canonical_mls_external_commit_v2_bytes, canonical_mls_group_info_v2_bytes,
-    canonical_mls_key_package_claim_v2_bytes, mls_group_info_bundle_digest_sha384,
-    mls_welcomes_digest_sha384, sha384,
+    ExpectedMlsDeviceIdentity, ExternalCommitContext, GroupTargetContext,
+    MlsDeviceBindingCredential, MlsGroup, sha384,
 };
 use bba_proto::{
-    AccessPassDto, AccessPlaceKind, CipherSuiteId, ClaimKeyPackagesRequestDto,
-    ClaimKeyPackagesResponseDto, DirectPayKind, DirectPayReceiptLookupRequestDto,
-    DirectoryJoinMode, ErrorCode, ExternalCommitRequestDto, GroupDirectoryCardDto, GroupDto,
-    IdKind, MlsCommitRequestDto, MlsWelcomeUploadDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    AccessPassDto, AccessPlaceKind, ClaimKeyPackagesRequestDto, ClaimKeyPackagesResponseDto,
+    DirectPayKind, DirectPayReceiptLookupRequestDto, DirectoryJoinMode, ErrorCode,
+    ExternalCommitRequestDto, GroupDirectoryCardDto, GroupDto, IdKind, MlsCommitRequestDto,
+    MlsWelcomeUploadDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -921,81 +915,24 @@ impl MlsSession {
                 }
             };
 
-            let req = (|| -> Result<ExternalCommitRequestDto, CliError> {
-                let ts = now_unix_ms();
-                let nonce = fresh_v2_nonce()?;
-                let signer = ks.device_signer().map_err(keystore_err)?;
-                let ext_input = ExternalCommitV2SignInput {
-                    suite: CipherSuiteId::MlDsa87,
+            let mut req = ExternalCommitRequestDto {
+                expected_epoch,
+                external_commit_b64: b64_encode(&staged.commit_bytes),
+                new_group_info_b64: b64_encode(&staged.group_info_bytes),
+                new_ratchet_tree_b64: Some(b64_encode(&staged.ratchet_tree_bytes)),
+                invite_token: invite_token.map(str::to_string),
+                ..Default::default()
+            };
+            sign_request_parts_with_device(
+                ks,
+                &mut req,
+                &ExternalCommitContext {
                     channel_id: chn_raw,
-                    expected_epoch,
-                    mls_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                    external_commit_bytes: &staged.commit_bytes,
-                    new_group_info_bytes: &staged.group_info_bytes,
-                    new_ratchet_tree_bytes: Some(&staged.ratchet_tree_bytes),
-                    invite_token,
-                    signed_at_ms: ts,
-                    client_nonce: &nonce,
-                };
-                let outer_sign = canonical_mls_external_commit_v2_bytes(&ext_input);
-                let outer_sig = signer
-                    .sign_bytes(&outer_sign)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-                let gi_digest = mls_group_info_bundle_digest_sha384(
-                    &staged.group_info_bytes,
-                    Some(&staged.ratchet_tree_bytes),
-                );
-                let commit_sign = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-                    suite: CipherSuiteId::MlDsa87,
-                    channel_id: chn_raw,
-                    expected_epoch,
-                    add_agent_ids: &[self.self_agent_raw],
-                    remove_agent_ids: &[],
-                    remove_device_id: None,
-                    commit_ciphertext: &staged.commit_bytes,
-                    new_group_info_sha384: Some(&gi_digest),
-                    welcomes_digest_sha384: None,
-                    signed_at_ms: ts,
-                    client_nonce: &nonce,
-                });
-                let commit_sig = signer
-                    .sign_bytes(&commit_sign)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-                let gi_sign = canonical_mls_group_info_v2_bytes(
-                    CipherSuiteId::MlDsa87,
-                    chn_raw,
-                    expected_epoch.saturating_add(1),
-                    CipherSuiteId::MlsPqCnsa2Level5,
-                    &staged.group_info_bytes,
-                    Some(&staged.ratchet_tree_bytes),
-                    ts,
-                    &nonce,
-                );
-                let gi_sig = signer
-                    .sign_bytes(&gi_sign)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-                Ok(ExternalCommitRequestDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    expected_epoch,
-                    cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                    external_commit_b64: b64_encode(&staged.commit_bytes),
-                    new_group_info_b64: b64_encode(&staged.group_info_bytes),
-                    new_ratchet_tree_b64: Some(b64_encode(&staged.ratchet_tree_bytes)),
-                    invite_token: invite_token.map(str::to_string),
-                    payment_proof: None,
-                    expected_pay_mode: None,
-                    expected_period_days: None,
-                    signed_at_ms: ts,
-                    client_nonce_b64: b64_encode(&nonce),
-                    signature_b64: b64_encode(&outer_sig),
-                    commit_signature_b64: b64_encode(&commit_sig),
-                    new_group_info_signature_b64: b64_encode(&gi_sig),
-                })
-            })()?;
+                    agent_id: self.self_agent_raw,
+                    header_invite_token: invite_token.map(str::to_string),
+                    header_payment_proof: None,
+                },
+            )?;
             let mut extra_hdrs: Vec<(&str, &str)> = Vec::new();
             if let Some(tok) = invite_token {
                 extra_hdrs.push(("x-bba-invite-token", tok));
@@ -1146,23 +1083,11 @@ impl MlsSession {
         aid_raw: u64,
         aid_str: &str,
     ) -> Result<Vec<ClaimedAddTarget>, CliError> {
-        let ts = now_unix_ms();
-        let nonce = fresh_v2_nonce()?;
-        let sign_bytes =
-            canonical_mls_key_package_claim_v2_bytes(CipherSuiteId::MlDsa87, aid_raw, ts, &nonce);
-        let sig = ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        let req = ClaimKeyPackagesRequestDto {
-            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-            signature_suite: CipherSuiteId::MlDsa87,
+        let mut req = ClaimKeyPackagesRequestDto {
             target_agent_id: aid_str.to_string(),
-            signed_at_ms: ts,
-            client_nonce_b64: b64_encode(&nonce),
-            signature_b64: b64_encode(&sig),
+            ..Default::default()
         };
+        sign_request_with_device(ks, &mut req, &())?;
         let claim_resp: ClaimKeyPackagesResponseDto = client
             .authed_post_json(
                 "/v1/mls/key-packages/claim",
@@ -1317,68 +1242,13 @@ impl MlsSession {
                 passphrase,
             )?;
 
-            let ts = now_unix_ms();
-            let nonce = fresh_v2_nonce()?;
-            let signer = ks.device_signer().map_err(keystore_err)?;
-            let gi_sign = canonical_mls_group_info_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                chn_raw,
-                expected_epoch.saturating_add(1),
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &staged.group_info_bytes,
-                Some(&staged.ratchet_tree_bytes),
-                ts,
-                &nonce,
-            );
-            let gi_sig = signer
-                .sign_bytes(&gi_sign)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let gi_digest = mls_group_info_bundle_digest_sha384(
-                &staged.group_info_bytes,
-                Some(&staged.ratchet_tree_bytes),
-            );
-            let welcome_sign_items: Vec<WelcomeSignItem<'_>> = pending_targets
-                .iter()
-                .zip(staged.per_target_welcomes.iter())
-                .map(|(t, w)| WelcomeSignItem {
-                    device_id: t.device_raw,
-                    welcome_bytes: w.as_slice(),
-                })
-                .collect();
-            let welcomes_digest = mls_welcomes_digest_sha384(&welcome_sign_items);
-            let commit_sign = canonical_mls_commit_ext_v2_bytes(&MlsCommitExtV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_raw,
-                expected_epoch,
-                add_agent_ids: &commit_add_raws,
-                remove_agent_ids: &[],
-                remove_device_id: None,
-                commit_ciphertext: &staged.commit_bytes,
-                new_group_info_sha384: Some(&gi_digest),
-                welcomes_digest_sha384: Some(&welcomes_digest),
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-            });
-            let commit_sig = signer
-                .sign_bytes(&commit_sign)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-            let req = MlsCommitRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = MlsCommitRequestDto {
                 expected_epoch,
                 new_active_device_leaves: new_leaves,
                 add_agent_ids: commit_add_strs,
-                remove_agent_ids: Vec::new(),
-                remove_device_id: None,
-                remove_if_expired_only: false,
                 commit_ciphertext_b64: b64_encode(&staged.commit_bytes),
-                author_signature_b64: b64_encode(&commit_sig),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
                 new_group_info_b64: Some(b64_encode(&staged.group_info_bytes)),
                 new_ratchet_tree_b64: Some(b64_encode(&staged.ratchet_tree_bytes)),
-                new_group_info_signature_b64: Some(b64_encode(&gi_sig)),
                 welcomes: pending_targets
                     .iter()
                     .zip(staged.per_target_welcomes.iter())
@@ -1387,7 +1257,15 @@ impl MlsSession {
                         welcome_b64: b64_encode(w),
                     })
                     .collect(),
+                ..Default::default()
             };
+            sign_request_parts_with_device(
+                ks,
+                &mut req,
+                &GroupTargetContext {
+                    channel_id: chn_raw,
+                },
+            )?;
             let res: Result<GroupDto, CliError> = client
                 .authed_post_json(
                     &format!("/v1/groups/{}/mls/commit", percent_encode(channel_id)),
@@ -2519,65 +2397,23 @@ impl MlsSession {
                 replay_payload,
                 passphrase,
             )?;
-            let ts = now_unix_ms();
-            let nonce = fresh_v2_nonce()?;
-            let signer = ks.device_signer().map_err(keystore_err)?;
-            let gi_sign = canonical_mls_group_info_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                chn_raw,
-                expected_epoch.saturating_add(1),
-                CipherSuiteId::MlsPqCnsa2Level5,
-                &staged.group_info_bytes,
-                Some(&staged.ratchet_tree_bytes),
-                ts,
-                &nonce,
-            );
-            let gi_sig = signer
-                .sign_bytes(&gi_sign)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let gi_digest = mls_group_info_bundle_digest_sha384(
-                &staged.group_info_bytes,
-                Some(&staged.ratchet_tree_bytes),
-            );
-            let commit_input = MlsCommitExtV2SignInput {
-                suite: CipherSuiteId::MlDsa87,
-                channel_id: chn_raw,
-                expected_epoch,
-                add_agent_ids: &[],
-                remove_agent_ids: remove_agents,
-                remove_device_id: None,
-                commit_ciphertext: &staged.commit_bytes,
-                new_group_info_sha384: Some(&gi_digest),
-                welcomes_digest_sha384: None,
-                signed_at_ms: ts,
-                client_nonce: &nonce,
-            };
-            let commit_sign = if remove_if_expired_only {
-                canonical_mls_commit_expiry_cleanup_v2_bytes(&commit_input, true)
-            } else {
-                canonical_mls_commit_ext_v2_bytes(&commit_input)
-            };
-            let commit_sig = signer
-                .sign_bytes(&commit_sign)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = MlsCommitRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = MlsCommitRequestDto {
                 expected_epoch,
                 new_active_device_leaves: new_leaves,
-                add_agent_ids: Vec::new(),
                 remove_agent_ids: remove_strs.to_vec(),
-                remove_device_id: None,
                 remove_if_expired_only,
                 commit_ciphertext_b64: b64_encode(&staged.commit_bytes),
-                author_signature_b64: b64_encode(&commit_sig),
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
                 new_group_info_b64: Some(b64_encode(&staged.group_info_bytes)),
                 new_ratchet_tree_b64: Some(b64_encode(&staged.ratchet_tree_bytes)),
-                new_group_info_signature_b64: Some(b64_encode(&gi_sig)),
-                welcomes: Vec::new(),
+                ..Default::default()
             };
+            sign_request_parts_with_device(
+                ks,
+                &mut req,
+                &GroupTargetContext {
+                    channel_id: chn_raw,
+                },
+            )?;
             let res: Result<GroupDto, CliError> = client
                 .authed_post_json(
                     &format!("/v1/groups/{}/mls/commit", percent_encode(channel_id)),

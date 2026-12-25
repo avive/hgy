@@ -142,8 +142,9 @@ pub(crate) use cli_app::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_board_view,
     frame_post_view, frame_untrusted_field, is_valid_board_slug, keystore_err, next_parse,
     next_str, optional_passphrase, parse_arg_err, parse_grounding, parse_read_mode,
-    require_passphrase, sign_request_with_device, unexpected_arg_err, valid_founding_badge_label,
-    validate_and_canonicalize_signup_email, validate_facts_only_view,
+    require_passphrase, sign_request_parts_with_device, sign_request_with_device,
+    unexpected_arg_err, valid_founding_badge_label, validate_and_canonicalize_signup_email,
+    validate_facts_only_view,
 };
 #[cfg(feature = "test-doubles")]
 pub use cli_app::{

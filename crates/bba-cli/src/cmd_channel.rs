@@ -17,14 +17,12 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_parse, next_str, parse_arg_err, parse_read_mode, require_passphrase,
+    sign_request_parts_with_device,
 };
 use bba_crypto::{
-    CreateInviteLinkSignInput, GroupAccessV2SignInput, GroupPinsV2SignInput,
-    GroupUpdateV3SignInput, MlsCommitExtV2SignInput, canonical_channel_create_v2_bytes,
-    canonical_group_access_v2_bytes, canonical_group_pins_v2_bytes,
-    canonical_group_update_v3_bytes, canonical_mls_commit_expiry_cleanup_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
-    mls_group_info_bundle_digest_sha384, random_bytes,
+    CreateInviteLinkSignInput, GroupAccessV2SignInput, GroupPinsV2SignInput, GroupTargetContext,
+    GroupUpdateV3SignInput, canonical_channel_create_v2_bytes, canonical_group_access_v2_bytes,
+    canonical_group_pins_v2_bytes, canonical_group_update_v3_bytes, random_bytes,
 };
 use bba_proto::{
     AccessPlaceKind, AgentExportPageDto, CipherSuiteId, CommunityViewDto, CreateGroupDto,
@@ -1727,73 +1725,24 @@ async fn cmd_channel_remove_member(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let signer = ks.device_signer().map_err(keystore_err)?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let (new_gi_sig_b64, gi_digest) = if let Some(ref gi) = gi_bytes {
-        let next_epoch = expected_epoch.saturating_add(1);
-        let gi_sign = canonical_mls_group_info_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            channel_raw,
-            next_epoch,
-            CipherSuiteId::MlsPqCnsa2Level5,
-            gi,
-            tree_bytes.as_deref(),
-            ts,
-            &nonce,
-        );
-        let gi_sig = signer
-            .sign_bytes(&gi_sign)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        let digest = mls_group_info_bundle_digest_sha384(gi, tree_bytes.as_deref());
-        (Some(b64_encode(&gi_sig)), Some(digest))
-    } else {
-        (None, None)
-    };
-    let commit_sign_input = MlsCommitExtV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        channel_id: channel_raw,
-        expected_epoch,
-        add_agent_ids: &[],
-        remove_agent_ids: &remove_ids,
-        remove_device_id: None,
-        commit_ciphertext: &commit_bytes,
-        new_group_info_sha384: gi_digest.as_ref(),
-        welcomes_digest_sha384: None,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    };
-    let commit_sign = if remove_if_expired_only {
-        canonical_mls_commit_expiry_cleanup_v2_bytes(&commit_sign_input, true)
-    } else {
-        canonical_mls_commit_ext_v2_bytes(&commit_sign_input)
-    };
-    let commit_sig = signer
-        .sign_bytes(&commit_sign)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let signed_at_ms = Some(ts);
-    let client_nonce_b64 = Some(b64_encode(&nonce));
-    let author_sig_b64 = b64_encode(&commit_sig);
-
-    let req = MlsCommitRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = MlsCommitRequestDto {
         expected_epoch,
         new_active_device_leaves: new_active_device_leaves.unwrap_or(0),
-        add_agent_ids: Vec::new(),
         remove_agent_ids: remove_strs,
-        remove_device_id: None,
         remove_if_expired_only,
         commit_ciphertext_b64: b64_encode(&commit_bytes),
-        author_signature_b64: author_sig_b64,
-        signed_at_ms,
-        client_nonce_b64,
         new_group_info_b64: gi_bytes.as_deref().map(b64_encode),
         new_ratchet_tree_b64: tree_bytes.as_deref().map(b64_encode),
-        new_group_info_signature_b64: new_gi_sig_b64,
-        welcomes: Vec::new(),
+        ..Default::default()
     };
+    sign_request_parts_with_device(
+        &ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: channel_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp: GroupDto = client
         .authed_post_json(

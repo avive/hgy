@@ -749,6 +749,18 @@ pub(crate) fn sign_request_with_device<B: bba_crypto::SignedRequest>(
         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
+/// [`sign_request_with_device`] for a body with several signatures over one time and one nonce,
+/// such as an MLS commit with its new group info.
+pub(crate) fn sign_request_parts_with_device<B: bba_crypto::MultiSignedRequest>(
+    ks: &LocalKeystoreState,
+    body: &mut B,
+    ctx: &B::Context,
+) -> Result<(), CliError> {
+    let signer = ks.device_signer().map_err(keystore_err)?;
+    bba_crypto::sign_request_parts(body, ctx, &signer)
+        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+}
+
 pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, CliError> {
     Ok(parser
         .value()
