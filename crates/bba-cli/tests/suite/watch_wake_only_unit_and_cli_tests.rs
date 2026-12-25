@@ -1189,6 +1189,7 @@ async fn wake_only_continuous_frozen_retries_pending_separation_rate_cap_and_per
         .env("HGY_CONNECT_RETRIES", "0")
         .env("HGY_TEST_RATE_WINDOW_MS", "3500")
         .env("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS", "250")
+        .kill_on_drop(true)
         .spawn()?;
 
     // 1. Push Event A (`evt_10`, dm). Attempt 1 fails (500).
@@ -2781,6 +2782,7 @@ async fn wake_only_quiet_scan_does_not_record_head_while_group_in_flight() -> Te
         .env("HGY_SERVER", &srv_url)
         .env("HGY_CONNECT_RETRIES", "0")
         .env("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS", "150")
+        .kill_on_drop(true)
         .spawn()?;
 
     let hint = GroupsHintEventDto {
@@ -3436,11 +3438,9 @@ async fn run_delayed_unread_meta_in_flight_scenario(
     let hook_hits = Arc::new(AtomicUsize::new(0));
     let hook1_started = Arc::new(Notify::new());
     let release_hook1 = Arc::new(Notify::new());
-    let hook2_done = Arc::new(Notify::new());
     let hook_hits_srv = Arc::clone(&hook_hits);
     let hook1_started_srv = Arc::clone(&hook1_started);
     let release_hook1_srv = Arc::clone(&release_hook1);
-    let hook2_done_srv = Arc::clone(&hook2_done);
     let mut bg = JoinSet::new();
     bg.spawn(async move {
         let mut conns = JoinSet::new();
@@ -3448,7 +3448,6 @@ async fn run_delayed_unread_meta_in_flight_scenario(
             let hits_c = Arc::clone(&hook_hits_srv);
             let h1_c = Arc::clone(&hook1_started_srv);
             let rel1_c = Arc::clone(&release_hook1_srv);
-            let h2_c = Arc::clone(&hook2_done_srv);
             conns.spawn(async move {
                 let Some(_) = read_http_request(&mut sock).await else {
                     return;
@@ -3463,9 +3462,6 @@ async fn run_delayed_unread_meta_in_flight_scenario(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
                     )
                     .await;
-                if idx >= 1 {
-                    h2_c.notify_waiters();
-                }
             });
         }
         conns.abort_all();
@@ -3473,13 +3469,13 @@ async fn run_delayed_unread_meta_in_flight_scenario(
 
     let meta1_started = Arc::new(Notify::new());
     let release_meta1 = Arc::new(Notify::new());
-    let follow_meta_done = Arc::new(Notify::new());
+    let scan2_started = Arc::new(Notify::new());
     let meta_calls = Arc::new(AtomicUsize::new(0));
     let (sse_push_tx, sse_push_rx) = mpsc::unbounded_channel::<String>();
 
     let meta1_started_srv = Arc::clone(&meta1_started);
     let release_meta1_srv = Arc::clone(&release_meta1);
-    let follow_meta_done_srv = Arc::clone(&follow_meta_done);
+    let scan2_started_srv = Arc::clone(&scan2_started);
     let meta_calls_srv = Arc::clone(&meta_calls);
     let grp_a_srv = grp_a.clone();
     let scanned_target_srv = scanned_target.clone();
@@ -3489,6 +3485,7 @@ async fn run_delayed_unread_meta_in_flight_scenario(
     let srv_url = format!("http://{}", srv_listener.local_addr()?);
     bg.spawn(async move {
         let mut sse_rx_opt = Some(sse_push_rx);
+        let mut scans = 0usize;
         let mut conns = JoinSet::new();
         while let Ok((mut sock, _)) = srv_listener.accept().await {
             let Some((headers, _)) = read_http_request(&mut sock).await else {
@@ -3516,6 +3513,10 @@ async fn run_delayed_unread_meta_in_flight_scenario(
                 continue;
             }
             if path == "/v1/events/position" {
+                scans += 1;
+                if scans == 2 {
+                    scan2_started_srv.notify_one();
+                }
                 let dto = StreamPositionListResponseDto {
                     device_id: format_typed_id(IdKind::Device, 92_102),
                     positions: Vec::new(),
@@ -3544,7 +3545,6 @@ async fn run_delayed_unread_meta_in_flight_scenario(
                 let call_idx = meta_calls_srv.fetch_add(1, Ordering::SeqCst);
                 let m1_start = Arc::clone(&meta1_started_srv);
                 let m1_rel = Arc::clone(&release_meta1_srv);
-                let fm_done = Arc::clone(&follow_meta_done_srv);
                 let other_c = other_srv.clone();
                 let since_has_11 = query.contains(&format!("since={}", format_typed_id(IdKind::Event, 11)));
                 conns.spawn(async move {
@@ -3589,9 +3589,6 @@ async fn run_delayed_unread_meta_in_flight_scenario(
                         body.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
-                    if since_has_11 {
-                        fm_done.notify_waiters();
-                    }
                 });
             }
         }
@@ -3631,6 +3628,7 @@ async fn run_delayed_unread_meta_in_flight_scenario(
         .env("HGY_SERVER", &srv_url)
         .env("HGY_CONNECT_RETRIES", "0")
         .env("HGY_TEST_WAKE_LIVE_HEADS_INTERVAL_MS", "200")
+        .kill_on_drop(true)
         .spawn()?;
 
     // 1. Wait until initial unread-meta scan is suspended in flight.
@@ -3652,27 +3650,27 @@ async fn run_delayed_unread_meta_in_flight_scenario(
     ))?;
     tokio::time::timeout(Duration::from_secs(10), hook1_started.notified()).await?;
 
-    // 3. Release delayed unread-meta while 11 is STILL in flight, wait briefly for scan outcome
-    //    processing, then release webhook #1.
+    // 3. Release delayed unread-meta while 11 is STILL in flight. `hgy` runs one live-heads scan at
+    //    a time, so the start of scan 2 proves that it has applied the outcome of scan 1. Only then
+    //    release webhook #1.
     release_meta1.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::timeout(Duration::from_secs(10), scan2_started.notified()).await?;
     release_hook1.notify_waiters();
 
-    if include_loud_13 {
-        tokio::time::timeout(Duration::from_secs(10), hook2_done.notified()).await?;
-    } else {
-        tokio::time::timeout(Duration::from_secs(10), follow_meta_done.notified()).await?;
-    }
-    for _ in 0..50 {
-        if let Ok(raw) = fs::read_to_string(&wake_cursor_path)
-            && let Ok(v) = serde_json::from_str::<Value>(&raw)
-            && v["groups_heads"].get(&grp_a).and_then(Value::as_str)
-                == Some(scanned_target.as_str())
-        {
-            break;
+    // 4. The saved head reaches the target after the last wake: a wake for it is accepted first.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(raw) = fs::read_to_string(&wake_cursor_path)
+                && let Ok(v) = serde_json::from_str::<Value>(&raw)
+                && v["groups_heads"].get(&grp_a).and_then(Value::as_str)
+                    == Some(scanned_target.as_str())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    })
+    .await?;
 
     if let Some(pid) = child.id() {
         let _ = std::process::Command::new("/bin/kill")
