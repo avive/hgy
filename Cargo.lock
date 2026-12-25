@@ -185,7 +185,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bba-crypto"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "bba-docgen"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "bba-crypto",
  "bba-proto",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "bba-proto"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "base64 0.22.1",
  "postcard",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "bba-safety"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "getrandom 0.4.3",
  "pulldown-cmark",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "hgy"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "bba-crypto",
  "bba-proto",
