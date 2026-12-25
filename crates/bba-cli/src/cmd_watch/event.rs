@@ -2,10 +2,12 @@
 //! what a failure would lose, and hand it to the route.
 
 use super::jobs::CoalescedJobFallbackContext;
+use super::payload::EventPayload;
 use super::{
     MAX_WATCH_PENDING_QUEUE, RATE_LIMIT_REACHED, TargetedGroupExpiryCtx, WatchRun,
     append_watch_dlq_with_retry, build_callback_payload, dlq_entry_for_item,
-    dlq_entry_for_suppressed_recovery_fallback, keep_refused_burned_item, wait_for_stop_flag,
+    dlq_entry_for_suppressed_recovery_fallback, item_payload, keep_refused_burned_item,
+    wait_for_stop_flag,
 };
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
 use crate::hooks_config::WatchRouteConfig;
@@ -122,35 +124,30 @@ fn event_payload(
     dm_id: Option<&str>,
     quality_filter_status: Option<&'static str>,
 ) -> Value {
-    let mut payload = build_callback_payload(dec);
-    let Some(obj) = payload.as_object_mut() else {
-        return payload;
+    let is_group = dec.route == "on_group_message";
+    let (group_id, msg_id) = match claim {
+        _ if !is_group => (None, None),
+        Some((gid, mid)) => (Some(gid.as_str()), Some(mid.as_str())),
+        None => (
+            item.context_id
+                .as_deref()
+                .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok()),
+            item.msg_id
+                .as_deref()
+                .filter(|m| parse_typed_id(IdKind::Event, m).is_ok()),
+        ),
     };
-    if dec.route == "on_group_message" {
-        let (gid, mid) = match claim {
-            Some((gid, mid)) => (Some(gid.as_str()), Some(mid.as_str())),
-            None => (
-                item.context_id
-                    .as_deref()
-                    .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok()),
-                item.msg_id
-                    .as_deref()
-                    .filter(|m| parse_typed_id(IdKind::Event, m).is_ok()),
-            ),
-        };
-        if let Some(gid) = gid {
-            obj.insert("group_id".into(), json!(gid));
-        }
-        if let Some(mid) = mid {
-            obj.insert("msg_id".into(), json!(mid));
-        }
-    } else if let Some(did) = dm_id {
-        obj.insert("dm_id".into(), json!(did));
-    }
+    let fields = EventPayload {
+        group_id,
+        msg_id,
+        dm_id: dm_id.filter(|_| !is_group),
+        ..item_payload(dec)
+    };
+    let mut payload = build_callback_payload(dec, &fields);
     if let Some(status) = quality_filter_status {
-        obj.insert("quality_filter_status".into(), json!(status));
+        payload.insert("quality_filter_status".into(), json!(status));
     }
-    payload
+    Value::Object(payload)
 }
 
 /// What the dead-letter row keeps of a decrypted MLS message: its ratchet may be gone, and the
@@ -491,26 +488,22 @@ impl WatchRun<'_> {
         mls_batch: &mut MlsReadOnlyBatch,
         claim: &mut GroupCopyClaim,
     ) -> Result<OpenedMls, CliError> {
-        let mut opened = OpenedMls::default();
-        if dec.route != "on_group_message"
-            && item.lane == "dm"
-            && let Some(gid) = item
-                .context_id
-                .as_deref()
-                .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-        {
-            opened.dm_id = self
-                .decrypt_ctx
-                .resolve_dm_id_for_channel_live(
-                    gid,
-                    &self.client,
-                    &mut self.ks,
-                    &self.opts.keystore_path,
-                    &self.pass,
-                )
-                .await
-                .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id));
-        }
+        let dm_id = self
+            .decrypt_ctx
+            .callback_dm_id(
+                dec.route,
+                &item.lane,
+                item.context_id.as_deref(),
+                &self.client,
+                &mut self.ks,
+                &self.opts.keystore_path,
+                &self.pass,
+            )
+            .await;
+        let mut opened = OpenedMls {
+            dm_id,
+            ..OpenedMls::default()
+        };
         crate::inbox_decrypt::slow_in_memory_decrypt_for_tests().await;
         // A claimed group copy the groups worker read first (its ratchet consumed)
         // is read back from the worker's verified cached or kept copy. One whose MLS

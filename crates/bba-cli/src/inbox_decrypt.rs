@@ -1048,6 +1048,29 @@ impl InboxDecryptContext {
             .cloned()
     }
 
+    /// The `dm_...` ID that a callback names, for an item of a DM. A group message has none.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the item's route, lane and conversation, and what one request needs"
+    )]
+    pub(crate) async fn callback_dm_id(
+        &mut self,
+        route: &str,
+        lane: &str,
+        context_id: Option<&str>,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        ks_path: &Path,
+        pass: &[u8],
+    ) -> Option<String> {
+        let channel_id = context_id
+            .filter(|_| route != "on_group_message" && lane == "dm")
+            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())?;
+        self.resolve_dm_id_for_channel_live(channel_id, client, ks, ks_path, pass)
+            .await
+            .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
+    }
+
     /// Resolve a backing PQ-MLS `grp_...` ID to its user-facing `dm_...` ID during long-lived
     /// `hgy watch` / `--replay-dlq` runs, refreshing the cached active-DM map once when an unseen
     /// channel ID arrives after an earlier scan exhausted pagination (e.g. a brand-new DM opened

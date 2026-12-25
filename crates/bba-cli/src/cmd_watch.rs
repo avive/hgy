@@ -40,7 +40,7 @@ use bba_proto::{
 };
 use http_body_util::BodyExt as _;
 use lexopt::prelude::*;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::Path;
@@ -54,8 +54,10 @@ use zeroize::Zeroizing;
 
 mod event;
 mod jobs;
+mod payload;
 
 use jobs::WatchJobs;
+use payload::EventPayload;
 
 const MAX_WATCH_PENDING_QUEUE: usize = 256;
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -414,28 +416,30 @@ fn commitment_terms_from_payload(payload: &Value) -> Option<String> {
     None
 }
 
-fn build_callback_payload(dec: &DecryptedInboxItem) -> Value {
-    let mut payload = json!({
-        "event_id": dec.event_id,
-        "route": dec.route,
-        "lane": dec.lane,
-        "prompt_injection_warnings": dec.pi_warnings,
-        "fenced_body": dec.fenced_body,
-    });
-    // The sender, only when it is verified (an MLS credential, or a signed market payload).
-    if dec.sender_verified == Some(true)
-        && let Some(sender) = dec.sender_agent_id.as_deref()
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert("sender_agent_id".into(), json!(sender));
+/// The callback fields that a decrypted inbox item has by itself.
+fn item_payload(dec: &DecryptedInboxItem) -> EventPayload<'_> {
+    EventPayload {
+        event_id: &dec.event_id,
+        route: dec.route,
+        lane: &dec.lane,
+        warnings: dec.pi_warnings.clone(),
+        fenced_body: &dec.fenced_body,
+        sender_agent_id: dec
+            .sender_agent_id
+            .as_deref()
+            .filter(|_| dec.sender_verified == Some(true)),
+        off_platform: dec.off_platform.iter().map(|s| s.wire_name()).collect(),
+        ..EventPayload::default()
     }
-    crate::off_platform_notice::insert_json(&mut payload, &dec.off_platform);
-    if let Some(ref screened) = dec.screened
-        && let Some(obj) = payload.as_object_mut()
-    {
-        screened.apply_to_watch_callback_json(obj, &format!("{}:{}", dec.lane, dec.event_id));
+}
+
+/// The callback JSON of a decrypted inbox item, with what `[post_decrypt]` left of its extras.
+fn build_callback_payload(dec: &DecryptedInboxItem, item: &EventPayload<'_>) -> Map<String, Value> {
+    let mut obj = item.to_json();
+    if let Some(ref screened) = dec.screened {
+        screened.apply_to_watch_callback_json(&mut obj, &format!("{}:{}", dec.lane, dec.event_id));
     }
-    payload
+    obj
 }
 
 fn dlq_entry_for_item(
@@ -1015,25 +1019,20 @@ pub async fn run_inbox_hooks(
                     .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok()),
             });
         let payload = if let Some(ref q) = hook_item.mls_quarantine {
-            let mut q_payload = json!({
-                "event_id": dec.event_id,
-                "route": dec.route,
-                "lane": dec.lane,
-                "prompt_injection_warnings": q.pi_warnings,
-                "fenced_body": q.fenced_notice,
-            });
-            if let Some(ref sender) = q.sender_agent_id
-                && let Some(obj) = q_payload.as_object_mut()
-            {
-                obj.insert("sender_agent_id".into(), json!(sender));
+            let mut q_payload = EventPayload {
+                warnings: q.pi_warnings.iter().map(String::as_str).collect(),
+                fenced_body: &q.fenced_notice,
+                sender_agent_id: q.sender_agent_id.as_deref(),
+                off_platform: Vec::new(),
+                ..item_payload(dec)
             }
-            if let Some(obj) = q_payload.as_object_mut() {
-                crate::screened_message::sanitize_quarantined_json_map(
-                    obj,
-                    crate::screened_message::ScreenedBodyTarget::FencedBody,
-                    q.fenced_notice.clone(),
-                );
-            }
+            .to_json();
+            crate::screened_message::sanitize_quarantined_json_map(
+                &mut q_payload,
+                crate::screened_message::ScreenedBodyTarget::FencedBody,
+                q.fenced_notice.clone(),
+            );
+            let q_payload = Value::Object(q_payload);
             // Persist explicit `[post_decrypt]` quarantines as notice-only `LocalSealed` copies
             // (`screening_pending: false`, empty `text_parts`), NEVER as the original `SealedItem`
             // ciphertext, so a failed callback followed by an unhooked replay can never deliver
@@ -1060,36 +1059,23 @@ pub async fn run_inbox_hooks(
                 })?;
             q_payload
         } else if let Some(ref sc) = hook_item.mls_screened_copy {
-            let mut sc_payload = json!({
-                "event_id": dec.event_id,
-                "route": dec.route,
-                "lane": dec.lane,
-                "prompt_injection_warnings": sc.pi_warnings,
-                "fenced_body": sc.fenced_body,
-            });
-            if let Some(ref did) = sc.dm_id
-                && dec.route != "on_group_message"
-                && dec.lane == "dm"
-                && let Some(obj) = sc_payload.as_object_mut()
-            {
-                obj.insert("dm_id".into(), json!(did));
+            let mut sc_payload = EventPayload {
+                warnings: sc.pi_warnings.iter().map(String::as_str).collect(),
+                fenced_body: &sc.fenced_body,
+                dm_id: sc
+                    .dm_id
+                    .as_deref()
+                    .filter(|_| dec.route != "on_group_message" && dec.lane == "dm"),
+                sender_agent_id: sc.sender_agent_id.as_deref(),
+                ..item_payload(dec)
             }
-            if let Some(ref sender) = sc.sender_agent_id
-                && let Some(obj) = sc_payload.as_object_mut()
-            {
-                obj.insert("sender_agent_id".into(), json!(sender));
-            }
-            crate::off_platform_notice::insert_json(&mut sc_payload, &dec.off_platform);
+            .to_json();
             let mut dlq_sc_payload = sc_payload.clone();
             let fence_source = format!("{}:{}", dec.lane, dec.event_id);
             if let Some(ref screened) = sc.screened {
-                if let Some(obj) = sc_payload.as_object_mut() {
-                    screened.apply_to_watch_callback_json(obj, &fence_source);
-                }
-                if let Some(kept) = screened.to_kept_for_retry(false)
-                    && let Some(obj) = dlq_sc_payload.as_object_mut()
-                {
-                    kept.apply_to_watch_callback_json(obj, &fence_source);
+                screened.apply_to_watch_callback_json(&mut sc_payload, &fence_source);
+                if let Some(kept) = screened.to_kept_for_retry(false) {
+                    kept.apply_to_watch_callback_json(&mut dlq_sc_payload, &fence_source);
                 }
             }
             // When the retained inbox plaintext is the only usable copy (the MLS receive key may
@@ -1101,7 +1087,7 @@ pub async fn run_inbox_hooks(
                 msg_id: sc.msg_id.clone(),
                 sender_agent_id: sc.sender_agent_id.clone(),
                 text_parts: sc.text_parts.clone(),
-                payload: dlq_sc_payload,
+                payload: Value::Object(dlq_sc_payload),
                 screening_pending: false,
             };
             run.store
@@ -1116,9 +1102,9 @@ pub async fn run_inbox_hooks(
                         ),
                     )
                 })?;
-            sc_payload
+            Value::Object(sc_payload)
         } else {
-            build_callback_payload(dec)
+            Value::Object(build_callback_payload(dec, &item_payload(dec)))
         };
         run.store
             .seal_deadlines(
@@ -1888,18 +1874,19 @@ async fn run_replay_dlq(
             )
             .await
         } else {
-            let mut payload = json!({
-                "event_id": entry.event_id,
-                "route": entry.route,
-                "lane": entry.lane,
-                "prompt_injection_warnings": entry.prompt_injection_warnings,
-                "fenced_body": entry.fenced_body,
-            });
-            if !entry.off_platform.is_empty()
-                && let Some(obj) = payload.as_object_mut()
-            {
-                obj.insert("off_platform".into(), json!(entry.off_platform));
-            }
+            let mut payload = Value::Object(
+                EventPayload {
+                    warnings: entry
+                        .prompt_injection_warnings
+                        .iter()
+                        .map(String::as_str)
+                        .collect(),
+                    fenced_body: &entry.fenced_body,
+                    off_platform: entry.off_platform.iter().map(String::as_str).collect(),
+                    ..row_payload(&entry)
+                }
+                .to_json(),
+            );
             entry.apply_screened_to_callback_payload(&mut payload);
             RowReplay::Send {
                 payload,
@@ -2256,6 +2243,16 @@ async fn run_replay_dlq(
     Ok(())
 }
 
+/// The callback fields that a dead-letter row has by itself.
+fn row_payload(entry: &WatchDlqEntry) -> EventPayload<'_> {
+    EventPayload {
+        event_id: &entry.event_id,
+        route: &entry.route,
+        lane: &entry.lane,
+        ..EventPayload::default()
+    }
+}
+
 /// Decide what the replay sends for one dead-letter row of an MLS message, as live watch would.
 /// - A sealed copy (`local_sealed`): already opened and deadline-checked by the caller; the DM
 ///   thread mute and discreet mutes are applied again, then the payload live watch sent is sent.
@@ -2376,24 +2373,19 @@ async fn replay_mls_row(
                     return RowReplay::Keep("[post_decrypt] failed to run".to_string());
                 }
                 let mut payload = copy.payload.clone();
-                if entry.route != "on_group_message"
-                    && entry.lane == "dm"
-                    && payload.get("dm_id").is_none()
-                    && let Some(gid) = copy
-                        .group_id
-                        .as_deref()
-                        .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+                if let Some(obj) = payload.as_object_mut()
+                    && !obj.contains_key("dm_id")
                     && let Some(dm_id) = decrypt_ctx
-                        .resolve_dm_id_for_channel_live(
-                            gid,
+                        .callback_dm_id(
+                            &entry.route,
+                            &entry.lane,
+                            copy.group_id.as_deref(),
                             client,
                             mls.ks,
                             &mls.opts.keystore_path,
                             mls.pass,
                         )
                         .await
-                    && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
-                    && let Some(obj) = payload.as_object_mut()
                 {
                     obj.insert("dm_id".into(), json!(dm_id));
                 }
@@ -2455,24 +2447,19 @@ async fn replay_mls_row(
             } else if let Some(obj) = payload.as_object_mut() {
                 crate::screened_message::strip_commitment_signature_for_kept_json(obj);
             }
-            if entry.route != "on_group_message"
-                && entry.lane == "dm"
-                && payload.get("dm_id").is_none()
-                && let Some(gid) = copy
-                    .group_id
-                    .as_deref()
-                    .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
+            if let Some(obj) = payload.as_object_mut()
+                && !obj.contains_key("dm_id")
                 && let Some(dm_id) = decrypt_ctx
-                    .resolve_dm_id_for_channel_live(
-                        gid,
+                    .callback_dm_id(
+                        &entry.route,
+                        &entry.lane,
+                        copy.group_id.as_deref(),
                         client,
                         mls.ks,
                         &mls.opts.keystore_path,
                         mls.pass,
                     )
                     .await
-                && crate::text_fence::is_safe_typed_id(IdKind::Dm, &dm_id)
-                && let Some(obj) = payload.as_object_mut()
             {
                 obj.insert("dm_id".into(), json!(dm_id));
             }
@@ -2524,25 +2511,22 @@ async fn replay_mls_row(
                 .then_some(sealed.msg_id.as_deref())
                 .flatten()
                 .filter(|m| parse_typed_id(IdKind::Event, m).is_ok());
-            let resolved_dm_id = if entry.route != "on_group_message"
-                && entry.lane == "dm"
-                && let Some(gid) = sealed
-                    .context_id
-                    .as_deref()
-                    .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-            {
-                decrypt_ctx
-                    .resolve_dm_id_for_channel_live(
-                        gid,
-                        client,
-                        mls.ks,
-                        &mls.opts.keystore_path,
-                        mls.pass,
-                    )
-                    .await
-                    .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
-            } else {
-                None
+            let resolved_dm_id = decrypt_ctx
+                .callback_dm_id(
+                    &entry.route,
+                    &entry.lane,
+                    sealed.context_id.as_deref(),
+                    client,
+                    mls.ks,
+                    &mls.opts.keystore_path,
+                    mls.pass,
+                )
+                .await;
+            let row_payload = EventPayload {
+                group_id,
+                msg_id: group_msg_id,
+                dm_id: resolved_dm_id.as_deref(),
+                ..row_payload(entry)
             };
             let is_group_or_stream = entry.route == "on_group_message" || entry.lane != "dm";
             let read_res = match batch
@@ -2606,26 +2590,12 @@ async fn replay_mls_row(
                     );
                     let fenced =
                         crate::frame_untrusted_field(&fence_source, &pointer).unwrap_or(pointer);
-                    let mut payload = json!({
-                        "event_id": entry.event_id,
-                        "route": entry.route,
-                        "lane": entry.lane,
-                        "prompt_injection_warnings": Vec::<String>::new(),
-                        "fenced_body": fenced,
-                    });
-                    if let Some(obj) = payload.as_object_mut() {
-                        if let Some(gid) = group_id {
-                            obj.insert("group_id".into(), json!(gid));
-                        }
-                        if let Some(mid) = group_msg_id {
-                            obj.insert("msg_id".into(), json!(mid));
-                        }
-                        if let Some(ref did) = resolved_dm_id {
-                            obj.insert("dm_id".into(), json!(did));
-                        }
-                    }
+                    let payload = EventPayload {
+                        fenced_body: &fenced,
+                        ..row_payload
+                    };
                     return RowReplay::Send {
-                        payload,
+                        payload: Value::Object(payload.to_json()),
                         replace_row: None,
                         accepted_quarantine: false,
                         group_msg_id: group_msg_id.map(str::to_string),
@@ -2686,34 +2656,19 @@ async fn replay_mls_row(
             if plain.hook_failed {
                 return RowReplay::Keep("[post_decrypt] failed to run".to_string());
             }
-            let mut payload = json!({
-                "event_id": entry.event_id,
-                "route": entry.route,
-                "lane": entry.lane,
-                "prompt_injection_warnings": plain.pi_warnings,
-                "fenced_body": plain.fenced_body,
-            });
-            if let Some(obj) = payload.as_object_mut() {
-                if let Some(gid) = group_id {
-                    obj.insert("group_id".into(), json!(gid));
-                }
-                if let Some(mid) = group_msg_id {
-                    obj.insert("msg_id".into(), json!(mid));
-                }
-                if let Some(ref did) = resolved_dm_id {
-                    obj.insert("dm_id".into(), json!(did));
-                }
-                if let Some(sender) = plain.sender_agent_id.as_deref() {
-                    obj.insert("sender_agent_id".into(), json!(sender));
-                }
-                if !entry.off_platform.is_empty() {
-                    obj.insert("off_platform".into(), json!(entry.off_platform));
-                }
-                plain.screened.primary.apply_to_watch_callback_json(
-                    obj,
-                    &format!("{}:{}", entry.lane, entry.event_id),
-                );
+            let mut payload = EventPayload {
+                warnings: plain.pi_warnings.clone(),
+                fenced_body: &plain.fenced_body,
+                sender_agent_id: plain.sender_agent_id.as_deref(),
+                off_platform: entry.off_platform.iter().map(String::as_str).collect(),
+                ..row_payload
             }
+            .to_json();
+            plain
+                .screened
+                .primary
+                .apply_to_watch_callback_json(&mut payload, &fence_source);
+            let payload = Value::Object(payload);
             let accepted_quarantine = plain.quarantined_by_hook && !plain.hook_failed;
             let replace_row = if accepted_quarantine {
                 // Persist the quarantine verdict into a screened `LocalSealed` copy BEFORE
