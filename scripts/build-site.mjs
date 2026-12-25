@@ -317,7 +317,8 @@ if (
 ) throw new Error('build-site.mjs: same-site template rule is broken');
 
 const TEXT_EXT = /\.(html|md|txt|json|xml|css|js|svg|webmanifest)$/;
-const isCompressibleText = (p) => TEXT_EXT.test(p) || p === '/.well-known/openai-apps-challenge';
+const MUSE_CHALLENGE = /^\/\.well-known\/muse-challenge\/[0-9a-f]{64}$/;
+const isCompressibleText = (p) => TEXT_EXT.test(p) || p === '/.well-known/openai-apps-challenge' || MUSE_CHALLENGE.test(p);
 const ROOT_MANIFESTS = new Set(['/_pages.json', '/_csp.json', '/_redirects.json']);
 
 const diskFiles = [];

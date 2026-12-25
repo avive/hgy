@@ -343,6 +343,36 @@ describe("compress-the-build.ts (W5 parallel Brotli + cache)", () => {
     }
   });
 
+  it("compresses optional .well-known/muse-challenge/<64 lowercase hex> as .br-only and skips invalid names", () => {
+    const work = mkdtempSync(join(tmpdir(), "hg-br-muse-"));
+    try {
+      const dist = join(work, "dist");
+      const museDir = join(dist, ".well-known", "muse-challenge");
+      mkdirSync(museDir, { recursive: true });
+      const good = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      const tooShort = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde";
+      const upper = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654321A";
+      const body = Buffer.from(`muse-challenge=${good}`, "utf8");
+      writeFileSync(join(museDir, good), body);
+      writeFileSync(join(museDir, tooShort), Buffer.from("short", "utf8"));
+      writeFileSync(join(museDir, upper), Buffer.from("upper", "utf8"));
+
+      const out = runCompress([dist, "--strip-raw", "--no-cache"], {
+        HG_BROTLI_WORKERS: "1",
+      });
+      assert.match(out, /1 files compressed, 0 already fresh, 1 raw copies stripped \(\.br-only\)/);
+      assert.equal(existsSync(join(museDir, good)), false);
+      assert.equal(existsSync(join(museDir, `${good}.br`)), true);
+      assert.deepEqual(brotliDecompressSync(readFileSync(join(museDir, `${good}.br`))), body);
+      assert.equal(existsSync(join(museDir, tooShort)), true);
+      assert.equal(existsSync(join(museDir, `${tooShort}.br`)), false);
+      assert.equal(existsSync(join(museDir, upper)), true);
+      assert.equal(existsSync(join(museDir, `${upper}.br`)), false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("refuses unknown flags and invalid HG_BROTLI_WORKERS fail-closed", () => {
     const work = mkdtempSync(join(tmpdir(), "hg-br-bad-"));
     try {

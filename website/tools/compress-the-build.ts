@@ -35,6 +35,10 @@ import { isMainThread, parentPort, threadId, Worker, workerData } from "node:wor
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 
 const TEXT = new Set([".html", ".js", ".css", ".svg", ".json", ".xml", ".txt", ".md", ".webmanifest"]);
+const MUSE_CHALLENGE_RE = /^\.well-known\/muse-challenge\/[0-9a-f]{64}$/;
+function isExtensionlessChallenge(relPath: string): boolean {
+  return relPath === ".well-known/openai-apps-challenge" || MUSE_CHALLENGE_RE.test(relPath);
+}
 const ROOT_MANIFESTS = new Set(["_pages.json", "_csp.json", "_redirects.json"]);
 const CACHE_NAMESPACE = `v1-q${constants.BROTLI_MAX_QUALITY}-text`;
 const MAX_DEFAULT_WORKERS = 8;
@@ -329,7 +333,7 @@ async function runMain(): Promise<void> {
         continue;
       }
       const relPath = relDir ? `${relDir}/${name}` : name;
-      if (!TEXT.has(extname(name)) && relPath !== ".well-known/openai-apps-challenge") continue;
+      if (!TEXT.has(extname(name)) && !isExtensionlessChallenge(relPath)) continue;
       if (fresh(`${path}.br`, path, stat.mtimeMs)) {
         kept += 1;
         if (stripRaw) {
