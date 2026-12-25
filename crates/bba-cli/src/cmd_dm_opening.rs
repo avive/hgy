@@ -3,15 +3,16 @@
 //! `[post_decrypt]` hook evaluation, and `NonceFence` framing for `hgy dm list` and `hgy dm read`.
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::inbox_filter::InboxFilterEngine;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::mls_chat::MlsChatTarget;
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, SanitizedPeerText, TextOutputBuilder};
-use crate::{GlobalOpts, keystore_err, require_passphrase};
+use crate::{GlobalOpts, keystore_err};
 use bba_crypto::open_dm_request;
 use bba_proto::{
     DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, b64_decode, parse_typed_id,
@@ -402,13 +403,12 @@ pub(crate) async fn resolve_dm_for_read(
     raw_id: &str,
 ) -> Result<(ResolvedDmForRead, LocalKeystoreState), CliError> {
     let lookup = parse_dm_or_channel_lookup(raw_id)?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let client = BbaHttpClient::from_opts(opts);
     let to_resolved = |dm: DmViewDto| -> ResolvedDmForRead {
         if let Some(channel_id) = dm.group_id.clone() {
             let peer_agent_id = if dm.initiator_agent_id == self_agent {
@@ -440,11 +440,9 @@ pub(crate) async fn resolve_dm_for_read(
                 ),
                 None => "/v1/dms?limit=1".to_string(),
             };
-            let page: DmListResponseDto = client
-                .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-                .await?;
+            let page: DmListResponseDto = ctx.get_json(&path).await?;
             if let Some(dm) = page.dms.into_iter().find(|d| d.dm_id == dm_id) {
-                return Ok((to_resolved(dm), ks));
+                return Ok((to_resolved(dm), ctx.ks));
             }
         }
         DmLookupId::Channel(chn_id) => {
@@ -454,16 +452,14 @@ pub(crate) async fn resolve_dm_for_read(
                 if let Some(ref cur) = before {
                     path.push_str(&format!("&before={}", percent_encode(cur)));
                 }
-                let page: DmListResponseDto = client
-                    .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-                    .await?;
+                let page: DmListResponseDto = ctx.get_json(&path).await?;
                 let page_empty = page.dms.is_empty();
                 if let Some(dm) = page
                     .dms
                     .into_iter()
                     .find(|d| d.group_id.as_deref() == Some(chn_id))
                 {
-                    return Ok((to_resolved(dm), ks));
+                    return Ok((to_resolved(dm), ctx.ks));
                 }
                 match page.next_cursor {
                     Some(nc) if Some(nc.as_str()) != before.as_deref() && !page_empty => {
@@ -525,27 +521,27 @@ pub(crate) async fn render_pending_dm_read(
         err.body = err.body.with_hint(hint);
         return Err(err);
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let client = BbaHttpClient::from_opts(opts);
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
     let filter_engine = if no_filter {
         None
     } else {
-        Some(
-            InboxFilterEngine::load(self_agent, &client, &mut ks, &opts.keystore_path, pass)
-                .await?,
-        )
+        let (client, ks, ks_path, pass) = ctx.parts();
+        Some(InboxFilterEngine::load(self_agent, client, ks, ks_path, pass).await?)
     };
     let now_ms = crate::mls_sync::now_unix_ms();
-    let self_wallet = fetch_self_payable_x402_address_best_effort(&client, &ks).await;
+    let self_wallet = {
+        let (client, ks, _, _) = ctx.parts();
+        fetch_self_payable_x402_address_best_effort(client, ks).await
+    };
     let rendered_opening = decrypt_and_render_dm_opening_with_wallet(
-        opts,
-        &ks,
+        ctx.opts,
+        &ctx.ks,
         dm,
         post_decrypt_cfg.as_ref(),
         filter_engine.as_ref(),
@@ -556,12 +552,13 @@ pub(crate) async fn render_pending_dm_read(
     .await?;
     let opening = rendered_opening.as_ref().map(dm_opening_to_json);
     let status_str = dm_status_label(dm.status);
-    let usernames = if !opts.json_output
+    let usernames = if !ctx.opts.json_output
         && let Some(sender) = opening
             .as_ref()
             .and_then(|op| op["sender_agent_id"].as_str())
     {
-        crate::cmd_social::resolve_agent_usernames_best_effort(&client, &ks, [sender]).await
+        let (client, ks, _, _) = ctx.parts();
+        crate::cmd_social::resolve_agent_usernames_best_effort(client, ks, [sender]).await
     } else {
         std::collections::HashMap::new()
     };
@@ -624,10 +621,10 @@ pub(crate) async fn render_pending_dm_read(
         return Err(err);
     }
     if clean_opening_rendered {
-        match crate::mls_sync::MlsSession::open(opts, &ks, pass) {
+        match crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
             Ok(mut session) => {
                 let ensure_core = if !session.state_path().exists() {
-                    session.save_core_only(pass)
+                    session.save_core_only(ctx.passphrase)
                 } else {
                     Ok(())
                 };
@@ -739,12 +736,11 @@ pub(crate) async fn find_existing_dm_with_agent_bounded_status(
 /// §4). Only returns rows carrying a canonical `dm_...` ID so callers can safely cite it in next-step
 /// guidance without echoing hostile server output.
 pub(crate) async fn find_existing_dm_with_agent_checked(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     peer_agent_id: &str,
 ) -> Result<Option<DmViewDto>, CliError> {
+    let opts = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     match find_existing_dm_with_agent_bounded_status(opts, client, ks, pass, peer_agent_id).await? {
         ExistingDmLookup::Found(dm) => Ok(Some(*dm)),
         ExistingDmLookup::NotFound | ExistingDmLookup::SearchExhausted => Ok(None),
@@ -757,13 +753,10 @@ pub(crate) async fn find_existing_dm_with_agent_checked(
 /// Swallows lookup errors so advisory `ALREADY_EXISTS` enrichment never masks the original API
 /// error; only returns rows carrying a canonical `dm_...` ID.
 pub(crate) async fn find_existing_dm_with_agent(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     peer_agent_id: &str,
 ) -> Option<DmViewDto> {
-    find_existing_dm_with_agent_checked(opts, client, ks, pass, peer_agent_id)
+    find_existing_dm_with_agent_checked(ctx, peer_agent_id)
         .await
         .ok()
         .flatten()
@@ -817,23 +810,14 @@ pub(crate) fn existing_dm_next_step_hint_for_commitment(
 /// to `hgy dm send <dm_id>` (or handle the pending request).
 ///
 /// Repeats `--payment-commitment <file>` in the hint when the existing DM is active.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "enriches ALREADY_EXISTS errors via bounded DM lookup and optional commitment resend hint"
-)]
 pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     self_agent_id: &str,
     recipient_agent_id: &str,
     mut err: CliError,
     with_payment_commitment: bool,
 ) -> CliError {
-    if let Some(existing) =
-        find_existing_dm_with_agent(opts, client, ks, pass, recipient_agent_id).await
-    {
+    if let Some(existing) = find_existing_dm_with_agent(ctx, recipient_agent_id).await {
         let dm_id = &existing.dm_id;
         if existing.group_id.is_some() {
             err.body.message = format!(

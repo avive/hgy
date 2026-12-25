@@ -1,16 +1,17 @@
 //! `hgy group leave [<grp_id> | --group <grp_id>] [--yes]` (`POST /v1/groups/{id}/leave`, signed
 //! v2 `bba-group-leave-v2`, permitted while suspended).
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::set_channel_arg;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::mls_state::resolve_mls_state_path;
 use crate::mls_sync::MlsSession;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
-    require_passphrase, sign_request_with_device,
+    sign_request_with_device,
 };
 use bba_crypto::GroupActionContext;
 use bba_proto::{
@@ -47,9 +48,9 @@ pub(crate) async fn cmd_channel_leave(
 
     enforce_pre_send_hook(opts, "group leave", &group, json!({ "group_id": group })).await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_raw = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_raw = ctx
+        .ks
         .agent_id
         .as_deref()
         .and_then(|id| parse_typed_id(IdKind::Agent, id).ok())
@@ -61,7 +62,7 @@ pub(crate) async fn cmd_channel_leave(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupActionContext {
             agent_id: agent_raw,
@@ -69,20 +70,9 @@ pub(crate) async fn cmd_channel_leave(
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
     let path = format!("/v1/groups/{}/leave", percent_encode(&group));
-    let result = client
-        .authed_post_json::<_, LeaveGroupResponseDto>(
-            &path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await;
+    let result = ctx.post_json::<_, LeaveGroupResponseDto>(&path, &req).await;
     let left = match result {
         Ok(resp) => Left {
             membership_rev: resp.membership_rev,
@@ -94,7 +84,7 @@ pub(crate) async fn cmd_channel_leave(
         // A resent request reached the server twice. The first one counted only if the server says
         // that the caller is out.
         Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NonceReplayed => {
-            match confirmed_out(&client, &mut ks, opts, pass, &group).await {
+            match confirmed_out(&mut ctx, &group).await {
                 Some(membership) => Left {
                     membership_rev: membership.membership_rev,
                     member_count: membership.member_count,
@@ -117,7 +107,7 @@ pub(crate) async fn cmd_channel_leave(
         Err(err) => return Err(err),
     };
 
-    if let Err(err) = forget_local_group(opts, &ks, pass, &group) {
+    if let Err(err) = forget_local_group(opts, &ctx.ks, ctx.passphrase, &group) {
         crate::cli_eprintln!(
             "warn: you left {group}, but this device's local copy of it could not be deleted ({}); run `hgy group leave {group}` again to delete it",
             err.body.message
@@ -136,20 +126,8 @@ struct Left {
 }
 
 /// The caller's membership when the server confirms that it is neither a member nor lapsed.
-async fn confirmed_out(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
-    group: &str,
-) -> Option<GroupMembershipDto> {
-    client
-        .authed_get_json::<GroupMembershipDto>(
-            &format!("/v1/groups/{}/membership", percent_encode(group)),
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
+async fn confirmed_out(ctx: &mut Ctx<'_>, group: &str) -> Option<GroupMembershipDto> {
+    ctx.get_json::<GroupMembershipDto>(&format!("/v1/groups/{}/membership", percent_encode(group)))
         .await
         .ok()
         .filter(|m| !m.member && m.state.as_deref() != Some("lapsed"))

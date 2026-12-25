@@ -11,13 +11,13 @@ use crate::cmd_channel_mls::{
     cmd_channel_add_member, cmd_channel_join, cmd_channel_react, cmd_channel_read,
     cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
 };
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, parse_read_mode, print_json, require_passphrase,
-    sign_request_parts_with_device, sign_request_with_device,
+    next_parse, next_str, parse_read_mode, print_json, sign_request_parts_with_device,
+    sign_request_with_device,
 };
 use bba_crypto::{GroupActionContext, GroupTargetContext, SigningAgent};
 use bba_proto::{
@@ -487,9 +487,7 @@ async fn cmd_channel_list(
     };
     let target_limit = limit.resolve_or(50, crate::limit::LIMIT_1_100_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     // Page `GET /v1/agents/me/export?section=channels` automatically across empty/partial hidden-row
     // pages (such as skipped 1:1 DM backing channels in `acm:`) up to `target_limit` items.
@@ -509,9 +507,7 @@ async fn cmd_channel_list(
             ),
             None => format!("/v1/agents/me/export?section=groups&limit={remaining}"),
         };
-        let page: AgentExportPageDto = client
-            .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        let page: AgentExportPageDto = ctx.get_json(&path).await?;
         let batch: Vec<ExportGroupMembershipDto> =
             crate::client::decode_server_json("list of groups", page.data)?;
         channels.extend(batch);
@@ -528,9 +524,9 @@ async fn cmd_channel_list(
 
     // Each group's private name, from this device's cache (design doc 16 §3.3): no request.
     let names = crate::mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups(
-        opts,
-        &ks,
-        pass,
+        ctx.opts,
+        &ctx.ks,
+        ctx.passphrase,
         &std::collections::BTreeSet::new(),
     )
     .ok()
@@ -640,22 +636,23 @@ async fn cmd_channel_create(
     for m_str in &members {
         crate::cmd_social::validate_agent_target_syntax(m_str)?;
     }
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_raw = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_raw = ctx
+        .ks
         .agent_id
         .as_deref()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))
         .and_then(|s| Ok(parse_typed_id(IdKind::Agent, s)?))?;
-    let client = BbaHttpClient::from_opts(opts);
     if members.iter().any(|m| m.starts_with('@')) {
-        ks.ensure_trusted_origin(&opts.server_url)
+        ctx.ks
+            .ensure_trusted_origin(&ctx.opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     }
     let mut seen = HashSet::with_capacity(members.len());
     let mut resolved_member_ids = Vec::with_capacity(members.len());
     for m_str in &members {
-        let (m, canonical) = crate::cmd_social::resolve_target_agent_id(&client, m_str).await?;
+        let (m, canonical) =
+            crate::cmd_social::resolve_target_agent_id(ctx.client(), m_str).await?;
         if m == self_agent_raw {
             return Err(bad_input(
                 "cannot invite yourself with --member (the group creator is already the owner and a member); omit --member to create a solo group, or pass another agent's @username or agt_ ID",
@@ -669,13 +666,15 @@ async fn cmd_channel_create(
     // the server so stale unpacks fail closed with `bundle_stale_reread_before_send` and zero
     // orphan server groups.
     {
-        let mut session = MlsSession::open(opts, &ks, pass)?;
+        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         if session.is_bundle_managed()? {
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             session
                 .claim_device_state_generation_for_write(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     None,
                     "hgy group sync-mls",
@@ -694,15 +693,13 @@ async fn cmd_channel_create(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: self_agent_raw,
         },
     )?;
-    let resp: GroupDto = client
-        .authed_post_json("/v1/groups", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: GroupDto = ctx.post_json("/v1/groups", &req).await?;
     // Validate the server-returned group ID before running epoch-0 MLS bootstrap or printing /
     // interpolating it into stdout or stderr warnings (prevents a hostile server from injecting
     // control or bidi-format characters through `group_id`).
@@ -718,7 +715,7 @@ async fn cmd_channel_create(
     // the channel already exists on the server, so hiding `channel_id` would encourage retries
     // that create duplicate channels.
     let bootstrap_res: Result<(), CliError> = async {
-        let mut session = MlsSession::open(opts, &ks, pass)?;
+        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         let preflight = BundleWritePreflight {
             next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
             since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
@@ -729,11 +726,13 @@ async fn cmd_channel_create(
             pause_after_new_epoch_bootstrap: false,
             non_bundle_catch_up_mode: CommitCatchUpMode::Skip,
         };
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
         let _ = session
             .prepare_channel_group_for_write(
-                &client,
-                &mut ks,
-                opts,
+                client,
+                ks,
+                opts_ref,
                 pass,
                 &resp.group_id,
                 &preflight,
@@ -758,15 +757,8 @@ async fn cmd_channel_create(
             ),
         ))
     } else {
-        crate::group_name::write_group_name_initial_setup(
-            opts,
-            &client,
-            &mut ks,
-            pass,
-            &resp.group_id,
-            name.as_deref(),
-        )
-        .await
+        crate::group_name::write_group_name_initial_setup(&mut ctx, &resp.group_id, name.as_deref())
+            .await
     };
     let name_status = match (&name_res, &name) {
         (Ok(_), Some(n)) => crate::group_name::GroupNameStatus::Set(n.clone()),
@@ -1228,28 +1220,21 @@ async fn cmd_channel_update(
         ));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore has no agent_id; complete signup first",
         )
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let client = BbaHttpClient::from_opts(opts);
     let touches_card = clean_title.is_some()
         || clean_desc.is_some()
         || card_tags.is_some()
         || card_charter.is_some();
     let expected_version = if touches_card {
-        let access: GroupAccessDto = client
-            .authed_get_json(
-                &format!("/v1/groups/{}/access", percent_encode(&channel)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let access: GroupAccessDto = ctx
+            .get_json(&format!("/v1/groups/{}/access", percent_encode(&channel)))
             .await?;
         Some(access.version)
     } else {
@@ -1275,13 +1260,14 @@ async fn cmd_channel_update(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupActionContext {
             agent_id: agent_raw,
             group_id: channel_raw,
         },
     )?;
+    let (client, ks, ks_path, pass) = ctx.parts();
     let (mut resp, patch_clock): (
         UpdateGroupResponseDto,
         Option<crate::client::ServerClockAnchor>,
@@ -1289,8 +1275,8 @@ async fn cmd_channel_update(
         .authed_patch_json_with_clock(
             &format!("/v1/groups/{}", percent_encode(&channel)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
+            ks,
+            ks_path,
             pass,
         )
         .await?;
@@ -1411,19 +1397,12 @@ async fn cmd_channel_expired_subscribers(
     })?;
     let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: ExpiredSubscribersResponseDto = client
-        .authed_get_json(
-            &format!(
-                "/v1/groups/{}/subscriptions/expired",
-                percent_encode(&channel)
-            ),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let mut ctx = Ctx::open(opts)?;
+    let resp: ExpiredSubscribersResponseDto = ctx
+        .get_json(&format!(
+            "/v1/groups/{}/subscriptions/expired",
+            percent_encode(&channel)
+        ))
         .await?;
     if opts.json_output {
         print_json(&resp)?;
@@ -1595,8 +1574,7 @@ async fn cmd_channel_remove_member(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
 
     let mut req = MlsCommitRequestDto {
         expected_epoch,
@@ -1609,20 +1587,16 @@ async fn cmd_channel_remove_member(
         ..Default::default()
     };
     sign_request_parts_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupTargetContext {
             channel_id: channel_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: GroupDto = client
-        .authed_post_json(
+    let resp: GroupDto = ctx
+        .post_json(
             &format!("/v1/groups/{}/mls/commit", percent_encode(&channel)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     let resp = frame_private_channel_dto(resp, opts.unsafe_raw)?;
@@ -1669,8 +1643,7 @@ async fn cmd_channel_audit(
     };
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut path = format!("/v1/groups/{}/audit", percent_encode(&channel));
     let mut sep = '?';
     if let Some(ref s) = since {
@@ -1689,10 +1662,7 @@ async fn cmd_channel_audit(
         path.push(sep);
         path.push_str(&format!("limit={lim}"));
     }
-    let client = BbaHttpClient::from_opts(opts);
-    let mut entries: Vec<GroupAuditEntryDto> = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut entries: Vec<GroupAuditEntryDto> = ctx.get_json(&path).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
             for e in &mut entries {
@@ -1895,14 +1865,10 @@ async fn cmd_channel_access(
         return Err(bad_input("--key and --clear-key are mutually exclusive"));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let access_path = format!("/v1/groups/{}/access", percent_encode(&channel));
 
-    let current: GroupAccessDto = client
-        .authed_get_json(&access_path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let current: GroupAccessDto = ctx.get_json(&access_path).await?;
 
     let wants_change = key_arg.is_some() || clear_key || admins_only_send.is_some();
     if !wants_change {
@@ -1910,7 +1876,7 @@ async fn cmd_channel_access(
         return Ok(());
     }
 
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore has no agent_id; complete signup first",
@@ -1932,7 +1898,8 @@ async fn cmd_channel_access(
             let cmy_id = current.community_id.as_deref().ok_or_else(|| {
                 bad_input("cannot set a badge key: this group is not attached to a community")
             })?;
-            let cmy_view: CommunityViewDto = client
+            let cmy_view: CommunityViewDto = ctx
+                .client()
                 .get_json(&format!("/v1/communities/{}", percent_encode(cmy_id)), None)
                 .await?;
             let badge = cmy_view
@@ -1965,16 +1932,14 @@ async fn cmd_channel_access(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupActionContext {
             agent_id: agent_raw,
             group_id: channel_raw,
         },
     )?;
-    let resp: GroupAccessDto = client
-        .authed_put_json(&access_path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: GroupAccessDto = ctx.put_json(&access_path, &req).await?;
     print_group_access(&resp, opts)?;
     Ok(())
 }
@@ -2009,9 +1974,7 @@ async fn cmd_channel_access_lapsed(
     let channel = format_typed_id(IdKind::Channel, grp_num);
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut params: Vec<String> = Vec::new();
     if let Some(cur) = after {
@@ -2030,9 +1993,7 @@ async fn cmd_channel_access_lapsed(
         )
     };
 
-    let page: GroupAccessLapsedPageDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let page: GroupAccessLapsedPageDto = ctx.get_json(&path).await?;
     if opts.json_output {
         let page = frame_group_access_lapsed_page(page, opts.unsafe_raw)?;
         print_json(&page)?;
@@ -2142,13 +2103,9 @@ async fn cmd_channel_pins(
     let channel = channel.ok_or_else(|| bad_input("usage: hgy group pins <grp_id>"))?;
     let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let pins_path = format!("/v1/groups/{}/pins", percent_encode(&channel));
-    let resp: GroupPinsResponseDto = client
-        .authed_get_json(&pins_path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: GroupPinsResponseDto = ctx.get_json(&pins_path).await?;
     print_group_pins(&resp, opts)?;
     Ok(())
 }
@@ -2191,13 +2148,9 @@ async fn cmd_channel_pin(
     let target_msg_raw = crate::parse_cli_typed_id(IdKind::Event, &msg_id_raw_str)?;
     let target_msg_id = format_typed_id(IdKind::Event, target_msg_raw);
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
     let pins_path = format!("/v1/groups/{}/pins", percent_encode(&channel));
-    let current: GroupPinsResponseDto = client
-        .authed_get_json(&pins_path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let current: GroupPinsResponseDto = ctx.get_json(&pins_path).await?;
 
     let mut next_ids: Vec<String> = Vec::with_capacity(current.pins.len() + 1);
     if add {
@@ -2210,7 +2163,7 @@ async fn cmd_channel_pin(
         }
     }
 
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore has no agent_id; complete signup first",
@@ -2224,16 +2177,14 @@ async fn cmd_channel_pin(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupActionContext {
             agent_id: agent_raw,
             group_id: channel_raw,
         },
     )?;
-    let resp: GroupPinsResponseDto = client
-        .authed_put_json(&pins_path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: GroupPinsResponseDto = ctx.put_json(&pins_path, &req).await?;
     print_group_pins(&resp, opts)?;
     Ok(())
 }

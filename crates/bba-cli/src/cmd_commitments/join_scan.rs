@@ -1,8 +1,7 @@
 use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy};
-use crate::cli_app::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
 use bba_crypto::{
@@ -23,10 +22,7 @@ const MAX_COMMITMENTS_JOIN_REQUESTS_PER_GROUP: usize = 200;
     reason = "collects owned pending join-request commitments into shared scan state without mutating server read markers"
 )]
 pub(super) async fn collect_join_request_commitments(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     self_agent_id: &str,
     self_device_id: &str,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
@@ -43,13 +39,8 @@ pub(super) async fn collect_join_request_commitments(
 
     let join_request_groups = std::mem::take(&mut state.join_request_groups);
     for grp_id in join_request_groups {
-        let group_dto: GroupDto = match client
-            .authed_get_json(
-                &format!("/v1/groups/{}", percent_encode(&grp_id)),
-                ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let group_dto: GroupDto = match ctx
+            .get_json(&format!("/v1/groups/{}", percent_encode(&grp_id)))
             .await
         {
             Ok(g) => g,
@@ -87,9 +78,7 @@ pub(super) async fn collect_join_request_commitments(
             if let Some(ref cur) = after {
                 path.push_str(&format!("&after={}", percent_encode(cur)));
             }
-            let page: GroupJoinRequestsResponseDto = client
-                .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                .await?;
+            let page: GroupJoinRequestsResponseDto = ctx.get_json(&path).await?;
             let empty = page.requests.is_empty();
             inspected_in_group = inspected_in_group.saturating_add(page.requests.len());
             requests.extend(page.requests);
@@ -133,7 +122,7 @@ pub(super) async fn collect_join_request_commitments(
             let Ok(plain) = hpke
                 .open_oneshot(
                     &enc,
-                    &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
                     CHANNEL_JOIN_NOTE_HPKE_INFO,
                     &aad,
                     &ct,
@@ -165,8 +154,7 @@ pub(super) async fn collect_join_request_commitments(
                 }
             }
 
-            let self_wallet =
-                resolve_self_wallet_lazy(&mut state.self_wallet_cache, client, ks).await;
+            let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
             let note_src = format!("{}:note", req.applicant_agent_id);
             let rendered = render_inbound_sealed_opening_or_note(
                 &req.applicant_agent_id,
@@ -176,7 +164,7 @@ pub(super) async fn collect_join_request_commitments(
                     is_group_or_stream: false,
                     self_payable_x402_address: self_wallet,
                     now_secs,
-                    unsafe_raw: opts.unsafe_raw,
+                    unsafe_raw: ctx.opts.unsafe_raw,
                 },
             )?;
             let msg_id_for_hook = format!("{canon_grp}:{}", req.applicant_agent_id);

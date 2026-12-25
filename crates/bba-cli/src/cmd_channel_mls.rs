@@ -1,9 +1,10 @@
 //! Stateful PQ-MLS private-channel CLI subcommands (`hgy group send|read|react|join|sync-mls|add-member`
 //! and stateful `remove-member`) backed by encrypted `~/.hgy/mls-state.enc`.
 
-use crate::client::{BbaHttpClient, CliError, SettledAccessPassContext};
+use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
+use crate::ctx::Ctx;
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -436,11 +437,10 @@ pub(crate) async fn cmd_channel_join(
         },
     );
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let canonical_origin = client.validate_transport_policy()?;
-    let canon_payer = ks
+    let mut ctx = Ctx::open(opts)?;
+    let canonical_origin = ctx.client().validate_transport_policy()?;
+    let canon_payer = ctx
+        .ks
         .agent_id
         .as_deref()
         .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
@@ -467,17 +467,20 @@ pub(crate) async fn cmd_channel_join(
         if let (Some(proof), Some(resolved_pay)) =
             (payment_proof.as_ref(), resolved_pay_opt.as_ref())
         {
-            if let Some((pass_resp, pr_hdr)) =
+            let receipt_opt = {
+                let opts_ref = ctx.opts;
+                let (client, ks, _, pass) = ctx.parts();
                 crate::mls_sync_commits::lookup_channel_access_pay_receipt(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     Some(&channel_id),
                     proof,
                 )
                 .await?
-            {
+            };
+            if let Some((pass_resp, pr_hdr)) = receipt_opt {
                 let tx_hash =
                     crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx(
                         pre_pay_guard.take(),
@@ -491,7 +494,7 @@ pub(crate) async fn cmd_channel_join(
                         pass_resp, pr_hdr, tx_hash,
                     ));
                 }
-                let session = match MlsSession::open(opts, &ks, pass) {
+                let session = match MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
                     Ok(s) => s,
                     Err(err) => {
                         return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
@@ -508,7 +511,7 @@ pub(crate) async fn cmd_channel_join(
                     keystore_err("keystore missing agent_id; complete signup first")
                 })?;
                 let quote = crate::pay_quotes::load_and_verify_quote_for_proof(
-                    &opts.keystore_path,
+                    &ctx.opts.keystore_path,
                     &canonical_origin,
                     payer_id,
                     AccessPlaceKind::Group,
@@ -526,21 +529,23 @@ pub(crate) async fn cmd_channel_join(
                 // `/access/pay` so a missing, corrupt, wrong-key, rolled-back, or mismatched local
                 // group fails locally and releases `pre_pay_guard` without spending (while keeping
                 // unindexed first-time joins and stale-header recovery valid).
-                let mut session = MlsSession::open(opts, &ks, pass)?;
+                let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
                 session.validate_local_group_before_fresh_pay(&channel_id)?;
+                let opts_ref = ctx.opts;
+                let (client, ks, _, pass) = ctx.parts();
                 crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     &channel_id,
                     invite_token.as_deref(),
                 )
                 .await?;
                 let res = crate::mls_sync_commits::settle_channel_access_pay(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     &channel_id,
                     channel_raw,
@@ -553,7 +558,7 @@ pub(crate) async fn cmd_channel_join(
                 (session, Some(res))
             }
         } else {
-            (MlsSession::open(opts, &ks, pass)?, None)
+            (MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?, None)
         };
     drop(pre_pay_guard);
 
@@ -561,16 +566,8 @@ pub(crate) async fn cmd_channel_join(
     // preserves the underlying join error while attaching machine-readable settlement confirmation
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
-    let post_pay_res = join_channel_mls_group(
-        &mut session,
-        &client,
-        &mut ks,
-        opts,
-        pass,
-        &channel_id,
-        invite_token.as_deref(),
-    )
-    .await;
+    let post_pay_res =
+        join_channel_mls_group(&mut session, &mut ctx, &channel_id, invite_token.as_deref()).await;
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
         Ok(v) => v,
         Err(err) => {
@@ -678,13 +675,12 @@ pub(crate) async fn cmd_channel_join(
 /// commits were left for a read to drain. Shared by `hgy group join` and `hgy group accept-invite`.
 pub(crate) async fn join_channel_mls_group(
     session: &mut MlsSession,
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_id: &str,
     invite_token: Option<&str>,
 ) -> Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> {
+    let opts = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     // Best-effort KeyPackage publication/top-up: joining a channel via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.
     let _ = session
@@ -955,12 +951,12 @@ pub(crate) async fn cmd_channel_sync_mls(
                 "--bookkeeping-only publishes already-durable staged KeyPackages without generating new ones; drop --upload-key-packages",
             ));
         }
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let client = BbaHttpClient::from_opts(opts);
-        let mut session = MlsSession::open(opts, &ks, pass)?;
+        let mut ctx = Ctx::open(opts)?;
+        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
         let rep = session
-            .run_bundle_bookkeeping_only(&client, &mut ks, opts, pass)
+            .run_bundle_bookkeeping_only(client, ks, opts_ref, pass)
             .await?;
         if opts.json_output {
             print_json(&json!({
@@ -988,10 +984,10 @@ pub(crate) async fn cmd_channel_sync_mls(
         crate::parse_cli_typed_id(IdKind::Channel, chn)?;
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut session = MlsSession::open(opts, &ks, pass)?;
+    let mut ctx = Ctx::open(opts)?;
+    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let opts_ref = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     let catch_up_mode = if skip_unread {
         CommitCatchUpMode::MergeAllSkipUnread
     } else {
@@ -1001,16 +997,16 @@ pub(crate) async fn cmd_channel_sync_mls(
     let report = if let Some(ref chn) = channel_id {
         let forced_kps = if upload_key_packages {
             session
-                .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, true)
+                .ensure_key_packages_uploaded(client, ks, opts_ref, pass, true)
                 .await?
         } else {
             0
         };
         let replayed_pending = session
             .reconcile_pending_commit(
-                &client,
-                &mut ks,
-                opts,
+                client,
+                ks,
+                opts_ref,
                 pass,
                 chn,
                 PendingCommitReconcileOptions {
@@ -1029,9 +1025,9 @@ pub(crate) async fn cmd_channel_sync_mls(
                 crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
             let (g, mut r) = session
                 .ensure_channel_group_with_policy(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     chn,
                     None,
@@ -1051,9 +1047,9 @@ pub(crate) async fn cmd_channel_sync_mls(
         } else {
             session
                 .ensure_channel_group_with_policy(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     chn,
                     None,
@@ -1070,7 +1066,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         let bundle_managed = session.is_bundle_managed()?;
         if rep.deferred_groups.is_empty() && !bundle_managed {
             let rewrapped_docs = match session
-                .retry_pending_living_doc_rewraps(&client, &mut ks, opts, pass, chn, true)
+                .retry_pending_living_doc_rewraps(client, ks, opts_ref, pass, chn, true)
                 .await
             {
                 Ok(docs) => docs,
@@ -1101,7 +1097,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         }
         if rep.deferred_groups.is_empty() && !skip_unread {
             session
-                .sync_left_member_keys(&client, &mut ks, opts, pass, chn, &mut rep.left_members)
+                .sync_left_member_keys(client, ks, opts_ref, pass, chn, &mut rep.left_members)
                 .await;
             rep.mls_epoch = session.local_group_epoch(chn).or(rep.mls_epoch);
         }
@@ -1112,10 +1108,10 @@ pub(crate) async fn cmd_channel_sync_mls(
         rep
     } else {
         let uploaded_key_packages = session
-            .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, upload_key_packages)
+            .ensure_key_packages_uploaded(client, ks, opts_ref, pass, upload_key_packages)
             .await?;
         let welcome_res = session
-            .sync_welcomes_detailed(&client, &mut ks, opts, pass, None)
+            .sync_welcomes_detailed(client, ks, opts_ref, pass, None)
             .await?;
         session.group_store.ensure_not_poisoned()?;
         let synced_welcomes = welcome_res.adopted;
@@ -1149,9 +1145,9 @@ pub(crate) async fn cmd_channel_sync_mls(
                     crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
                 let res = session
                     .catch_up_commits(
-                        &client,
-                        &mut ks,
-                        opts,
+                        client,
+                        ks,
+                        opts_ref,
                         pass,
                         &chn,
                         None,
@@ -1170,9 +1166,9 @@ pub(crate) async fn cmd_channel_sync_mls(
             } else {
                 session
                     .sync_channel_commits_defer_unread(
-                        &client,
-                        &mut ks,
-                        opts,
+                        client,
+                        ks,
+                        opts_ref,
                         pass,
                         &chn,
                         None,
@@ -1199,16 +1195,16 @@ pub(crate) async fn cmd_channel_sync_mls(
                         // skips already-settled epochs on disk.
                         session
                             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                                &client, &mut ks, opts, pass, &chn,
+                                client, ks, opts_ref, pass, &chn,
                             )
                             .await;
                     }
                     if !catch_up.deferred_for_unread && !skip_unread {
                         session
                             .sync_left_member_keys(
-                                &client,
-                                &mut ks,
-                                opts,
+                                client,
+                                ks,
+                                opts_ref,
                                 pass,
                                 &chn,
                                 &mut left_members,
@@ -1298,9 +1294,9 @@ pub(crate) async fn cmd_channel_sync_mls(
             }
             match session
                 .ensure_channel_group_with_policy(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     &chn,
                     None,
@@ -1525,10 +1521,10 @@ pub(crate) async fn cmd_channel_add_member(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut session = MlsSession::open(opts, &ks, pass)?;
+    let mut ctx = Ctx::open(opts)?;
+    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let opts_ref = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     let next_read_cmd = format!("hgy group read {channel_id} --unread");
     let preflight = BundleWritePreflight {
         next_read_cmd: next_read_cmd.clone(),
@@ -1541,15 +1537,7 @@ pub(crate) async fn cmd_channel_add_member(
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
     let (group, bundle_managed) = session
-        .prepare_channel_group_for_write(
-            &client,
-            &mut ks,
-            opts,
-            pass,
-            &channel_id,
-            &preflight,
-            None,
-        )
+        .prepare_channel_group_for_write(client, ks, opts_ref, pass, &channel_id, &preflight, None)
         .await?;
     if bundle_managed {
         session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
@@ -1559,7 +1547,7 @@ pub(crate) async fn cmd_channel_add_member(
     // the tree (since 0.1.8 an invitee joins at `accept-invite`), nothing is committed and the
     // command succeeds, naming the agents, instead of failing with ALREADY_EXISTS.
     let (group_res, rewrapped_docs) = match session
-        .commit_add_agents(&client, &mut ks, opts, pass, &channel_id, &agents, false)
+        .commit_add_agents(client, ks, opts_ref, pass, &channel_id, &agents, false)
         .await
     {
         Ok(v) => v,
@@ -1734,9 +1722,8 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    if let Some(self_id_str) = ks.agent_id.as_deref()
+    let mut ctx = Ctx::open(opts)?;
+    if let Some(self_id_str) = ctx.ks.agent_id.as_deref()
         && let Ok(self_id) = parse_typed_id(IdKind::Agent, self_id_str)
         && remove_ids.contains(&self_id)
     {
@@ -1744,8 +1731,9 @@ pub(crate) async fn execute_stateful_channel_remove_member(
             "cannot remove yourself with `hgy group remove-member`: RFC 9420 forbids committing a Remove for your own MLS leaf; to leave the group, run `hgy group leave {channel_id}`"
         )));
     }
-    let client = BbaHttpClient::from_opts(opts);
-    let mut session = MlsSession::open(opts, &ks, pass)?;
+    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let opts_ref = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     session.set_removing_agents(remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
     let bundle_managed = session.is_bundle_managed()?;
@@ -1758,9 +1746,9 @@ pub(crate) async fn execute_stateful_channel_remove_member(
         //    lookup.
         let _ = session
             .reconcile_pending_commit(
-                &client,
-                &mut ks,
-                opts,
+                client,
+                ks,
+                opts_ref,
                 pass,
                 channel_id,
                 PendingCommitReconcileOptions {
@@ -1785,9 +1773,9 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     };
     let _ = session
         .prepare_channel_group_for_write(
-            &client,
-            &mut ks,
-            opts,
+            client,
+            ks,
+            opts_ref,
             pass,
             channel_id,
             &preflight,
@@ -1802,9 +1790,9 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     }
     session
         .commit_remove_agents_with_breaker(
-            &client,
-            &mut ks,
-            opts,
+            client,
+            ks,
+            opts_ref,
             pass,
             channel_id,
             remove_ids,

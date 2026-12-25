@@ -12,14 +12,12 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::keystore::{decode_hex_32_zeroizing, load_keystore, read_key_hex_file};
+use crate::client::{CliError, percent_encode};
+use crate::ctx::Ctx;
+use crate::keystore::{decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_sync::MlsSession;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{
-    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_parse, next_str,
-    parse_arg_err, require_passphrase,
-};
+use crate::{GlobalOpts, bad_input, frame_untrusted_field, next_parse, next_str, parse_arg_err};
 use bba_crypto::{aes256_gcm_open, living_doc_aead_aad, living_doc_head_digest_sha384};
 use bba_proto::{
     IdKind, LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, b64_decode, b64_encode, format_typed_id,
@@ -278,12 +276,13 @@ pub(crate) async fn cmd_doc_history(
         path.push_str(&format!("limit={n}"));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let (revs, resp_headers): (Vec<LivingDocViewDto>, _) = client
-        .authed_get_json_with_response_headers(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let (revs, resp_headers): (Vec<LivingDocViewDto>, _) = {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        client
+            .authed_get_json_with_response_headers(&path, ks, ks_path, pass)
+            .await?
+    };
     let server_has_more: Option<bool> = resp_headers
         .get("x-bba-has-more")
         .and_then(|v| v.to_str().ok())
@@ -296,8 +295,8 @@ pub(crate) async fn cmd_doc_history(
     let decrypt_ctx = if decrypt {
         Some(open_read_only_decrypt_context(
             opts,
-            &ks,
-            pass,
+            &ctx.ks,
+            ctx.passphrase,
             DocHistoryTarget {
                 channel: &channel,
                 channel_raw,

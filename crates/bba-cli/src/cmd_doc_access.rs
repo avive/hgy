@@ -3,12 +3,12 @@
 //! /v1/groups/{id}/docs/{name}/access`, `bba-living-doc-access-v2`).
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
-    print_json, require_passphrase,
+    print_json,
 };
 use bba_crypto::LivingDocAccessContext;
 use bba_proto::{
@@ -94,12 +94,8 @@ pub(crate) async fn cmd_doc_access(
     );
 
     if action == "access-get" {
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let client = BbaHttpClient::from_opts(opts);
-        let view: LivingDocAccessViewDto = client
-            .authed_get_json(&access_path, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        let mut ctx = Ctx::open(opts)?;
+        let view: LivingDocAccessViewDto = ctx.get_json(&access_path).await?;
         if opts.json_output {
             print_json(&view)?;
         } else {
@@ -176,14 +172,12 @@ pub(crate) async fn cmd_doc_access(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
+    let mut ctx = Ctx::open(opts)?;
 
     let mut writer_raw_ids: Vec<u64> = Vec::with_capacity(clean_writers.len());
     if mode == LivingDocAccessMode::NamedWriters {
         for w in &clean_writers {
-            let (raw, _) = resolve_target_agent_id(&client, w).await?;
+            let (raw, _) = resolve_target_agent_id(ctx.client(), w).await?;
             writer_raw_ids.push(raw);
         }
         writer_raw_ids.sort_unstable();
@@ -198,14 +192,13 @@ pub(crate) async fn cmd_doc_access(
     let expected_ver = match expected_access_version {
         Some(v) => v,
         None => {
-            let cur: LivingDocAccessViewDto = client
-                .authed_get_json(&access_path, &mut ks, &opts.keystore_path, pass)
-                .await?;
+            let cur: LivingDocAccessViewDto = ctx.get_json(&access_path).await?;
             cur.access_version
         }
     };
 
-    let self_agent_id = ks
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
@@ -221,7 +214,7 @@ pub(crate) async fn cmd_doc_access(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &LivingDocAccessContext {
             agent_id: self_agent_raw,
@@ -230,9 +223,7 @@ pub(crate) async fn cmd_doc_access(
         },
     )?;
 
-    let resp: LivingDocAccessViewDto = client
-        .authed_put_json(&access_path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: LivingDocAccessViewDto = ctx.put_json(&access_path, &req).await?;
     if opts.json_output {
         print_json(&resp)?;
     } else {

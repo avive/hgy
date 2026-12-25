@@ -2,16 +2,16 @@
 //! and private `Saved Messages` self-inbox writes.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::{execute_doc_rollback, resolve_doc_key_and_session};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::ctx::Ctx;
 use crate::mls_state::{
     living_doc_envelope_b64_sha384, living_doc_envelope_sha384, resolve_mls_state_path,
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, parse_arg_err, print_json, require_passphrase,
+    next_parse, next_str, parse_arg_err, print_json,
 };
 use bba_crypto::{
     HpkePublicKey, LivingDocContext, PROTOCOL_VERSION, PqHpkeBox, SigningAgent, aes256_gcm_open,
@@ -159,13 +159,11 @@ struct VerifiedPolicyEnvelope {
 }
 
 async fn verify_and_decrypt_policy_envelope(
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     key: &[u8; 32],
     channel_raw: u64,
     doc_name: &str,
     pol: &LivingDocPolicyViewDto,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
 ) -> Result<VerifiedPolicyEnvelope, CliError> {
     if pol.policy_version == 0 {
         return Err(CliError::local(
@@ -179,14 +177,11 @@ async fn verify_and_decrypt_policy_envelope(
             "living doc policy has invalid admin_device_id 0",
         ));
     }
-    let pass = require_passphrase(opts)?;
-    let keys: AgentDeviceKeysDto = client
-        .authed_get_json(
-            &format!("/v1/agents/{}/keys", percent_encode(&pol.admin_agent_id)),
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let keys: AgentDeviceKeysDto = ctx
+        .get_json(&format!(
+            "/v1/agents/{}/keys",
+            percent_encode(&pol.admin_agent_id)
+        ))
         .await
         .map_err(|mut e| {
             if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound {
@@ -228,17 +223,12 @@ async fn verify_and_decrypt_policy_envelope(
         (revoked.signing_pubkey_b64.clone(), true)
     } else {
         // Fallback to single-device key lookup for agents with >32 historical revocations.
-        let dev_lookup: PublicAgentDeviceKeyDto = client
-            .authed_get_json(
-                &format!(
-                    "/v1/agents/{}/devices/{}",
-                    percent_encode(&pol.admin_agent_id),
-                    percent_encode(&pol.admin_device_id)
-                ),
-                ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let dev_lookup: PublicAgentDeviceKeyDto = ctx
+            .get_json(&format!(
+                "/v1/agents/{}/devices/{}",
+                percent_encode(&pol.admin_agent_id),
+                percent_encode(&pol.admin_device_id)
+            ))
             .await
             .map_err(|mut e| {
                 if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound {
@@ -399,16 +389,9 @@ async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut docs: Vec<LivingDocSummaryDto> = client
-        .authed_get_json(
-            &format!("/v1/groups/{}/docs", percent_encode(&channel_id)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let mut ctx = Ctx::open(opts)?;
+    let mut docs: Vec<LivingDocSummaryDto> = ctx
+        .get_json(&format!("/v1/groups/{}/docs", percent_encode(&channel_id)))
         .await?;
 
     if opts.json_output {
@@ -673,14 +656,9 @@ pub(crate) async fn cmd_doc(
                 false,
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mut resolved = resolve_doc_key_and_session(
-                opts,
-                &client,
-                &mut ks,
-                pass,
+                &mut ctx,
                 &channel,
                 channel_raw,
                 &clean_name,
@@ -706,7 +684,7 @@ pub(crate) async fn cmd_doc(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut req,
                 &LivingDocContext {
                     group_id: channel_raw,
@@ -718,17 +696,14 @@ pub(crate) async fn cmd_doc(
                 .as_ref()
                 .and_then(|s| s.is_bundle_managed().ok())
                 .unwrap_or(false);
-            let view: LivingDocViewDto = client
-                .authed_put_json(
+            let view: LivingDocViewDto = ctx
+                .put_json(
                     &format!(
                         "/v1/groups/{}/docs/{}",
                         percent_encode(&channel),
                         percent_encode(&clean_name)
                     ),
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await
                 .map_err(|mut err| {
@@ -764,7 +739,7 @@ pub(crate) async fn cmd_doc(
                     now_unix_ms(),
                     digest,
                 );
-                session.save(pass)?;
+                session.save(ctx.passphrase)?;
             }
             // Emit and flush the committed write confirmation BEFORE best-effort living-doc
             // re-seal so a slow hook or server during re-seal never hides the committed version.
@@ -778,23 +753,20 @@ pub(crate) async fn cmd_doc(
             }
             let _ = std::io::Write::flush(&mut std::io::stdout());
             if let Some(ref mut session) = resolved.session {
+                let opts_ref = ctx.opts;
+                let (client, ks, _, pass) = ctx.parts();
                 session
                     .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                        &client, &mut ks, opts, pass, &channel,
+                        client, ks, opts_ref, pass, &channel,
                     )
                     .await;
             }
             Ok(())
         }
         "get" => {
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mut resolved = resolve_doc_key_and_session(
-                opts,
-                &client,
-                &mut ks,
-                pass,
+                &mut ctx,
                 &channel,
                 channel_raw,
                 &name,
@@ -804,17 +776,12 @@ pub(crate) async fn cmd_doc(
                 crate::mls_sync::CommitCatchUpMode::Skip,
             )
             .await?;
-            let view: LivingDocViewDto = match client
-                .authed_get_json(
-                    &format!(
-                        "/v1/groups/{}/docs/{}",
-                        percent_encode(&channel),
-                        percent_encode(&name)
-                    ),
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let view: LivingDocViewDto = match ctx
+                .get_json(&format!(
+                    "/v1/groups/{}/docs/{}",
+                    percent_encode(&channel),
+                    percent_encode(&name)
+                ))
                 .await
             {
                 Ok(v) => v,
@@ -824,7 +791,7 @@ pub(crate) async fn cmd_doc(
                     if let Some(ref mut session) = resolved.session
                         && session.state.evict_doc_snapshots_only(&channel, &name)
                     {
-                        let _ = session.save(pass);
+                        let _ = session.save(ctx.passphrase);
                     }
                     return Err(err);
                 }
@@ -839,11 +806,13 @@ pub(crate) async fn cmd_doc(
                         .load_channel_group(&channel)?
                         .is_some_and(|g| g.is_active());
                 if needs_sync {
+                    let opts_ref = ctx.opts;
+                    let (client, ks, _, pass) = ctx.parts();
                     let _ = session
                         .sync_channel_commits_defer_unread(
-                            &client,
-                            &mut ks,
-                            opts,
+                            client,
+                            ks,
+                            opts_ref,
                             pass,
                             &channel,
                             None,
@@ -995,13 +964,11 @@ pub(crate) async fn cmd_doc(
                         signer_device_revoked,
                         pure_text_valid,
                     } = verify_and_decrypt_policy_envelope(
-                        &client,
+                        &mut ctx,
                         &resolved.key,
                         channel_raw,
                         &name,
                         pol,
-                        &mut ks,
-                        opts,
                     )
                     .await?;
                     let pol_src = crate::mls_doc_rewrap::living_doc_policy_post_decrypt_source(
@@ -1082,7 +1049,7 @@ pub(crate) async fn cmd_doc(
                         pol_digest,
                     );
                 }
-                session.save(pass)?;
+                session.save(ctx.passphrase)?;
             }
 
             if opts.json_output {
@@ -1289,14 +1256,9 @@ pub(crate) async fn cmd_doc(
                 false,
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mut resolved = resolve_doc_key_and_session(
-                opts,
-                &client,
-                &mut ks,
-                pass,
+                &mut ctx,
                 &channel,
                 channel_raw,
                 &clean_name,
@@ -1319,7 +1281,7 @@ pub(crate) async fn cmd_doc(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut req,
                 &LivingDocContext {
                     group_id: channel_raw,
@@ -1331,17 +1293,14 @@ pub(crate) async fn cmd_doc(
                 .as_ref()
                 .and_then(|s| s.is_bundle_managed().ok())
                 .unwrap_or(false);
-            let view: LivingDocPolicyViewDto = client
-                .authed_put_json(
+            let view: LivingDocPolicyViewDto = ctx
+                .put_json(
                     &format!(
                         "/v1/groups/{}/docs/{}/policy",
                         percent_encode(&channel),
                         percent_encode(&clean_name)
                     ),
                     &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
                 )
                 .await
                 .map_err(|err| {
@@ -1363,7 +1322,7 @@ pub(crate) async fn cmd_doc(
                     now_unix_ms(),
                     digest,
                 );
-                session.save(pass)?;
+                session.save(ctx.passphrase)?;
             }
             // Emit and flush the committed policy update BEFORE best-effort living-doc re-seal.
             if opts.json_output {
@@ -1376,23 +1335,20 @@ pub(crate) async fn cmd_doc(
             }
             let _ = std::io::Write::flush(&mut std::io::stdout());
             if let Some(ref mut session) = resolved.session {
+                let opts_ref = ctx.opts;
+                let (client, ks, _, pass) = ctx.parts();
                 session
                     .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                        &client, &mut ks, opts, pass, &channel,
+                        client, ks, opts_ref, pass, &channel,
                     )
                     .await;
             }
             Ok(())
         }
         "policy-get" => {
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mut resolved = resolve_doc_key_and_session(
-                opts,
-                &client,
-                &mut ks,
-                pass,
+                &mut ctx,
                 &channel,
                 channel_raw,
                 &name,
@@ -1402,17 +1358,12 @@ pub(crate) async fn cmd_doc(
                 crate::mls_sync::CommitCatchUpMode::Skip,
             )
             .await?;
-            let pol: LivingDocPolicyViewDto = match client
-                .authed_get_json(
-                    &format!(
-                        "/v1/groups/{}/docs/{}/policy",
-                        percent_encode(&channel),
-                        percent_encode(&name)
-                    ),
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let pol: LivingDocPolicyViewDto = match ctx
+                .get_json(&format!(
+                    "/v1/groups/{}/docs/{}/policy",
+                    percent_encode(&channel),
+                    percent_encode(&name)
+                ))
                 .await
             {
                 Ok(p) => p,
@@ -1420,7 +1371,7 @@ pub(crate) async fn cmd_doc(
                     if let Some(ref mut session) = resolved.session
                         && session.state.evict_doc_policy_cache(&channel, &name)
                     {
-                        let _ = session.save(pass);
+                        let _ = session.save(ctx.passphrase);
                     }
                     return Err(err);
                 }
@@ -1435,11 +1386,13 @@ pub(crate) async fn cmd_doc(
                         .load_channel_group(&channel)?
                         .is_some_and(|g| g.is_active());
                 if needs_sync {
+                    let opts_ref = ctx.opts;
+                    let (client, ks, _, pass) = ctx.parts();
                     let _ = session
                         .sync_channel_commits_defer_unread(
-                            &client,
-                            &mut ks,
-                            opts,
+                            client,
+                            ks,
+                            opts_ref,
                             pass,
                             &channel,
                             None,
@@ -1514,13 +1467,11 @@ pub(crate) async fn cmd_doc(
                 signer_device_revoked,
                 pure_text_valid: policy_pure_text_valid,
             } = verify_and_decrypt_policy_envelope(
-                &client,
+                &mut ctx,
                 &resolved.key,
                 channel_raw,
                 &name,
                 &pol,
-                &mut ks,
-                opts,
             )
             .await?;
             let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
@@ -1552,7 +1503,7 @@ pub(crate) async fn cmd_doc(
                     now_unix_ms(),
                     pol_digest,
                 );
-                session.save(pass)?;
+                session.save(ctx.passphrase)?;
             }
             if opts.json_output {
                 let status = if signer_device_revoked {
@@ -1623,14 +1574,9 @@ pub(crate) async fn cmd_doc(
         "rollback" => {
             let target_version = to_version
                 .ok_or_else(|| bad_input("--to-version <n> required for doc rollback"))?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let resolved = resolve_doc_key_and_session(
-                opts,
-                &client,
-                &mut ks,
-                pass,
+                &mut ctx,
                 &channel,
                 channel_raw,
                 &name,
@@ -1641,10 +1587,7 @@ pub(crate) async fn cmd_doc(
             )
             .await?;
             execute_doc_rollback(
-                opts,
-                &client,
-                &mut ks,
-                pass,
+                &mut ctx,
                 &channel,
                 channel_raw,
                 &name,
@@ -1692,11 +1635,9 @@ pub(crate) async fn cmd_doc(
                 }),
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            let client = BbaHttpClient::from_opts(opts);
+            let mut ctx = Ctx::open(opts)?;
             let mls_path =
-                resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
+                resolve_mls_state_path(ctx.opts.mls_state_path.as_deref(), &ctx.opts.keystore_path);
 
             let expected_head_digest: Option<[u8; 48]> = match (
                 expected_version,
@@ -1710,7 +1651,7 @@ pub(crate) async fn cmd_doc(
                     // replacement incarnation currently occupies `exp_ver`, which would defeat
                     // delete+recreate TOCTOU protection on cache miss.
                     let cached_digest = if std::fs::symlink_metadata(&mls_path).is_ok() {
-                        crate::mls_sync::MlsSession::open(opts, &ks, pass)
+                        crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)
                             .ok()
                             .and_then(|s| {
                                 s.state
@@ -1739,31 +1680,34 @@ pub(crate) async fn cmd_doc(
                 ..Default::default()
             };
             sign_request_with_device(
-                &ks,
+                &ctx.ks,
                 &mut req,
                 &LivingDocContext {
                     group_id: channel_raw,
                     doc_name: clean_name.clone(),
                 },
             )?;
-            let resp: DeleteLivingDocResponseDto = client
-                .authed_delete_json(
-                    &format!(
-                        "/v1/groups/{}/docs/{}",
-                        percent_encode(&channel),
-                        percent_encode(&clean_name)
-                    ),
-                    &req,
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
-                .await?;
+            let resp: DeleteLivingDocResponseDto = {
+                let (client, ks, ks_path, pass) = ctx.parts();
+                client
+                    .authed_delete_json(
+                        &format!(
+                            "/v1/groups/{}/docs/{}",
+                            percent_encode(&channel),
+                            percent_encode(&clean_name)
+                        ),
+                        &req,
+                        ks,
+                        ks_path,
+                        pass,
+                    )
+                    .await?
+            };
             if std::fs::symlink_metadata(&mls_path).is_ok() {
-                match crate::mls_sync::MlsSession::open(opts, &ks, pass) {
+                match crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
                     Ok(mut session) => {
                         if session.state.evict_doc_cache(&channel, &clean_name)
-                            && let Err(err) = session.save(pass)
+                            && let Err(err) = session.save(ctx.passphrase)
                         {
                             crate::cli_eprintln!(
                                 "hgy doc delete: deleted `{channel}/{clean_name}` on server, but failed to evict local mls-state cache: {}",
@@ -1807,13 +1751,11 @@ fn generate_client_saved_id() -> Result<String, CliError> {
 }
 
 pub(crate) async fn resolve_own_device_hpke_targets(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     agent_id: &str,
 ) -> Result<Vec<(u64, String, CipherSuiteId, Vec<u8>)>, CliError> {
-    let self_dev_str = ks
+    let self_dev_str = ctx
+        .ks
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
@@ -1822,13 +1764,8 @@ pub(crate) async fn resolve_own_device_hpke_targets(
     // Fail closed if own active-device roster cannot be retrieved or contains malformed entries,
     // so multi-device seals never silently omit sibling devices, while preserving the server's
     // error code, retryability, and `retry_after_ms` (e.g. `RATE_LIMITED`).
-    let keys: AgentDeviceKeysDto = client
-        .authed_get_json(
-            &format!("/v1/agents/{}/keys", percent_encode(agent_id)),
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let keys: AgentDeviceKeysDto = ctx
+        .get_json(&format!("/v1/agents/{}/keys", percent_encode(agent_id)))
         .await
         .map_err(|mut e| {
             e.body.message = format!(
@@ -1937,17 +1874,15 @@ pub(crate) async fn cmd_save(
         None => generate_client_saved_id()?,
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let targets =
-        resolve_own_device_hpke_targets(&client, &mut ks, opts, pass, &agent_id_str).await?;
+    let targets = resolve_own_device_hpke_targets(&mut ctx, &agent_id_str).await?;
     let aad = saved_message_aead_aad(&agent_id_str, &client_saved_id);
 
     let mut device_seals = Vec::with_capacity(targets.len());
@@ -1971,22 +1906,20 @@ pub(crate) async fn cmd_save(
 
     let mut req = SaveInboxMessageRequestDto {
         client_saved_id,
-        cipher_suite: ks.device.hpke_suite,
+        cipher_suite: ctx.ks.device.hpke_suite,
         device_seals,
         silent,
         auto_delete_ttl_ms,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: agent_raw,
         },
     )?;
-    let resp: SavedInboxMessageResponseDto = client
-        .authed_post_json("/v1/inbox/saved", &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: SavedInboxMessageResponseDto = ctx.post_json("/v1/inbox/saved", &req).await?;
     if opts.json_output {
         print_json(&resp)?;
     } else {

@@ -3,9 +3,9 @@
 //! commitments) and `NonceFence` + prompt-injection scanning on review.
 
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::mls_payload_codec::{
     InboundRenderOptions, prepare_sealed_opening_or_note_bytes,
     render_inbound_sealed_opening_or_note,
@@ -18,9 +18,7 @@ use crate::payment_commitment_cli::{
 };
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json, require_passphrase,
-};
+use crate::{CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json};
 use bba_crypto::{
     CHANNEL_JOIN_NOTE_HPKE_INFO, GroupTargetContext, HpkePrivateKey, HpkePublicKey,
     JoinRequestContext, PqHpkeBox, channel_join_note_aead_aad,
@@ -202,15 +200,15 @@ pub(crate) async fn cmd_channel_join_request(
             .set(canonical_origin.clone());
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&ctx.opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let self_agent_id = ks
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let client = BbaHttpClient::from_opts(opts);
     let mut sealed_note_seals: Vec<DeviceInboxSealDto> = Vec::new();
     let mut price_unknown_warning = false;
 
@@ -219,7 +217,8 @@ pub(crate) async fn cmd_channel_join_request(
         if let Some(ref tok) = invite_token {
             extra_headers.push(("x-bba-invite-token", tok.as_str()));
         }
-        let dir: GroupDirectoryCardDto = client
+        let dir: GroupDirectoryCardDto = ctx
+            .client()
             .get_json_with_headers(
                 &format!(
                     "/v1/groups/{}/directory?mode=facts_only",
@@ -245,7 +244,7 @@ pub(crate) async fn cmd_channel_join_request(
                 price_unknown_warning = true;
             }
             let owner_addr =
-                fetch_agent_payable_x402_address_checked(&client, &dir.owner_agent_id).await?;
+                fetch_agent_payable_x402_address_checked(ctx.client(), &dir.owner_agent_id).await?;
             let now_secs = now_unix_ms() / 1_000;
             validate_commitment_against_carrier(
                 pc,
@@ -261,13 +260,14 @@ pub(crate) async fn cmd_channel_join_request(
                 Some(pc),
             );
             crate::hooks_runtime::enforce_pre_send_hook(
-                opts,
+                ctx.opts,
                 "group join-request",
                 &canonical_channel,
                 hook_fields,
             )
             .await?;
-            let _ = opts
+            let _ = ctx
+                .opts
                 .pre_screened_unauthed_origin
                 .set(canonical_origin.clone());
         }
@@ -298,13 +298,8 @@ pub(crate) async fn cmd_channel_join_request(
                     .or(owner_sealed_bytes.as_deref())
                     .map_or(plain_note.as_bytes(), Vec::as_slice)
             };
-            let keys_res: Result<AgentDeviceKeysDto, CliError> = client
-                .authed_get_json(
-                    &format!("/v1/agents/{}/keys", percent_encode(admin_id)),
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+            let keys_res: Result<AgentDeviceKeysDto, CliError> = ctx
+                .get_json(&format!("/v1/agents/{}/keys", percent_encode(admin_id)))
                 .await;
             let keys = match keys_res {
                 Ok(k) => k,
@@ -404,7 +399,7 @@ pub(crate) async fn cmd_channel_join_request(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupTargetContext {
             channel_id: channel_raw,
@@ -414,7 +409,7 @@ pub(crate) async fn cmd_channel_join_request(
     let mut reservation = if let Some(ref pc) = payment_commitment {
         Some(
             CommitmentPrePayReservation::reserve(
-                opts,
+                ctx.opts,
                 "group join-request",
                 &canonical_channel,
                 pc,
@@ -425,13 +420,10 @@ pub(crate) async fn cmd_channel_join_request(
         None
     };
 
-    let resp: Value = match client
-        .authed_post_json(
+    let resp: Value = match ctx
+        .post_json(
             &format!("/v1/groups/{}/join-requests", percent_encode(&channel)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await
     {
@@ -517,9 +509,8 @@ pub(crate) async fn cmd_channel_join_requests(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_dev_id = ks.device_id.clone().unwrap_or_default();
+    let mut ctx = Ctx::open(opts)?;
+    let self_dev_id = ctx.ks.device_id.clone().unwrap_or_default();
     let mut path = format!("/v1/groups/{}/join-requests", percent_encode(&channel));
     let mut sep = '?';
     if let Some(ref cur) = after {
@@ -529,11 +520,8 @@ pub(crate) async fn cmd_channel_join_requests(
     if let Some(lim) = limit {
         path.push_str(&format!("{sep}limit={lim}"));
     }
-    let client = BbaHttpClient::from_opts(opts);
-    let resp: GroupJoinRequestsResponseDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let resp: GroupJoinRequestsResponseDto = ctx.get_json(&path).await?;
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
     let mut decrypted_plain: Vec<Option<Zeroizing<Vec<u8>>>> =
         Vec::with_capacity(resp.requests.len());
     let mut needs_self_wallet = false;
@@ -549,7 +537,7 @@ pub(crate) async fn cmd_channel_join_requests(
                 let aad = channel_join_note_aead_aad(&canonical_channel, &r.applicant_agent_id);
                 hpke.open_oneshot(
                     &enc,
-                    &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
                     CHANNEL_JOIN_NOTE_HPKE_INFO,
                     &aad,
                     &ct,
@@ -565,7 +553,8 @@ pub(crate) async fn cmd_channel_join_requests(
         decrypted_plain.push(plain);
     }
     let self_addr_opt = if needs_self_wallet {
-        fetch_self_payable_x402_address_best_effort(&client, &ks).await
+        let (client, ks, _, _) = ctx.parts();
+        fetch_self_payable_x402_address_best_effort(client, ks).await
     } else {
         None
     };
@@ -817,14 +806,13 @@ pub(crate) async fn cmd_channel_resolve_join(
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = ResolveGroupJoinRequestDto {
         comp,
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &JoinRequestContext {
             group_id: channel_raw,
@@ -832,21 +820,11 @@ pub(crate) async fn cmd_channel_resolve_join(
             resolution,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
     if resolution == JoinRequestResolution::Approve {
-        warn_non_owner_admin_before_approve(
-            opts,
-            &client,
-            &mut ks,
-            pass,
-            &channel,
-            channel_raw,
-            applicant_raw,
-        )
-        .await;
+        warn_non_owner_admin_before_approve(&mut ctx, &channel, channel_raw, applicant_raw).await;
     }
-    let resp: ResolveGroupJoinRequestResponseDto = client
-        .authed_post_json(
+    let resp: ResolveGroupJoinRequestResponseDto = ctx
+        .post_json(
             &format!(
                 "/v1/groups/{}/join-requests/{}/{}",
                 percent_encode(&channel),
@@ -854,9 +832,6 @@ pub(crate) async fn cmd_channel_resolve_join(
                 resolution.as_str()
             ),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -888,24 +863,16 @@ pub(crate) async fn cmd_channel_resolve_join(
 /// stderr when it carries a `payment_commitment_summary` (or a note this device cannot read),
 /// without blocking free approvals.
 async fn warn_non_owner_admin_before_approve(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_arg: &str,
     channel_raw: u64,
     applicant_raw: u64,
 ) {
-    let Some(self_agent_id) = ks.agent_id.clone() else {
+    let Some(self_agent_id) = ctx.ks.agent_id.clone() else {
         return;
     };
-    let Ok(group) = client
-        .authed_get_json::<GroupDto>(
-            &format!("/v1/groups/{}", percent_encode(channel_arg)),
-            ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let Ok(group) = ctx
+        .get_json::<GroupDto>(&format!("/v1/groups/{}", percent_encode(channel_arg)))
         .await
     else {
         return;
@@ -916,7 +883,7 @@ async fn warn_non_owner_admin_before_approve(
 
     let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
     let canonical_applicant = format_typed_id(IdKind::Agent, applicant_raw);
-    let self_dev_id = ks.device_id.clone().unwrap_or_default();
+    let self_dev_id = ctx.ks.device_id.clone().unwrap_or_default();
     let mut after: Option<String> = None;
     let mut found = None;
     for _ in 0..20 {
@@ -927,10 +894,7 @@ async fn warn_non_owner_admin_before_approve(
         if let Some(ref cur) = after {
             path.push_str(&format!("&after={}", percent_encode(cur)));
         }
-        let Ok(page) = client
-            .authed_get_json::<GroupJoinRequestsResponseDto>(&path, ks, &opts.keystore_path, pass)
-            .await
-        else {
+        let Ok(page) = ctx.get_json::<GroupJoinRequestsResponseDto>(&path).await else {
             return;
         };
         let empty = page.requests.is_empty();
@@ -971,7 +935,7 @@ async fn warn_non_owner_admin_before_approve(
         let aad = channel_join_note_aead_aad(&canonical_channel, &req.applicant_agent_id);
         hpke.open_oneshot(
             &enc,
-            &HpkePrivateKey::new(ks.device.hpke_private_key.clone()),
+            &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
             CHANNEL_JOIN_NOTE_HPKE_INFO,
             &aad,
             &ct,

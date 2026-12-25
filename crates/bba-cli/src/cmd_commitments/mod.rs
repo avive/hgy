@@ -18,11 +18,9 @@ mod terms;
 pub use terms::run_commitments_terms_to_with_keychain_for_test;
 
 use crate::CmdArgRef::*;
-use crate::cli_app::{
-    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, unexpected_arg_err,
-};
-use crate::client::{BbaHttpClient, CliError};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::cli_app::{GlobalOpts, bad_input, keystore_err, next_str, unexpected_arg_err};
+use crate::client::CliError;
+use crate::ctx::Ctx;
 use crate::limit::{LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_payload_codec::RenderedPaymentCommitment;
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
@@ -79,10 +77,10 @@ pub(super) struct CommitmentsScanState {
 
 pub(super) async fn resolve_self_wallet_lazy<'a>(
     slot: &'a mut SelfWalletCache,
-    client: &BbaHttpClient,
-    ks: &LocalKeystoreState,
+    ctx: &mut Ctx<'_>,
 ) -> Option<Option<&'a str>> {
     if matches!(slot, SelfWalletCache::Unfetched) {
+        let (client, ks, _, _) = ctx.parts();
         *slot = match fetch_self_payable_x402_address_best_effort(client, ks).await {
             Some(addr_opt) => SelfWalletCache::Fetched(addr_opt),
             None => SelfWalletCache::LookupFailed,
@@ -172,17 +170,17 @@ async fn cmd_commitments_list(
         })
         .transpose()?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&ctx.opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let self_agent_id = ks
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let self_device_id = ks.device_id.clone().unwrap_or_default();
-    let client = BbaHttpClient::from_opts(opts);
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let self_device_id = ctx.ks.device_id.clone().unwrap_or_default();
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
 
     let now_ms = now_unix_ms();
     let now_secs = now_ms / 1_000;
@@ -190,10 +188,7 @@ async fn cmd_commitments_list(
 
     if canonical_group_filter.is_none() {
         dm_scan::collect_dm_commitments_and_join_groups(
-            opts,
-            &client,
-            &mut ks,
-            pass,
+            &mut ctx,
             &self_agent_id,
             &self_device_id,
             post_decrypt_cfg.as_ref(),
@@ -211,10 +206,7 @@ async fn cmd_commitments_list(
 
     if !sent && dm_filter.is_none() && !state.join_request_groups.is_empty() {
         join_scan::collect_join_request_commitments(
-            opts,
-            &client,
-            &mut ks,
-            pass,
+            &mut ctx,
             &self_agent_id,
             &self_device_id,
             post_decrypt_cfg.as_ref(),
@@ -227,6 +219,7 @@ async fn cmd_commitments_list(
         .await?;
     }
 
+    drop(ctx);
     render::finalize_and_print_commitments(
         opts,
         state,

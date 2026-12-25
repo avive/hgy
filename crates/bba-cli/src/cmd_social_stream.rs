@@ -7,6 +7,7 @@ use crate::client::{
     BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext, percent_encode,
 };
 use crate::cmd_social::format_agent_lookup_path_segment;
+use crate::ctx::Ctx;
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{MlsChatTarget, MlsReadArgs, MlsSendArgs, run_mls_read, run_mls_send};
@@ -135,15 +136,13 @@ async fn cmd_stream_configure(
         .with_hint("price_required"));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
-
-    let client = BbaHttpClient::from_opts(opts);
 
     // On `config` (update), fetch the current stream configuration first so omitted flags preserve
     // existing settings instead of silently resetting them to `enable` defaults.
@@ -151,13 +150,11 @@ async fn cmd_stream_configure(
     // checks gate its backing group BEFORE signing/sending `PUT /v1/social/to-followers`; on a
     // fresh create (`404`), claim `state_generation` BEFORE creating the stream on the server.
     let (current, existing_stream) = if bootstrap_mls {
-        let existing = match client
-            .authed_get_json::<ToFollowersStreamDto>(
-                &format!("/v1/agents/{}/to-followers", percent_encode(&self_agent_id)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let existing = match ctx
+            .get_json::<ToFollowersStreamDto>(&format!(
+                "/v1/agents/{}/to-followers",
+                percent_encode(&self_agent_id)
+            ))
             .await
         {
             Ok(view) => {
@@ -174,19 +171,17 @@ async fn cmd_stream_configure(
         };
         (None, existing)
     } else {
-        let view: ToFollowersStreamDto = client
-            .authed_get_json(
-                &format!("/v1/agents/{}/to-followers", percent_encode(&self_agent_id)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let view: ToFollowersStreamDto = ctx
+            .get_json(&format!(
+                "/v1/agents/{}/to-followers",
+                percent_encode(&self_agent_id)
+            ))
             .await?;
         (Some(view), None)
     };
 
     if bootstrap_mls {
-        let mut session = MlsSession::open(opts, &ks, pass)?;
+        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         if let Some(ref existing) = existing_stream {
             let preflight = BundleWritePreflight {
                 next_read_cmd: format!("hgy group read {} --unread", existing.group_id),
@@ -198,11 +193,13 @@ async fn cmd_stream_configure(
                 pause_after_new_epoch_bootstrap: true,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
             };
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             let (_, bundle_managed) = session
                 .prepare_channel_group_for_write(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     &existing.group_id,
                     &preflight,
@@ -216,11 +213,13 @@ async fn cmd_stream_configure(
                 )?;
             }
         } else if session.is_bundle_managed()? {
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             session
                 .claim_device_state_generation_for_write(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     None,
                     "hgy group sync-mls",
@@ -250,22 +249,14 @@ async fn cmd_stream_configure(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &SigningAgent {
             agent_id: self_agent_raw,
         },
     )?;
 
-    let resp: ToFollowersStreamDto = client
-        .authed_put_json(
-            "/v1/social/to-followers",
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await?;
+    let resp: ToFollowersStreamDto = ctx.put_json("/v1/social/to-followers", &req).await?;
     parse_typed_id(IdKind::Channel, &resp.group_id).map_err(|_| {
         CliError::local(
             ErrorCode::InternalError,
@@ -279,7 +270,7 @@ async fn cmd_stream_configure(
     // partial success (`mls_setup_error` + stderr warning) so callers keep `resp.group_id`.
     let setup_err = if bootstrap_mls && existing_stream.is_none() {
         let bootstrap_res: Result<(), CliError> = async {
-            let mut session = MlsSession::open(opts, &ks, pass)?;
+            let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
             let preflight = BundleWritePreflight {
                 next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
                 since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
@@ -290,11 +281,13 @@ async fn cmd_stream_configure(
                 pause_after_new_epoch_bootstrap: false,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
             };
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             let (_, _bundle_managed) = session
                 .prepare_channel_group_for_write(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     &resp.group_id,
                     &preflight,
@@ -353,24 +346,19 @@ async fn resolve_stream_view(
     let explicit_seg = target_opt
         .map(format_agent_lookup_path_segment)
         .transpose()?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let lookup_seg = match explicit_seg {
-        Some(seg) => seg,
-        None => ks
-            .agent_id
-            .clone()
-            .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?,
-    };
-    let client = BbaHttpClient::from_opts(opts);
-    client
-        .authed_get_json(
-            &format!("/v1/agents/{}/to-followers", percent_encode(&lookup_seg)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
-        .await
+    let mut ctx = Ctx::open(opts)?;
+    let lookup_seg =
+        match explicit_seg {
+            Some(seg) => seg,
+            None => ctx.ks.agent_id.clone().ok_or_else(|| {
+                keystore_err("missing agent_id in keystore; complete signup first")
+            })?,
+        };
+    ctx.get_json(&format!(
+        "/v1/agents/{}/to-followers",
+        percent_encode(&lookup_seg)
+    ))
+    .await
 }
 
 fn admission_policy_label(policy: ToFollowersAdmissionPolicy) -> &'static str {
@@ -484,22 +472,17 @@ async fn cmd_stream_show(
 /// `402 PAYMENT_REQUIRED` error (for example from `/mls/commits` on a lapsed subscription or from
 /// an older server's `/mls/group-info`) is enriched with the full `PAYMENT-REQUIRED` challenge and
 /// structured `hint`.
-async fn discover_stream_pay_challenge(
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
-    channel_id: &str,
-) -> Option<CliError> {
+async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> Option<CliError> {
     let channel_raw = parse_typed_id(IdKind::Channel, channel_id).ok()?;
-    let payer_raw = ks
+    let payer_raw = ctx
+        .ks
         .agent_id
         .as_deref()
         .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())?;
     let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
     let mut req = PayAccessRequestDto::default();
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &AccessPayContext {
             agent_id: payer_raw,
@@ -509,14 +492,11 @@ async fn discover_stream_pay_challenge(
         },
     )
     .ok()?;
-    match client
-        .authed_post_json_with_headers_and_response::<_, AccessPassDto>(
+    match ctx
+        .post_json_with_headers_and_response::<_, AccessPassDto>(
             &format!("/v1/groups/{}/access/pay", percent_encode(channel_id)),
             &req,
             &[],
-            ks,
-            &opts.keystore_path,
-            pass,
         )
         .await
     {
@@ -526,7 +506,7 @@ async fn discover_stream_pay_challenge(
                 && disc_err.payment_required().is_some())
                 || crate::mls_sync_commits::is_settlement_pending_conflict(&disc_err) =>
         {
-            if let Ok(origin) = client.validate_transport_policy() {
+            if let Ok(origin) = ctx.client().validate_transport_policy() {
                 let now_ms = now_unix_ms();
                 if let Some(quote) = crate::pay_quotes::extract_saved_quote_from_402(
                     &origin,
@@ -537,7 +517,8 @@ async fn discover_stream_pay_challenge(
                     &disc_err,
                     now_ms,
                 ) {
-                    let _ = crate::pay_quotes::save_pay_quote(&opts.keystore_path, quote, now_ms);
+                    let _ =
+                        crate::pay_quotes::save_pay_quote(&ctx.opts.keystore_path, quote, now_ms);
                 }
             }
             Some(disc_err)
@@ -632,12 +613,12 @@ async fn cmd_stream_join(
     // 4. On `404 NOT_FOUND`: proceed to `resolve_stream_view` -> verify saved quote from
     //    `pay-quotes.json` -> `MlsSession::open` -> `ensure_channel_join_eligible_before_pay` ->
     //    `settle_channel_access_pay`.
-    let (view, pass, mut ks, mut session, settled_pass) = if let (Some(proof), Some(resolved_pay)) =
+    let (view, mut ctx, mut session, settled_pass) = if let (Some(proof), Some(resolved_pay)) =
         (payment_proof, resolved_pay_opt.as_ref())
     {
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let canon_payer = ks
+        let mut ctx = Ctx::open_with_client(opts, client)?;
+        let canon_payer = ctx
+            .ks
             .agent_id
             .as_deref()
             .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))
@@ -647,12 +628,15 @@ async fn cmd_stream_join(
                     parse_typed_id(IdKind::Agent, s)?,
                 ))
             })?;
-        if let Some((pass_resp, pr_hdr)) =
+        let receipt_opt = {
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             crate::mls_sync_commits::lookup_channel_access_pay_receipt(
-                &client, &mut ks, opts, pass, None, &proof,
+                client, ks, opts_ref, pass, None, &proof,
             )
             .await?
-        {
+        };
+        if let Some((pass_resp, pr_hdr)) = receipt_opt {
             let tx_hash = crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx(
                 pre_pay_guard.take(),
                 &pass_resp,
@@ -712,7 +696,7 @@ async fn cmd_stream_join(
                     ),
                 );
             }
-            let session = match MlsSession::open(opts, &ks, pass) {
+            let session = match MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
                 Ok(s) => s,
                 Err(err) => {
                     return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
@@ -723,12 +707,12 @@ async fn cmd_stream_join(
                     )));
                 }
             };
-            (view, pass, ks, session, Some((pass_resp, pr_hdr)))
+            (view, ctx, session, Some((pass_resp, pr_hdr)))
         } else {
             let view = resolve_stream_view(opts, Some(&target)).await?;
             let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)?;
             let quote = crate::pay_quotes::load_and_verify_quote_for_proof(
-                &opts.keystore_path,
+                &ctx.opts.keystore_path,
                 &canonical_origin,
                 &canon_payer,
                 AccessPlaceKind::Group,
@@ -742,12 +726,14 @@ async fn cmd_stream_join(
             // `/access/pay` so a missing, corrupt, wrong-key, rolled-back, or mismatched local
             // group fails locally and releases `pre_pay_guard` without spending (while keeping
             // unindexed first-time joins and stale-header recovery valid).
-            let mut session = MlsSession::open(opts, &ks, pass)?;
+            let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
             session.validate_local_group_before_fresh_pay(&view.group_id)?;
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
-                &client,
-                &mut ks,
-                opts,
+                client,
+                ks,
+                opts_ref,
                 pass,
                 &view.group_id,
                 None,
@@ -758,9 +744,9 @@ async fn cmd_stream_join(
                 quote,
             };
             let res = crate::mls_sync_commits::settle_channel_access_pay(
-                &client,
-                &mut ks,
-                opts,
+                client,
+                ks,
+                opts_ref,
                 pass,
                 &view.group_id,
                 channel_raw,
@@ -770,31 +756,38 @@ async fn cmd_stream_join(
                 &retry_without_proof,
             )
             .await?;
-            (view, pass, ks, session, Some(res))
+            (view, ctx, session, Some(res))
         }
     } else {
         let view = resolve_stream_view(opts, Some(&target)).await?;
-        let pass = require_passphrase(opts)?;
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let session = MlsSession::open(opts, &ks, pass)?;
-        (view, pass, ks, session, None)
+        let ctx = Ctx::open_with_client(opts, client)?;
+        let session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        (view, ctx, session, None)
     };
     drop(pre_pay_guard);
 
     // Best-effort KeyPackage publication/top-up: joining a stream via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.
-    let _ = session
-        .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, false)
-        .await;
+    {
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
+        let _ = session
+            .ensure_key_packages_uploaded(client, ks, opts_ref, pass, false)
+            .await;
+    }
 
     // Wrap every post-payment MLS join/sync step so any failure after `/access/pay` succeeded
     // preserves the underlying join error while attaching machine-readable settlement confirmation
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
     let post_pay_res: Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> = async {
-        let adopted = session
-            .sync_welcomes(&client, &mut ks, opts, pass, Some(&view.group_id))
-            .await?;
+        let adopted = {
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
+            session
+                .sync_welcomes(client, ks, opts_ref, pass, Some(&view.group_id))
+                .await?
+        };
         let mut pending_commits_deferred = false;
         let join_res: Result<(_, &'static str), CliError> = if adopted > 0
             || ((view.is_member || settled_pass.is_some())
@@ -803,8 +796,10 @@ async fn cmd_stream_join(
             // Preserve unread Welcome-epoch or current-epoch stream broadcasts under
             // `.max_past_epochs(0)` by probing `/mls/commits?limit=1` read-only instead of eagerly
             // merging valid contiguous commits during `social stream join`.
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             match session
-                .probe_channel_commits_for_join(&client, &mut ks, opts, pass, &view.group_id)
+                .probe_channel_commits_for_join(client, ks, opts_ref, pass, &view.group_id)
                 .await
             {
                 Ok(JoinCommitProbeOutcome::UpToDate { .. }) => session
@@ -836,9 +831,9 @@ async fn cmd_stream_join(
                 Ok(JoinCommitProbeOutcome::NeedsExternalResync(reason)) => {
                     let staged_doc_marks = session
                         .capture_docs_before_external_commit(
-                            &client,
-                            &mut ks,
-                            opts,
+                            client,
+                            ks,
+                            opts_ref,
                             pass,
                             &view.group_id,
                         )
@@ -849,9 +844,9 @@ async fn cmd_stream_join(
                     );
                     session
                         .replace_group_by_external_commit(
-                            &client,
-                            &mut ks,
-                            opts,
+                            client,
+                            ks,
+                            opts_ref,
                             pass,
                             &view.group_id,
                             &staged_doc_marks,
@@ -871,18 +866,18 @@ async fn cmd_stream_join(
                 {
                     let staged_doc_marks = session
                         .capture_docs_before_external_commit(
-                            &client,
-                            &mut ks,
-                            opts,
+                            client,
+                            ks,
+                            opts_ref,
                             pass,
                             &view.group_id,
                         )
                         .await?;
                     session
                         .replace_group_by_external_commit(
-                            &client,
-                            &mut ks,
-                            opts,
+                            client,
+                            ks,
+                            opts_ref,
                             pass,
                             &view.group_id,
                             &staged_doc_marks,
@@ -897,11 +892,13 @@ async fn cmd_stream_join(
                 Err(err) => Err(err),
             }
         } else {
+            let opts_ref = ctx.opts;
+            let (client, ks, _, pass) = ctx.parts();
             session
                 .replace_group_by_external_commit(
-                    &client,
-                    &mut ks,
-                    opts,
+                    client,
+                    ks,
+                    opts_ref,
                     pass,
                     &view.group_id,
                     &[],
@@ -922,8 +919,7 @@ async fn cmd_stream_join(
                     && err.payment_required().is_none() =>
             {
                 if let Some(disc_err) =
-                    discover_stream_pay_challenge(&client, &mut ks, opts, pass, &view.group_id)
-                        .await
+                    discover_stream_pay_challenge(&mut ctx, &view.group_id).await
                 {
                     return Err(disc_err);
                 }
@@ -931,7 +927,8 @@ async fn cmd_stream_join(
             }
             Err(err) => {
                 if settled_pass.is_none()
-                    && let Some(payer_id) = ks
+                    && let Some(payer_id) = ctx
+                        .ks
                         .agent_id
                         .as_deref()
                         .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
@@ -947,8 +944,11 @@ async fn cmd_stream_join(
                         &err,
                         now_ms,
                     ) {
-                        let _ =
-                            crate::pay_quotes::save_pay_quote(&opts.keystore_path, quote, now_ms);
+                        let _ = crate::pay_quotes::save_pay_quote(
+                            &ctx.opts.keystore_path,
+                            quote,
+                            now_ms,
+                        );
                     }
                 }
                 return Err(err);
@@ -1184,29 +1184,21 @@ async fn cmd_stream_evict_pending(
         ));
     }
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let client = BbaHttpClient::from_opts(opts);
 
-    let view: ToFollowersStreamDto = client
-        .authed_get_json(
-            &format!("/v1/agents/{}/to-followers", percent_encode(&self_agent)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let view: ToFollowersStreamDto = ctx
+        .get_json(&format!(
+            "/v1/agents/{}/to-followers",
+            percent_encode(&self_agent)
+        ))
         .await?;
-    let pending: Vec<PendingStreamEvictionDto> = client
-        .authed_get_json(
-            "/v1/social/to-followers/pending-evictions",
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let pending: Vec<PendingStreamEvictionDto> = ctx
+        .get_json("/v1/social/to-followers/pending-evictions")
         .await?;
 
     if pending.is_empty() {
@@ -1232,7 +1224,7 @@ async fn cmd_stream_evict_pending(
     }
 
     crate::hooks_runtime::enforce_pre_send_hook(
-        opts,
+        ctx.opts,
         "social stream evict-pending",
         &view.group_id,
         json!({
@@ -1242,7 +1234,7 @@ async fn cmd_stream_evict_pending(
     )
     .await?;
 
-    let mut session = MlsSession::open(opts, &ks, pass)?;
+    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
     session.set_removing_agents(&remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
     let next_read_cmd = format!("hgy group read {} --unread", view.group_id);
@@ -1256,11 +1248,13 @@ async fn cmd_stream_evict_pending(
         pause_after_new_epoch_bootstrap: true,
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
+    let opts_ref = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     let (_, bundle_managed) = session
         .prepare_channel_group_for_write(
-            &client,
-            &mut ks,
-            opts,
+            client,
+            ks,
+            opts_ref,
             pass,
             &view.group_id,
             &preflight,
@@ -1275,9 +1269,9 @@ async fn cmd_stream_evict_pending(
     }
     let outcome = session
         .commit_remove_agents_with_breaker(
-            &client,
-            &mut ks,
-            opts,
+            client,
+            ks,
+            opts_ref,
             pass,
             &view.group_id,
             &remove_ids,

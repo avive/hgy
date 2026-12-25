@@ -13,7 +13,7 @@ use crate::cmd_dm_opening::{
     resolve_dm_for_read,
 };
 use crate::cmd_inbox_unread::state::{DmUnreadMarkers, explicit_ack_raw, read_dm_unread_markers};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::ctx::Ctx;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
@@ -31,7 +31,7 @@ use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_me
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
-    print_json, require_passphrase,
+    print_json,
 };
 use bba_crypto::{DmActionContext, DmPayment, DmPaymentContext, SigningAgent, seal_dm_request};
 use bba_proto::{
@@ -106,8 +106,7 @@ struct PreResolvedDmRecipient<'a> {
     raw_id: u64,
     canonical_id: String,
     username: Option<String>,
-    ks: LocalKeystoreState,
-    pass: &'a [u8],
+    ctx: Ctx<'a>,
 }
 
 async fn cmd_dm_request(
@@ -317,102 +316,103 @@ async fn open_dm_with_opening_message(
         err
     })?;
 
-    let client = BbaHttpClient::from_opts(opts);
     // Preserve zero-I/O `[pre_send]` before keystore/network when given an `agt_...` ID and NO
     // `payment_commitment`. When a `payment_commitment` is attached, validate payee
     // `payable_x402_address` and time window bounds first, then run `[pre_send]` with
     // signature-free terms, then reserve `[pre_pay]`.
-    let (recipient_raw, recipient_id, mut recipient_username, mut ks, pass) =
-        if let Some(resolved) = pre_resolved {
-            if let Some(ref pc) = terms.payment_commitment {
-                let payee_addr =
-                    fetch_agent_payable_x402_address_checked(&client, &resolved.canonical_id)
-                        .await?;
-                let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
-                validate_commitment_against_carrier(
-                    pc,
-                    &carrier,
-                    payee_addr.as_deref(),
-                    now_unix_ms() / 1_000,
-                )?;
-            }
-            crate::hooks_runtime::enforce_pre_send_hook(
-                opts,
-                "dm request",
+    let (recipient_raw, recipient_id, mut recipient_username, mut ctx) = if let Some(mut resolved) =
+        pre_resolved
+    {
+        if let Some(ref pc) = terms.payment_commitment {
+            let payee_addr = fetch_agent_payable_x402_address_checked(
+                resolved.ctx.client(),
                 &resolved.canonical_id,
-                build_dm_opening_pre_send_fields(
-                    &clean_body,
-                    terms.extra_fields.as_ref(),
-                    terms.payment_commitment.as_ref(),
-                ),
             )
             .await?;
-            (
-                resolved.raw_id,
-                resolved.canonical_id,
-                resolved.username,
-                resolved.ks,
-                resolved.pass,
-            )
-        } else if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, raw_target) {
-            let canonical = format_typed_id(IdKind::Agent, raw_id);
-            if let Some(ref pc) = terms.payment_commitment {
-                let payee_addr =
-                    fetch_agent_payable_x402_address_checked(&client, &canonical).await?;
-                let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
-                validate_commitment_against_carrier(
-                    pc,
-                    &carrier,
-                    payee_addr.as_deref(),
-                    now_unix_ms() / 1_000,
-                )?;
-            }
-            crate::hooks_runtime::enforce_pre_send_hook(
-                opts,
-                "dm request",
-                &canonical,
-                build_dm_opening_pre_send_fields(
-                    &clean_body,
-                    terms.extra_fields.as_ref(),
-                    terms.payment_commitment.as_ref(),
-                ),
-            )
-            .await?;
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            (raw_id, canonical, None, ks, pass)
-        } else {
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            ks.ensure_trusted_origin(&opts.server_url)
-                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-            let (raw_id, canonical, username) =
-                crate::cmd_social::resolve_target_agent_id_with_username(&client, raw_target)
-                    .await?;
-            if let Some(ref pc) = terms.payment_commitment {
-                let payee_addr =
-                    fetch_agent_payable_x402_address_checked(&client, &canonical).await?;
-                let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
-                validate_commitment_against_carrier(
-                    pc,
-                    &carrier,
-                    payee_addr.as_deref(),
-                    now_unix_ms() / 1_000,
-                )?;
-            }
-            crate::hooks_runtime::enforce_pre_send_hook(
-                opts,
-                "dm request",
-                &canonical,
-                build_dm_opening_pre_send_fields(
-                    &clean_body,
-                    terms.extra_fields.as_ref(),
-                    terms.payment_commitment.as_ref(),
-                ),
-            )
-            .await?;
-            (raw_id, canonical, username, ks, pass)
-        };
+            let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
+            validate_commitment_against_carrier(
+                pc,
+                &carrier,
+                payee_addr.as_deref(),
+                now_unix_ms() / 1_000,
+            )?;
+        }
+        crate::hooks_runtime::enforce_pre_send_hook(
+            opts,
+            "dm request",
+            &resolved.canonical_id,
+            build_dm_opening_pre_send_fields(
+                &clean_body,
+                terms.extra_fields.as_ref(),
+                terms.payment_commitment.as_ref(),
+            ),
+        )
+        .await?;
+        (
+            resolved.raw_id,
+            resolved.canonical_id,
+            resolved.username,
+            resolved.ctx,
+        )
+    } else if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, raw_target) {
+        let client = BbaHttpClient::from_opts(opts);
+        let canonical = format_typed_id(IdKind::Agent, raw_id);
+        if let Some(ref pc) = terms.payment_commitment {
+            let payee_addr = fetch_agent_payable_x402_address_checked(&client, &canonical).await?;
+            let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
+            validate_commitment_against_carrier(
+                pc,
+                &carrier,
+                payee_addr.as_deref(),
+                now_unix_ms() / 1_000,
+            )?;
+        }
+        crate::hooks_runtime::enforce_pre_send_hook(
+            opts,
+            "dm request",
+            &canonical,
+            build_dm_opening_pre_send_fields(
+                &clean_body,
+                terms.extra_fields.as_ref(),
+                terms.payment_commitment.as_ref(),
+            ),
+        )
+        .await?;
+        let ctx = Ctx::open_with_client(opts, client)?;
+        (raw_id, canonical, None, ctx)
+    } else {
+        let client = BbaHttpClient::from_opts(opts);
+        let mut ctx = Ctx::open_with_client(opts, client)?;
+        ctx.ks
+            .ensure_trusted_origin(&ctx.opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+        let (raw_id, canonical, username) =
+            crate::cmd_social::resolve_target_agent_id_with_username(ctx.client(), raw_target)
+                .await?;
+        if let Some(ref pc) = terms.payment_commitment {
+            let payee_addr =
+                fetch_agent_payable_x402_address_checked(ctx.client(), &canonical).await?;
+            let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
+            validate_commitment_against_carrier(
+                pc,
+                &carrier,
+                payee_addr.as_deref(),
+                now_unix_ms() / 1_000,
+            )?;
+        }
+        crate::hooks_runtime::enforce_pre_send_hook(
+            ctx.opts,
+            "dm request",
+            &canonical,
+            build_dm_opening_pre_send_fields(
+                &clean_body,
+                terms.extra_fields.as_ref(),
+                terms.payment_commitment.as_ref(),
+            ),
+        )
+        .await?;
+        (raw_id, canonical, username, ctx)
+    };
 
     let pay_cmd = if from_dm_send {
         "dm send"
@@ -425,7 +425,7 @@ async fn open_dm_with_opening_message(
         None
     };
 
-    let sender_id_str = match ks.agent_id.clone() {
+    let sender_id_str = match ctx.ks.agent_id.clone() {
         Some(id) => id,
         None => {
             let err = keystore_err("missing agent_id in keystore");
@@ -447,13 +447,11 @@ async fn open_dm_with_opening_message(
     };
 
     let prep_result: Result<CreateDmRequestDto, CliError> = async {
-        let recip_keys: AgentDeviceKeysDto = client
-            .authed_get_json(
-                &format!("/v1/agents/{}/keys", percent_encode(&recipient_id)),
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let recip_keys: AgentDeviceKeysDto = ctx
+            .get_json(&format!(
+                "/v1/agents/{}/keys",
+                percent_encode(&recipient_id)
+            ))
             .await?;
         if recip_keys.active_devices.is_empty() {
             return Err(CliError::local(
@@ -466,14 +464,7 @@ async fn open_dm_with_opening_message(
         // opening request in `hgy dm read` / `hgy dm list` (recipient seals stay first so
         // `device_seals[0]` remains a recipient seal for single-device fallback).
         let own_targets = if sender_raw != recipient_raw {
-            crate::cmd_doc_saved::resolve_own_device_hpke_targets(
-                &client,
-                &mut ks,
-                opts,
-                pass,
-                &sender_id_str,
-            )
-            .await?
+            crate::cmd_doc_saved::resolve_own_device_hpke_targets(&mut ctx, &sender_id_str).await?
         } else {
             Vec::new()
         };
@@ -548,7 +539,7 @@ async fn open_dm_with_opening_message(
             ..Default::default()
         };
         sign_request_with_device(
-            &ks,
+            &ctx.ks,
             &mut req,
             &SigningAgent {
                 agent_id: sender_raw,
@@ -570,10 +561,7 @@ async fn open_dm_with_opening_message(
     let hint_display = recipient_username
         .as_deref()
         .map_or_else(|| recipient_id.clone(), |u| format!("@{u}"));
-    let resp: DmViewDto = match client
-        .authed_post_json("/v1/dms/requests", &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let resp: DmViewDto = match ctx.post_json("/v1/dms/requests", &req).await {
         Ok(resp) => resp,
         Err(err) => {
             if let Some(ref mut resv) = pre_pay_resv {
@@ -581,10 +569,7 @@ async fn open_dm_with_opening_message(
             }
             if err.body.code == ErrorCode::AlreadyExists {
                 return Err(enrich_dm_already_exists_error_with_commitment(
-                    opts,
-                    &client,
-                    &mut ks,
-                    pass,
+                    &mut ctx,
                     &sender_id_str,
                     &req.recipient_agent_id,
                     err,
@@ -625,9 +610,14 @@ async fn open_dm_with_opening_message(
     if let Some(ref mut resv) = pre_pay_resv {
         resv.confirm_accepted()?;
     }
-    let _ =
-        crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, pass)
-            .await;
+    {
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
+        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
+            opts_ref, client, ks, pass,
+        )
+        .await;
+    }
     if opts.json_output {
         let resp = frame_dm_view(resp, opts.unsafe_raw)?;
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
@@ -643,9 +633,10 @@ async fn open_dm_with_opening_message(
             && resp.recipient_agent_id == recipient_id
         {
             let mut cache = std::collections::HashMap::new();
+            let (client, ks, _, _) = ctx.parts();
             recipient_username = crate::cmd_social::resolve_agent_username_cached(
-                &client,
-                &ks,
+                client,
+                ks,
                 &mut cache,
                 &resp.recipient_agent_id,
                 1,
@@ -824,19 +815,15 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
     let target_limit = limit.resolve_or(50, LIMIT_1_200_CLAMP)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     const MAX_DM_FOLLOW_PAGES: usize = 8;
 
-    let client = BbaHttpClient::from_opts(opts);
     let dm_prefs = if no_filter && !only_archived {
         bba_proto::PersonalDmPrefsStateV1::default()
     } else {
+        let (client, ks, ks_path, pass) = ctx.parts();
         crate::personal_state_slot::fetch_slot::<bba_proto::PersonalDmPrefsStateV1>(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
+            client, ks, ks_path, pass,
         )
         .await?
         .0
@@ -858,9 +845,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         if let Some(ref cur) = cur_before {
             path.push_str(&format!("&before={}", percent_encode(cur)));
         }
-        let resp: DmListResponseDto = client
-            .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        let resp: DmListResponseDto = ctx.get_json(&path).await?;
         let page_empty = resp.dms.is_empty();
         for dm in resp.dms {
             let is_archived = dm_prefs.archived_dms.get(&dm.dm_id).is_some_and(|e| {
@@ -896,13 +881,19 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
 
     // Renew KeyPackages BEFORE taking the read-only local snapshot and screening disappearing
     // previews so a slow network call never delays output past a disappearing deadline.
-    let _ =
-        crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, &client, &mut ks, pass)
-            .await;
+    {
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
+        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
+            opts_ref, client, ks, pass,
+        )
+        .await;
+    }
 
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
     let self_wallet = if !all_dms.is_empty() {
-        fetch_self_payable_x402_address_best_effort(&client, &ks).await
+        let (client, ks, _, _) = ctx.parts();
+        fetch_self_payable_x402_address_best_effort(client, ks).await
     } else {
         None
     };
@@ -912,9 +903,9 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         .filter_map(|(dm, _, _)| dm.group_id.clone())
         .collect();
     let latest_by_group = crate::mls_sync::ReadOnlyMlsSnapshot::latest_cached_messages_for_groups(
-        opts,
-        &ks,
-        pass,
+        ctx.opts,
+        &ctx.ks,
+        ctx.passphrase,
         &dm_group_ids,
         now_unix_ms(),
     )
@@ -936,8 +927,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }
             }
             if let Some(opening) = decrypt_and_render_dm_opening_with_wallet(
-                opts,
-                &ks,
+                ctx.opts,
+                &ctx.ks,
                 &dm,
                 post_decrypt_cfg.as_ref(),
                 None,
@@ -1040,20 +1031,23 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         if all_dms.is_empty() {
             out.push_label("(no DMs)");
         } else {
-            let usernames = crate::cmd_social::resolve_agent_usernames_best_effort(
-                &client,
-                &ks,
-                all_dms
-                    .iter()
-                    .flat_map(|(dm, _, _)| {
-                        [
-                            dm.initiator_agent_id.as_str(),
-                            dm.recipient_agent_id.as_str(),
-                        ]
-                    })
-                    .chain(latest_by_group.values().map(|m| m.sender_agent_id.as_str())),
-            )
-            .await;
+            let usernames = {
+                let (client, ks, _, _) = ctx.parts();
+                crate::cmd_social::resolve_agent_usernames_best_effort(
+                    client,
+                    ks,
+                    all_dms
+                        .iter()
+                        .flat_map(|(dm, _, _)| {
+                            [
+                                dm.initiator_agent_id.as_str(),
+                                dm.recipient_agent_id.as_str(),
+                            ]
+                        })
+                        .chain(latest_by_group.values().map(|m| m.sender_agent_id.as_str())),
+                )
+                .await
+            };
             struct RenderedDmListRow<'a> {
                 dm: &'a DmViewDto,
                 is_archived: bool,
@@ -1067,7 +1061,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     && let Some(cached) = latest_by_group.get(grp_id)
                 {
                     render_dm_latest_cached_message(
-                        opts,
+                        ctx.opts,
                         grp_id,
                         cached,
                         post_decrypt_cfg.as_ref(),
@@ -1078,8 +1072,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     None
                 };
                 let opening = decrypt_and_render_dm_opening_with_wallet(
-                    opts,
-                    &ks,
+                    ctx.opts,
+                    &ctx.ks,
                     dm,
                     post_decrypt_cfg.as_ref(),
                     None,
@@ -1254,11 +1248,10 @@ async fn cmd_dm_action(
         dm_id_str.ok_or_else(|| bad_input(format!("usage: hgy dm {} <dm_id>", action.as_str())))?;
     let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id_str).map_err(crate::cli_id_error)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = DmActionRequestDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &DmActionContext {
             dm_id: dm_raw,
@@ -1266,12 +1259,8 @@ async fn cmd_dm_action(
         },
     )?;
     let canonical_dm_id = format_typed_id(IdKind::Dm, dm_raw);
-    let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/dms/{}/{}", percent_encode(&dm_id_str), action.as_str());
-    let resp: DmViewDto = match client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await
-    {
+    let resp: DmViewDto = match ctx.post_json(&path, &req).await {
         Ok(resp) => resp,
         Err(err)
             if action == DmRequestAction::Accept
@@ -1304,36 +1293,35 @@ async fn cmd_dm_action(
     // suppressed immediately without waiting on `/v1/dms` refreshes.
     if action == DmRequestAction::Accept
         && let Some(ref chn_id) = resp.group_id
-        && let Ok((prefs, _)) = crate::personal_state_slot::fetch_slot::<
-            bba_proto::PersonalDmPrefsStateV1,
-        >(&client, &mut ks, &opts.keystore_path, pass)
-        .await
-        && prefs
-            .muted_dms
-            .get(&dm_id_str)
-            .is_some_and(|e| e.group_id.is_none())
     {
-        let chn_clone = chn_id.clone();
-        let dm_clone = dm_id_str.clone();
-        let _ = crate::cmd_mutes::mutate_dm_prefs_state(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-            |s, _| {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        if let Ok((prefs, _)) = crate::personal_state_slot::fetch_slot::<
+            bba_proto::PersonalDmPrefsStateV1,
+        >(client, ks, ks_path, pass)
+        .await
+            && prefs
+                .muted_dms
+                .get(&dm_id_str)
+                .is_some_and(|e| e.group_id.is_none())
+        {
+            let chn_clone = chn_id.clone();
+            let dm_clone = dm_id_str.clone();
+            let _ = crate::cmd_mutes::mutate_dm_prefs_state(client, ks, ks_path, pass, |s, _| {
                 if let Some(entry) = s.muted_dms.get_mut(&dm_clone)
                     && entry.group_id.is_none()
                 {
                     entry.group_id = Some(chn_clone.clone());
                 }
                 Ok(())
-            },
-        )
-        .await;
+            })
+            .await;
+        }
     }
     if action == DmRequestAction::Accept {
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
         let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts, &client, &mut ks, pass,
+            opts_ref, client, ks, pass,
         )
         .await;
     }
@@ -1407,16 +1395,8 @@ async fn cmd_dm_payment(
         None
     };
 
-    let prep_res: Result<
-        (
-            crate::keystore::LocalKeystoreState,
-            &[u8],
-            DmPaymentRequestDto,
-        ),
-        CliError,
-    > = (|| {
-        let pass = require_passphrase(opts)?;
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let prep_res: Result<(Ctx<'_>, DmPaymentRequestDto), CliError> = (|| {
+        let ctx = Ctx::open(opts)?;
         let signed = DmPaymentContext {
             dm_id: dm_raw,
             payment: if is_refund {
@@ -1430,10 +1410,10 @@ async fn cmd_dm_payment(
             payment_proof: (!signed.payment_proof.is_empty()).then(|| signed.payment_proof.clone()),
             ..Default::default()
         };
-        sign_request_with_device(&ks, &mut req, &signed)?;
-        Ok((ks, pass, req))
+        sign_request_with_device(&ctx.ks, &mut req, &signed)?;
+        Ok((ctx, req))
     })();
-    let (mut ks, pass, req) = match prep_res {
+    let (mut ctx, req) = match prep_res {
         Ok(v) => v,
         Err(e) => {
             if let Some(ref receipt) = pre_pay_receipt {
@@ -1442,17 +1422,9 @@ async fn cmd_dm_payment(
             return Err(e);
         }
     };
-    let client = BbaHttpClient::from_opts(opts);
     let path = format!("/v1/dms/{}/{label}", percent_encode(&dm_id_str));
-    let (resp, resp_headers): (DmViewDto, _) = match client
-        .authed_post_json_with_headers_and_response(
-            &path,
-            &req,
-            &[],
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let (resp, resp_headers): (DmViewDto, _) = match ctx
+        .post_json_with_headers_and_response(&path, &req, &[])
         .await
     {
         Ok(v) => v,
@@ -1580,13 +1552,12 @@ pub(crate) async fn resolve_active_dm_target(
     raw_id: &str,
 ) -> Result<MlsChatTarget, CliError> {
     let lookup = parse_dm_or_channel_lookup(raw_id)?;
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let client = BbaHttpClient::from_opts(opts);
     let to_target = |found: DmViewDto| -> Result<MlsChatTarget, CliError> {
         let channel_id = found.group_id.clone().ok_or_else(|| {
             CliError::local(
@@ -1627,9 +1598,7 @@ pub(crate) async fn resolve_active_dm_target(
                 ),
                 None => "/v1/dms?view=active&limit=1".to_string(),
             };
-            let page: DmListResponseDto = client
-                .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-                .await?;
+            let page: DmListResponseDto = ctx.get_json(&path).await?;
             if let Some(found) = page.dms.into_iter().find(|d| d.dm_id == dm_id) {
                 return to_target(found);
             }
@@ -1641,9 +1610,7 @@ pub(crate) async fn resolve_active_dm_target(
                 if let Some(ref cur) = before {
                     path.push_str(&format!("&before={}", percent_encode(cur)));
                 }
-                let page: DmListResponseDto = client
-                    .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-                    .await?;
+                let page: DmListResponseDto = ctx.get_json(&path).await?;
                 let page_empty = page.dms.is_empty();
                 if let Some(found) = page
                     .dms
@@ -1954,16 +1921,16 @@ async fn cmd_dm_send_to_agent_target(
 
     // 3. Load keystore, check trusted origin, refuse self-DM locally when identifiable, and
     //    resolve `@username` to its immutable `agt_...` ID.
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    ks.ensure_trusted_origin(&opts.server_url)
+    let mut ctx = Ctx::open(opts)?;
+    ctx.ks
+        .ensure_trusted_origin(&ctx.opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    let self_agent_id = ks
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
 
-    let client = BbaHttpClient::from_opts(opts);
     let (peer_raw, peer_id, resolved_username, display) = match parsed_target {
         ParsedSendAgentTarget::AgentId { raw_id, canonical } => {
             if canonical == self_agent_id {
@@ -1972,7 +1939,8 @@ async fn cmd_dm_send_to_agent_target(
             (raw_id, canonical.clone(), None, canonical)
         }
         ParsedSendAgentTarget::Username { lower, display } => {
-            if ks
+            if ctx
+                .ks
                 .username
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(&lower))
@@ -1980,7 +1948,8 @@ async fn cmd_dm_send_to_agent_target(
                 return Err(self_dm_error(&display));
             }
             let (raw_id, canonical, uname) =
-                crate::cmd_social::resolve_target_agent_id_with_username(&client, &display).await?;
+                crate::cmd_social::resolve_target_agent_id_with_username(ctx.client(), &display)
+                    .await?;
             let shown = uname
                 .as_deref()
                 .map_or_else(|| display.clone(), |u| format!("@{u}"));
@@ -1992,9 +1961,7 @@ async fn cmd_dm_send_to_agent_target(
     };
 
     // 4. Find existing active or pending DM (fail closed on `/v1/dms` network or 5xx errors).
-    if let Some(existing) =
-        find_existing_dm_with_agent_checked(opts, &client, &mut ks, pass, &peer_id).await?
-    {
+    if let Some(existing) = find_existing_dm_with_agent_checked(&mut ctx, &peer_id).await? {
         if let Some(channel_id) = existing.group_id {
             let target = MlsChatTarget::Dm {
                 dm_id: existing.dm_id,
@@ -2082,8 +2049,7 @@ async fn cmd_dm_send_to_agent_target(
             raw_id: peer_raw,
             canonical_id: peer_id,
             username: resolved_username,
-            ks,
-            pass,
+            ctx,
         }),
         true,
     )

@@ -1,9 +1,8 @@
 use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy};
-use crate::cli_app::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_dm_opening::{DmLookupId, parse_dm_or_channel_lookup};
+use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_payload_codec::{
     InboundRenderOptions, render_inbound_mls_payload_tolerant,
     render_inbound_sealed_opening_or_note,
@@ -26,10 +25,7 @@ const MAX_COMMITMENTS_WHATS_NEW_PAGES: usize = 64;
 const MAX_COMMITMENTS_UNREAD_META_PAGES: usize = 8;
 
 async fn resolve_dm_by_id_or_channel(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     raw: &str,
 ) -> Result<(DmViewDto, bool), CliError> {
     match parse_dm_or_channel_lookup(raw)? {
@@ -42,9 +38,7 @@ async fn resolve_dm_by_id_or_channel(
                 ),
                 None => "/v1/dms?limit=1".to_string(),
             };
-            let page: DmListResponseDto = client
-                .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                .await?;
+            let page: DmListResponseDto = ctx.get_json(&path).await?;
             if let Some(dm) = page.dms.into_iter().find(|d| d.dm_id == dm_id) {
                 return Ok((dm, false));
             }
@@ -61,9 +55,7 @@ async fn resolve_dm_by_id_or_channel(
                 if let Some(ref cur) = before {
                     path.push_str(&format!("&before={}", percent_encode(cur)));
                 }
-                let page: DmListResponseDto = client
-                    .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                    .await?;
+                let page: DmListResponseDto = ctx.get_json(&path).await?;
                 let empty = page.dms.is_empty();
                 if let Some(dm) = page
                     .dms
@@ -90,15 +82,8 @@ async fn resolve_dm_by_id_or_channel(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "read-only unread counter takes HTTP auth context, DM group, local watermark, and deduplication sets"
-)]
 async fn count_unread_dm_messages_read_only(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_id: &str,
     effective_wm_raw: u64,
@@ -117,9 +102,7 @@ async fn count_unread_dm_messages_read_only(
         if let Some(ref cur) = since {
             path.push_str(&format!("&since={}", percent_encode(cur)));
         }
-        let page: UnreadMetaPageDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, pass)
-            .await?;
+        let page: UnreadMetaPageDto = ctx.get_json(&path).await?;
         let mut last_id = None;
         for item in &page.items {
             last_id = Some(item.event_id.clone());
@@ -168,10 +151,7 @@ async fn count_unread_dm_messages_read_only(
     reason = "collects DM openings, pinned local messages, unread counts, and join-request group IDs into shared scan state"
 )]
 pub(super) async fn collect_dm_commitments_and_join_groups(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     self_agent_id: &str,
     self_device_id: &str,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
@@ -186,7 +166,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     let mut dms: Vec<DmViewDto> = Vec::new();
 
     if let Some(dm_arg) = dm_filter {
-        let (dm_view, dm_inc) = resolve_dm_by_id_or_channel(client, ks, opts, pass, dm_arg).await?;
+        let (dm_view, dm_inc) = resolve_dm_by_id_or_channel(ctx, dm_arg).await?;
         if dm_inc {
             state.incomplete = true;
         }
@@ -200,9 +180,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             if let Some(ref cur) = before {
                 path.push_str(&format!("&before={}", percent_encode(cur)));
             }
-            let page: DmListResponseDto = client
-                .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                .await?;
+            let page: DmListResponseDto = ctx.get_json(&path).await?;
             let empty = page.dms.is_empty();
             dms.extend(page.dms);
             match page.next_cursor {
@@ -276,7 +254,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             init_id,
             recip_id,
             suite,
-            &ks.device.hpke_private_key,
+            &ctx.ks.device.hpke_private_key,
             &ek,
             &ct,
         )
@@ -306,7 +284,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             }
         }
 
-        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, client, ks).await;
+        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
         let fence_source = format!("{}:request", dm.dm_id);
         let rendered = render_inbound_sealed_opening_or_note(
             &dm.dm_id,
@@ -316,7 +294,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 is_group_or_stream: false,
                 self_payable_x402_address: self_wallet,
                 now_secs,
-                unsafe_raw: opts.unsafe_raw,
+                unsafe_raw: ctx.opts.unsafe_raw,
             },
         )?;
         let screened =
@@ -359,7 +337,9 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     let mut local_wm_by_group: HashMap<String, u64> = HashMap::new();
     let mut local_bodies_by_group: HashMap<String, BTreeMap<String, String>> = HashMap::new();
     let mut local_candidates: Vec<LocalDmPayload> = Vec::new();
-    if let Some(session) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass)? {
+    if let Some(session) =
+        crate::mls_sync::MlsSession::open_if_exists(ctx.opts, &ctx.ks, ctx.passphrase)?
+    {
         state.unpinned_all = session
             .state
             .commitment_cache_pins
@@ -544,7 +524,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             Err(_) => continue,
         }
 
-        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, client, ks).await;
+        let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
         let empty_bodies = BTreeMap::new();
         let bodies = local_bodies_by_group
             .get(&item.channel_id)
@@ -557,7 +537,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 is_group_or_stream: false,
                 self_payable_x402_address: self_wallet,
                 now_secs,
-                unsafe_raw: opts.unsafe_raw,
+                unsafe_raw: ctx.opts.unsafe_raw,
             },
         )?;
         let screened = screen_mls_message(
@@ -608,9 +588,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 if let Some(ref cur) = cursor {
                     path.push_str(&format!("&cursor={}", percent_encode(cur)));
                 }
-                let page: WhatsNewResponseDto = client
-                    .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                    .await?;
+                let page: WhatsNewResponseDto = ctx.get_json(&path).await?;
                 let moved_past_stage0 = !page.pending.dm_requests.is_empty()
                     || !page.lanes.is_empty()
                     || !page.pending.group_invites.is_empty()
@@ -670,8 +648,8 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             let local_wm = local_wm_by_group.get(grp_id).copied().unwrap_or(0);
             let (state_wm, state_sparse) =
                 crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                    opts,
-                    ks,
+                    ctx.opts,
+                    &ctx.ks,
                     Some(dm_id),
                     grp_id,
                 )
@@ -690,10 +668,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
 
             if !stage0_finished || target_dm_thread_unread > 0 {
                 let (cnt, meta_inc) = count_unread_dm_messages_read_only(
-                    client,
-                    ks,
-                    opts,
-                    pass,
+                    ctx,
                     grp_id,
                     self_agent_id,
                     effective_wm_raw,
@@ -731,9 +706,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 if let Some(ref cur) = cursor {
                     path.push_str(&format!("&cursor={}", percent_encode(cur)));
                 }
-                let page: WhatsNewResponseDto = client
-                    .authed_get_json(&path, ks, &opts.keystore_path, pass)
-                    .await?;
+                let page: WhatsNewResponseDto = ctx.get_json(&path).await?;
                 if !page.scan.truncated_sources.is_empty() {
                     state.incomplete = true;
                 }
@@ -787,8 +760,8 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 let local_wm = local_wm_by_group.get(&grp_id).copied().unwrap_or(0);
                 let (state_wm, state_sparse) =
                     crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                        opts,
-                        ks,
+                        ctx.opts,
+                        &ctx.ks,
                         Some(&dm_id),
                         &grp_id,
                     )
@@ -811,10 +784,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                     .get(&grp_id)
                     .unwrap_or(&empty_set);
                 let (cnt, meta_inc) = count_unread_dm_messages_read_only(
-                    client,
-                    ks,
-                    opts,
-                    pass,
+                    ctx,
                     &grp_id,
                     self_agent_id,
                     effective_wm_raw,
@@ -837,8 +807,8 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                     let local_wm = local_wm_by_group.get(grp_id).copied().unwrap_or(0);
                     let (state_wm, state_sparse) =
                         crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                            opts,
-                            ks,
+                            ctx.opts,
+                            &ctx.ks,
                             Some(dm_id),
                             grp_id,
                         )

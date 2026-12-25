@@ -9,17 +9,14 @@
 //!   permitted while suspended)
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::load_keystore;
 use crate::mls_sync::MlsSession;
-use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
-    require_passphrase,
-};
+use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
 use bba_crypto::GroupTargetContext;
 use bba_proto::{
     AcceptGroupInviteDto, CreateGroupInviteDto, DeclineGroupInviteDto,
@@ -47,12 +44,8 @@ pub(crate) async fn cmd_channel_invites(
         None => "/v1/groups/invites".to_string(),
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let mut resp: PendingGroupInvitesResponseDto = client
-        .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let mut resp: PendingGroupInvitesResponseDto = ctx.get_json(&path).await?;
 
     let has_known_inviter = |inv: &bba_proto::PendingGroupInviteDto| {
         inv.inviter_agent_id
@@ -80,9 +73,10 @@ pub(crate) async fn cmd_channel_invites(
     } else {
         // Each inviter by its `@username`, looked up as a DM line's sender is; its `agt_` ID when
         // it has none or the lookup fails.
+        let (client, ks, _, _) = ctx.parts();
         let usernames = crate::cmd_social::resolve_agent_usernames_best_effort(
-            &client,
-            &ks,
+            client,
+            ks,
             resp.invites
                 .iter()
                 .filter_map(|inv| inv.inviter_agent_id.as_deref()),
@@ -164,13 +158,12 @@ pub(crate) async fn cmd_channel_invite(
     crate::cmd_social::validate_agent_target_syntax(&raw_target)?;
 
     let target_path = format!("/v1/groups/{}/invites", percent_encode(&channel));
-    let client = BbaHttpClient::from_opts(opts);
 
     // If the caller already gave a canonical `agt_...` ID, enforce `[pre_send]` before loading
     // the keystore or touching the network so local guardrail refusals perform zero I/O.
     // Otherwise resolve `@username` against the trusted origin first, then enforce `[pre_send]`
     // with the canonical resolved `agt_...` ID before signing or sending `POST`.
-    let (invitee_canonical, mut ks, pass) =
+    let (invitee_canonical, mut ctx) =
         if crate::parse_cli_typed_id(IdKind::Agent, &raw_target).is_ok() {
             enforce_pre_send_hook(
                 opts,
@@ -182,16 +175,15 @@ pub(crate) async fn cmd_channel_invite(
                 }),
             )
             .await?;
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            (raw_target, ks, pass)
+            let ctx = Ctx::open(opts)?;
+            (raw_target, ctx)
         } else {
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            ks.ensure_trusted_origin(&opts.server_url)
+            let mut ctx = Ctx::open(opts)?;
+            ctx.ks
+                .ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let (_, canonical) =
-                crate::cmd_social::resolve_target_agent_id(&client, &raw_target).await?;
+                crate::cmd_social::resolve_target_agent_id(ctx.client(), &raw_target).await?;
             enforce_pre_send_hook(
                 opts,
                 "group invite",
@@ -202,7 +194,7 @@ pub(crate) async fn cmd_channel_invite(
                 }),
             )
             .await?;
-            (canonical, ks, pass)
+            (canonical, ctx)
         };
 
     let mut req = CreateGroupInviteDto {
@@ -210,25 +202,17 @@ pub(crate) async fn cmd_channel_invite(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupTargetContext {
             channel_id: channel_raw,
         },
     )?;
 
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
-    match client
-        .authed_post_json::<_, GroupInviteResponseDto>(
-            &target_path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, GroupInviteResponseDto>(&target_path, &req)
         .await
     {
         Ok(resp) => {
@@ -237,9 +221,10 @@ pub(crate) async fn cmd_channel_invite(
             } else {
                 // The invitee by its `@username`, looked up as a DM line's sender is; its `agt_`
                 // ID when it has none or the lookup fails.
+                let (client, ks, _, _) = ctx.parts();
                 let invitee = match crate::cmd_social::resolve_agent_usernames_best_effort(
-                    &client,
-                    &ks,
+                    client,
+                    ks,
                     [resp.invitee_agent_id.as_str()],
                 )
                 .await
@@ -309,25 +294,19 @@ pub(crate) async fn cmd_channel_accept_invite(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let mut ctx = Ctx::open(opts)?;
+    let _ = ctx.ensure_session_token().await?;
 
     let mut req = AcceptGroupInviteDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupTargetContext {
             channel_id: channel_raw,
         },
     )?;
 
-    let accept_res = client
-        .authed_post_json::<_, GroupDto>(&target_path, &req, &mut ks, &opts.keystore_path, pass)
-        .await;
+    let accept_res = ctx.post_json::<_, GroupDto>(&target_path, &req).await;
     let (resp, already_member) = match accept_res {
         Ok(resp) => (resp, false),
         Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => {
@@ -338,13 +317,11 @@ pub(crate) async fn cmd_channel_accept_invite(
             // hiding plus lapsed-pass (402) and pending-removal (403) enforcement — so active
             // members succeed cleanly with exit 0 while everyone else receives the original 404.
             let group_path = format!("/v1/groups/{}", percent_encode(&channel));
-            match client
-                .authed_get_json::<GroupDto>(&group_path, &mut ks, &opts.keystore_path, pass)
-                .await
-            {
+            match ctx.get_json::<GroupDto>(&group_path).await {
                 Ok(group)
                     if group.group_id == channel
-                        && ks
+                        && ctx
+                            .ks
                             .agent_id
                             .as_deref()
                             .is_some_and(|aid| group.member_agent_ids.iter().any(|m| m == aid)) =>
@@ -370,13 +347,12 @@ pub(crate) async fn cmd_channel_accept_invite(
     // Join the group's encrypted MLS group at once: until this device holds a leaf,
     // messages sent to the group are encrypted without it and it can never read them.
     // The accept stands even if the join fails; the agent is told how to join.
-    let (had_local_mls, join) = match MlsSession::open(opts, &ks, pass) {
+    let (had_local_mls, join) = match MlsSession::open(opts, &ctx.ks, ctx.passphrase) {
         Ok(mut session) => {
             let had_local = session.channel_group_ids.contains_key(&channel);
-            let res =
-                join_channel_mls_group(&mut session, &client, &mut ks, opts, pass, &channel, None)
-                    .await
-                    .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via));
+            let res = join_channel_mls_group(&mut session, &mut ctx, &channel, None)
+                .await
+                .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via));
             (had_local, res)
         }
         Err(err) => (false, Err(err)),
@@ -470,30 +446,20 @@ pub(crate) async fn cmd_channel_decline_invite(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let mut ctx = Ctx::open(opts)?;
     let mut req = DeclineGroupInviteDto::default();
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupTargetContext {
             channel_id: channel_raw,
         },
     )?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let _ = client
-        .ensure_session_token(&mut ks, &opts.keystore_path, pass)
-        .await?;
+    let _ = ctx.ensure_session_token().await?;
 
-    match client
-        .authed_post_json::<_, DeclineGroupInviteResponseDto>(
-            &target_path,
-            &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    match ctx
+        .post_json::<_, DeclineGroupInviteResponseDto>(&target_path, &req)
         .await
     {
         Ok(resp) => {

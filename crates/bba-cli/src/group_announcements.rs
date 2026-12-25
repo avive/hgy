@@ -9,6 +9,7 @@
 //! than 3 marked. The verdict is kept in `<grp>.announce.enc` and never revisited.
 
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, ServerClockAnchor, percent_encode};
+use crate::ctx::Ctx;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{GroupAnnouncementVerdict, MlsGroupStore};
 use bba_proto::{
@@ -631,18 +632,15 @@ pub(crate) async fn cmd_group_announce(
     // The right, checked before anything is sent; the cap is checked by the send itself, under
     // the MLS state lock (see [`AnnounceSendCap`]).
     let mut cap = {
-        let pass = crate::require_passphrase(opts)?;
-        let mut ks = crate::keystore::load_keystore(&opts.keystore_path, pass)
-            .map_err(crate::keystore_err)?;
-        let self_agent = ks.agent_id.clone().ok_or_else(|| {
+        let mut ctx = Ctx::open(opts)?;
+        let self_agent = ctx.ks.agent_id.clone().ok_or_else(|| {
             CliError::local(
                 ErrorCode::Unauthorized,
                 "keystore has no agent_id; complete signup first",
             )
         })?;
-        let client = BbaHttpClient::from_opts(opts);
-        let fetched =
-            fetch_announce_rights(&client, &mut ks, &opts.keystore_path, pass, &group_id).await?;
+        let (client, ks, ks_path, pass) = ctx.parts();
+        let fetched = fetch_announce_rights(client, ks, ks_path, pass, &group_id).await?;
         match fetched.rights {
             None => {
                 return Err(CliError::local(
@@ -959,10 +957,8 @@ async fn notify_members(
     ),
     CliError,
 > {
-    let pass = crate::require_passphrase(opts)?;
-    let mut ks =
-        crate::keystore::load_keystore(&opts.keystore_path, pass).map_err(crate::keystore_err)?;
-    let agent_id = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore has no agent_id; complete signup first",
@@ -976,27 +972,24 @@ async fn notify_members(
         ..Default::default()
     };
     crate::sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &bba_crypto::GroupActionContext {
             agent_id: agent_raw,
             group_id: group_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let resp = client
-        .authed_post_json(
+    let resp = ctx
+        .post_json(
             &format!(
                 "/v1/groups/{}/announcements/notify",
                 percent_encode(group_id)
             ),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
-    let name = crate::group_name::cached_status_offline(opts, &ks, pass, group_id);
+    let name =
+        crate::group_name::cached_status_offline(ctx.opts, &ctx.ks, ctx.passphrase, group_id);
     Ok((resp, name))
 }
 
@@ -1059,7 +1052,7 @@ pub(crate) async fn run_group_read_announcements(
 ) -> Result<(), CliError> {
     let pass = crate::require_passphrase(opts)?;
     let (items, filtered) =
-        local_announcement_items(opts, pass, channel_id, include_filtered, no_filter).await?;
+        local_announcement_items(opts, channel_id, include_filtered, no_filter).await?;
     if filtered > 0 {
         crate::cli_eprintln!(
             "filtered {filtered} announcement(s) by your mutes; pass --include-filtered or --no-filter to show them"
@@ -1083,26 +1076,24 @@ struct LocalAnnouncementItem {
 /// agent's discreet mutes; returns the items and how many mutes hid.
 async fn local_announcement_items(
     opts: &crate::GlobalOpts,
-    pass: &[u8],
     channel_id: &str,
     include_filtered: bool,
     no_filter: bool,
 ) -> Result<(Vec<LocalAnnouncementItem>, usize), CliError> {
-    let mut ks =
-        crate::keystore::load_keystore(&opts.keystore_path, pass).map_err(crate::keystore_err)?;
-    let session = crate::mls_sync::MlsSession::open(opts, &ks, pass)?;
+    let mut ctx = Ctx::open(opts)?;
+    let session = crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
     let ids = marked_announcement_ids(&session.group_store, channel_id)?;
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts);
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts);
     let filter_engine = if no_filter || ids.is_empty() {
         None
     } else {
-        let client = BbaHttpClient::from_opts(opts);
+        let (client, ks, ks_path, pass) = ctx.parts();
         Some(
             crate::inbox_filter::InboxFilterEngine::load(
                 session.self_agent_id.clone(),
-                &client,
-                &mut ks,
-                &opts.keystore_path,
+                client,
+                ks,
+                ks_path,
                 pass,
             )
             .await?,

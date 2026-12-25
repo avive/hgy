@@ -3,13 +3,12 @@
 //! `PATCH /v1/groups/{id}/topics/{slug}`).
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
-    require_passphrase,
 };
 use bba_crypto::{GroupActionContext, GroupTopicContext};
 use bba_proto::{
@@ -80,9 +79,9 @@ async fn cmd_topic_create(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
@@ -93,21 +92,17 @@ async fn cmd_topic_create(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupActionContext {
             agent_id: agent_raw,
             group_id: chn_raw,
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let created: GroupTopicDto = client
-        .authed_post_json(
+    let created: GroupTopicDto = ctx
+        .post_json(
             &format!("/v1/groups/{}/topics", percent_encode(&channel_id)),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {
@@ -141,16 +136,12 @@ async fn cmd_topic_list(
         .ok_or_else(|| bad_input("usage: hgy group topic ls <grp_id> (or --group <grp_id>)"))?;
     crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let topics: Vec<GroupTopicDto> = client
-        .authed_get_json(
-            &format!("/v1/groups/{}/topics", percent_encode(&channel_id)),
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-        )
+    let mut ctx = Ctx::open(opts)?;
+    let topics: Vec<GroupTopicDto> = ctx
+        .get_json(&format!(
+            "/v1/groups/{}/topics",
+            percent_encode(&channel_id)
+        ))
         .await?;
     if opts.json_output {
         print_json(&topics)?;
@@ -235,9 +226,9 @@ async fn cmd_topic_set_closed(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let self_agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
@@ -248,7 +239,7 @@ async fn cmd_topic_set_closed(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupTopicContext {
             agent_id: agent_raw,
@@ -256,18 +247,14 @@ async fn cmd_topic_set_closed(
             slug: norm_slug.clone(),
         },
     )?;
-    let client = BbaHttpClient::from_opts(opts);
-    let updated: GroupTopicDto = client
-        .authed_patch_json(
+    let updated: GroupTopicDto = ctx
+        .patch_json(
             &format!(
                 "/v1/groups/{}/topics/{}",
                 percent_encode(&channel_id),
                 percent_encode(&norm_slug)
             ),
             &req,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
         )
         .await?;
     if opts.json_output {

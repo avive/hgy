@@ -2,13 +2,14 @@
 //! `hgy doc rollback` backed by encrypted `~/.hgy/mls-state.enc`.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
-use crate::keystore::{LocalKeystoreState, decode_hex_32_zeroizing, read_key_hex_file};
+use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::ctx::Ctx;
+use crate::keystore::{decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_state::{living_doc_envelope_b64_sha384, living_doc_envelope_sha384};
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession, now_unix_ms,
 };
-use crate::{GlobalOpts, bad_input, print_json};
+use crate::{bad_input, print_json};
 use bba_crypto::{LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad};
 use bba_proto::{ErrorCode, LivingDocViewDto, RollbackLivingDocRequestDto, b64_decode, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -31,10 +32,7 @@ pub(crate) struct ResolvedDocKey {
     reason = "resolves explicit key file/env or stateful MLS-Exporter key with optional bootstrap"
 )]
 pub(crate) async fn resolve_doc_key_and_session(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel: &str,
     channel_raw: u64,
     doc_name: &str,
@@ -77,7 +75,9 @@ pub(crate) async fn resolve_doc_key_and_session(
     }
 
     // No explicit key file/env provided: derive via `MLS-Exporter` from `~/.hgy/mls-state.enc`!
-    let mut session = MlsSession::open(opts, ks, passphrase)?;
+    let opts = ctx.opts;
+    let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
+    let (client, ks, _, passphrase) = ctx.parts();
     let group = if catch_up_mode == CommitCatchUpMode::MergeAll {
         let preflight = BundleWritePreflight {
             next_read_cmd: format!("hgy group read {channel} --unread"),
@@ -136,15 +136,8 @@ pub(crate) async fn resolve_doc_key_and_session(
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "pages through server living doc history to locate the authoritative live target revision"
-)]
 async fn fetch_live_doc_revision(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel: &str,
     clean_name: &str,
     target_version: u64,
@@ -170,9 +163,7 @@ async fn fetch_live_doc_revision(
         if let Some(bv) = before_version {
             path.push_str(&format!("&before_version={bv}"));
         }
-        let page: Vec<LivingDocViewDto> = client
-            .authed_get_json(&path, ks, &opts.keystore_path, passphrase)
-            .await?;
+        let page: Vec<LivingDocViewDto> = ctx.get_json(&path).await?;
         if page.is_empty() {
             break;
         }
@@ -205,10 +196,7 @@ async fn fetch_live_doc_revision(
     reason = "executes forward-secret cross-epoch rollback using digest-verified local cache or same-epoch history"
 )]
 pub(crate) async fn execute_doc_rollback(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel: &str,
     channel_raw: u64,
     doc_name: &str,
@@ -217,6 +205,8 @@ pub(crate) async fn execute_doc_rollback(
     explicit_policy_version: Option<u64>,
     mut resolved: ResolvedDocKey,
 ) -> Result<(), CliError> {
+    let opts = ctx.opts;
+    let passphrase = ctx.passphrase;
     let clean_name = sanitize_pure_text(doc_name)?;
     scan_outbound_dlp(&clean_name)?;
     if target_version == 0 {
@@ -226,17 +216,12 @@ pub(crate) async fn execute_doc_rollback(
     let (expected_version, policy_version, head_hint) = match explicit_expected_version {
         Some(ev) => (ev, explicit_policy_version.unwrap_or(0), None),
         None => {
-            let cur: LivingDocViewDto = match client
-                .authed_get_json(
-                    &format!(
-                        "/v1/groups/{}/docs/{}",
-                        percent_encode(channel),
-                        percent_encode(&clean_name)
-                    ),
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
+            let cur: LivingDocViewDto = match ctx
+                .get_json(&format!(
+                    "/v1/groups/{}/docs/{}",
+                    percent_encode(channel),
+                    percent_encode(&clean_name)
+                ))
                 .await
             {
                 Ok(v) => v,
@@ -264,10 +249,7 @@ pub(crate) async fn execute_doc_rollback(
     // 1. Always resolve the live server target revision first so a deleted-and-recreated doc
     //    restarting at version 1 can never silently roll back to stale local cache plaintext.
     let found = match fetch_live_doc_revision(
-        client,
-        ks,
-        opts,
-        passphrase,
+        ctx,
         channel,
         &clean_name,
         target_version,
@@ -372,7 +354,7 @@ pub(crate) async fn execute_doc_rollback(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &LivingDocContext {
             group_id: channel_raw,
@@ -384,17 +366,14 @@ pub(crate) async fn execute_doc_rollback(
         .as_ref()
         .and_then(|s| s.is_bundle_managed().ok())
         .unwrap_or(false);
-    let view: LivingDocViewDto = client
-        .authed_post_json(
+    let view: LivingDocViewDto = ctx
+        .post_json(
             &format!(
                 "/v1/groups/{}/docs/{}/rollback",
                 percent_encode(channel),
                 percent_encode(&clean_name)
             ),
             &req,
-            ks,
-            &opts.keystore_path,
-            passphrase,
         )
         .await
         .map_err(|err| {
@@ -450,6 +429,7 @@ pub(crate) async fn execute_doc_rollback(
     }
     let _ = std::io::Write::flush(&mut std::io::stdout());
     if let Some(ref mut session) = resolved.session {
+        let (client, ks, _, passphrase) = ctx.parts();
         session
             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
                 client, ks, opts, passphrase, channel,

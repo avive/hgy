@@ -14,6 +14,7 @@
 use crate::cli_app::sign_request_with_device;
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::ResolvedDocKey;
+use crate::ctx::Ctx;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::{
     GroupNameRecordFileV1, MlsGroupStore, living_doc_envelope_b64_sha384,
@@ -26,7 +27,7 @@ use crate::mls_sync::{
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_str, print_json, require_passphrase,
+    next_str, print_json,
 };
 use bba_crypto::{
     LivingDocAccessContext, LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad,
@@ -951,27 +952,23 @@ struct KeptHead {
 
 async fn read_kept_head(
     resolved: &ResolvedDocKey,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     group_raw: u64,
 ) -> Result<KeptHead, CliError> {
-    match client
-        .authed_get_json::<LivingDocViewDto>(&doc_path(group_id), ks, &opts.keystore_path, pass)
-        .await
-    {
+    match ctx.get_json::<LivingDocViewDto>(&doc_path(group_id)).await {
         Ok(head) => {
             let envelope_sha384 =
                 living_doc_envelope_b64_sha384(&head.nonce_b64, &head.ciphertext_b64);
-            let trust = if !head_is_trusted(client, ks, &opts.keystore_path, pass, group_id, &head)
-                .await?
-            {
+            let trusted = {
+                let (client, ks, ks_path, pass) = ctx.parts();
+                head_is_trusted(client, ks, ks_path, pass, group_id, &head).await?
+            };
+            let trust = if !trusted {
                 KeptTrust::Untrusted
             } else if head.mls_epoch == resolved.mls_epoch {
                 KeptTrust::Trusted(
-                    match open_head(opts, &resolved.key, group_id, group_raw, &head).await? {
+                    match open_head(ctx.opts, &resolved.key, group_id, group_raw, &head).await? {
                         OpenedHead::Clean(clean) => Some(decode_group_name_body(&clean)),
                         OpenedHead::Refused | OpenedHead::Unscreened => None,
                     },
@@ -1006,13 +1003,8 @@ async fn read_kept_head(
             // No content yet. A policy may exist without content (`living_doc_policy_only`); its
             // version must be signed into the put.
             let policy_version = if err.body.hint.as_deref() == Some("living_doc_policy_only") {
-                let pol: LivingDocPolicyViewDto = client
-                    .authed_get_json(
-                        &format!("{}/policy", doc_path(group_id)),
-                        ks,
-                        &opts.keystore_path,
-                        pass,
-                    )
+                let pol: LivingDocPolicyViewDto = ctx
+                    .get_json(&format!("{}/policy", doc_path(group_id)))
                     .await?;
                 pol.policy_version
             } else {
@@ -1032,10 +1024,7 @@ async fn read_kept_head(
 
 /// Lock the name doc to the group owner and admins, unless it already is.
 async fn ensure_locked(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     group_raw: u64,
     known: Option<&LivingDocAccessViewDto>,
@@ -1043,21 +1032,13 @@ async fn ensure_locked(
     let access_path = format!("{}/access", doc_path(group_id));
     let current = match known {
         Some(a) => a.clone(),
-        None => {
-            client
-                .authed_get_json::<LivingDocAccessViewDto>(
-                    &access_path,
-                    ks,
-                    &opts.keystore_path,
-                    pass,
-                )
-                .await?
-        }
+        None => ctx.get_json::<LivingDocAccessViewDto>(&access_path).await?,
     };
     if current.mode == LivingDocAccessMode::LockedAdminsOnly {
         return Ok(());
     }
-    let self_agent_id = ks
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
@@ -1068,7 +1049,7 @@ async fn ensure_locked(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &LivingDocAccessContext {
             agent_id: self_raw,
@@ -1076,23 +1057,14 @@ async fn ensure_locked(
             doc_name: GROUP_NAME_DOC.to_string(),
         },
     )?;
-    let _: LivingDocAccessViewDto = client
-        .authed_put_json(&access_path, &req, ks, &opts.keystore_path, pass)
-        .await?;
+    let _: LivingDocAccessViewDto = ctx.put_json(&access_path, &req).await?;
     Ok(())
 }
 
 /// Seal and put `body` over `kept` at the current epoch.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "seals one Living Document put with the resolved key, the session's client and keystore, and the kept head"
-)]
 async fn put_body(
     resolved: &ResolvedDocKey,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     group_raw: u64,
     kept: &KeptHead,
@@ -1110,16 +1082,14 @@ async fn put_body(
         ..Default::default()
     };
     sign_request_with_device(
-        ks,
+        &ctx.ks,
         &mut req,
         &LivingDocContext {
             group_id: group_raw,
             doc_name: GROUP_NAME_DOC.to_string(),
         },
     )?;
-    let view: LivingDocViewDto = client
-        .authed_put_json(&doc_path(group_id), &req, ks, &opts.keystore_path, pass)
-        .await?;
+    let view: LivingDocViewDto = ctx.put_json(&doc_path(group_id), &req).await?;
     Ok((view, nonce, ct))
 }
 
@@ -1199,30 +1169,15 @@ enum GroupNameWriteMode {
 /// permitting only the freshly bootstrapped epoch-0 `unconfirmed_epoch_groups` entry while still
 /// enforcing bundle claim, pending-commit, resync, and epoch-CAS checks.
 pub(crate) async fn write_group_name_initial_setup(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     name: Option<&str>,
 ) -> Result<NameWritten, CliError> {
-    write_group_name_inner(
-        opts,
-        client,
-        ks,
-        pass,
-        group_id,
-        name,
-        GroupNameWriteMode::InitialGroupSetup,
-    )
-    .await
+    write_group_name_inner(ctx, group_id, name, GroupNameWriteMode::InitialGroupSetup).await
 }
 
 async fn write_group_name_inner(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     name: Option<&str>,
     mode: GroupNameWriteMode,
@@ -1234,38 +1189,25 @@ async fn write_group_name_inner(
         None => DecodedGroupName::None,
     };
     crate::mls_doc_rewrap::enforce_living_doc_pre_send_hook(
-        opts,
+        ctx.opts,
         group_id,
         GROUP_NAME_DOC,
         &body,
         false,
     )
     .await?;
-    let mut resolved = resolve_for_write(opts, client, ks, pass, group_id, group_raw, mode).await?;
+    let mut resolved = resolve_for_write(ctx, group_id, group_raw, mode).await?;
     let bundle_managed = resolved
         .session
         .as_ref()
         .and_then(|s| s.is_bundle_managed().ok())
         .unwrap_or(false);
-    let mut kept = read_kept_head(&resolved, client, ks, opts, pass, group_id, group_raw).await?;
+    let mut kept = read_kept_head(&resolved, ctx, group_id, group_raw).await?;
     pause_after_head_read_for_tests().await;
-    ensure_locked(
-        client,
-        ks,
-        opts,
-        pass,
-        group_id,
-        group_raw,
-        kept.access.as_ref(),
-    )
-    .await?;
+    ensure_locked(ctx, group_id, group_raw, kept.access.as_ref()).await?;
     let mut attempt: u32 = 0;
     let (view, nonce, ct) = loop {
-        match put_body(
-            &resolved, client, ks, opts, pass, group_id, group_raw, &kept, &body,
-        )
-        .await
-        {
+        match put_body(&resolved, ctx, group_id, group_raw, &kept, &body).await {
             Ok(done) => break done,
             Err(err) if bundle_managed && is_mls_epoch_conflict(&err) => {
                 return Err(bundle_epoch_conflict_error(err));
@@ -1273,10 +1215,8 @@ async fn write_group_name_inner(
             Err(err) if is_conflict(&err) && attempt == 0 => {
                 attempt += 1;
                 drop(resolved);
-                resolved =
-                    resolve_for_write(opts, client, ks, pass, group_id, group_raw, mode).await?;
-                let fresh =
-                    read_kept_head(&resolved, client, ks, opts, pass, group_id, group_raw).await?;
+                resolved = resolve_for_write(ctx, group_id, group_raw, mode).await?;
+                let fresh = read_kept_head(&resolved, ctx, group_id, group_raw).await?;
                 let same_head = fresh.version == kept.version
                     && fresh.envelope_sha384.is_some()
                     && fresh.envelope_sha384 == kept.envelope_sha384;
@@ -1295,16 +1235,7 @@ async fn write_group_name_inner(
                         }
                     }
                 }
-                ensure_locked(
-                    client,
-                    ks,
-                    opts,
-                    pass,
-                    group_id,
-                    group_raw,
-                    fresh.access.as_ref(),
-                )
-                .await?;
+                ensure_locked(ctx, group_id, group_raw, fresh.access.as_ref()).await?;
                 kept = fresh;
             }
             Err(err) if is_conflict(&err) => {
@@ -1332,7 +1263,7 @@ async fn write_group_name_inner(
             now_unix_ms(),
             digest.clone(),
         );
-        session.save(pass)?;
+        session.save(ctx.passphrase)?;
         record_status(
             &session.group_store,
             group_id,
@@ -1351,15 +1282,14 @@ async fn write_group_name_inner(
 /// `HGY_DOC_KEY_*` (a reserved doc has no key of its own), after a catch-up that never retires an
 /// epoch whose messages this device may not have read.
 async fn resolve_for_write(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     group_raw: u64,
     mode: GroupNameWriteMode,
 ) -> Result<ResolvedDocKey, CliError> {
-    let mut session = MlsSession::open(opts, ks, pass)?;
+    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let opts_ref = ctx.opts;
+    let (client, ks, _, pass) = ctx.parts();
     let preflight = BundleWritePreflight {
         next_read_cmd: format!("hgy group read {group_id} --unread"),
         since_read_cmd_prefix: format!("hgy group read {group_id} --since"),
@@ -1373,7 +1303,9 @@ async fn resolve_for_write(
     let group = match mode {
         GroupNameWriteMode::Gated => {
             let (group, bundle_managed) = session
-                .prepare_channel_group_for_write(client, ks, opts, pass, group_id, &preflight, None)
+                .prepare_channel_group_for_write(
+                    client, ks, opts_ref, pass, group_id, &preflight, None,
+                )
                 .await?;
             if bundle_managed {
                 session.verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)?;
@@ -1383,7 +1315,7 @@ async fn resolve_for_write(
         GroupNameWriteMode::InitialGroupSetup => {
             let (group, bundle_managed) = session
                 .prepare_channel_group_for_initial_setup(
-                    client, ks, opts, pass, group_id, &preflight, None,
+                    client, ks, opts_ref, pass, group_id, &preflight, None,
                 )
                 .await?;
             if bundle_managed {
@@ -1409,17 +1341,13 @@ async fn resolve_for_write(
 
 /// After a name write, re-seal this device's other cached docs if the write's catch-up advanced
 /// the epoch, as `hgy doc put` does.
-pub(crate) async fn rewrap_after_write(
-    opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    pass: &[u8],
-    group_id: &str,
-) {
-    if let Ok(mut session) = MlsSession::open(opts, ks, pass) {
+pub(crate) async fn rewrap_after_write(ctx: &mut Ctx<'_>, group_id: &str) {
+    if let Ok(mut session) = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
+        let opts_ref = ctx.opts;
+        let (client, ks, _, pass) = ctx.parts();
         session
             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                client, ks, opts, pass, group_id,
+                client, ks, opts_ref, pass, group_id,
             )
             .await;
     }
@@ -1464,14 +1392,16 @@ pub(crate) async fn cmd_group_rename(
     let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)?;
     let group_id = format_typed_id(IdKind::Channel, group_raw);
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let client = BbaHttpClient::from_opts(opts);
-    let self_agent_id = ks
+    let mut ctx = Ctx::open(opts)?;
+    let self_agent_id = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let roles = fetch_group_roles(&client, &mut ks, &opts.keystore_path, pass, &group_id).await?;
+    let roles = {
+        let (client, ks, ks_path, pass) = ctx.parts();
+        fetch_group_roles(client, ks, ks_path, pass, &group_id).await?
+    };
     if !roles.may_rename(&self_agent_id) {
         return Err(CliError::local(
             ErrorCode::Forbidden,
@@ -1480,10 +1410,7 @@ pub(crate) async fn cmd_group_rename(
         .with_hint("right_required"));
     }
     let written = write_group_name_inner(
-        opts,
-        &client,
-        &mut ks,
-        pass,
+        &mut ctx,
         &group_id,
         new_name.as_deref(),
         GroupNameWriteMode::Gated,
@@ -1494,14 +1421,14 @@ pub(crate) async fn cmd_group_rename(
         None => GroupNameStatus::None,
     };
     print_name_result(
-        opts,
+        ctx.opts,
         "Renamed group ",
         "Removed the name of group ",
         &group_id,
         &status,
         written.version,
     )?;
-    rewrap_after_write(opts, &client, &mut ks, pass, &group_id).await;
+    rewrap_after_write(&mut ctx, &group_id).await;
     Ok(())
 }
 

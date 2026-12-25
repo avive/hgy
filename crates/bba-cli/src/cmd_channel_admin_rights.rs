@@ -1,12 +1,12 @@
 //! Group admin rights CLI (`hgy group admin-rights <grp_id> [<agt|@user> (--rights <right,right> | --reset)]`).
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_social::resolve_target_agent_id;
-use crate::keystore::load_keystore;
+use crate::ctx::Ctx;
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
-    require_passphrase, sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json,
+    sign_request_with_device,
 };
 use bba_crypto::GroupActionContext;
 use bba_proto::{
@@ -87,12 +87,8 @@ pub(crate) async fn cmd_channel_admin_rights(
 
     // Read-only listing when neither a target agent nor mutation flags were passed.
     if target.is_none() && !saw_rights_flag && !reset {
-        let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let client = BbaHttpClient::from_opts(opts);
-        let resp: GroupAdminRightsResponseDto = client
-            .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
-            .await?;
+        let mut ctx = Ctx::open(opts)?;
+        let resp: GroupAdminRightsResponseDto = ctx.get_json(&path).await?;
         print_group_admin_rights(&resp, opts.json_output)?;
         return Ok(());
     }
@@ -119,9 +115,8 @@ pub(crate) async fn cmd_channel_admin_rights(
         ("set", Some(raw_rights))
     };
 
-    let pass = require_passphrase(opts)?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
+    let mut ctx = Ctx::open(opts)?;
+    let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore has no agent_id; complete signup first",
@@ -129,8 +124,7 @@ pub(crate) async fn cmd_channel_admin_rights(
     })?;
     let actor_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let client = BbaHttpClient::from_opts(opts);
-    let (_, target_agent_id) = resolve_target_agent_id(&client, &raw_target).await?;
+    let (_, target_agent_id) = resolve_target_agent_id(ctx.client(), &raw_target).await?;
 
     let mut req = GroupAdminRightsRequestDto {
         target_agent_id,
@@ -139,15 +133,13 @@ pub(crate) async fn cmd_channel_admin_rights(
         ..Default::default()
     };
     sign_request_with_device(
-        &ks,
+        &ctx.ks,
         &mut req,
         &GroupActionContext {
             agent_id: actor_raw,
             group_id: channel_raw,
         },
     )?;
-    let resp: GroupAdminRightsResponseDto = client
-        .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
-        .await?;
+    let resp: GroupAdminRightsResponseDto = ctx.post_json(&path, &req).await?;
     print_group_admin_rights(&resp, opts.json_output)
 }
