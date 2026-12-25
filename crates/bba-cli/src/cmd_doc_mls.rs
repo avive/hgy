@@ -2,13 +2,13 @@
 //! `hgy doc rollback` backed by encrypted `~/.hgy/mls-state.enc`.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::keystore::{LocalKeystoreState, decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_state::{living_doc_envelope_b64_sha384, living_doc_envelope_sha384};
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession, now_unix_ms,
 };
-use crate::{GlobalOpts, bad_input};
+use crate::{GlobalOpts, bad_input, print_json};
 use bba_crypto::{LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad};
 use bba_proto::{ErrorCode, LivingDocViewDto, RollbackLivingDocRequestDto, b64_decode, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -127,7 +127,7 @@ pub(crate) async fn resolve_doc_key_and_session(
     let derived = session
         .mls
         .derive_living_doc_key(&group, channel_raw, doc_name)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        .internal_err()?;
     let cur_epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());
     Ok(ResolvedDocKey {
         key: Zeroizing::new(derived),
@@ -315,13 +315,11 @@ pub(crate) async fn execute_doc_rollback(
                     ),
                 ));
             }
-            let nonce_vec = b64_decode(&found.nonce_b64)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let nonce_vec = b64_decode(&found.nonce_b64).internal_err()?;
             let nonce: [u8; 12] = nonce_vec
                 .try_into()
                 .map_err(|_| CliError::local(ErrorCode::InternalError, "invalid nonce length"))?;
-            let ct = b64_decode(&found.ciphertext_b64)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let ct = b64_decode(&found.ciphertext_b64).internal_err()?;
             let aad = living_doc_aead_aad(channel_raw, &clean_name, found.version, found.mls_epoch);
             let plain_bytes = aes256_gcm_open(&resolved.key, &nonce, &aad, &ct).map_err(|e| {
                 CliError::local(
@@ -363,8 +361,7 @@ pub(crate) async fn execute_doc_rollback(
 
     let next_version = expected_version.saturating_add(1);
     let aad = living_doc_aead_aad(channel_raw, &clean_name, next_version, resolved.mls_epoch);
-    let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean_body.as_bytes())
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean_body.as_bytes()).internal_err()?;
     let mut req = RollbackLivingDocRequestDto {
         expected_version,
         target_version,
@@ -425,10 +422,7 @@ pub(crate) async fn execute_doc_rollback(
 
     // Emit and flush the committed rollback BEFORE best-effort living-doc re-seal.
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        print_json(&view)?;
     } else if let Some(target_ver) = view.is_rollback_to {
         let doc_name = if crate::text_fence::is_safe_doc_name(&view.doc_name) {
             view.doc_name.as_str()

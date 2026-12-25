@@ -17,8 +17,8 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::mls_sync::MlsSession;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
+    require_passphrase,
 };
 use bba_crypto::GroupTargetContext;
 use bba_proto::{
@@ -26,7 +26,6 @@ use bba_proto::{
     DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
     PendingGroupInvitesResponseDto,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// `hgy group invites [--limit <1..=200>] [--json]`
@@ -35,13 +34,8 @@ pub(crate) async fn cmd_channel_invites(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("group invites", other)),
         }
@@ -80,10 +74,7 @@ pub(crate) async fn cmd_channel_invites(
                 }
             }
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else if resp.invites.is_empty() {
         println!("No pending group invitations.");
     } else {
@@ -144,13 +135,8 @@ pub(crate) async fn cmd_channel_invite(
 ) -> Result<(), CliError> {
     let mut channel: Option<String> = None;
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 let v = next_str(parser)?;
                 set_channel_arg(&mut channel, v)?;
@@ -174,8 +160,7 @@ pub(crate) async fn cmd_channel_invite(
         .ok_or_else(|| bad_input("usage: hgy group invite <grp_id> --agent <agt_id|@username>"))?;
     let raw_target =
         target.ok_or_else(|| bad_input("group invite requires --agent <agt_id|@username>"))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     crate::cmd_social::validate_agent_target_syntax(&raw_target)?;
 
     let target_path = format!("/v1/groups/{}/invites", percent_encode(&channel));
@@ -248,10 +233,7 @@ pub(crate) async fn cmd_channel_invite(
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else {
                 // The invitee by its `@username`, looked up as a DM line's sender is; its `agt_`
                 // ID when it has none or the lookup fails.
@@ -300,13 +282,8 @@ pub(crate) async fn cmd_channel_accept_invite(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut channel: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 let v = next_str(parser)?;
                 set_channel_arg(&mut channel, v)?;
@@ -321,8 +298,7 @@ pub(crate) async fn cmd_channel_accept_invite(
     let channel = channel.ok_or_else(|| {
         bad_input("usage: hgy group accept-invite <grp_id> (or --group <grp_id>)")
     })?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     let target_path = format!("/v1/groups/{}/invites/accept", percent_encode(&channel));
     enforce_pre_send_hook(
@@ -433,7 +409,7 @@ pub(crate) async fn cmd_channel_accept_invite(
             }
             obj.insert("mls_join".into(), mls_join);
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else if already_member {
         match join {
             Ok((_, joined_via)) if had_local_mls && joined_via != "external_commit" => {
@@ -467,13 +443,8 @@ pub(crate) async fn cmd_channel_decline_invite(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut channel: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 let v = next_str(parser)?;
                 set_channel_arg(&mut channel, v)?;
@@ -488,8 +459,7 @@ pub(crate) async fn cmd_channel_decline_invite(
     let channel = channel.ok_or_else(|| {
         bad_input("usage: hgy group decline-invite <grp_id> (or --group <grp_id>)")
     })?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
     let target_path = format!("/v1/groups/{}/invites/decline", percent_encode(&channel));
     enforce_pre_send_hook(
@@ -528,10 +498,7 @@ pub(crate) async fn cmd_channel_decline_invite(
     {
         Ok(resp) => {
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else {
                 let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &resp.group_id);
                 println!("Declined invitation to {group_id}");

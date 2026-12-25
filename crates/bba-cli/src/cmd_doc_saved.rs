@@ -2,7 +2,7 @@
 //! and private `Saved Messages` self-inbox writes.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::{execute_doc_rollback, resolve_doc_key_and_session};
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::{
@@ -10,8 +10,8 @@ use crate::mls_state::{
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_parse, next_str, parse_arg_err, print_json, require_passphrase,
 };
 use bba_crypto::{
     HpkePublicKey, LivingDocContext, PROTOCOL_VERSION, PqHpkeBox, SigningAgent, aes256_gcm_open,
@@ -30,7 +30,6 @@ use bba_safety::{
     MAX_TEXT_BYTES, sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
     scan_outbound_dlp,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::HashSet;
 use std::io::Read as _;
@@ -369,13 +368,8 @@ async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let mut positional_channel: Option<String> = None;
     let mut flag_channel: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 if flag_channel.is_some() {
                     return Err(bad_input("--group specified more than once"));
@@ -402,8 +396,7 @@ async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
             ));
         }
     };
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
 
     let pass = require_passphrase(opts)?;
@@ -429,10 +422,7 @@ async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
                 }
             }
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&docs).unwrap_or_default()
-        );
+        print_json(&docs)?;
         return Ok(());
     }
 
@@ -512,13 +502,8 @@ pub(crate) async fn cmd_doc(
     let mut epoch: Option<u64> = None;
     let mut to_version: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => channel = Some(next_str(parser)?),
             Long("name") => name = Some(next_str(parser)?),
             Long("key-file") if action_str != "delete" => {
@@ -605,7 +590,7 @@ pub(crate) async fn cmd_doc(
                         None
                     };
                     if let Some(hint) = specific {
-                        err.body = err.body.with_hint(format!(
+                        err = err.with_hint(format!(
                             "{hint}; run `{help_cmd}` to see accepted flags and arguments"
                         ));
                     }
@@ -659,8 +644,7 @@ pub(crate) async fn cmd_doc(
         let as_sent = sanitize_pure_text(&name).unwrap_or_else(|_| name.clone());
         crate::group_name::refuse_reserved_doc_write(&as_sent, &action_str)?;
     }
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let channel = format_typed_id(IdKind::Channel, channel_raw);
 
     match action_str.as_str() {
@@ -711,8 +695,8 @@ pub(crate) async fn cmd_doc(
             let next_version = exp_ver.saturating_add(1);
             let aad =
                 living_doc_aead_aad(channel_raw, &clean_name, next_version, resolved.mls_epoch);
-            let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean.as_bytes())
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let (nonce, ct) =
+                aes256_gcm_seal(&resolved.key, &aad, clean.as_bytes()).internal_err()?;
             let mut req = PutLivingDocRequestDto {
                 expected_version: exp_ver,
                 policy_version: pol_ver,
@@ -785,10 +769,7 @@ pub(crate) async fn cmd_doc(
             // Emit and flush the committed write confirmation BEFORE best-effort living-doc
             // re-seal so a slow hook or server during re-seal never hides the committed version.
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&view).unwrap_or_default()
-                );
+                print_json(&view)?;
             } else {
                 println!(
                     "Updated doc `{}` in {} (version={})",
@@ -873,9 +854,7 @@ pub(crate) async fn cmd_doc(
                         let derived = session
                             .mls
                             .derive_living_doc_key(&group, channel_raw, &name)
-                            .map_err(|e| {
-                                CliError::local(ErrorCode::InternalError, e.to_string())
-                            })?;
+                            .internal_err()?;
                         resolved.key = zeroize::Zeroizing::new(derived);
                         resolved.mls_epoch = group.epoch().as_u64();
                     }
@@ -896,7 +875,7 @@ pub(crate) async fn cmd_doc(
                                 && snap.matches_envelope_b64(&view.nonce_b64, &view.ciphertext_b64)
                         })
                 });
-                let mut err = if view.mls_epoch < resolved.mls_epoch {
+                let err = if view.mls_epoch < resolved.mls_epoch {
                     CliError::local(
                         ErrorCode::Conflict,
                         format!(
@@ -933,16 +912,13 @@ pub(crate) async fn cmd_doc(
                         view.version, view.mls_epoch
                     )
                 };
-                err.body = err.body.with_hint(hint);
-                return Err(err);
+                return Err(err.with_hint(hint));
             }
-            let nonce_vec = b64_decode(&view.nonce_b64)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let nonce_vec = b64_decode(&view.nonce_b64).internal_err()?;
             let nonce: [u8; 12] = nonce_vec
                 .try_into()
                 .map_err(|_| CliError::local(ErrorCode::InternalError, "invalid nonce length"))?;
-            let ct = b64_decode(&view.ciphertext_b64)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let ct = b64_decode(&view.ciphertext_b64).internal_err()?;
             let head_sha384_b64 = b64_encode(&living_doc_head_digest_sha384(&nonce, &ct));
             let aad = living_doc_aead_aad(channel_raw, &name, view.version, view.mls_epoch);
             let plain = aes256_gcm_open(&resolved.key, &nonce, &aad, &ct).map_err(|e| {
@@ -1181,7 +1157,7 @@ pub(crate) async fn cmd_doc(
                 {
                     obj.insert("body".to_string(), json!(text));
                 }
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                print_json(&out)?;
             } else if opts.unsafe_raw {
                 match policy_decoded {
                     Some(RenderedPolicy::Verified {
@@ -1333,8 +1309,8 @@ pub(crate) async fn cmd_doc(
             let next_pv = expected_policy_version.saturating_add(1);
             let aad =
                 living_doc_policy_aead_aad(channel_raw, &clean_name, next_pv, resolved.mls_epoch);
-            let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean.as_bytes())
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let (nonce, ct) =
+                aes256_gcm_seal(&resolved.key, &aad, clean.as_bytes()).internal_err()?;
             let mut req = PutLivingDocPolicyRequestDto {
                 expected_policy_version,
                 mls_epoch: resolved.mls_epoch,
@@ -1391,10 +1367,7 @@ pub(crate) async fn cmd_doc(
             }
             // Emit and flush the committed policy update BEFORE best-effort living-doc re-seal.
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&view).unwrap_or_default()
-                );
+                print_json(&view)?;
             } else {
                 println!(
                     "Updated doc policy `{}` in {} (policy_version={})",
@@ -1477,9 +1450,7 @@ pub(crate) async fn cmd_doc(
                         let derived = session
                             .mls
                             .derive_living_doc_key(&group, channel_raw, &name)
-                            .map_err(|e| {
-                                CliError::local(ErrorCode::InternalError, e.to_string())
-                            })?;
+                            .internal_err()?;
                         resolved.key = zeroize::Zeroizing::new(derived);
                         resolved.mls_epoch = group.epoch().as_u64();
                     }
@@ -1498,7 +1469,7 @@ pub(crate) async fn cmd_doc(
                             && snap.matches_envelope_b64(&pol.nonce_b64, &pol.ciphertext_b64)
                     })
                 });
-                let mut err = if pol.mls_epoch < resolved.mls_epoch {
+                let err = if pol.mls_epoch < resolved.mls_epoch {
                     CliError::local(
                         ErrorCode::Conflict,
                         format!(
@@ -1535,8 +1506,7 @@ pub(crate) async fn cmd_doc(
                         pol.policy_version, pol.mls_epoch
                     )
                 };
-                err.body = err.body.with_hint(hint);
-                return Err(err);
+                return Err(err.with_hint(hint));
             }
             let VerifiedPolicyEnvelope {
                 text,
@@ -1608,7 +1578,7 @@ pub(crate) async fn cmd_doc(
                 {
                     obj.insert("body".to_string(), json!(text));
                 }
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                print_json(&out)?;
             } else if opts.unsafe_raw {
                 if signer_device_revoked {
                     println!(
@@ -1810,10 +1780,7 @@ pub(crate) async fn cmd_doc(
                 }
             }
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                print_json(&resp)?;
             } else {
                 println!(
                     "Deleted doc `{}` in {} (deleted_version={}, deleted_revisions={})",
@@ -1829,8 +1796,7 @@ pub(crate) async fn cmd_doc(
 }
 
 fn generate_client_saved_id() -> Result<String, CliError> {
-    let raw = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let raw = random_bytes::<16>().internal_err()?;
     let mut id = String::with_capacity(4 + 32);
     id.push_str("sav_");
     for b in raw {
@@ -1851,8 +1817,7 @@ pub(crate) async fn resolve_own_device_hpke_targets(
         .device_id
         .clone()
         .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    let self_dev_raw = parse_typed_id(IdKind::Device, &self_dev_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let self_dev_raw = parse_typed_id(IdKind::Device, &self_dev_str)?;
 
     // Fail closed if own active-device roster cannot be retrieved or contains malformed entries,
     // so multi-device seals never silently omit sibling devices, while preserving the server's
@@ -1934,13 +1899,8 @@ pub(crate) async fn cmd_save(
     let mut silent = true;
     let mut auto_delete_ttl_ms: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("body") => body = Some(next_str(parser)?),
             Long("saved-id") => saved_id = Some(next_str(parser)?),
             Long("notify") => silent = false,
@@ -1983,8 +1943,7 @@ pub(crate) async fn cmd_save(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let targets =
@@ -1993,8 +1952,7 @@ pub(crate) async fn cmd_save(
 
     let mut device_seals = Vec::with_capacity(targets.len());
     for (_, device_id, cipher_suite, pk_bytes) in targets {
-        let mut hpke = PqHpkeBox::for_suite(cipher_suite)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let mut hpke = PqHpkeBox::for_suite(cipher_suite).internal_err()?;
         let (enc, ct) = hpke
             .seal_oneshot(
                 &HpkePublicKey::new(pk_bytes),
@@ -2002,7 +1960,7 @@ pub(crate) async fn cmd_save(
                 &aad,
                 clean.as_bytes(),
             )
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            .internal_err()?;
         device_seals.push(DeviceInboxSealDto {
             device_id,
             cipher_suite,
@@ -2030,10 +1988,7 @@ pub(crate) async fn cmd_save(
         .authed_post_json("/v1/inbox/saved", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         println!(
             "Saved note {} (client_saved_id={}) to saved inbox lane",

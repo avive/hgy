@@ -13,7 +13,7 @@
 //!   catch-up retry loop.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::load_keystore;
@@ -49,7 +49,7 @@ use crate::screened_message::{
     QUARANTINED_FIELD_MARKER, ScreenedBodyTarget, ScreenedMessage,
     push_json_extra_fields_and_commitment_plain, sanitize_quarantined_json_map, screen_mls_message,
 };
-use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
+use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase};
 use bba_crypto::{
     ChannelMsgTopicV2SignInput, DmMessageContext, GroupTargetContext, PersistedMlsClientSnapshot,
     PersistedMlsGroupSnapshot, SCHEDULED_DM_EXPORTER_MAGIC_V2,
@@ -72,7 +72,7 @@ impl From<MlsCodecError> for CliError {
     fn from(err: MlsCodecError) -> Self {
         let mut cli = CliError::local(err.code, err.message);
         if let Some(hint) = err.hint {
-            cli.body = cli.body.with_hint(hint);
+            cli = cli.with_hint(hint);
         }
         if let Some(details) = err.details {
             cli.body = cli.body.with_details(*details);
@@ -796,13 +796,9 @@ async fn execute_mls_payload_send_inner(
         if let Some(dm_id) = target.dm_id() {
             session.register_dm_channel_mapping(channel_id, dm_id);
         }
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let dm_peer_raw = match target.dm_peer() {
-            Some(p) => Some(
-                parse_typed_id(IdKind::Agent, p)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-            ),
+            Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
             None => None,
         };
 
@@ -922,7 +918,7 @@ async fn execute_mls_payload_send_inner(
             let ct = session
                 .mls
                 .encrypt_application_bytes(&mut group, payload_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             // Persist the stepped sender application ratchet strictly BEFORE transmitting the HTTP
             // POST so a mid-flight crash, kill, or network ambiguity can NEVER reuse an AES-256-GCM
             // generation/nonce (accepting a harmless 1-generation skip on a definite 4xx rejection).
@@ -1292,10 +1288,7 @@ async fn execute_mls_payload_send_inner(
                     {
                         obj.insert("sent_as".into(), json!("thread_message"));
                     }
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&resp_json).unwrap_or_default()
-                    );
+                    print_json(&resp_json)?;
                 }
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 // An announcement's alert goes out first: `hgy group announce` re-seals after it.
@@ -1667,10 +1660,7 @@ impl MlsReadCommitHandle {
         let channel_id = target.channel_id().to_string();
         let dm_id = target.dm_id().map(str::to_string);
         let dm_peer_raw = match target.dm_peer() {
-            Some(p) => Some(
-                parse_typed_id(IdKind::Agent, p)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-            ),
+            Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
             None => None,
         };
         let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
@@ -3009,10 +2999,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         session.register_dm_channel_mapping(channel_id, dm_id);
     }
     let dm_peer_raw = match target.dm_peer() {
-        Some(p) => Some(
-            parse_typed_id(IdKind::Agent, p)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-        ),
+        Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
         None => None,
     };
 
@@ -3082,10 +3069,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
 
     let mut effective_fetch_since = args.since.clone();
     let mut since_event_raw = match effective_fetch_since.as_deref() {
-        Some(since) => Some(
-            parse_typed_id(IdKind::Event, since)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-        ),
+        Some(since) => Some(parse_typed_id(IdKind::Event, since)?),
         None => None,
     };
     // On a state-bundle-managed group marked in `resync_before_send_groups`, an `--unread` read
@@ -3244,14 +3228,13 @@ async fn ingest_mls_channel_page_with_unread_inner(
                             holding_channels: vec![channel_id.to_string()],
                         });
                     }
-                    let mut err = CliError::local(
+                    return Err(CliError::local(
                         ErrorCode::ServiceUnavailable,
                         format!(
                             "local pending_undecrypted topic-read allowance is exhausted on {channel_id} (available_slots={kept_avail_slots}, available_bytes={kept_avail_bytes}); run unfiltered `hgy group read {channel_id}` to drain existing pending messages before reading more topic pages"
                         ),
-                    );
-                    err.body = err.body.with_hint("retention_full");
-                    return Err(err);
+                    )
+                    .with_hint("retention_full"));
                 }
                 if mode == MlsIngestMode::NonInteractiveFeedOrWatch || !has_drainable_local_pending
                 {
@@ -4441,7 +4424,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 let live_snap = session
                     .mls
                     .export_single_group_snapshot(&gid)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    .internal_err()?;
                 let had_persisted_topic = session
                     .state
                     .get_topic_receive_state(channel_id, topic_slug, ep)
@@ -4469,14 +4452,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     &dev_signer,
                     &topic_snap,
                 )
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
                 let mut active_topic_mls = topic_mls;
                 let mut topic_decrypted = false;
                 let mut topic_deferred: BTreeSet<usize> = BTreeSet::new();
-                if let Some(mut topic_group) = active_topic_mls
-                    .load_group(&gid)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
-                {
+                if let Some(mut topic_group) = active_topic_mls.load_group(&gid).internal_err()? {
                     drain_epoch(
                         &active_topic_mls,
                         &mut session.state,
@@ -4500,12 +4480,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         &dev_signer,
                         &live_snap,
                     )
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    .internal_err()?;
                     let mut live_clone_decrypted = false;
                     let mut live_clone_deferred: BTreeSet<usize> = BTreeSet::new();
-                    if let Some(mut live_clone_group) = live_clone_mls
-                        .load_group(&gid)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
+                    if let Some(mut live_clone_group) =
+                        live_clone_mls.load_group(&gid).internal_err()?
                     {
                         drain_epoch(
                             &live_clone_mls,
@@ -6832,11 +6811,11 @@ pub(crate) async fn emit_and_finish_mls_read(
         let mut err = CliError::local(
             ErrorCode::InternalError,
             "failed writing message output to stdout",
-        );
-        err.body.retryable = false;
-        err.body = err.body.with_hint(
+        )
+        .with_hint(
             "stdout write or flush failed; kept timer messages and recovered filtered items remain preserved for the next read",
         );
+        err.body.retryable = false;
         return Err(err);
     }
     Ok(())
@@ -6871,15 +6850,14 @@ pub(crate) async fn run_mls_read_with_options(
             } else {
                 holding_channels.join(", ")
             };
-            let mut err = CliError::local(
+            return Err(CliError::local(
                 ErrorCode::ServiceUnavailable,
                 format!(
                     "local kept/muted store is at irreplaceable capacity ({reason}; kept_slots={kept_avail_slots}, kept_bytes={kept_avail_bytes}, muted_slots={muted_avail_slots}, muted_bytes={muted_avail_bytes}; held by {hint_chns}); read or drain those groups/DMs first before consuming more pages on {}",
                     target.channel_id()
                 ),
-            );
-            err.body = err.body.with_hint("retention_full");
-            return Err(err);
+            )
+            .with_hint("retention_full"));
         }
         MlsIngestOutcome::Page(page) => *page,
     };

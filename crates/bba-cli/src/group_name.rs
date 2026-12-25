@@ -12,7 +12,7 @@
 //!   local snapshot cache, which only ever holds trusted heads).
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
+use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::ResolvedDocKey;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::{
@@ -25,8 +25,8 @@ use crate::mls_sync::{
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
+    next_str, print_json, require_passphrase,
 };
 use bba_crypto::{
     LivingDocAccessContext, LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad,
@@ -39,7 +39,6 @@ use bba_proto::{
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
 };
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -71,14 +70,13 @@ pub(crate) fn refuse_reserved_doc_write(name: &str, action: &str) -> Result<(), 
     if !is_reserved_doc_name(name) || allow_reserved_doc_write_for_tests() {
         return Ok(());
     }
-    let mut err = CliError::local(
+    Err(CliError::local(
         ErrorCode::InvalidInput,
         format!(
             "`hgy doc {action}` can't change `{RESERVED_DOC_PREFIX}…` docs: they are hg's own; to name a group, run `hgy group rename <grp_id> --name <name>`"
         ),
-    );
-    err.body = err.body.with_hint("reserved_doc_name");
-    Err(err)
+    )
+    .with_hint("reserved_doc_name"))
 }
 
 /// Whether `hgy doc get` caches a doc it read: never a reserved one, which only its own reader
@@ -108,9 +106,7 @@ const fn allow_reserved_doc_write_for_tests() -> bool {
 }
 
 fn invalid_name(hint: &'static str, message: String) -> CliError {
-    let mut err = CliError::local(ErrorCode::InvalidInput, message);
-    err.body = err.body.with_hint(hint);
-    err
+    CliError::local(ErrorCode::InvalidInput, message).with_hint(hint)
 }
 
 /// A character that may not appear in a name: a line break or any other control (C0, C1,
@@ -530,12 +526,11 @@ pub(crate) fn cached_status_offline(
 }
 
 fn group_kind_not_allowed() -> CliError {
-    let mut err = CliError::local(
+    CliError::local(
         ErrorCode::Forbidden,
         "only a group has a name: a DM and a followers-only stream don't",
-    );
-    err.body = err.body.with_hint("group_kind_not_allowed");
-    err
+    )
+    .with_hint("group_kind_not_allowed")
 }
 
 fn is_group_kind_not_allowed(err: &CliError) -> bool {
@@ -646,13 +641,11 @@ fn doc_path(group_id: &str) -> String {
 }
 
 fn decode_envelope(head: &LivingDocViewDto) -> Result<([u8; 12], Vec<u8>), CliError> {
-    let nonce_v = b64_decode(&head.nonce_b64)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let nonce_v = b64_decode(&head.nonce_b64).internal_err()?;
     let nonce: [u8; 12] = nonce_v
         .try_into()
         .map_err(|_| CliError::local(ErrorCode::InternalError, "invalid nonce length"))?;
-    let ct = b64_decode(&head.ciphertext_b64)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let ct = b64_decode(&head.ciphertext_b64).internal_err()?;
     Ok((nonce, ct))
 }
 
@@ -793,8 +786,7 @@ async fn read_verified_name_inner(
     pass: &[u8],
     group_id: &str,
 ) -> Result<GroupNameStatus, CliError> {
-    let group_raw = parse_typed_id(IdKind::Channel, group_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let group_raw = parse_typed_id(IdKind::Channel, group_id)?;
     let local_epoch = session
         .load_channel_group(group_id)?
         .map(|g| g.epoch().as_u64());
@@ -897,7 +889,7 @@ async fn read_verified_name_inner(
     let key = session
         .mls
         .derive_living_doc_key(&group, group_raw, GROUP_NAME_DOC)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        .internal_err()?;
     let status = match open_head(opts, &key, group_id, group_raw, &head).await? {
         OpenedHead::Clean(clean) => {
             let status = GroupNameStatus::from_decoded(decode_group_name_body(&clean));
@@ -1069,8 +1061,7 @@ async fn ensure_locked(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let self_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let self_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
     let mut req = PutLivingDocAccessRequestDto {
         expected_access_version: current.access_version,
         mode: LivingDocAccessMode::LockedAdminsOnly,
@@ -1109,8 +1100,7 @@ async fn put_body(
 ) -> Result<(LivingDocViewDto, [u8; 12], Vec<u8>), CliError> {
     let next_version = kept.version.saturating_add(1);
     let aad = living_doc_aead_aad(group_raw, GROUP_NAME_DOC, next_version, resolved.mls_epoch);
-    let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, body.as_bytes())
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, body.as_bytes()).internal_err()?;
     let mut req = PutLivingDocRequestDto {
         expected_version: kept.version,
         policy_version: kept.policy_version,
@@ -1153,8 +1143,8 @@ fn name_changed_conflict(
         format!(
             "another admin changed this group's name while you renamed it; its name is now {shown}. Run `hgy group rename` again if you still want yours"
         ),
-    );
-    err.body = err.body.with_hint("group_name_changed");
+    )
+    .with_hint("group_name_changed");
     err.body.retryable = false;
     Ok(err)
 }
@@ -1237,8 +1227,7 @@ async fn write_group_name_inner(
     name: Option<&str>,
     mode: GroupNameWriteMode,
 ) -> Result<NameWritten, CliError> {
-    let group_raw = parse_typed_id(IdKind::Channel, group_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let group_raw = parse_typed_id(IdKind::Channel, group_id)?;
     let body = encode_group_name_body(name);
     let target = match name {
         Some(n) => DecodedGroupName::Set(n.to_string()),
@@ -1322,8 +1311,8 @@ async fn write_group_name_inner(
                 let mut conflict = CliError::local(
                     ErrorCode::Conflict,
                     "the group's name doc changed twice while renaming; run `hgy group rename` again",
-                );
-                conflict.body = conflict.body.with_hint("group_name_changed");
+                )
+                .with_hint("group_name_changed");
                 conflict.body.retryable = false;
                 return Err(conflict);
             }
@@ -1410,7 +1399,7 @@ async fn resolve_for_write(
     let key = session
         .mls
         .derive_living_doc_key(&group, group_raw, GROUP_NAME_DOC)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        .internal_err()?;
     Ok(ResolvedDocKey {
         key: Zeroizing::new(key),
         mls_epoch: group.epoch().as_u64(),
@@ -1444,13 +1433,8 @@ pub(crate) async fn cmd_group_rename(
     let mut group: Option<String> = None;
     let mut name: Option<String> = None;
     let mut clear = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("name") => {
                 if name.is_some() {
                     return Err(bad_input("--name specified more than once"));
@@ -1477,8 +1461,7 @@ pub(crate) async fn cmd_group_rename(
         (Some(raw), false) => Some(validate_group_name(&raw)?),
         (None, true) => None,
     };
-    let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)?;
     let group_id = format_typed_id(IdKind::Channel, group_raw);
 
     let pass = require_passphrase(opts)?;
@@ -1490,12 +1473,11 @@ pub(crate) async fn cmd_group_rename(
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let roles = fetch_group_roles(&client, &mut ks, &opts.keystore_path, pass, &group_id).await?;
     if !roles.may_rename(&self_agent_id) {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::Forbidden,
             "only the group owner or an admin with the manage spaces right can rename a group",
-        );
-        err.body = err.body.with_hint("right_required");
-        return Err(err);
+        )
+        .with_hint("right_required"));
     }
     let written = write_group_name_inner(
         opts,
@@ -1534,7 +1516,7 @@ fn print_name_result(
     if opts.json_output {
         let mut out = json!({ "group_id": group_id, "version": version });
         status.insert_json(&mut out, group_id, opts.unsafe_raw)?;
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
         return Ok(());
     }
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);

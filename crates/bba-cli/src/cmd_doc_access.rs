@@ -7,16 +7,15 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
+    print_json, require_passphrase,
 };
 use bba_crypto::LivingDocAccessContext;
 use bba_proto::{
-    ErrorCode, IdKind, LivingDocAccessMode, LivingDocAccessViewDto, MAX_LIVING_DOC_NAMED_WRITERS,
+    IdKind, LivingDocAccessMode, LivingDocAccessViewDto, MAX_LIVING_DOC_NAMED_WRITERS,
     PutLivingDocAccessRequestDto, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// Execute `hgy doc access-get|lock|unlock|writers`.
@@ -30,13 +29,8 @@ pub(crate) async fn cmd_doc_access(
     let mut expected_access_version: Option<u64> = None;
     let mut raw_writers: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => channel = Some(next_str(parser)?),
             Long("name") => name = Some(next_str(parser)?),
             Long("expected-access-version") if action != "access-get" => {
@@ -55,7 +49,7 @@ pub(crate) async fn cmd_doc_access(
                     );
                 let mut err = crate::unexpected_arg_err(&format!("doc {action}"), other);
                 if is_add_or_remove {
-                    err.body = err.body.with_hint(
+                    err = err.with_hint(
                         "use `--writer <agt_id|@username>` instead (repeat to pass the full list of writers: include everyone who should keep access, yourself too; or use `hgy doc lock` to clear named writers); run `hgy doc writers --help` to see accepted flags and arguments",
                     );
                 }
@@ -74,8 +68,7 @@ pub(crate) async fn cmd_doc_access(
             "usage: hgy doc {action} <grp_id> <doc> (or --group <grp_id> --name <doc>)"
         ))
     })?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
 
     // Screen `doc_name` (and any `--writer` arguments) through pure-text sanitization and local
@@ -108,10 +101,7 @@ pub(crate) async fn cmd_doc_access(
             .authed_get_json(&access_path, &mut ks, &opts.keystore_path, pass)
             .await?;
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&view).unwrap_or_default()
-            );
+            print_json(&view)?;
         } else {
             use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
             let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -219,8 +209,7 @@ pub(crate) async fn cmd_doc_access(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
 
     let mut req = PutLivingDocAccessRequestDto {
         expected_access_version: expected_ver,
@@ -245,10 +234,7 @@ pub(crate) async fn cmd_doc_access(
         .authed_put_json(&access_path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let mode_str = match resp.mode {
             LivingDocAccessMode::Inherit => "inherit",

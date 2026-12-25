@@ -3,7 +3,7 @@
 //! commitments) and `NonceFence` + prompt-injection scanning on review.
 
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::keystore::load_keystore;
 use crate::mls_payload_codec::{
@@ -19,8 +19,7 @@ use crate::payment_commitment_cli::{
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
-    require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json, require_passphrase,
 };
 use bba_crypto::{
     CHANNEL_JOIN_NOTE_HPKE_INFO, GroupTargetContext, HpkePrivateKey, HpkePublicKey,
@@ -35,7 +34,6 @@ use bba_proto::{
     decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -98,13 +96,8 @@ pub(crate) async fn cmd_channel_join_request(
     let mut note: Option<String> = None;
     let mut fields_arg: Option<String> = None;
     let mut payment_commitment_arg: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 set_channel_arg(&mut channel, next_guarded_option_value(parser, "--group")?)?
             }
@@ -122,8 +115,7 @@ pub(crate) async fn cmd_channel_join_request(
         }
     }
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
     let invite_token = invite_token
         .as_deref()
@@ -352,8 +344,7 @@ pub(crate) async fn cmd_channel_join_request(
                 let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
                     CliError::local(ErrorCode::InvalidInput, "invalid admin hpke_pubkey_b64")
                 })?;
-                let mut hpke = PqHpkeBox::for_suite(dev.hpke_suite)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                let mut hpke = PqHpkeBox::for_suite(dev.hpke_suite).internal_err()?;
                 let (enc, ct) = hpke
                     .seal_oneshot(
                         &HpkePublicKey::new(pk_bytes),
@@ -361,7 +352,7 @@ pub(crate) async fn cmd_channel_join_request(
                         &aad,
                         payload_for_admin,
                     )
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    .internal_err()?;
                 let entry_bytes = enc.len().saturating_add(ct.len());
                 if agg_bytes.saturating_add(entry_bytes) > MAX_JOIN_NOTE_BYTES {
                     truncated_seals = true;
@@ -487,10 +478,7 @@ pub(crate) async fn cmd_channel_join_request(
                 };
             map.insert("applicant_verified_identity".into(), framed);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let chn = resp["group_id"].as_str().map_or(channel.as_str(), |g| {
             crate::text_fence::plain_typed_id(IdKind::Channel, g)
@@ -510,13 +498,8 @@ pub(crate) async fn cmd_channel_join_requests(
     let mut channel: Option<String> = None;
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 set_channel_arg(&mut channel, next_guarded_option_value(parser, "--group")?)?
             }
@@ -527,12 +510,10 @@ pub(crate) async fn cmd_channel_join_requests(
         }
     }
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
     if let Some(ref cur) = after {
-        crate::parse_cli_typed_id(IdKind::Agent, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Agent, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
 
@@ -675,7 +656,7 @@ pub(crate) async fn cmd_channel_join_requests(
         map.insert("next_cursor".into(), json!(next_cursor));
     }
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let mut text_out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.requests.is_empty() {
@@ -796,13 +777,8 @@ pub(crate) async fn cmd_channel_resolve_join(
     let mut channel: Option<String> = None;
     let mut agent: Option<String> = None;
     let mut comp = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 set_channel_arg(&mut channel, next_guarded_option_value(parser, "--group")?)?
             }
@@ -838,8 +814,7 @@ pub(crate) async fn cmd_channel_resolve_join(
     let Some(agent) = agent else {
         return Err(bad_input("--agent <agt_id> required"));
     };
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
 
     let pass = require_passphrase(opts)?;
@@ -885,10 +860,7 @@ pub(crate) async fn cmd_channel_resolve_join(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let applicant = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.applicant_agent_id);
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &resp.group_id);

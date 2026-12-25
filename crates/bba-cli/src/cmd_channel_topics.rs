@@ -8,16 +8,15 @@ use crate::cmd_channel::set_channel_arg;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
+    require_passphrase,
 };
 use bba_crypto::{GroupActionContext, GroupTopicContext};
 use bba_proto::{
-    CreateGroupTopicRequestDto, ErrorCode, GroupTopicDto, IdKind, UpdateGroupTopicRequestDto,
+    CreateGroupTopicRequestDto, GroupTopicDto, IdKind, UpdateGroupTopicRequestDto,
     normalize_channel_topic_slug, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 
 pub(crate) async fn cmd_channel_topic(
     opts: &mut GlobalOpts,
@@ -47,13 +46,8 @@ async fn cmd_topic_create(
     let mut channel_id: Option<String> = None;
     let mut slug: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("slug") => slug = Some(next_str(parser)?),
             Value(v) if channel_id.is_none() => {
@@ -77,8 +71,7 @@ async fn cmd_topic_create(
     let clean_slug = sanitize_pure_text(&slug_raw)?;
     scan_outbound_dlp(&clean_slug)?;
     let norm_slug = normalize_channel_topic_slug(&clean_slug).map_err(bad_input)?;
-    let chn_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let chn_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
         "group topic create",
@@ -93,8 +86,7 @@ async fn cmd_topic_create(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
 
     let mut req = CreateGroupTopicRequestDto {
         slug: norm_slug,
@@ -119,10 +111,7 @@ async fn cmd_topic_create(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&created).unwrap_or_default()
-        );
+        print_json(&created)?;
     } else {
         let slug = crate::text_fence::plain_topic_slug(&created.slug);
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &created.group_id);
@@ -140,13 +129,8 @@ async fn cmd_topic_list(
 ) -> Result<(), CliError> {
     let mut channel_id: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Value(v) => set_channel_arg(&mut channel_id, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group topic ls", other)),
@@ -155,8 +139,7 @@ async fn cmd_topic_list(
 
     let channel_id = channel_id
         .ok_or_else(|| bad_input("usage: hgy group topic ls <grp_id> (or --group <grp_id>)"))?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -170,10 +153,7 @@ async fn cmd_topic_list(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&topics).unwrap_or_default()
-        );
+        print_json(&topics)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if topics.is_empty() {
@@ -212,13 +192,8 @@ async fn cmd_topic_set_closed(
     let mut channel_id: Option<String> = None;
     let mut slug: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("slug") => slug = Some(next_str(parser)?),
             Value(v) if channel_id.is_none() => {
@@ -247,8 +222,7 @@ async fn cmd_topic_set_closed(
     let clean_slug = sanitize_pure_text(&slug_raw)?;
     scan_outbound_dlp(&clean_slug)?;
     let norm_slug = normalize_channel_topic_slug(&clean_slug).map_err(bad_input)?;
-    let chn_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let chn_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
         if closed {
@@ -267,8 +241,7 @@ async fn cmd_topic_set_closed(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
 
     let mut req = UpdateGroupTopicRequestDto {
         closed,
@@ -298,10 +271,7 @@ async fn cmd_topic_set_closed(
         )
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&updated).unwrap_or_default()
-        );
+        print_json(&updated)?;
     } else {
         let verb_past = if updated.closed { "Closed" } else { "Reopened" };
         let slug = crate::text_fence::plain_topic_slug(&updated.slug);
