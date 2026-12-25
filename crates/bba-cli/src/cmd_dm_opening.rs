@@ -33,16 +33,13 @@ pub(crate) fn parse_dm_or_channel_lookup(raw: &str) -> Result<DmLookupId<'_>, Cl
         Ok((IdKind::Dm, _)) => Ok(DmLookupId::Dm(raw)),
         Ok((IdKind::Channel, _)) => Ok(DmLookupId::Channel(raw)),
         Ok(_) => Err(CliError::local(ErrorCode::InvalidIdPrefix, "invalid DM ID")),
-        Err(e) => {
-            let mut err = CliError::local(
-                ErrorCode::InvalidIdPrefix,
-                crate::format_cli_id_parse_error(&e),
-            );
-            err.body = err.body.with_hint(
-                "pass a `dm_...` ID from `hgy dm list` (or an active DM's backing `grp_...` group ID)",
-            );
-            Err(err)
-        }
+        Err(e) => Err(CliError::local(
+            ErrorCode::InvalidIdPrefix,
+            crate::format_cli_id_parse_error(&e),
+        )
+        .with_hint(
+            "pass a `dm_...` ID from `hgy dm list` (or an active DM's backing `grp_...` group ID)",
+        )),
     }
 }
 
@@ -435,8 +432,7 @@ pub(crate) async fn resolve_dm_for_read(
             // `GET /v1/dms` scans newest-first strictly below `before` (`max_dm_id = before - 1`),
             // so `before = dm_id + 1` with `limit = 1` resolves any `dm_...` ID in O(1) regardless
             // of how many newer DMs exist on the account.
-            let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, dm_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, dm_id)?;
             let path = match dm_raw.checked_add(1) {
                 Some(next) => format!(
                     "/v1/dms?limit=1&before={}",
@@ -479,16 +475,13 @@ pub(crate) async fn resolve_dm_for_read(
         }
     }
     match lookup {
-        DmLookupId::Channel(chn_id) => {
-            let mut err = CliError::local(
-                ErrorCode::NotFound,
-                format!("no active DM found for group `{chn_id}`"),
-            );
-            err.body = err.body.with_hint(format!(
-                "pass the `dm_...` ID from `hgy dm list`, or run `hgy group read {chn_id}` if this is a group"
-            ));
-            Err(err)
-        }
+        DmLookupId::Channel(chn_id) => Err(CliError::local(
+            ErrorCode::NotFound,
+            format!("no active DM found for group `{chn_id}`"),
+        )
+        .with_hint(format!(
+            "pass the `dm_...` ID from `hgy dm list`, or run `hgy group read {chn_id}` if this is a group"
+        ))),
         DmLookupId::Dm(dm_id) => Err(CliError::local(
             ErrorCode::NotFound,
             format!("DM `{dm_id}` not found"),
@@ -506,8 +499,7 @@ pub(crate) async fn render_pending_dm_read(
     no_filter: bool,
 ) -> Result<(), CliError> {
     if let Some(since_id) = since {
-        crate::parse_cli_typed_id(IdKind::Event, since_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Event, since_id)?;
         let mut err = CliError::local(
             ErrorCode::Conflict,
             format!(

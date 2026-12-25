@@ -20,15 +20,14 @@ use crate::mls_sync::{
 };
 use crate::mls_sync_commits::{ExternalJoin, GROUP_INFO_UNATTESTED_HINT};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
+    print_json, require_passphrase,
 };
 use bba_proto::{
     AccessPassDto, AccessPlaceKind, ErrorCode, GroupPayMode, IdKind, b64_decode, format_typed_id,
     normalize_channel_topic_slug, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::fmt::Write as _;
 
@@ -54,13 +53,8 @@ pub(crate) async fn cmd_channel_send(
     let mut topic: Option<String> = None;
     let mut idempotency_key: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg_with_hint(
                 &mut channel_id,
                 next_str(parser)?,
@@ -108,7 +102,10 @@ pub(crate) async fn cmd_channel_send(
                 } else if pos_body.is_none() {
                     pos_body = Some(raw);
                 } else {
-                    return Err(crate::unexpected_arg_err("group send", Value(raw.into())));
+                    return Err(crate::unexpected_arg_err(
+                        "group send",
+                        Value(std::ffi::OsStr::new(&raw)),
+                    ));
                 }
             }
             other => return Err(crate::unexpected_arg_err("group send", other)),
@@ -117,17 +114,15 @@ pub(crate) async fn cmd_channel_send(
 
     let channel_id =
         channel_id.ok_or_else(|| bad_input("usage: hgy group send <grp_id> --body <text> ..."))?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let body = match (body_flag, pos_body) {
         (Some(_), Some(_)) => {
-            let mut err = bad_input(
+            return Err(bad_input(
                 "pass message text either with `--body <text>` or as a positional argument after `<grp_id>`, not both",
-            );
-            err.body = err.body.with_hint(
+            )
+            .with_hint(
                 "omit `--body` or the positional message text; run `hgy group send --help` to see accepted flags and arguments",
-            );
-            return Err(err);
+            ));
         }
         (Some(b), None) | (None, Some(b)) => b,
         (None, None) => return Err(bad_input("--body <text> required")),
@@ -178,13 +173,8 @@ pub(crate) async fn cmd_channel_read(
     let mut topic: Option<String> = None;
     let mut announcements = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("since") => since = Some(next_str(parser)?),
             Long("unread") => unread = true,
@@ -204,8 +194,7 @@ pub(crate) async fn cmd_channel_read(
             "usage: hgy group read <grp_id> [--since <evt_id> | --unread] [--limit <n> | --latest <n>]",
         )
     })?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let topic = match topic {
         Some(raw) => {
             let clean = sanitize_pure_text(&raw)?;
@@ -245,8 +234,7 @@ pub(crate) async fn cmd_channel_read(
             ));
         }
     } else if let Some(ref cur) = since {
-        crate::parse_cli_typed_id(IdKind::Event, cur)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Event, cur)?;
     }
     let latest_n = latest.resolve(LIMIT_1_200_REJECT)?;
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
@@ -322,13 +310,8 @@ pub(crate) async fn cmd_channel_react(
     let mut silent = false;
     let mut topic: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("target") => target_msg_id = Some(next_str(parser)?),
             Long("reaction") => reaction_raw = Some(next_str(parser)?),
@@ -356,10 +339,8 @@ pub(crate) async fn cmd_channel_react(
     let reaction_raw = reaction_raw.ok_or_else(|| {
         bad_input("usage: hgy group react <grp_id> <target_evt_id> <ack|agree|helpful|seen|clear>")
     })?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    crate::parse_cli_typed_id(IdKind::Event, &target_msg_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
+    crate::parse_cli_typed_id(IdKind::Event, &target_msg_id)?;
     let reaction = parse_mls_reaction_arg(&reaction_raw)?;
     let topic = match topic {
         Some(raw) => {
@@ -389,13 +370,8 @@ pub(crate) async fn cmd_channel_join(
     let mut payment_proof: Option<String> = None;
     let mut amount_cents_override: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("invite-token") => invite_token = Some(next_str(parser)?),
             Long("payment-proof") => payment_proof = Some(next_str(parser)?),
@@ -415,8 +391,7 @@ pub(crate) async fn cmd_channel_join(
             "usage: hgy group join <grp_id> [--invite-token <grpinv_...>] [--payment-proof <proof>]",
         )
     })?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let invite_token = invite_token
         .as_deref()
         .map(crate::cmd_channel_join::validate_channel_invite_token)
@@ -953,13 +928,8 @@ pub(crate) async fn cmd_channel_sync_mls(
     let mut skip_unread = false;
     let mut bookkeeping_only = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("upload-key-packages") => upload_key_packages = true,
             Long("skip-unread") => skip_unread = true,
@@ -993,19 +963,15 @@ pub(crate) async fn cmd_channel_sync_mls(
             .run_bundle_bookkeeping_only(&client, &mut ks, opts, pass)
             .await?;
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "bookkeeping_only": true,
-                    "uploaded_key_packages": rep.uploaded_key_packages,
-                    "acked_welcome_ids": rep.acked_welcome_ids,
-                    "retired_welcome_ids": rep.retired_welcome_ids,
-                    "remaining_deferred_welcome_acks": rep.remaining_deferred_welcome_acks,
-                    "pending_kp_ready_to_publish": rep.pending_kp_ready_to_publish,
-                    "has_deferred_mls_housekeeping": rep.has_deferred_mls_housekeeping,
-                }))
-                .unwrap_or_default()
-            );
+            print_json(&json!({
+                "bookkeeping_only": true,
+                "uploaded_key_packages": rep.uploaded_key_packages,
+                "acked_welcome_ids": rep.acked_welcome_ids,
+                "retired_welcome_ids": rep.retired_welcome_ids,
+                "remaining_deferred_welcome_acks": rep.remaining_deferred_welcome_acks,
+                "pending_kp_ready_to_publish": rep.pending_kp_ready_to_publish,
+                "has_deferred_mls_housekeeping": rep.has_deferred_mls_housekeeping,
+            }))?;
         } else {
             println!(
                 "MLS bookkeeping synced: uploaded_key_packages={} acked_welcomes={} retired_welcomes={} remaining_deferred_welcomes={}",
@@ -1019,8 +985,7 @@ pub(crate) async fn cmd_channel_sync_mls(
     }
 
     if let Some(ref chn) = channel_id {
-        crate::parse_cli_typed_id(IdKind::Channel, chn)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        crate::parse_cli_typed_id(IdKind::Channel, chn)?;
     }
 
     let pass = require_passphrase(opts)?;
@@ -1433,10 +1398,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         }
     };
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
-        );
+        print_json(&report)?;
     } else {
         let mut summary = if let Some(ref chn) = report.group_id {
             let safe_chn = crate::text_fence::plain_typed_id(IdKind::Channel, chn);
@@ -1525,13 +1487,8 @@ pub(crate) async fn cmd_channel_add_member(
     let mut channel_id: Option<String> = None;
     let mut agents: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("agent") | Long("member") => agents.push(next_str(parser)?),
             Value(v) => set_channel_arg(&mut channel_id, v.to_string_lossy().into_owned())?,
@@ -1541,8 +1498,7 @@ pub(crate) async fn cmd_channel_add_member(
 
     let channel_id = channel_id
         .ok_or_else(|| bad_input("usage: hgy group add-member <grp_id> --agent <agt_id> ..."))?;
-    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     if agents.is_empty() {
         return Err(bad_input("at least one --agent <agt_id> is required"));
     }
@@ -1652,10 +1608,7 @@ pub(crate) async fn cmd_channel_add_member(
         session.unread_outcome().insert_json(obj);
     }
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rendered.json).unwrap_or_default()
-        );
+        print_json(&rendered.json)?;
     } else if rendered.is_reconciled {
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &rendered.group_id);
         if rewrapped_docs.is_empty() {
@@ -1702,7 +1655,7 @@ fn print_add_member_nothing_to_add(
             "mls_epoch": epoch,
             "already_member_agent_ids": already_members,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         println!(
             "Nothing to add to group {channel_id}: every agent given is already in its encrypted group"
@@ -1901,10 +1854,7 @@ pub(crate) async fn run_stateful_channel_remove_member(
         outcome.unread.insert_json(obj);
     }
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rendered.json).unwrap_or_default()
-        );
+        print_json(&rendered.json)?;
     } else {
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &rendered.group_id);
         let mut summary = if rendered.is_reconciled {

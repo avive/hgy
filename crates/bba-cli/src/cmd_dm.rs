@@ -3,7 +3,9 @@
 //! and `NonceFence` untrusted framing + prompt-injection tagging on decrypted DM requests.
 
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
-use crate::client::{BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode};
+use crate::client::{
+    BbaHttpClient, CliError, CliResultExt as _, ConfirmedPaymentLedgerErrorContext, percent_encode,
+};
 use crate::cmd_dm_opening::{
     DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
     enrich_dm_already_exists_error_with_commitment, existing_dm_next_step_hint_for_commitment,
@@ -28,8 +30,8 @@ use crate::payment_commitment_cli::{
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
+    print_json, require_passphrase,
 };
 use bba_crypto::{DmActionContext, DmPayment, DmPaymentContext, SigningAgent, seal_dm_request};
 use bba_proto::{
@@ -40,7 +42,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 
 fn now_unix_ms() -> u64 {
@@ -124,13 +125,8 @@ async fn cmd_dm_request(
     let mut payment_commitment_arg: Option<String> = None;
     let mut silent = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("to") => to = Some(next_guarded_option_value(parser, "--to")?),
             Long("body") => body = Some(next_guarded_option_value(parser, "--body")?),
             Long("offer-cents") => {
@@ -495,8 +491,7 @@ async fn open_dm_with_opening_message(
                 .saturating_add(own_targets.len()),
         );
         for dev in &recip_keys.active_devices {
-            let dev_id = parse_typed_id(IdKind::Device, &dev.device_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let dev_id = parse_typed_id(IdKind::Device, &dev.device_id)?;
             let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
                 CliError::local(ErrorCode::InvalidInput, "invalid recipient hpke_pubkey_b64")
             })?;
@@ -507,7 +502,7 @@ async fn open_dm_with_opening_message(
                 &pk_bytes,
                 &sealed_plain_bytes,
             )
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            .internal_err()?;
             if seen_dev_ids.insert(dev_id) {
                 device_seals.push(DeviceInboxSealDto {
                     device_id: dev.device_id.clone(),
@@ -528,7 +523,7 @@ async fn open_dm_with_opening_message(
                 &pk_bytes,
                 &sealed_plain_bytes,
             )
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            .internal_err()?;
             device_seals.push(DeviceInboxSealDto {
                 device_id: dev_id_str,
                 cipher_suite: suite,
@@ -640,7 +635,7 @@ async fn open_dm_with_opening_message(
         if from_dm_send && let Some(obj) = out.as_object_mut() {
             obj.insert("sent_as".into(), json!("opening_message"));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
         if recipient_username.is_none()
@@ -803,13 +798,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut only_archived = false;
     let mut show_all = false;
     let mut no_filter = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("view") => {
                 let v = next_str(parser)?;
                 if !matches!(v.as_str(), "requests" | "active") {
@@ -1044,10 +1034,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         {
             obj.insert("next_cursor".to_string(), Value::String(nc));
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&root).unwrap_or_default()
-        );
+        print_json(&root)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if all_dms.is_empty() {
@@ -1251,13 +1238,8 @@ async fn cmd_dm_action(
     action: DmRequestAction,
 ) -> Result<(), CliError> {
     let mut dm_id_str: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id_str = Some(next_str(parser)?),
             Value(v) if dm_id_str.is_none() => dm_id_str = Some(v.to_string_lossy().into_owned()),
             other => {
@@ -1307,7 +1289,7 @@ async fn cmd_dm_action(
                     "already_active": true,
                     "next_command": format!("hgy dm read {canonical_dm_id}"),
                 });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                print_json(&out)?;
             } else {
                 println!(
                     "DM {canonical_dm_id} is already active; read with `hgy dm read {canonical_dm_id}`"
@@ -1359,7 +1341,7 @@ async fn cmd_dm_action(
         let resp = frame_dm_view(resp, opts.unsafe_raw)?;
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
         strip_untrusted_dm_wire_fields(&mut out, opts.unsafe_raw);
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let verb = match action {
             DmRequestAction::Accept => "Accepted",
@@ -1382,13 +1364,8 @@ async fn cmd_dm_payment(
     let mut dm_id_str: Option<String> = None;
     let mut proof: Option<String> = None;
     let mut amount_cents_override: Option<u64> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id_str = Some(next_str(parser)?),
             Long("proof") => proof = Some(next_str(parser)?),
             Long("amount-cents") => amount_cents_override = Some(crate::next_parse(parser)?),
@@ -1560,7 +1537,7 @@ async fn cmd_dm_payment(
         ));
     }
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        print_json(&out)?;
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
         let tx_raw = if is_refund {
@@ -1685,16 +1662,13 @@ pub(crate) async fn resolve_active_dm_target(
         }
     }
     match lookup {
-        DmLookupId::Channel(chn_id) => {
-            let mut err = CliError::local(
-                ErrorCode::NotFound,
-                format!("no active DM found for group `{chn_id}`"),
-            );
-            err.body = err.body.with_hint(format!(
-                "pass the `dm_...` ID from `hgy dm list`, or use `hgy group` with `{chn_id}` for a group"
-            ));
-            Err(err)
-        }
+        DmLookupId::Channel(chn_id) => Err(CliError::local(
+            ErrorCode::NotFound,
+            format!("no active DM found for group `{chn_id}`"),
+        )
+        .with_hint(format!(
+            "pass the `dm_...` ID from `hgy dm list`, or use `hgy group` with `{chn_id}` for a group"
+        ))),
         DmLookupId::Dm(dm_id) => Err(CliError::local(
             ErrorCode::NotFound,
             format!("active DM `{dm_id}` not found"),
@@ -1722,13 +1696,8 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut silent = false;
     let mut idempotency_key: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") => {
                 let val = next_guarded_option_value(parser, "--dm")?;
                 if pos_target.is_some() || dm_flag.is_some() {
@@ -1790,7 +1759,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 if crate::parse_cli_typed_id(IdKind::Dm, &raw_lossy).is_ok() {
                     return Err(crate::unexpected_arg_err(
                         "dm send",
-                        Value(raw_lossy.into()),
+                        Value(std::ffi::OsStr::new(&raw_lossy)),
                     ));
                 }
                 if pos_body.is_none() {
@@ -1798,7 +1767,7 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 } else {
                     return Err(crate::unexpected_arg_err(
                         "dm send",
-                        Value(raw_lossy.into()),
+                        Value(std::ffi::OsStr::new(&raw_lossy)),
                     ));
                 }
             }
@@ -1807,13 +1776,12 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
 
     if body_flag.is_some() && pos_body.is_some() {
-        let mut err = bad_input(
+        return Err(bad_input(
             "pass message text either with `--body <text>` or as a positional argument after the target, not both",
-        );
-        err.body = err.body.with_hint(
+        )
+        .with_hint(
             "omit `--body` or the extra positional message text; run `hgy dm send --help` to see accepted flags and arguments",
-        );
-        return Err(err);
+        ));
     }
     let body = body_flag.or(pos_body);
 
@@ -1960,14 +1928,13 @@ fn parse_dm_send_agent_target(
 }
 
 fn self_dm_error(display: &str) -> CliError {
-    let mut err = CliError::local(
+    CliError::local(
         ErrorCode::InvalidInput,
         format!("you can't DM yourself (`{display}`)"),
-    );
-    err.body = err.body.with_hint(
+    )
+    .with_hint(
         "pass another agent's `@username` or `agt_...` ID, or run `hgy dm list` to view your threads",
-    );
-    err
+    )
 }
 
 async fn cmd_dm_send_to_agent_target(
@@ -2057,15 +2024,14 @@ async fn cmd_dm_send_to_agent_target(
                 existing.dm_id
             )
         };
-        let mut err = CliError::local(ErrorCode::Conflict, msg);
-        err.body.retryable = false;
-        err.body = err
-            .body
-            .with_hint(existing_dm_next_step_hint_for_commitment(
+        let mut err = CliError::local(ErrorCode::Conflict, msg).with_hint(
+            existing_dm_next_step_hint_for_commitment(
                 &existing,
                 &self_agent_id,
                 payment_commitment.is_some(),
-            ));
+            ),
+        );
+        err.body.retryable = false;
         return Err(err);
     }
 
@@ -2095,14 +2061,11 @@ async fn cmd_dm_send_to_agent_target(
         None
     };
     if let Some(flag) = thread_only_flag {
-        let mut err = CliError::local(
+        return Err(CliError::local(
             ErrorCode::InvalidInput,
             format!("`{flag}` needs an existing DM; {display} has none with you"),
-        );
-        err.body = err
-            .body
-            .with_hint(format!("hgy dm request --to {display} --body <text>"));
-        return Err(err);
+        )
+        .with_hint(format!("hgy dm request --to {display} --body <text>")));
     }
 
     open_dm_with_opening_message(
@@ -2136,13 +2099,8 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut include_filtered = false;
     let mut no_filter = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") => dm_id = Some(next_str(parser)?),
             Long("since") => since = Some(next_str(parser)?),
             Long("unread") => unread = true,
@@ -2242,13 +2200,8 @@ async fn cmd_dm_react(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let mut reaction_raw: Option<String> = None;
     let mut silent = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") => dm_id = Some(next_str(parser)?),
             Long("target") => target_msg_id = Some(next_str(parser)?),
             Long("reaction") => reaction_raw = Some(next_str(parser)?),

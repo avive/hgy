@@ -3,7 +3,7 @@
 //! DM messages (`hgy dm schedule|scheduled|cancel-scheduled`).
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_dm::resolve_active_dm_target;
 use crate::cmd_mutes::mutate_dm_prefs_state;
 use crate::hooks_runtime::now_unix_ms;
@@ -16,8 +16,8 @@ use crate::mls_sync::{
     MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error, is_mls_epoch_conflict,
 };
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
+    print_json, require_passphrase,
 };
 use bba_crypto::{CancelScheduledDmContext, ScheduleDmContext, sha384};
 use bba_proto::{
@@ -27,7 +27,6 @@ use bba_proto::{
     ScheduleDmMessageRequestDto, ScheduledDmViewDto, b64_encode, parse_mute_duration_ms,
     parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 use std::path::Path;
 
@@ -40,8 +39,7 @@ async fn lookup_active_dm_channel_id(
 ) -> Result<Option<String>, CliError> {
     // `GET /v1/dms?view=active` scans newest-first strictly below `before` (`max_dm_id = before - 1`),
     // so `before = dm_id + 1` with `limit = 1` resolves the backing channel ID in O(1).
-    let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, dm_id)?;
     let path = match dm_raw.checked_add(1) {
         Some(next) => format!(
             "/v1/dms?view=active&limit=1&before={}",
@@ -72,13 +70,8 @@ pub(crate) async fn cmd_dm_archive(
 ) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
     let mut stay_archived = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id = Some(next_str(parser)?),
             Long("stay-archived") => stay_archived = true,
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
@@ -87,8 +80,7 @@ pub(crate) async fn cmd_dm_archive(
     }
     let dm_id =
         dm_id.ok_or_else(|| bad_input("usage: hgy dm archive <dm_id> [--stay-archived]"))?;
-    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -137,21 +129,15 @@ pub(crate) async fn cmd_dm_unarchive(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id = Some(next_str(parser)?),
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("dm unarchive", other)),
         }
     }
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm unarchive <dm_id>"))?;
-    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -187,13 +173,8 @@ pub(crate) async fn cmd_dm_mute(
 ) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
     let mut duration_str = "forever".to_string();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id = Some(next_str(parser)?),
             Long("duration") => duration_str = next_str(parser)?,
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
@@ -202,8 +183,7 @@ pub(crate) async fn cmd_dm_mute(
     }
     let dm_id = dm_id
         .ok_or_else(|| bad_input("usage: hgy dm mute <dm_id> [--duration 24h|7d|30d|forever]"))?;
-    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
     let duration_ms = parse_mute_duration_ms(&duration_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
@@ -260,21 +240,15 @@ pub(crate) async fn cmd_dm_unmute(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id = Some(next_str(parser)?),
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("dm unmute", other)),
         }
     }
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm unmute <dm_id>"))?;
-    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -324,13 +298,8 @@ pub(crate) async fn cmd_dm_schedule(
     let mut silent = false;
     let mut idempotency_key: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") => dm_id = Some(next_str(parser)?),
             Long("deliver-at") | Long("deliver-at-ms") => deliver_at_ms = Some(next_parse(parser)?),
             Long("body") => body = Some(next_str(parser)?),
@@ -354,8 +323,7 @@ pub(crate) async fn cmd_dm_schedule(
     let dm_id = dm_id.ok_or_else(|| {
         bad_input("usage: hgy dm schedule <dm_id> --deliver-at <unix_ms> --body <text> ...")
     })?;
-    let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
     let deliver_at_ms =
         deliver_at_ms.ok_or_else(|| bad_input("--deliver-at <unix_ms> required"))?;
     let body = body.ok_or_else(|| bad_input("--body <text> required"))?;
@@ -396,8 +364,7 @@ pub(crate) async fn cmd_dm_schedule(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let mut session = MlsSession::open(opts, &ks, pass)?;
@@ -434,7 +401,7 @@ pub(crate) async fn cmd_dm_schedule(
                                     format!("decode persisted scheduled DM receipt: {e}"),
                                 )
                             })?;
-                        print_scheduled_dm_confirmation(opts, &resp);
+                        print_scheduled_dm_confirmation(opts, &resp)?;
                         return Ok(());
                     }
                     Some(pending)
@@ -471,10 +438,8 @@ pub(crate) async fn cmd_dm_schedule(
             "unexpected non-DM target resolving active DM",
         ));
     };
-    let channel_raw = parse_typed_id(IdKind::Channel, &channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let peer_raw = parse_typed_id(IdKind::Agent, &peer_agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = parse_typed_id(IdKind::Channel, &channel_id)?;
+    let peer_raw = parse_typed_id(IdKind::Agent, &peer_agent_id)?;
 
     session.register_dm_channel_mapping(&channel_id, &dm_id);
     let next_read_cmd = format!("hgy dm read {dm_id} --unread");
@@ -567,7 +532,7 @@ pub(crate) async fn cmd_dm_schedule(
                     &dev_signer,
                     &payload_bytes,
                 )
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let mut req = ScheduleDmMessageRequestDto {
                 mls_epoch: cur_epoch,
                 cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
@@ -694,7 +659,7 @@ pub(crate) async fn cmd_dm_schedule(
                     );
                 }
                 session.save(pass)?;
-                print_scheduled_dm_confirmation(opts, &resp);
+                print_scheduled_dm_confirmation(opts, &resp)?;
                 return Ok(());
             }
             Err(err) if bundle_managed && err.body.code == ErrorCode::Conflict => {
@@ -772,21 +737,15 @@ pub(crate) async fn cmd_dm_scheduled(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") | Long("id") => dm_id = Some(next_str(parser)?),
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("dm scheduled", other)),
         }
     }
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm scheduled <dm_id>"))?;
-    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -796,10 +755,7 @@ pub(crate) async fn cmd_dm_scheduled(
         .authed_get_json(&path, &mut ks, &opts.keystore_path, pass)
         .await?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&items).unwrap_or_default()
-        );
+        print_json(&items)?;
     } else if items.is_empty() {
         println!("No scheduled messages found.");
     } else {
@@ -823,13 +779,8 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
 ) -> Result<(), CliError> {
     let mut dm_id: Option<String> = None;
     let mut sched_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("dm") => dm_id = Some(next_str(parser)?),
             Long("scheduled-id") | Long("id") => sched_id = Some(next_str(parser)?),
             Value(v) if dm_id.is_none() => dm_id = Some(v.to_string_lossy().into_owned()),
@@ -841,10 +792,8 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
         dm_id.ok_or_else(|| bad_input("usage: hgy dm cancel-scheduled <dm_id> <evt_id>"))?;
     let sched_id =
         sched_id.ok_or_else(|| bad_input("usage: hgy dm cancel-scheduled <dm_id> <evt_id>"))?;
-    let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let sched_raw = crate::parse_cli_typed_id(IdKind::Event, &sched_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
+    let sched_raw = crate::parse_cli_typed_id(IdKind::Event, &sched_id)?;
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
@@ -852,8 +801,7 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)?;
 
     let mut req = CancelScheduledDmRequestDto::default();
     sign_request_with_device(
@@ -882,10 +830,7 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
         let _ = session.save(pass);
     }
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        print_json(&resp)?;
     } else {
         let sched_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.scheduled_id);
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
@@ -897,22 +842,25 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
     Ok(())
 }
 
-fn print_scheduled_dm_confirmation(opts: &GlobalOpts, resp: &ScheduledDmViewDto) {
+fn print_scheduled_dm_confirmation(
+    opts: &GlobalOpts,
+    resp: &ScheduledDmViewDto,
+) -> Result<(), CliError> {
     if opts.json_output {
-        println!("{}", serde_json::to_string_pretty(resp).unwrap_or_default());
-    } else {
-        let sched_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.scheduled_id);
-        let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
-        let deliver_at = crate::http_date::format_iso8601_utc_ms_or_never(resp.deliver_at_ms);
-        let timer = crate::mls_chat::format_mls_timer_clauses(
-            resp.delete_after_read_ms,
-            resp.expires_in_ms,
-            None,
-        );
-        if timer.is_empty() {
-            println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at})");
-        } else {
-            println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at}; {timer})");
-        }
+        return print_json(resp);
     }
+    let sched_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.scheduled_id);
+    let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
+    let deliver_at = crate::http_date::format_iso8601_utc_ms_or_never(resp.deliver_at_ms);
+    let timer = crate::mls_chat::format_mls_timer_clauses(
+        resp.delete_after_read_ms,
+        resp.expires_in_ms,
+        None,
+    );
+    if timer.is_empty() {
+        println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at})");
+    } else {
+        println!("Scheduled DM {sched_id} in {dm_id} (deliver_at={deliver_at}; {timer})");
+    }
+    Ok(())
 }
