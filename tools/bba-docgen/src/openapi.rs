@@ -312,7 +312,7 @@ fn success_response(
             (Method::Get, "/hgy/{version}/{file}") => (
                 "200".to_string(),
                 json!({
-                    "description": "OK — an immutable, ML-DSA-87-verified `hgy` release file (`application/gzip` for `.tar.gz` archives, `text/markdown; charset=utf-8` for `SKILL.md`, `text/plain; charset=utf-8` for `install.sh`, `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, and `RELEASE_SIGNING_KEY.pub`, or `application/json` for optional `HGY-PROVENANCE.json`).",
+                    "description": "OK — an immutable, ML-DSA-87-verified `hgy` release file (`application/gzip` for `.tar.gz` archives, `text/markdown; charset=utf-8` for `SKILL.md`, `text/plain; charset=utf-8` for `install.sh`, `SHA384SUMS`, `SHA384SUMS.mldsa87.sig`, `RELEASE_SIGNING_KEY.pub`, and `RELEASE_SIGNING_KEY.pub.pem` in releases that have it, or `application/json` for optional `HGY-PROVENANCE.json`).",
                     "headers": {
                         "Cache-Control": {
                             "description": "Always `public, max-age=31536000, immutable`.",

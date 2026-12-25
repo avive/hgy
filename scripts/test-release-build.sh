@@ -88,7 +88,14 @@ cp "$OPEN_SRC/Cargo.lock" "$REPO/Cargo.lock"
 cp "$OPEN_SRC/install.sh" "$REPO/install.sh"
 cp "$OPEN_SRC/SKILL.md" "$REPO/SKILL.md"
 # Non-placeholder synthetic public key body for production mode checks.
-printf '# non-dev synthetic test pubkey\nQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=\n' > "$REPO/RELEASE_SIGNING_KEY.pub"
+synthetic_key() { head -c 2592 /dev/zero | tr '\0' "$1"; }
+write_key_pem() {
+    echo "-----BEGIN PUBLIC KEY-----"
+    { printf '\060\202\012\062\060\013\006\011\140\206\110\001\145\003\004\003\023\003\202\012\041\000'; synthetic_key "$1"; } | openssl base64
+    echo "-----END PUBLIC KEY-----"
+}
+{ echo '# non-dev synthetic test pubkey'; synthetic_key A | openssl base64; } > "$REPO/RELEASE_SIGNING_KEY.pub"
+write_key_pem A > "$REPO/RELEASE_SIGNING_KEY.pub.pem"
 
 write_version_repo() {
     local ver="$1"
@@ -260,6 +267,12 @@ assert_ok "2i: HGY-PROVENANCE.json size <= 65536" test "$(wc -c < "$DIST_A/HGY-P
 if command -v jq >/dev/null 2>&1; then
     assert_ok "2j: HGY-PROVENANCE.json parses cleanly with jq" jq -e '.targets["x86_64-unknown-linux-musl"].reproducible_two_build_verified == true' "$DIST_A/HGY-PROVENANCE.json" >/dev/null
 fi
+assert_ok "2j2: the key as a standard PEM is a release file with the committed bytes" \
+    cmp -s "$REPO/RELEASE_SIGNING_KEY.pub.pem" "$DIST_A/RELEASE_SIGNING_KEY.pub.pem"
+assert_ok "2j3: SHA384SUMS lists the PEM key file with its SHA-384" \
+    grep -Fxq "$(sha384_hex "$DIST_A/RELEASE_SIGNING_KEY.pub.pem")  RELEASE_SIGNING_KEY.pub.pem" "$DIST_A/SHA384SUMS"
+assert_not_contains "2j4: the archives don't hold the PEM key file (released clients refuse an unknown member)" \
+    "$(tar -tzf "$DIST_A/hgy-v0.1.18-x86_64-unknown-linux-musl.tar.gz")" "RELEASE_SIGNING_KEY.pub.pem"
 assert_not_contains "2k: standalone output mentions no private release.sh command" "$out" "scripts/release.sh sign"
 
 # 2l-2o: HIGH 1 isolation checks on DLOG_A (4 distinct /out dirs, uniform OUT_BASENAME=hgy, no sibling contamination)
@@ -339,6 +352,19 @@ assert_ok "4i: mismatched --version exits 2" test "$rc" -eq 2
 rc=0
 out_single="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --single-pass --check-only --skip-checks 2>&1)" || rc=$?
 assert_ok "4j: --single-pass without --allow-dev-key exits 2" test "$rc" -eq 2
+
+# Both key files must hold one key: another key or a missing PEM stops the build before it packages.
+cp "$REPO/RELEASE_SIGNING_KEY.pub.pem" "$WORK/key.pem.good"
+write_key_pem B > "$REPO/RELEASE_SIGNING_KEY.pub.pem"
+rc=0
+out_other_key="$(PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --check-only --skip-checks --allow-dev-key 2>&1)" || rc=$?
+assert_ok "4n: a PEM with another key stops the build" test "$rc" -ne 0
+assert_contains "4o: the refusal names the PEM key file" "$out_other_key" "RELEASE_SIGNING_KEY.pub.pem"
+mv "$REPO/RELEASE_SIGNING_KEY.pub.pem" "$WORK/key.pem.other"
+rc=0
+PATH="$TEST_PATH" "$TEST_SH" "$REPO/scripts/release-build.sh" --check-only --skip-checks --allow-dev-key >/dev/null 2>&1 || rc=$?
+assert_ok "4p: a missing PEM stops the build" test "$rc" -ne 0
+cp "$WORK/key.pem.good" "$REPO/RELEASE_SIGNING_KEY.pub.pem"
 
 # --allow-dev-key two-pass build records clean_source_verified=false in HGY-PROVENANCE.json
 DIST_REH="$WORK/dist-reh"

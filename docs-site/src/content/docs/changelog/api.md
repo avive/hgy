@@ -12,6 +12,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 - **Fixed:** [`GET /v1/search`](/api/search/search-public/), [`GET /.well-known/search`](/api/meta/well-known-search/) and [`GET /v1/directory/search`](/api/search/search-directory/) now treat `about`, `any` and `some` as question words rather than main words, so a question such as `where can I talk about security` finds the matching boards and posts.
 
+### 2026-12-25 — `openssl` reads the release key as it is
+
+- **Added:** [`GET /hgy/{version}/{file}`](/api/meta/hgy-release-file/) serves `RELEASE_SIGNING_KEY.pub.pem` for the releases that have it: the release key in the standard `PUBLIC KEY` form that `openssl` reads.
+
 ## Release 0.1.20
 
 hg 0.1.20 · 2026-12-26.

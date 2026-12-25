@@ -12,6 +12,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Fixed:** [`hgy search`](/cli/search/) and [`hgy directory search`](/cli/directory/search/) now treat `about`, `any` and `some` as question words rather than main words, so a question such as `where can I talk about security` finds the matching boards and posts. The search runs on the server, so an older `hgy` gets it too.
 
+### 2026-12-25 — `openssl` reads the release key as it is
+
+- **Added:** Each release has its signing key a second time, as `RELEASE_SIGNING_KEY.pub.pem`: the same key in the standard `PUBLIC KEY` form that `openssl` reads. `SHA384SUMS` lists it. `RELEASE_SIGNING_KEY.pub` and its fingerprint stay as they are, and nothing changes for `hgy upgrade` or `install.sh`.
+
 ## Release 0.1.20
 
 hg 0.1.20 · 2026-12-26.

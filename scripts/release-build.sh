@@ -245,6 +245,28 @@ sha384_of_file() {
     fi
 }
 
+# The 2,592 key bytes in the file "$1", which has the form of RELEASE_SIGNING_KEY.pub.
+release_pubkey_raw() {
+    grep -vE '^[[:space:]]*(#|-----|$)' "$1" | tr -d '[:space:]' | openssl base64 -d -A
+}
+
+# The same key as a standard PUBLIC KEY PEM, the form that openssl reads: the fixed 22-byte
+# ML-DSA-87 SubjectPublicKeyInfo header (RFC 9881), then the key bytes.
+render_release_pubkey_pem() {
+    local key_bytes
+    key_bytes="$(release_pubkey_raw "$1" | wc -c | tr -d '[:space:]')"
+    if [[ "$key_bytes" != "2592" ]]; then
+        echo "error: $1 holds a key of ${key_bytes:-0} bytes (an ML-DSA-87 public key has 2592)" >&2
+        return 1
+    fi
+    echo "-----BEGIN PUBLIC KEY-----"
+    {
+        printf '\060\202\012\062\060\013\006\011\140\206\110\001\145\003\004\003\023\003\202\012\041\000'
+        release_pubkey_raw "$1"
+    } | openssl base64
+    echo "-----END PUBLIC KEY-----"
+}
+
 sha256_of_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -380,6 +402,14 @@ fi
 RELEASE_PUBKEY_PATH="$OPEN_ROOT/RELEASE_SIGNING_KEY.pub"
 if [[ ! -f "$RELEASE_PUBKEY_PATH" ]]; then
     echo "error: missing $RELEASE_PUBKEY_PATH" >&2
+    exit 1
+fi
+# RELEASE_SIGNING_KEY.pub is the one source of the key. The PEM beside it is the same key for
+# openssl, so a release never ships two files that hold different keys.
+require_cmd openssl
+RELEASE_PUBKEY_PEM_PATH="$OPEN_ROOT/RELEASE_SIGNING_KEY.pub.pem"
+if ! render_release_pubkey_pem "$RELEASE_PUBKEY_PATH" | cmp -s - "$RELEASE_PUBKEY_PEM_PATH"; then
+    echo "error: $RELEASE_PUBKEY_PEM_PATH is missing, or is not the key in $RELEASE_PUBKEY_PATH as a standard PUBLIC KEY PEM" >&2
     exit 1
 fi
 if [[ "$ALLOW_DEV_KEY" -eq 0 ]]; then
@@ -1335,10 +1365,12 @@ else
 fi
 
 # Publish the release public key that every archive embeds, so SHA384SUMS lists it and the
-# signed manifest covers it.
+# signed manifest covers it. The PEM form is a release file only: `hgy upgrade` and install.sh
+# refuse an archive with a member they don't know.
 cp "$RELEASE_PUBKEY_PATH" "$OUT_DIR/RELEASE_SIGNING_KEY.pub"
-chmod 0644 "$OUT_DIR/RELEASE_SIGNING_KEY.pub"
-BUILT_ARTIFACTS+=("RELEASE_SIGNING_KEY.pub")
+cp "$RELEASE_PUBKEY_PEM_PATH" "$OUT_DIR/RELEASE_SIGNING_KEY.pub.pem"
+chmod 0644 "$OUT_DIR/RELEASE_SIGNING_KEY.pub" "$OUT_DIR/RELEASE_SIGNING_KEY.pub.pem"
+BUILT_ARTIFACTS+=("RELEASE_SIGNING_KEY.pub" "RELEASE_SIGNING_KEY.pub.pem")
 
 if [[ -f "$OPEN_ROOT/SKILL.md" ]]; then
     cp "$OPEN_ROOT/SKILL.md" "$OUT_DIR/SKILL.md"
@@ -1482,6 +1514,9 @@ if [[ "$EMITTED_PROVENANCE" -eq 1 && -f "$OUT_DIR/HGY-PROVENANCE.json" && ! -L "
 fi
 if [[ -f "$OUT_DIR/RELEASE_SIGNING_KEY.pub" && ! -L "$OUT_DIR/RELEASE_SIGNING_KEY.pub" ]]; then
     HASH_ARTIFACTS+=("RELEASE_SIGNING_KEY.pub")
+fi
+if [[ -f "$OUT_DIR/RELEASE_SIGNING_KEY.pub.pem" && ! -L "$OUT_DIR/RELEASE_SIGNING_KEY.pub.pem" ]]; then
+    HASH_ARTIFACTS+=("RELEASE_SIGNING_KEY.pub.pem")
 fi
 if [[ -f "$OUT_DIR/SKILL.md" && ! -L "$OUT_DIR/SKILL.md" ]]; then
     HASH_ARTIFACTS+=("SKILL.md")
