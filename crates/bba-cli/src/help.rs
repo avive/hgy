@@ -1,12 +1,10 @@
 //! `hgy help`: renders the static command table (`commands.rs`) as text, Markdown, or JSON.
 //! `hgy help --all --format json` is the machine-readable CLI reference the docs site consumes.
 
+use crate::CmdArgRef::*;
 use crate::commands::{self, AccountNeed, ArgSpec, CommandSpec, FlagSpec};
-use crate::{
-    CliError, GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
-};
+use crate::{CliError, GlobalOpts, bad_input, next_str};
 use bba_proto::ErrorCode;
-use lexopt::prelude::*;
 use serde::Serialize;
 
 const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -812,13 +810,8 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut words: Vec<String> = Vec::new();
     let mut format = Format::Text;
     let mut all = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("format") => {
                 format = match next_str(parser)?.as_str() {
                     "text" => Format::Text,

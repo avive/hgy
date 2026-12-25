@@ -2,15 +2,13 @@
 //! [<topic>]` (offline) and `hgy version [--check] [--json]` (reads the cached server check by
 //! default; `--check` makes one accountless `GET /v1`). Nothing here opens a browser.
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, canonicalize_origin_best_effort};
 use crate::commands;
-use crate::{
-    CliError, GlobalOpts, apply_global_flag, bad_input, detect_global_flag, parse_arg_err,
-};
+use crate::{CliError, GlobalOpts, bad_input};
 use bba_proto::docs::{docs_url, error_doc_url};
 use bba_proto::versions::VersionSkewStatus;
 use bba_proto::{ErrorCode, ErrorNetworkDetailsDto};
-use lexopt::prelude::*;
 use serde_json::json;
 
 const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -273,13 +271,8 @@ fn resolve(topic: &str) -> Result<DocsMatch, Vec<String>> {
 /// `hgy docs [<topic>]`: prints docs URLs only.
 pub(crate) fn cmd_docs(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut words: Vec<String> = Vec::new();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => words.push(v.to_string_lossy().into_owned()),
             other => return Err(crate::unexpected_arg_err("docs", other)),
         }
@@ -350,9 +343,8 @@ pub(crate) fn cmd_docs(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             }
             Ok(())
         }
-        Err(suggestions) => {
-            let mut err = bad_input(format!("no docs topic `{topic}`"));
-            err.body.hint = Some(if suggestions.is_empty() {
+        Err(suggestions) => Err(bad_input(format!("no docs topic `{topic}`")).with_hint(
+            if suggestions.is_empty() {
                 format!(
                     "try a section ({}), a command path such as `market post`, or an error code such as `RATE_LIMITED`; index: hgy docs",
                     SECTIONS
@@ -363,9 +355,8 @@ pub(crate) fn cmd_docs(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
                 )
             } else {
                 format!("did you mean: {}?", suggestions.join(", "))
-            });
-            Err(err)
-        }
+            },
+        )),
     }
 }
 
@@ -416,13 +407,8 @@ pub(crate) async fn cmd_version(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut check = false;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("check") => check = true,
             other => return Err(crate::unexpected_arg_err("version", other)),
         }

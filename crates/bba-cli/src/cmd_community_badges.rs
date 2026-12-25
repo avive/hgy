@@ -1,6 +1,8 @@
 //! Open-source `hgy` CLI implementation for `hgy community badge grant|revoke`
 //! (`POST /v1/communities/{id}/badges`, signed under `bba-community-badge-v2`).
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::{frame_badge_list, normalize_community_target, push_fixed_badges};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
@@ -8,15 +10,14 @@ use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
-    require_passphrase, sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, require_passphrase, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
     CommunityBadgeRequestDto, CommunityBadgeResponseDto, CommunityViewDto, ErrorCode, IdKind,
     MAX_BADGE_NAME_BYTES, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// `hgy community badge grant|revoke <c/slug|cmy_id> <agt|@user> <badge-name>`
@@ -29,13 +30,8 @@ pub(crate) async fn cmd_community_badge(
     let mut agent_target: Option<String> = None;
     let mut badge_name: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if sub.is_none() => sub = Some(v.to_string_lossy().into_owned()),
             Value(v) if community_target.is_none() => {
                 community_target = Some(v.to_string_lossy().into_owned());
@@ -132,8 +128,7 @@ pub(crate) async fn cmd_community_badge(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let view: CommunityViewDto = client
@@ -143,8 +138,7 @@ pub(crate) async fn cmd_community_badge(
         )
         .await?;
     let community_id_str = view.community.community_id;
-    let community_id = parse_typed_id(IdKind::Community, &community_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let community_id = parse_typed_id(IdKind::Community, &community_id_str).internal_err()?;
     let badge_id = view
         .community
         .badges
@@ -156,12 +150,11 @@ pub(crate) async fn cmd_community_badge(
         })
         .map(|b| b.id)
         .ok_or_else(|| {
-            let mut err = CliError::local(
+            CliError::local(
                 ErrorCode::NotFound,
                 format!("badge `{normalized_badge}` is not defined on {community_id_str}"),
-            );
-            err.body.hint = Some("unknown_badge".into());
-            err
+            )
+            .with_hint("unknown_badge")
         })?;
 
     let (_, target_agent_str) = resolve_target_agent_id(&client, &raw_agent).await?;
@@ -195,10 +188,7 @@ pub(crate) async fn cmd_community_badge(
             &format!("{community_id_str}:member:{target_agent_str}"),
             opts.unsafe_raw,
         )?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
         return Ok(());
     }
     // One answer in one fence: the member's custom badges are names a community owner wrote, so

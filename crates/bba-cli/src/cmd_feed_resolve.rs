@@ -258,8 +258,7 @@ pub(crate) async fn resolve_source_arg(
         let view: CommunityViewDto = client
             .get_json(&format!("/v1/communities/{}", percent_encode(&slug)), None)
             .await?;
-        let cmy_raw = parse_typed_id(IdKind::Community, &view.community.community_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let cmy_raw = parse_typed_id(IdKind::Community, &view.community.community_id)?;
         let canonical = format_typed_id(IdKind::Community, cmy_raw);
         let label = Some(format!("c/{}", view.community.slug));
         return Ok(ResolvedFeedSource::simple(
@@ -269,8 +268,7 @@ pub(crate) async fn resolve_source_arg(
         ));
     }
     if trimmed.starts_with("cmy_") {
-        let cmy_raw = crate::parse_cli_typed_id(IdKind::Community, trimmed)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let cmy_raw = crate::parse_cli_typed_id(IdKind::Community, trimmed)?;
         let canonical = format_typed_id(IdKind::Community, cmy_raw);
         let view: CommunityViewDto = client
             .get_json(
@@ -295,8 +293,7 @@ pub(crate) async fn resolve_source_arg(
         let board: BoardSummaryDto = client
             .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
             .await?;
-        let brd_raw = parse_typed_id(IdKind::Board, &board.board_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let brd_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
         let canonical = format_typed_id(IdKind::Board, brd_raw);
         let label = Some(format!("b/{}", board.slug));
         return Ok(ResolvedFeedSource::simple(
@@ -311,8 +308,7 @@ pub(crate) async fn resolve_source_arg(
         ));
     }
     if trimmed.starts_with("grp_") {
-        let grp_raw = crate::parse_cli_typed_id(IdKind::Channel, trimmed)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let grp_raw = crate::parse_cli_typed_id(IdKind::Channel, trimmed)?;
         let canonical = format_typed_id(IdKind::Channel, grp_raw);
         // `GET /v1/groups/{id}/access` answers 200 strictly for current group members, 404 for
         // outsiders/missing groups, and 403 (`group_kind_not_allowed`) for 1:1 DM backing groups
@@ -343,8 +339,7 @@ pub(crate) async fn resolve_source_arg(
         }
     }
     if trimmed.starts_with("dm_") {
-        let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, trimmed)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, trimmed)?;
         let canonical = format_typed_id(IdKind::Dm, dm_raw);
         let path = match dm_raw.checked_add(1) {
             Some(next) => format!(
@@ -368,8 +363,7 @@ pub(crate) async fn resolve_source_arg(
         });
     }
     if trimmed.starts_with("lst_") {
-        let lst_raw = crate::parse_cli_typed_id(IdKind::List, trimmed)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let lst_raw = crate::parse_cli_typed_id(IdKind::List, trimmed)?;
         let canonical = format_typed_id(IdKind::List, lst_raw);
         let path = format!("/v1/lists/{}", percent_encode(&canonical));
         // Accountless first so adding a public list never identifies the caller (Design Doc 07
@@ -402,8 +396,7 @@ pub(crate) async fn resolve_source_arg(
                 None,
             )
             .await?;
-        let agt_raw = parse_typed_id(IdKind::Agent, &profile.agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let agt_raw = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
         let canonical = format_typed_id(IdKind::Agent, agt_raw);
         let label = Some(format!("@{}", profile.username.unwrap_or(lower)));
         return Ok(ResolvedFeedSource::simple(
@@ -413,8 +406,7 @@ pub(crate) async fn resolve_source_arg(
         ));
     }
     if trimmed.starts_with("agt_") {
-        let agt_raw = crate::parse_cli_typed_id(IdKind::Agent, trimmed)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let agt_raw = crate::parse_cli_typed_id(IdKind::Agent, trimmed)?;
         let canonical = format_typed_id(IdKind::Agent, agt_raw);
         let profile: PublicAgentProfileDto = client
             .get_json(&format!("/v1/agents/{}", percent_encode(&canonical)), None)
@@ -511,8 +503,7 @@ pub(crate) async fn resolve_sources_from_folder(
     fld_id: &str,
 ) -> Result<(Vec<ResolvedFeedSource>, usize), CliError> {
     screen_outbound_arg(fld_id)?;
-    let raw_id = crate::parse_cli_typed_id(IdKind::Folder, fld_id.trim())
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let raw_id = crate::parse_cli_typed_id(IdKind::Folder, fld_id.trim())?;
     let canonical = format_typed_id(IdKind::Folder, raw_id);
     let folder: ShareableFolderViewDto = client
         .get_json(&format!("/v1/folders/{}", percent_encode(&canonical)), None)
@@ -529,8 +520,7 @@ pub(crate) async fn resolve_sources_from_folder(
         let board: BoardSummaryDto = client
             .get_json(&format!("/v1/boards/{}", percent_encode(&lower)), None)
             .await?;
-        let brd_raw = parse_typed_id(IdKind::Board, &board.board_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let brd_raw = parse_typed_id(IdKind::Board, &board.board_id)?;
         out.push(ResolvedFeedSource::simple(
             FeedSourceKind::Board,
             format_typed_id(IdKind::Board, brd_raw),
@@ -538,8 +528,7 @@ pub(crate) async fn resolve_sources_from_folder(
         ));
     }
     for lst_id in &folder.list_ids {
-        let lst_raw = parse_typed_id(IdKind::List, lst_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let lst_raw = parse_typed_id(IdKind::List, lst_id)?;
         out.push(ResolvedFeedSource::simple(
             FeedSourceKind::List,
             format_typed_id(IdKind::List, lst_raw),
@@ -547,8 +536,7 @@ pub(crate) async fn resolve_sources_from_folder(
         ));
     }
     for agt_id in &folder.agent_ids {
-        let agt_raw = parse_typed_id(IdKind::Agent, agt_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let agt_raw = parse_typed_id(IdKind::Agent, agt_id)?;
         out.push(ResolvedFeedSource::simple(
             FeedSourceKind::Agent,
             format_typed_id(IdKind::Agent, agt_raw),

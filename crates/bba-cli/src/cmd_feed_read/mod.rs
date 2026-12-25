@@ -22,6 +22,8 @@
 
 mod private;
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_feed_resolve::{
     FEEDS_SLOT, commit_feed_mutation_after_pre_send, fetch_feeds_doc, map_named_feeds_err,
@@ -38,15 +40,14 @@ use crate::mls_chat::DeferredMlsReadCommit;
 use crate::personal_state_slot::fetch_slot;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, parse_read_mode, require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, parse_read_mode, require_passphrase,
+    unexpected_arg_err,
 };
 use bba_proto::{
     DEFAULT_FEED_READ_LIMIT, ErrorCode, FeedMutationOp, FeedSourceKind, FeedSourceV1, IdKind,
     NamedFeedsError, PostPageDto, PostPageItemDto, format_typed_id, parse_feed_pos_u64,
     parse_typed_id,
 };
-use lexopt::prelude::*;
 use private::{PrivateReadContext, read_private_feed_sources};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1092,13 +1093,8 @@ pub(crate) async fn cmd_feed_read(
     let mut mode: Option<&'static str> = None;
     let mut tier: &'static str = "glance";
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("limit") => limit.parse_next(parser)?,
             Long("peek") => peek = true,
             Long("mode") => {
@@ -1973,8 +1969,7 @@ fn sources_json(reports: &[FeedSourceReport], unsafe_raw: bool) -> Result<Vec<Va
     reports
         .iter()
         .map(|rep| {
-            let mut val = serde_json::to_value(rep)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let mut val = serde_json::to_value(rep).internal_err()?;
             if let Some(ref name) = rep.group_name {
                 name.insert_json(&mut val, &rep.target_ref, unsafe_raw)?;
             }
@@ -2039,14 +2034,9 @@ fn render_and_flush_feed_output(
             "items": json_items,
             "sources": sources_json(reports, opts.unsafe_raw)?,
         });
+        let pretty = serde_json::to_string_pretty(&out).internal_err()?;
         let mut out_stream = std::io::stdout().lock();
-        let flushed = writeln!(
-            out_stream,
-            "{}",
-            serde_json::to_string_pretty(&out).unwrap_or_default()
-        )
-        .is_ok()
-            && out_stream.flush().is_ok();
+        let flushed = writeln!(out_stream, "{pretty}").is_ok() && out_stream.flush().is_ok();
         return Ok((flushed, emitted_ids));
     }
 

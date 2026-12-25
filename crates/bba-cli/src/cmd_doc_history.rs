@@ -10,23 +10,23 @@
 //! every recovered plaintext through Stage-0 pure-text validation, local prompt-injection scanning,
 //! `[post_decrypt]` hook screening, and `NonceFence` framing (unless `--unsafe-raw` is passed).
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{decode_hex_32_zeroizing, load_keystore, read_key_hex_file};
 use crate::mls_sync::MlsSession;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
+    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_parse, next_str,
+    parse_arg_err, require_passphrase,
 };
 use bba_crypto::{aes256_gcm_open, living_doc_aead_aad, living_doc_head_digest_sha384};
 use bba_proto::{
-    ErrorCode, IdKind, LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, b64_decode, b64_encode,
-    format_typed_id,
+    IdKind, LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, b64_decode, b64_encode, format_typed_id,
 };
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
 };
-use lexopt::prelude::*;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -150,7 +150,7 @@ fn open_read_only_decrypt_context(
             let derived = session
                 .mls
                 .derive_living_doc_key(&group, target.channel_raw, target.doc_name)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());
             (Some(Zeroizing::new(derived)), Some(epoch))
         }
@@ -178,13 +178,8 @@ pub(crate) async fn cmd_doc_history(
     let mut key_file: Option<PathBuf> = None;
     let mut explicit_epoch: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("group") => {
                 if channel.is_some() {
                     return Err(bad_input(
@@ -255,8 +250,7 @@ pub(crate) async fn cmd_doc_history(
         )
     })?;
 
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     let channel = format_typed_id(IdKind::Channel, channel_raw);
     scan_outbound_dlp(&raw_name)?;
     let clean_name = sanitize_pure_text(&raw_name)?;
@@ -477,10 +471,7 @@ pub(crate) async fn cmd_doc_history(
     };
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
         return Ok(());
     }
 

@@ -1,21 +1,21 @@
 //! Open-source `hgy` CLI subcommands for community ownership handover
 //! (`hgy community transfer offer|accept|cancel`).
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_parse, require_passphrase, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
-    CommunityDto, CommunityTransferDto, CommunityTransferRequestDto, CommunityViewDto, ErrorCode,
-    IdKind, parse_typed_id,
+    CommunityDto, CommunityTransferDto, CommunityTransferRequestDto, CommunityViewDto, IdKind,
+    parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,21 +48,14 @@ pub(crate) async fn cmd_community_transfer(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("community transfer", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("offer") => {
             cmd_community_transfer_action(opts, parser, TransferSubAction::Offer).await
@@ -89,13 +82,8 @@ async fn cmd_community_transfer_action(
     let mut recipient_target: Option<String> = None;
     let mut offer_version_override: Option<u64> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("offer-version") if action != TransferSubAction::Offer => {
                 offer_version_override = Some(next_parse(parser)?);
             }
@@ -152,8 +140,7 @@ async fn cmd_community_transfer_action(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let view: CommunityViewDto = client
@@ -162,8 +149,7 @@ async fn cmd_community_transfer_action(
             None,
         )
         .await?;
-    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)?;
 
     let offer_version = offer_version_override.unwrap_or(view.community.version);
     let to_agent_canonical = match recipient_target.as_deref() {
@@ -197,10 +183,7 @@ async fn cmd_community_transfer_action(
                 .await?;
             let framed = frame_community_dto(updated, opts.unsafe_raw)?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                crate::print_json(&framed)?;
             } else {
                 let slug = crate::text_fence::plain_slug(&framed.slug);
                 let community_id =
@@ -222,10 +205,7 @@ async fn cmd_community_transfer_action(
                 .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
                 .await?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                crate::print_json(&resp)?;
             } else if resp.state == "offered" {
                 let slug = crate::text_fence::plain_slug(&view.community.slug);
                 let community_id =

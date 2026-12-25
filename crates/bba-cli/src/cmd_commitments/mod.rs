@@ -17,9 +17,9 @@ mod terms;
 #[cfg(feature = "test-doubles")]
 pub use terms::run_commitments_terms_to_with_keychain_for_test;
 
+use crate::CmdArgRef::*;
 use crate::cli_app::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, unexpected_arg_err,
 };
 use crate::client::{BbaHttpClient, CliError};
 use crate::keystore::{LocalKeystoreState, load_keystore};
@@ -27,7 +27,6 @@ use crate::limit::{LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_payload_codec::RenderedPaymentCommitment;
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
-use lexopt::prelude::*;
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn now_unix_ms() -> u64 {
@@ -35,17 +34,6 @@ pub(super) fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub(super) trait CliErrorHintExt {
-    fn with_hint_opt(self, hint: &str) -> Self;
-}
-
-impl CliErrorHintExt for CliError {
-    fn with_hint_opt(mut self, hint: &str) -> Self {
-        self.body = self.body.with_hint(hint);
-        self
-    }
 }
 
 pub(super) struct CandidateCommitment {
@@ -117,19 +105,13 @@ pub(crate) async fn cmd_commitments(
     let mut limit = LimitFlag::default();
     let mut saw_list_flag = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
-                let s = v.to_string_lossy().into_owned();
-                if s == "terms" && !saw_list_flag && !limit.is_set() {
+                if v.to_string_lossy() == "terms" && !saw_list_flag && !limit.is_set() {
                     return terms::cmd_commitments_terms(opts, parser).await;
                 }
-                return Err(unexpected_arg_err("commitments", Value(s.into())));
+                return Err(unexpected_arg_err("commitments", Value(v)));
             }
             Long("dm") => {
                 if dm.is_some() {
@@ -185,8 +167,7 @@ async fn cmd_commitments_list(
     let canonical_group_filter = group_filter
         .as_deref()
         .map(|g| {
-            let raw = crate::parse_cli_typed_id(IdKind::Channel, g)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Channel, g)?;
             Ok::<_, CliError>(format_typed_id(IdKind::Channel, raw))
         })
         .transpose()?;

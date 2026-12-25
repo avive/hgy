@@ -34,8 +34,7 @@ async fn resolve_dm_by_id_or_channel(
 ) -> Result<(DmViewDto, bool), CliError> {
     match parse_dm_or_channel_lookup(raw)? {
         DmLookupId::Dm(dm_id) => {
-            let dm_raw = parse_typed_id(IdKind::Dm, dm_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let dm_raw = parse_typed_id(IdKind::Dm, dm_id)?;
             let path = match dm_raw.checked_add(1) {
                 Some(next) => format!(
                     "/v1/dms?limit=1&before={}",

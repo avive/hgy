@@ -91,7 +91,7 @@ pub(super) fn finalize_and_print_commitments(
             "unpinned": unpinned,
             "incomplete": state.incomplete,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         let mut text_out = TextOutputBuilder::new(opts.unsafe_raw);
         if state.candidates.is_empty() {

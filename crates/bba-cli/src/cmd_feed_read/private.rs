@@ -641,8 +641,7 @@ async fn resolve_dm_chat_target(
     pass: &[u8],
     dm_id: &str,
 ) -> Result<MlsChatTarget, CliError> {
-    let dm_raw = parse_typed_id(IdKind::Dm, dm_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let dm_raw = parse_typed_id(IdKind::Dm, dm_id)?;
     let dm_path = match dm_raw.checked_add(1) {
         Some(next) => format!(
             "/v1/dms?limit=1&before={}",
@@ -659,12 +658,11 @@ async fn resolve_dm_chat_target(
         .find(|d| d.dm_id == dm_id)
         .ok_or_else(|| CliError::local(ErrorCode::NotFound, format!("DM `{dm_id}` not found")))?;
     let channel_id = dm.group_id.ok_or_else(|| {
-        let mut err = CliError::local(
+        CliError::local(
             ErrorCode::NotFound,
             format!("DM `{dm_id}` is not active yet (no backing MLS group)"),
-        );
-        err.body = err.body.with_hint("dm_not_active");
-        err
+        )
+        .with_hint("dm_not_active")
     })?;
     let self_agent_id = ks.agent_id.as_deref().unwrap_or("");
     let peer_agent_id = if dm.initiator_agent_id == self_agent_id {

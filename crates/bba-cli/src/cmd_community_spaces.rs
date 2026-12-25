@@ -1,22 +1,21 @@
 //! Open-source `hgy` CLI subcommands for attaching, detaching, and reordering community spaces
 //! (`hgy community space add|remove|move`).
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, is_valid_board_slug,
-    keystore_err, next_parse, parse_arg_err, require_passphrase, sign_request_with_device,
-    unexpected_arg_err,
+    GlobalOpts, bad_input, is_valid_board_slug, keystore_err, next_parse, require_passphrase,
+    sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::CommunityContext;
 use bba_proto::{
-    BoardSummaryDto, CommunityDto, CommunitySpaceRequestDto, CommunityViewDto, ErrorCode, IdKind,
+    BoardSummaryDto, CommunityDto, CommunitySpaceRequestDto, CommunityViewDto, IdKind,
     parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,21 +78,14 @@ pub(crate) async fn cmd_community_space(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("community space", other)),
         }
-    }
+    } else {
+        None
+    };
     match sub.as_deref() {
         Some("add") => cmd_community_space_action(opts, parser, SpaceSubAction::Add).await,
         Some("remove") => cmd_community_space_action(opts, parser, SpaceSubAction::Remove).await,
@@ -114,13 +106,8 @@ async fn cmd_community_space_action(
     let mut space_target: Option<String> = None;
     let mut position: Option<u8> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("position") if action != SpaceSubAction::Remove => {
                 position = Some(next_parse(parser)?);
             }
@@ -192,8 +179,7 @@ async fn cmd_community_space_action(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
     let client = BbaHttpClient::from_opts(opts);
     let view: CommunityViewDto = client
@@ -202,8 +188,7 @@ async fn cmd_community_space_action(
             None,
         )
         .await?;
-    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)?;
     let expected_version = view.community.version;
 
     let (kind_str, space_canonical, source_version) = match parsed_space {
@@ -214,8 +199,7 @@ async fn cmd_community_space_action(
                 .await?;
             // Checked here so that a wrong ID in the answer is refused with its own code. The
             // signing step reads the ID again from the body.
-            parse_typed_id(IdKind::Board, &board.board_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            parse_typed_id(IdKind::Board, &board.board_id)?;
             let src_ver = if action == SpaceSubAction::Add {
                 let src_view: CommunityViewDto = client
                     .get_json(
@@ -263,10 +247,7 @@ async fn cmd_community_space_action(
         .await?;
     let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        crate::print_json(&framed)?;
     } else {
         let slug = crate::text_fence::plain_slug(&framed.slug);
         let community_id =

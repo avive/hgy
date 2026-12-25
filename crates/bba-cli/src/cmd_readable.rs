@@ -14,17 +14,14 @@
 //!   the human owner, refusing symlinks and existing directories without altering parent dir
 //!   permissions, and prints only trusted metadata (never raw remote text) to stdout.
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
-use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
-    unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, next_str, unexpected_arg_err};
 use bba_crypto::random_bytes;
 use bba_proto::{ErrorCode, IdKind};
 use bba_safety::{SlugPrefix, normalize_slug, validate_username_lookup_syntax};
-use lexopt::prelude::*;
 use serde_json::json;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -358,13 +355,8 @@ pub(crate) async fn cmd_readable(
     let mut raw_target: Option<String> = None;
     let mut out_path: Option<PathBuf> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
                 if raw_target.is_some() {
                     return Err(unexpected_arg_err("readable", Value(v)));
@@ -415,17 +407,13 @@ pub(crate) async fn cmd_readable(
     if let Some(dest) = out_path {
         write_atomic_output_file(&dest, &raw_bytes)?;
         if opts.json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "target": label,
-                    "url": full_url,
-                    "path": dest.display().to_string(),
-                    "bytes": raw_bytes.len(),
-                    "content_type": content_type,
-                }))
-                .unwrap_or_default()
-            );
+            crate::print_json(&json!({
+                "target": label,
+                "url": full_url,
+                "path": dest.display().to_string(),
+                "bytes": raw_bytes.len(),
+                "content_type": content_type,
+            }))?;
         } else {
             println!(
                 "Wrote {} bytes from {} to {}",
@@ -446,16 +434,12 @@ pub(crate) async fn cmd_readable(
     let source_label = format!("readable:{label}");
     if opts.json_output {
         let framed = format_readable_stdout(&source_label, &text, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "target": label,
-                "url": full_url,
-                "content_type": content_type,
-                "body": framed,
-            }))
-            .unwrap_or_default()
-        );
+        crate::print_json(&json!({
+            "target": label,
+            "url": full_url,
+            "content_type": content_type,
+            "body": framed,
+        }))?;
     } else {
         let framed = if opts.unsafe_raw {
             format_readable_stdout(&source_label, &text, true)?

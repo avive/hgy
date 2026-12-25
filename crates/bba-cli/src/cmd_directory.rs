@@ -12,20 +12,17 @@
 //!   `headline`, `expertise_tags`) in fresh 128-bit `NonceFence` boundaries across both plain text
 //!   and `--json` output unless `--unsafe-raw` is set.
 
+use crate::CmdArgRef::*;
 use crate::cli_app::frame_directory_entry;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, next_str, parse_arg_err,
-    parse_read_mode, unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, next_str, parse_read_mode, unexpected_arg_err};
 use bba_proto::{
     DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, ErrorCode, IdKind,
     MAX_DIRECTORY_SEARCH_QUERY_BYTES, format_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 fn parse_directory_kind(raw: &str) -> Result<&'static str, CliError> {
@@ -354,19 +351,17 @@ pub(crate) async fn cmd_directory(
     let mut limit = crate::limit::LimitFlag::default();
     let mut mode: Option<&'static str> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) => {
-                let s = v.to_string_lossy().into_owned();
-                if s == "search" && sort.is_none() && cursor.is_none() && before.is_none() {
+                if v.to_string_lossy() == "search"
+                    && sort.is_none()
+                    && cursor.is_none()
+                    && before.is_none()
+                {
                     return cmd_directory_search(opts, parser, kind, limit, mode).await;
                 }
-                return Err(unexpected_arg_err("directory", Value(s.into())));
+                return Err(unexpected_arg_err("directory", Value(v)));
             }
             Long("kind") => {
                 if kind.is_some() {
@@ -416,11 +411,10 @@ pub(crate) async fn cmd_directory(
         crate::limit::LIMIT_1_100_REJECT
     })?;
     if effective_kind == "group" && effective_sort == "active" {
-        let mut err = bad_input(
+        return Err(bad_input(
             "groups do not expose an activity sort order (allowed --sort values for --kind group: members, new, name)",
-        );
-        err.body.hint = Some("group_activity_private".to_string());
-        return Err(err);
+        )
+        .with_hint("group_activity_private"));
     }
     if cursor.is_some() && before.is_some() {
         return Err(bad_input("cannot specify both --cursor and --before"));
@@ -444,8 +438,7 @@ pub(crate) async fn cmd_directory(
                 Some(trimmed.to_string())
             } else {
                 let expected_kind = id_kind_for_directory_kind(effective_kind);
-                let parsed = crate::parse_cli_typed_id(expected_kind, trimmed)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let parsed = crate::parse_cli_typed_id(expected_kind, trimmed)?;
                 Some(format_typed_id(expected_kind, parsed))
             }
         }
@@ -504,15 +497,11 @@ pub(crate) async fn cmd_directory(
         for entry in page.items {
             framed.push(frame_directory_entry(entry, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&DirectoryPageDto {
-                items: framed,
-                next_cursor: page.next_cursor,
-                has_more: page.has_more,
-            })
-            .unwrap_or_default()
-        );
+        crate::print_json(&DirectoryPageDto {
+            items: framed,
+            next_cursor: page.next_cursor,
+            has_more: page.has_more,
+        })?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {
@@ -547,13 +536,8 @@ async fn cmd_directory_search(
     let mut query: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if query.is_none() => query = Some(v.to_string_lossy().into_owned()),
             Long("kind") => {
                 if kind.is_some() {
@@ -586,9 +570,10 @@ async fn cmd_directory_search(
         screen_outbound_arg(t)?;
     }
     if q.is_empty() && kind.is_none() && tags.is_empty() {
-        let mut err = bad_input("provide <query>, --kind, or --tag to search the directory");
-        err.body.hint = Some("query_required".to_string());
-        return Err(err);
+        return Err(
+            bad_input("provide <query>, --kind, or --tag to search the directory")
+                .with_hint("query_required"),
+        );
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_50_REJECT)?;
 
@@ -636,11 +621,7 @@ async fn cmd_directory_search(
         for entry in resp.items {
             framed.push(frame_directory_entry(entry, opts.unsafe_raw)?);
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&DirectorySearchResponseDto { items: framed })
-                .unwrap_or_default()
-        );
+        crate::print_json(&DirectorySearchResponseDto { items: framed })?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if resp.items.is_empty() {

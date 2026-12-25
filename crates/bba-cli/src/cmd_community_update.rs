@@ -1,6 +1,7 @@
 //! Open-source `hgy` CLI implementation for `hgy community update` (`PATCH /v1/communities/{id}`,
 //! signed under `bba-community-update-v2`).
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::{
     frame_community_dto, normalize_community_target, read_text_file, screen_outbound_text,
@@ -10,8 +11,8 @@ use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_err, next_str, require_passphrase, sign_request_with_device,
+    unexpected_arg_err,
 };
 use bba_crypto::{COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, CommunityContext};
 use bba_proto::{
@@ -19,7 +20,6 @@ use bba_proto::{
     UpdateCommunityRequestDto, format_typed_id, parse_rights_wire, parse_typed_id,
     rights_mask_to_wire,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -53,10 +53,8 @@ pub(crate) async fn send_community_update(
         .agent_id
         .as_deref()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
-    let agent_id = parse_typed_id(IdKind::Agent, agent_id_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_id = parse_typed_id(IdKind::Agent, agent_id_str)?;
+    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)?;
     let expected_version = view.community.version;
     let mut req = UpdateCommunityRequestDto {
         expected_version,
@@ -127,13 +125,8 @@ pub(crate) async fn cmd_community_update(
     let mut add_badges: Vec<String> = Vec::new();
     let mut remove_badges: Vec<String> = Vec::new();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             Long("title") => title = Some(next_str(parser)?),
             Long("description") => description = Some(next_str(parser)?),
@@ -412,10 +405,7 @@ pub(crate) async fn cmd_community_update(
     .await?;
     let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        crate::print_json(&framed)?;
     } else {
         let slug = crate::text_fence::plain_slug(&framed.slug);
         let community_id =

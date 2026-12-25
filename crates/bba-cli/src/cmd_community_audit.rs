@@ -1,18 +1,17 @@
 //! Open-source `hgy` CLI command for unified community audit log inspection
 //! (`hgy community audit <c/slug|cmy_id> [--space <b/slug|grp_id>] [--before <evt_id>] [--limit <n>]`).
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::normalize_community_target;
 use crate::cmd_social::screen_outbound_arg;
 use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
-    is_valid_board_slug, keystore_err, next_str, parse_arg_err, require_passphrase,
-    unexpected_arg_err,
+    GlobalOpts, bad_input, frame_untrusted_field, is_valid_board_slug, keystore_err, next_str,
+    require_passphrase, unexpected_arg_err,
 };
 use bba_proto::{CommunityAuditPageDto, IdKind};
-use lexopt::prelude::*;
 
 fn normalize_audit_space_arg(raw: &str) -> Result<String, CliError> {
     screen_outbound_arg(raw)?;
@@ -44,13 +43,8 @@ pub(crate) async fn cmd_community_audit(
     let mut before: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("space") => space = Some(next_str(parser)?),
             Long("before") => before = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
@@ -111,10 +105,7 @@ pub(crate) async fn cmd_community_audit(
                 }
             }
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&page).unwrap_or_default()
-        );
+        crate::print_json(&page)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if page.items.is_empty() {

@@ -6,14 +6,13 @@
 //! `personal_state` slots, private Named Lists, PQ-HPKE inbox items, and the `mls_group` inbox items
 //! this device can decrypt in memory (nothing marked read) into `<dir>/decrypted/`.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::hooks_state::write_atomic_private_file;
 use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json};
 use crate::keystore::{LocalKeystoreState, load_keystore};
-use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, next_str, parse_arg_err, require_passphrase};
 use bba_crypto::{
     HpkePrivateKey, open_multi_device_personal_state, open_private_list_meta, random_bytes,
 };
@@ -21,7 +20,6 @@ use bba_proto::{
     AgentExportPageDto, ErrorCode, ExportPersonalStateSlotDto, ExportSection, ListVisibility,
     NamedListViewDto, SealedInboxItemDto, b64_decode,
 };
-use lexopt::prelude::*;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -468,13 +466,8 @@ pub(crate) async fn cmd_export(
     let mut seen_sections: HashSet<ExportSection> = HashSet::new();
     let mut decrypt = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("out") => {
                 out_dir = Some(crate::expand_user_path(
                     parser.value().map_err(parse_arg_err)?,
@@ -608,12 +601,11 @@ pub(crate) async fn cmd_export(
             .await
             {
                 Ok(p) => p,
-                Err(mut err) => {
-                    err.body = err.body.with_hint(format!(
-                            "export stopped on section `{sec_name}` before completion; manifest.json was not written — clear partial files in {} before retrying",
-                            out_dir.display()
-                        ));
-                    return Err(err);
+                Err(err) => {
+                    return Err(err.with_hint(format!(
+                        "export stopped on section `{sec_name}` before completion; manifest.json was not written — clear partial files in {} before retrying",
+                        out_dir.display()
+                    )));
                 }
             };
             if let Some(items) = page.data.as_array() {
@@ -750,8 +742,7 @@ pub(crate) async fn cmd_export(
 
     // Write `manifest.json` atomically ONLY after every requested section completes so its
     // presence acts as a durable completeness marker (partial failed runs never emit a manifest).
-    write_atomic_private_file(&out_dir.join("manifest.json"), &manifest_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    write_atomic_private_file(&out_dir.join("manifest.json"), &manifest_bytes).internal_err()?;
 
     if decrypt {
         crate::cli_eprintln!(

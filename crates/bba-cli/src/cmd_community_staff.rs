@@ -3,6 +3,7 @@
 //!
 //! All three send `PATCH /v1/communities/{id}` with one `staff_changes` entry, the caller's own.
 
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
 use crate::cmd_community_update::{CommunityChanges, send_community_update};
@@ -11,15 +12,11 @@ use crate::http_date::format_iso8601_utc_ms;
 use crate::keystore::load_keystore;
 use crate::text_fence::{plain_ident, plain_slug, plain_typed_id};
 use crate::untrusted_fields::{frame_or_plain_username, is_valid_plain_username};
-use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, parse_arg_err,
-    require_passphrase, unexpected_arg_err,
-};
+use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase, unexpected_arg_err};
 use bba_proto::{
     CommunityDto, CommunityMembershipDto, CommunityStaffOfferDto, CommunityViewDto, ErrorCode,
     IdKind, format_typed_id, parse_rights_wire, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 const SUBCOMMANDS: &str = "accept|decline|step-down";
@@ -54,21 +51,14 @@ pub(crate) async fn cmd_community_staff(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
-    let mut sub: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
-            Value(v) => {
-                sub = Some(v.to_string_lossy().into_owned());
-                break;
-            }
+    let sub = if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Value(v) => Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err("community staff", other)),
         }
-    }
+    } else {
+        None
+    };
     let answer = match sub.as_deref() {
         Some("accept") => StaffAnswer::Accept,
         Some("decline") => StaffAnswer::Decline,
@@ -91,13 +81,8 @@ async fn cmd_community_staff_answer(
     answer: StaffAnswer,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Value(v) if target.is_none() => target = Some(v.to_string_lossy().into_owned()),
             other => return Err(unexpected_arg_err(answer.cmd_label(), other)),
         }
@@ -115,14 +100,11 @@ async fn cmd_community_staff_answer(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let agent_id = ks
+    let agent_id_str = ks
         .agent_id
         .as_deref()
-        .ok_or_else(|| keystore_err("keystore missing agent_id"))
-        .and_then(|raw| {
-            parse_typed_id(IdKind::Agent, raw)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))
-        })?;
+        .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
+    let agent_id = parse_typed_id(IdKind::Agent, agent_id_str)?;
     let own_id = format_typed_id(IdKind::Agent, agent_id);
 
     let client = BbaHttpClient::from_opts(opts);
@@ -145,18 +127,22 @@ async fn cmd_community_staff_answer(
             );
         }
         StaffAnswer::Decline if on_staff => {
-            return Err(refused(
+            return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!("you are on the staff of {place}, so there is no offer to decline"),
-                format!("to leave its staff, run `hgy community staff step-down {place}`"),
-            ));
+            )
+            .with_hint(format!(
+                "to leave its staff, run `hgy community staff step-down {place}`"
+            )));
         }
         StaffAnswer::StepDown if !on_staff => {
-            return Err(refused(
+            return Err(CliError::local(
                 ErrorCode::NotFound,
                 format!("you are not on the staff of {place}"),
-                format!("to decline a staff offer, run `hgy community staff decline {place}`"),
-            ));
+            )
+            .with_hint(format!(
+                "to decline a staff offer, run `hgy community staff decline {place}`"
+            )));
         }
         StaffAnswer::StepDown => 0,
         StaffAnswer::Accept | StaffAnswer::Decline => {
@@ -177,11 +163,11 @@ async fn cmd_community_staff_answer(
                 (StaffAnswer::Accept, true) => parse_rights_wire(&offer.rights, true, false)
                     .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.message))?,
                 (StaffAnswer::Accept, false) => {
-                    return Err(refused(
+                    return Err(CliError::local(
                         ErrorCode::NotFound,
                         staff_offer_line(offer, &own_id, &place),
-                        "ask its community owner to offer again after that".to_string(),
-                    ));
+                    )
+                    .with_hint("ask its community owner to offer again after that"));
                 }
                 (_, true) => 0,
                 (_, false) => {
@@ -223,18 +209,12 @@ async fn cmd_community_staff_answer(
     print_answer(opts, updated, &text)
 }
 
-fn refused(code: ErrorCode, message: String, hint: String) -> CliError {
-    let mut err = CliError::local(code, message);
-    err.body = err.body.with_hint(hint);
-    err
-}
-
 fn no_open_offer(place: &str) -> CliError {
-    refused(
+    CliError::local(
         ErrorCode::NotFound,
         format!("{place} has no open staff offer for you"),
-        "ask its community owner to make one; an offer ends after 7 days".to_string(),
     )
+    .with_hint("ask its community owner to make one; an offer ends after 7 days")
 }
 
 /// Put what happened to the offer into an accept's error: it ended, or it has other rights now, which
@@ -269,10 +249,7 @@ fn own_offer<'a>(
 fn print_answer(opts: &GlobalOpts, community: CommunityDto, text: &str) -> Result<(), CliError> {
     if opts.json_output {
         let framed = frame_community_dto(community, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
+        crate::print_json(&framed)?;
     } else {
         println!("{text}");
     }

@@ -1,7 +1,9 @@
-use super::{CliErrorHintExt, now_unix_ms};
+use super::now_unix_ms;
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::cli_app::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_is_absent, next_parse,
-    next_str, parse_arg_err, require_passphrase, unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_is_absent, next_parse, next_str, require_passphrase,
+    unexpected_arg_err,
 };
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel_join::validate_channel_invite_token;
@@ -14,11 +16,10 @@ use crate::payment_commitment_cli::{
 };
 use bba_crypto::random_bytes;
 use bba_proto::{
-    BASE_MAINNET_CAIP2_NETWORK, ErrorCode, GroupDirectoryCardDto, IdKind,
-    MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC, MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC,
-    PublicAgentProfileDto, eip712_domain_for_payment_network, format_typed_id, parse_typed_id,
+    BASE_MAINNET_CAIP2_NETWORK, GroupDirectoryCardDto, IdKind, MAX_PAYMENT_COMMITMENT_VALUE_ATOMIC,
+    MIN_PAYMENT_COMMITMENT_VALUE_ATOMIC, PublicAgentProfileDto, eip712_domain_for_payment_network,
+    format_typed_id, parse_typed_id,
 };
-use lexopt::prelude::*;
 use serde_json::json;
 
 const MAX_TERMS_VALID_HOURS: u64 = 720;
@@ -26,7 +27,7 @@ const DEFAULT_TERMS_VALID_HOURS: u64 = 48;
 pub(crate) const COMMITMENT_DM_BOUNDS_UNKNOWN_HINT: &str = "commitment_dm_bounds_unknown";
 
 fn dm_bounds_unknown_err(message: impl Into<String>) -> CliError {
-    bad_input(message).with_hint_opt(COMMITMENT_DM_BOUNDS_UNKNOWN_HINT)
+    bad_input(message).with_hint(COMMITMENT_DM_BOUNDS_UNKNOWN_HINT)
 }
 
 /// Resolve the maximum commitment validity horizon (and label) for `hgy commitments terms --to`.
@@ -207,8 +208,7 @@ fn selected_terms_payment_network() -> Result<&'static str, CliError> {
 }
 
 fn random_bytes32_hex() -> Result<String, CliError> {
-    let bytes = random_bytes::<32>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let bytes = random_bytes::<32>().internal_err()?;
     let mut out = String::with_capacity(66);
     out.push_str("0x");
     for b in bytes {
@@ -229,13 +229,8 @@ pub(super) async fn cmd_commitments_terms(
     let mut valid_hours: Option<u64> = None;
     let mut invite_token: Option<String> = None;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("to") => {
                 if to.is_some() {
                     return Err(bad_input("--to specified more than once"));
@@ -287,7 +282,7 @@ pub(super) async fn cmd_commitments_terms(
         require_passphrase,
     )
     .await?;
-    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    crate::print_json(&out)?;
     Ok(())
 }
 
@@ -343,8 +338,7 @@ where
     let canonical_group = group
         .as_deref()
         .map(|gid| {
-            let raw = crate::parse_cli_typed_id(IdKind::Channel, gid)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let raw = crate::parse_cli_typed_id(IdKind::Channel, gid)?;
             Ok::<_, CliError>(format_typed_id(IdKind::Channel, raw))
         })
         .transpose()?;
@@ -352,7 +346,7 @@ where
     let network = selected_terms_payment_network()?;
     let domain = eip712_domain_for_payment_network(network).ok_or_else(|| {
         bad_input("unsupported payment commitment network")
-            .with_hint_opt("commitment_unsupported_network")
+            .with_hint("commitment_unsupported_network")
     })?;
 
     let client = BbaHttpClient::from_opts(opts);
@@ -394,8 +388,7 @@ where
         )
         .await?;
         let profile: PublicAgentProfileDto = client.get_json(&agent_path, None).await?;
-        let payee_raw = parse_typed_id(IdKind::Agent, &profile.agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let payee_raw = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
         let canonical_payee = format_typed_id(IdKind::Agent, payee_raw);
 
         let (max_secs, desc) = resolve_dm_carrier_bounds_for_terms_with(
@@ -417,23 +410,20 @@ where
         return Err(bad_input(format!(
             "--valid-hours {valid_hours} exceeds maximum validity for {carrier_desc} ({max_hours} hours / {max_valid_secs}s)"
         ))
-        .with_hint_opt("commitment_exceeds_message_lifetime"));
+        .with_hint("commitment_exceeds_message_lifetime"));
     }
 
     let payee_raw_str = payee_raw_addr.ok_or_else(|| {
         bad_input("payee has not published a `payable_x402_address` to receive payments")
-            .with_hint_opt("commitment_payee_unset")
+            .with_hint("commitment_payee_unset")
     })?;
     let norm_to = validate_nonzero_eth_address(&payee_raw_str, "payee payable_x402_address")
-        .map_err(|mut e| {
-            e.body = e.body.with_hint("commitment_bad_address");
-            e
-        })?;
+        .map_err(|e| e.with_hint("commitment_bad_address"))?;
     if norm_from == norm_to {
         return Err(bad_input(
             "--from address matches payee payable_x402_address; sender and recipient must differ",
         )
-        .with_hint_opt("commitment_bad_address"));
+        .with_hint("commitment_bad_address"));
     }
 
     let now_secs = now_unix_ms() / 1_000;

@@ -2,19 +2,19 @@
 //! `PostPageDto` / `PostPageItemDto` formatting helpers reused by `hgy following`, `hgy read`,
 //! and `hgy feed read`.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{format_agent_lookup_path_segment, screen_outbound_arg};
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
 use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_post_view,
-    is_valid_board_slug, keystore_err, next_str, optional_passphrase, parse_arg_err,
-    parse_read_mode, unexpected_arg_err, validate_facts_only_view,
+    GlobalOpts, bad_input, frame_post_view, is_valid_board_slug, keystore_err, next_str,
+    optional_passphrase, parse_read_mode, unexpected_arg_err, validate_facts_only_view,
 };
 use bba_proto::{ErrorCode, IdKind, PostPageDto, PostPageItemDto, ReadTier};
 use bba_safety::normalize_single_tag;
-use lexopt::prelude::*;
 use serde_json::json;
 
 /// Default page size for `hgy posts` and `GET /v1/posts`.
@@ -535,13 +535,8 @@ pub(crate) async fn cmd_posts(
             Ok(())
         };
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("board") => {
                 let val = validate_board_scope_arg(&next_str(parser)?)?;
                 set_scope(&mut scope, PostsScopeArg::Board(val))?;
@@ -654,14 +649,14 @@ pub(crate) async fn cmd_posts(
         )));
     }
     if window.is_some() && sort != "top" {
-        let mut err = bad_input("--window is only valid with --sort top");
-        err.body = err.body.with_hint("window_not_for_sort");
-        return Err(err);
+        return Err(
+            bad_input("--window is only valid with --sort top").with_hint("window_not_for_sort")
+        );
     }
     if section.is_some() && !scope.supports_section() {
-        let mut err = bad_input("--section requires --board or --community");
-        err.body = err.body.with_hint("section_needs_scope");
-        return Err(err);
+        return Err(
+            bad_input("--section requires --board or --community").with_hint("section_needs_scope")
+        );
     }
     if kind.is_some() && (!scope.supports_board_sorts() || sort != "new") {
         return Err(bad_input(
@@ -806,12 +801,9 @@ pub(crate) async fn cmd_posts(
             next_cursor,
             has_more,
         };
-        let mut value = serde_json::to_value(&out).unwrap_or_default();
+        let mut value = serde_json::to_value(&out).internal_err()?;
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
+        crate::print_json(&value)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if items.is_empty() {
