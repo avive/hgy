@@ -2,23 +2,19 @@
 //! (`hgy group topic create|ls|close|reopen`, `POST/GET /v1/groups/{id}/topics`,
 //! `PATCH /v1/groups/{id}/topics/{slug}`).
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::keystore::load_keystore;
-use crate::mls_sync::{fresh_v2_nonce, now_unix_ms};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
     parse_arg_err, require_passphrase,
 };
-use bba_crypto::{
-    ChannelTopicCreateV2SignInput, ChannelTopicUpdateV2SignInput,
-    canonical_channel_topic_create_v2_bytes, canonical_channel_topic_update_v2_bytes,
-};
+use bba_crypto::{GroupActionContext, GroupTopicContext};
 use bba_proto::{
-    CipherSuiteId, CreateGroupTopicRequestDto, ErrorCode, GroupTopicDto, IdKind,
-    UpdateGroupTopicRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, normalize_channel_topic_slug,
-    parse_typed_id,
+    CreateGroupTopicRequestDto, ErrorCode, GroupTopicDto, IdKind, UpdateGroupTopicRequestDto,
+    normalize_channel_topic_slug, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -100,30 +96,18 @@ async fn cmd_topic_create(
     let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_channel_topic_create_v2_bytes(&ChannelTopicCreateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        channel_id: chn_raw,
-        slug: &norm_slug,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateGroupTopicRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateGroupTopicRequestDto {
         slug: norm_slug,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupActionContext {
+            agent_id: agent_raw,
+            group_id: chn_raw,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let created: GroupTopicDto = client
         .authed_post_json(
@@ -286,31 +270,19 @@ async fn cmd_topic_set_closed(
     let agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_channel_topic_update_v2_bytes(&ChannelTopicUpdateV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        channel_id: chn_raw,
-        slug: &norm_slug,
+    let mut req = UpdateGroupTopicRequestDto {
         closed,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = UpdateGroupTopicRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        closed,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupTopicContext {
+            agent_id: agent_raw,
+            group_id: chn_raw,
+            slug: norm_slug.clone(),
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let updated: GroupTopicDto = client
         .authed_patch_json(

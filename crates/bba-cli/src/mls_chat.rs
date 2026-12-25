@@ -39,7 +39,7 @@ use crate::mls_state::{
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
     MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileOptions,
-    bundle_epoch_conflict_error, fresh_v2_nonce, now_unix_ms, unread_meta_group_is_empty,
+    bundle_epoch_conflict_error, now_unix_ms, unread_meta_group_is_empty,
 };
 use crate::payment_commitment_cli::{
     CommitmentPrePayReservation, CommitmentSendCarrier, fetch_agent_payable_x402_address_checked,
@@ -51,7 +51,7 @@ use crate::screened_message::{
 };
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
 use bba_crypto::{
-    ChannelMsgTopicV2SignInput, DmMessageContext, PersistedMlsClientSnapshot,
+    ChannelMsgTopicV2SignInput, DmMessageContext, GroupTargetContext, PersistedMlsClientSnapshot,
     PersistedMlsGroupSnapshot, SCHEDULED_DM_EXPORTER_MAGIC_V2,
     canonical_channel_msg_topic_v2_bytes, canonical_channel_msg_v2_bytes,
     inspect_private_application_message_header, is_scheduled_dm_exporter_wire,
@@ -943,56 +943,21 @@ async fn execute_mls_payload_send_inner(
                 sign_request_with_device(&ks, &mut req, &signed)?;
                 return Ok((cur_epoch, SignedMessageBody::Dm(req)));
             }
-            let ts = now_unix_ms();
-            let nonce = fresh_v2_nonce()?;
-            let sign_bytes = if let Some(topic_slug) = topic {
-                canonical_channel_msg_topic_v2_bytes(&ChannelMsgTopicV2SignInput {
-                    suite: CipherSuiteId::MlDsa87,
-                    channel_id: chn_raw,
-                    mls_epoch: cur_epoch,
-                    msg_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                    ciphertext: &ct,
-                    silent,
-                    expires_in_ms,
-                    delete_after_read_ms,
-                    signed_at_ms: ts,
-                    client_nonce: &nonce,
-                    topic: Some(topic_slug),
-                })
-            } else {
-                canonical_channel_msg_v2_bytes(
-                    CipherSuiteId::MlDsa87,
-                    chn_raw,
-                    cur_epoch,
-                    CipherSuiteId::MlsPqCnsa2Level5,
-                    &ct,
-                    silent,
-                    expires_in_ms,
-                    delete_after_read_ms,
-                    ts,
-                    &nonce,
-                )
-            };
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = SendEncryptedGroupMsgDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = SendEncryptedGroupMsgDto {
                 mls_epoch: cur_epoch,
                 cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
                 ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
                 silent,
                 notify_agent_ids: notify_clean.clone(),
                 expires_in_ms,
                 delete_after_read_ms,
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
                 topic: topic.map(str::to_string),
+                ..Default::default()
             };
+            let signed = GroupTargetContext {
+                channel_id: chn_raw,
+            };
+            sign_request_with_device(&ks, &mut req, &signed)?;
             Ok((cur_epoch, SignedMessageBody::Group(req)))
         })();
         let (cur_epoch, signed_body) = match pre_post_result {

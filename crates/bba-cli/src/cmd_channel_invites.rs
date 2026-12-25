@@ -8,6 +8,7 @@
 //!   (`POST /v1/groups/{id}/invites/decline`, mandatory v2 `bba-channel-invite-decline-v2`,
 //!   permitted while suspended)
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::set_channel_arg;
@@ -19,29 +20,14 @@ use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
     parse_arg_err, require_passphrase,
 };
-use bba_crypto::{
-    canonical_channel_invite_accept_v2_bytes, canonical_channel_invite_decline_v2_bytes,
-    canonical_channel_invite_v2_bytes, random_bytes,
-};
+use bba_crypto::GroupTargetContext;
 use bba_proto::{
-    AcceptGroupInviteDto, CipherSuiteId, CreateGroupInviteDto, DeclineGroupInviteDto,
+    AcceptGroupInviteDto, CreateGroupInviteDto, DeclineGroupInviteDto,
     DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
-    PendingGroupInvitesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    PendingGroupInvitesResponseDto,
 };
 use lexopt::prelude::*;
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 /// `hgy group invites [--limit <1..=200>] [--json]`
 pub(crate) async fn cmd_channel_invites(
@@ -199,8 +185,8 @@ pub(crate) async fn cmd_channel_invite(
     // the keystore or touching the network so local guardrail refusals perform zero I/O.
     // Otherwise resolve `@username` against the trusted origin first, then enforce `[pre_send]`
     // with the canonical resolved `agt_...` ID before signing or sending `POST`.
-    let (invitee_raw, invitee_canonical, mut ks, pass) =
-        if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &raw_target) {
+    let (invitee_canonical, mut ks, pass) =
+        if crate::parse_cli_typed_id(IdKind::Agent, &raw_target).is_ok() {
             enforce_pre_send_hook(
                 opts,
                 "group invite",
@@ -213,13 +199,13 @@ pub(crate) async fn cmd_channel_invite(
             .await?;
             let pass = require_passphrase(opts)?;
             let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-            (raw_id, raw_target, ks, pass)
+            (raw_target, ks, pass)
         } else {
             let pass = require_passphrase(opts)?;
             let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-            let (raw_id, canonical) =
+            let (_, canonical) =
                 crate::cmd_social::resolve_target_agent_id(&client, &raw_target).await?;
             enforce_pre_send_hook(
                 opts,
@@ -231,31 +217,20 @@ pub(crate) async fn cmd_channel_invite(
                 }),
             )
             .await?;
-            (raw_id, canonical, ks, pass)
+            (canonical, ks, pass)
         };
 
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_channel_invite_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        channel_raw,
-        invitee_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = CreateGroupInviteDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateGroupInviteDto {
         invitee_agent_id: invitee_canonical.clone(),
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        author_signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: channel_raw,
+        },
+    )?;
 
     let _ = client
         .ensure_session_token(&mut ks, &opts.keystore_path, pass)
@@ -360,30 +335,19 @@ pub(crate) async fn cmd_channel_accept_invite(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
         .ensure_session_token(&mut ks, &opts.keystore_path, pass)
         .await?;
 
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_channel_invite_accept_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        channel_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = AcceptGroupInviteDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        author_signature_b64: b64_encode(&sig),
-    };
+    let mut req = AcceptGroupInviteDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: channel_raw,
+        },
+    )?;
 
     let accept_res = client
         .authed_post_json::<_, GroupDto>(&target_path, &req, &mut ks, &opts.keystore_path, pass)
@@ -538,26 +502,14 @@ pub(crate) async fn cmd_channel_decline_invite(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_channel_invite_decline_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        channel_raw,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = DeclineGroupInviteDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        author_signature_b64: b64_encode(&sig),
-    };
+    let mut req = DeclineGroupInviteDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: channel_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

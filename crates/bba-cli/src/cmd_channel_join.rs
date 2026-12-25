@@ -2,7 +2,7 @@
 //! enforcing PQ-HPKE multi-device admin sealing on join notes (owner-first dual sealing for payment
 //! commitments) and `NonceFence` + prompt-injection scanning on review.
 
-use crate::cli_app::next_guarded_option_value;
+use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::keystore::load_keystore;
@@ -23,17 +23,16 @@ use crate::{
     require_passphrase,
 };
 use bba_crypto::{
-    CHANNEL_JOIN_NOTE_HPKE_INFO, HpkePrivateKey, HpkePublicKey, PqHpkeBox, SavedDeviceSealSignItem,
-    canonical_channel_join_request_v2_bytes, canonical_channel_join_resolve_comp_v2_bytes,
-    canonical_channel_join_resolve_v2_bytes, channel_join_note_aead_aad, random_bytes,
+    CHANNEL_JOIN_NOTE_HPKE_INFO, GroupTargetContext, HpkePrivateKey, HpkePublicKey,
+    JoinRequestContext, PqHpkeBox, channel_join_note_aead_aad,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, CreateGroupJoinRequestDto, DecodedMlsPayloadOutcome,
+    AgentDeviceKeysDto, CreateGroupJoinRequestDto, DecodedMlsPayloadOutcome,
     DecodedSealedOpeningOrNote, DeviceInboxSealDto, ErrorCode, GroupDirectoryCardDto, GroupDto,
     GroupJoinRequestsResponseDto, GroupPayMode, IdKind, JoinRequestResolution, MAX_JOIN_NOTE_BYTES,
     MAX_JOIN_NOTE_SEALS, MlsDecodedKind, PaymentCommitment, ResolveGroupJoinRequestDto,
-    ResolveGroupJoinRequestResponseDto, SEALED_MESSAGE_V3_PREFIX, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
+    ResolveGroupJoinRequestResponseDto, SEALED_MESSAGE_V3_PREFIX, b64_decode, b64_encode,
+    decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -45,10 +44,6 @@ fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 fn build_join_request_pre_send_fields(
@@ -224,8 +219,7 @@ pub(crate) async fn cmd_channel_join_request(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let client = BbaHttpClient::from_opts(opts);
-    type SealedNoteItem = (u64, String, CipherSuiteId, Vec<u8>, Vec<u8>);
-    let mut sealed_items: Vec<SealedNoteItem> = Vec::new();
+    let mut sealed_note_seals: Vec<DeviceInboxSealDto> = Vec::new();
     let mut price_unknown_warning = false;
 
     if let Some(ref plain_note) = clean_note {
@@ -351,7 +345,7 @@ pub(crate) async fn cmd_channel_join_request(
                 if !seen_devs.insert(dev_raw) {
                     continue;
                 }
-                if truncated_seals || sealed_items.len() >= MAX_JOIN_NOTE_SEALS {
+                if truncated_seals || sealed_note_seals.len() >= MAX_JOIN_NOTE_SEALS {
                     truncated_seals = true;
                     break;
                 }
@@ -378,7 +372,12 @@ pub(crate) async fn cmd_channel_join_request(
                     owner_seal_count += 1;
                 }
                 seals_for_this_admin += 1;
-                sealed_items.push((dev_raw, dev.device_id.clone(), dev.hpke_suite, enc, ct));
+                sealed_note_seals.push(DeviceInboxSealDto {
+                    device_id: dev.device_id.clone(),
+                    cipher_suite: dev.hpke_suite,
+                    encapsulated_key_b64: b64_encode(&enc),
+                    ciphertext_b64: b64_encode(&ct),
+                });
             }
             if !is_owner && truncated_seals && seals_for_this_admin == 0 {
                 crate::cli_eprintln!(
@@ -398,58 +397,28 @@ pub(crate) async fn cmd_channel_join_request(
         if truncated_seals {
             crate::cli_eprintln!(
                 "warning: group admins have more devices than the 16-seal / 64 KiB join-note budget; sealed --note to the first {} active admin devices (group owner first)",
-                sealed_items.len()
+                sealed_note_seals.len()
             );
         }
-        if sealed_items.is_empty() {
+        if sealed_note_seals.is_empty() {
             return Err(CliError::local(
                 ErrorCode::ServiceUnavailable,
                 "group admins have zero active devices; cannot seal --note right now",
             ));
         }
     }
-    let sign_seals: Vec<SavedDeviceSealSignItem<'_>> = sealed_items
-        .iter()
-        .map(|(dev_raw, _, suite, enc, ct)| SavedDeviceSealSignItem {
-            device_id: *dev_raw,
-            cipher_suite: *suite,
-            encapsulated_key: enc,
-            ciphertext: ct,
-        })
-        .collect();
-    let sealed_note_seals: Vec<DeviceInboxSealDto> = sealed_items
-        .iter()
-        .map(|(_, dev_str, suite, enc, ct)| DeviceInboxSealDto {
-            device_id: dev_str.clone(),
-            cipher_suite: *suite,
-            encapsulated_key_b64: b64_encode(enc),
-            ciphertext_b64: b64_encode(ct),
-        })
-        .collect();
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_channel_join_request_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        channel_raw,
-        invite_token.as_deref(),
-        &sign_seals,
-        signed_at_ms,
-        &client_nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = CreateGroupJoinRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateGroupJoinRequestDto {
         invite_token,
         sealed_note_seals,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: channel_raw,
+        },
+    )?;
 
     let mut reservation = if let Some(ref pc) = payment_commitment {
         Some(
@@ -875,41 +844,19 @@ pub(crate) async fn cmd_channel_resolve_join(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = if comp {
-        canonical_channel_join_resolve_comp_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            channel_raw,
-            applicant_raw,
-            resolution,
-            true,
-            signed_at_ms,
-            &client_nonce,
-        )
-    } else {
-        canonical_channel_join_resolve_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            channel_raw,
-            applicant_raw,
-            resolution,
-            signed_at_ms,
-            &client_nonce,
-        )
-    };
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = ResolveGroupJoinRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = ResolveGroupJoinRequestDto {
         comp,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &JoinRequestContext {
+            group_id: channel_raw,
+            applicant_agent_id: applicant_raw,
+            resolution,
+        },
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     if resolution == JoinRequestResolution::Approve {
         warn_non_owner_admin_before_approve(
