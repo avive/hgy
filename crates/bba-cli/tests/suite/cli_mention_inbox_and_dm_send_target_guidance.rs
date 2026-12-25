@@ -17,6 +17,8 @@
     reason = "CLI integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::seal_ephemeral_inbox_alert;
@@ -24,44 +26,14 @@ use bba_proto::{IdKind, SealedInboxItemDto, b64_encode, format_typed_id};
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-mention-dm-guidance-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("mkdir tmp");
-    fs::canonicalize(&dir).expect("canonicalize tmp")
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) {
-    fs::write(path, bytes).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
-    }
-}
 
 #[derive(Clone)]
 struct MockState {
@@ -225,7 +197,7 @@ async fn init_bound_keystore(
     agent_id: &str,
     device_id: &str,
 ) {
-    write_mode(pass_file, passphrase, 0o600);
+    write_mode(pass_file, passphrase, 0o600).expect("write file");
     let init_out = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["init"])
         .env_clear()
@@ -265,26 +237,22 @@ async fn run_hgy(
     hooks_file: Option<&Path>,
     args: &[&str],
 ) -> std::process::Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .args(["--server", server_url]);
+    let mut run = HgyRun::new(home).server_flag(server_url);
     if let Some(ks) = keystore {
-        cmd.env("HGY_KEYSTORE", ks);
+        run = run.keystore_env(ks);
     }
     if let Some(pf) = pass_file {
-        cmd.env("HGY_PASSPHRASE_FILE", pf);
+        run = run.passphrase_file_env(pf);
     }
     if let Some(hf) = hooks_file {
-        cmd.arg("--hooks-config").arg(hf);
+        run = run.hooks_config_flag(hf);
     }
-    cmd.args(args).output().await.expect("run hgy")
+    run.output(args).await.expect("run hgy")
 }
 
 #[tokio::test]
 async fn hgy_inbox_renders_on_mention_and_on_staff_mention_plain_and_fenced() {
-    let dir = temp_dir("mentions-inbox");
+    let dir = temp_dir("mentions-inbox").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home).expect("mkdir home");
     let keystore = dir.join("keystore.json");
@@ -531,7 +499,7 @@ async fn hgy_inbox_renders_on_mention_and_on_staff_mention_plain_and_fenced() {
 
 #[tokio::test]
 async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() {
-    let dir = temp_dir("dm-send-guidance");
+    let dir = temp_dir("dm-send-guidance").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home).expect("mkdir home");
     let keystore = dir.join("keystore.json");
@@ -735,7 +703,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         &deny_script,
         b"#!/bin/sh\ncat >/dev/null\nprintf '{\"allow\":false,\"reason\":\"no-network-read\"}\\n'\n",
         0o755,
-    );
+    ).expect("write file");
     let deny_hooks = dir.join("hooks.toml");
     write_mode(
         &deny_hooks,
@@ -745,7 +713,8 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         )
         .as_bytes(),
         0o600,
-    );
+    )
+    .expect("write file");
     let hits_before_hook = hits.load(Ordering::SeqCst);
     let out_hooked = run_hgy(
         &home,
@@ -1116,7 +1085,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
 
 #[tokio::test]
 async fn hgy_inbox_renders_on_group_member_joined_plain_and_fenced() {
-    let dir = temp_dir("group-member-joined");
+    let dir = temp_dir("group-member-joined").expect("temp dir");
     let home = dir.join("home");
     fs::create_dir_all(&home).expect("mkdir home");
     let keystore = dir.join("keystore.json");

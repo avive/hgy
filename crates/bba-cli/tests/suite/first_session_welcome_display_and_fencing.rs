@@ -11,6 +11,9 @@
 //! - Zero extra HTTP requests (`/v1/communities/*`, `/v1/agents/*`) are made to render the welcome.
 //! - `on_signup_welcome` is intentionally excluded from `KNOWN_WATCH_ROUTES` and routes to `default`.
 
+use crate::common::files::{temp_dir, write_mode};
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::HgyRun;
 use bba_cli::hooks_config::KNOWN_WATCH_ROUTES;
 use bba_cli::keystore::load_keystore;
 use bba_cli::resolve_watch_route_name;
@@ -22,40 +25,15 @@ use bba_proto::{
 use http::StatusCode;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use zeroize::Zeroizing;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "bba-welcome-cli-test-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 async fn run_hgy(
     home: &Path,
@@ -64,16 +42,12 @@ async fn run_hgy(
     pass_file: &Path,
     extra_args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_KEYSTORE", keystore)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .arg("--server")
-        .arg(server_url)
-        .args(extra_args);
-    cmd.output().await
+    HgyRun::new(home)
+        .keystore_env(keystore)
+        .passphrase_file_env(pass_file)
+        .server_flag(server_url)
+        .output(extra_args)
+        .await
 }
 
 enum MockControl {
@@ -82,47 +56,6 @@ enum MockControl {
     SetInbox(Vec<SealedInboxItemDto>, oneshot::Sender<()>),
     GetSeenPaths(oneshot::Sender<Vec<String>>),
     Stop,
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = head.lines();
-    let first = lines.next()?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let content_len = lines
-        .find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            if k.eq_ignore_ascii_case("content-length") {
-                v.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    Some((method, path, buf[header_end..].to_vec()))
 }
 
 async fn spawn_welcome_mock() -> std::io::Result<(String, mpsc::Sender<MockControl>, JoinSet<()>)> {
@@ -167,7 +100,7 @@ async fn spawn_welcome_mock() -> std::io::Result<(String, mpsc::Sender<MockContr
                     Err(_) => break,
                 },
             };
-            let Some((method, path, _body)) = read_http_request(&mut stream).await else {
+            let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                 continue;
             };
             seen_paths.push(format!("{method} {path}"));
@@ -999,7 +932,7 @@ async fn community_join_skips_duplicate_signup_welcome_with_pointer() -> TestRes
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let Some((method, path, _body)) = read_http_request(&mut stream).await else {
+            let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                 continue;
             };
             let current_welcome = welcome_rx.borrow().clone();

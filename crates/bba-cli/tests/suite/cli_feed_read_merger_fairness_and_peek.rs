@@ -9,6 +9,8 @@
 //!    messages and writing ZERO positions, and `NoSpace` -> `deferred` (`retention_full`) leaving
 //!    `pos` and `read_at` untouched.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::{HttpRequest, read_http_request};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_read_budget::{
     BUDGET_LEASE_MS, BudgetReserveOutcome, BudgetReserveRequest, DeviceStoreUsageSnapshot,
@@ -33,55 +35,18 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-feed-read-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn seal_slot(
     ks: &LocalKeystoreState,
@@ -209,41 +174,6 @@ fn make_post_item(
     }
 }
 
-async fn read_http(stream: &mut tokio::net::TcpStream) -> Option<(String, String, bool, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).await.ok()? == 0 {
-        return None;
-    }
-    let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut has_auth = false;
-    let mut content_len = 0usize;
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h).await.ok()? == 0 {
-            break;
-        }
-        let t = h.trim();
-        if t.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = t.split_once(':') {
-            if k.eq_ignore_ascii_case("authorization") && v.trim().starts_with("Bearer ") {
-                has_auth = true;
-            } else if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).await.ok()?;
-    }
-    Some((method, target, has_auth, body))
-}
-
 async fn write_http(stream: &mut tokio::net::TcpStream, status: &str, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -303,7 +233,7 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "d".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -366,19 +296,19 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
     let mut mutes = PersonalMutesStateV1::default();
     mutes.muted_accounts.push(MutedAccountEntry {
         agent_id: agt_muted.clone(),
-        created_at_ms: now_ms(),
+        created_at_ms: now_unix_ms(),
         expires_at_ms: None,
     });
     mutes.muted_keywords.push(MutedKeywordEntry {
         phrase: "secretkw".to_string(),
         case_sensitive: false,
-        created_at_ms: now_ms(),
+        created_at_ms: now_unix_ms(),
         expires_at_ms: None,
     });
     mutes.muted_sources.push(QuietSourceEntry::canonical(
         QuietSourceKind::Board,
         &brd_a,
-        now_ms(),
+        now_unix_ms(),
         None,
     )?);
     let initial_mutes_slot = seal_slot(
@@ -464,9 +394,16 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
                     Err(_) => break,
                 }
             };
-            let Some((method, target, has_auth, body)) = read_http(&mut stream).await else {
+            let Some(request) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let has_auth = request.has_bearer_auth();
+            let HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            } = request;
             seen.push((method.clone(), target.clone(), has_auth));
             let (status, resp) = if method == "GET" && target == "/v1/state/feeds" {
                 (
@@ -842,7 +779,7 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
         WelcomeJoinOutcome::AlreadyJoined { .. } => panic!("expected Joined"),
     };
 
-    let now = now_ms();
+    let now = now_unix_ms();
     // Encrypt 4 messages in `grp_id`:
     //   evt 2001 (normal), evt 2002 (normal), evt 2003 (normal), evt 2004 (burn-on-read timer!)
     let mut enc_msgs = Vec::new();
@@ -993,7 +930,13 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, body)) = read_http(&mut stream).await else {
+            let Some(HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            }) = read_http_request(&mut stream).await
+            else {
                 continue;
             };
             let (status, resp) = if method == "GET" && target == "/v1/state/feeds" {
@@ -1175,7 +1118,7 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
             requested_limit: 50,
             topic_filtered: false,
             reserve_muted: false,
-            now_ms: now_ms(),
+            now_ms: now_unix_ms(),
             pid: live_pid,
             lease_ms: BUDGET_LEASE_MS,
         };
@@ -1353,7 +1296,7 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
             ciphertext_b64: b64_encode(&ct),
             author_signature_b64: b64_encode(&[0xBB; 64]),
             silent: false,
-            created_at_ms: now_ms(),
+            created_at_ms: now_unix_ms(),
             expires_at_ms: exp_ms,
             expires_in_ms: None,
             delete_after_read_ms: dar,
@@ -1366,7 +1309,7 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
         })
     };
 
-    let now = now_ms();
+    let now = now_unix_ms();
     // H1: Server has unread incoming B (evt 110) followed by C (evt 120).
     let h1_b = make_enc_msg(
         alice_groups.get_mut(&grp_h1).expect("h1"),
@@ -1646,7 +1589,13 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, body)) = read_http(&mut stream).await else {
+            let Some(HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            }) = read_http_request(&mut stream).await
+            else {
                 continue;
             };
             let parse_lim = |t: &str| {
@@ -2012,7 +1961,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
         alice_groups.insert(chn_id.clone(), ag);
     }
 
-    let now = now_ms();
+    let now = now_unix_ms();
     let make_msg = |ag: &mut bba_crypto::MlsGroup,
                     evt_raw: u64,
                     body: &str,
@@ -2196,7 +2145,13 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, body)) = read_http(&mut stream).await else {
+            let Some(HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            }) = read_http_request(&mut stream).await
+            else {
                 continue;
             };
             let parse_lim = |t: &str| {
@@ -2575,7 +2530,7 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
             ciphertext_b64: b64_encode(&ct),
             author_signature_b64: b64_encode(&[0xCC; 64]),
             silent: false,
-            created_at_ms: now_ms(),
+            created_at_ms: now_unix_ms(),
             expires_at_ms: exp_ms,
             expires_in_ms: exp_in_ms,
             delete_after_read_ms: dar,
@@ -2588,7 +2543,7 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
         })
     };
 
-    let now = now_ms();
+    let now = now_unix_ms();
     let mut server_messages: BTreeMap<String, Vec<EncryptedGroupMessageViewDto>> = BTreeMap::new();
     server_messages.insert(
         grp_c.clone(),
@@ -3269,7 +3224,13 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
                     Err(_) => break,
                 },
             };
-            let Some((method, target, _has_auth, body)) = read_http(&mut stream).await else {
+            let Some(HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            }) = read_http_request(&mut stream).await
+            else {
                 continue;
             };
             srv_http_reqs.fetch_add(1, Ordering::Relaxed);
@@ -3413,12 +3374,12 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
             &bob_did_str,
             &base_url,
             &bob_signer,
-            now_ms(),
+            now_unix_ms(),
             &lock,
         )?;
         Ok(loaded
             .state
-            .kept_decrypted_messages_for_channel(chn, now_ms(), None)
+            .kept_decrypted_messages_for_channel(chn, now_unix_ms(), None)
             .len())
     };
 
@@ -4355,7 +4316,7 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "e".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -4410,9 +4371,16 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
                     Err(_) => break,
                 }
             };
-            let Some((method, target, has_auth, body)) = read_http(&mut stream).await else {
+            let Some(request) = read_http_request(&mut stream).await else {
                 continue;
             };
+            let has_auth = request.has_bearer_auth();
+            let HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            } = request;
             let (status, resp) = if method == "GET" && target == "/v1/state/feeds" {
                 (
                     "200 OK",
@@ -4764,7 +4732,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
         alice_groups.insert(chn_id.clone(), ag);
     }
 
-    let now = now_ms();
+    let now = now_unix_ms();
     let make_msg = |ag: &mut bba_crypto::MlsGroup,
                     evt_raw: u64,
                     body: &str,
@@ -4925,7 +4893,13 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                     Err(_) => break,
                 }
             };
-            let Some((method, target, _has_auth, body)) = read_http(&mut stream).await else {
+            let Some(HttpRequest {
+                method,
+                target,
+                body,
+                ..
+            }) = read_http_request(&mut stream).await
+            else {
                 continue;
             };
             let parse_lim = |t: &str| {
@@ -5359,7 +5333,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
     ks.set_session(
         &base_url,
         format!("bba_sess_{}", "r".repeat(64)),
-        now_ms() + 3_600_000,
+        now_unix_ms() + 3_600_000,
     );
     save_keystore(&ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
 
@@ -5368,7 +5342,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
     {
         use bba_cli::mls_state::CachedMlsMessage;
         use bba_proto::encode_mls_app_payload_v2;
-        let now = now_ms();
+        let now = now_unix_ms();
         let signer = ks.device_signer().map_err(std::io::Error::other)?;
         let lock = acquire_mls_state_lock(&mls_path).map_err(std::io::Error::other)?;
         let mut loaded = load_or_init_mls_state(
@@ -5574,7 +5548,8 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
                     Err(_) => break,
                 },
             };
-            let Some((method, target, _has_auth, _body)) = read_http(&mut stream).await else {
+            let Some(HttpRequest { method, target, .. }) = read_http_request(&mut stream).await
+            else {
                 continue;
             };
             let (status, resp) = if method == "GET" && target == "/v1/state/feeds" {

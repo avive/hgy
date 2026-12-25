@@ -24,6 +24,7 @@
 //!   empty source unchanged) and advances private group/DM sources strictly from locally ingested
 //!   `mls-state.enc` watermarks/cache with ZERO `/messages` HTTP fetches.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     CachedMlsMessage, PersistedPendingUndecryptedMessage, UnfilteredReadWatermark,
@@ -44,8 +45,7 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -53,36 +53,6 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-named-feeds-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn seal_feeds_raw(
     ks: &LocalKeystoreState,
@@ -732,6 +702,7 @@ async fn start_mock_feeds_server(
     Ok((base_url, stop_tx, tasks))
 }
 
+/// Not the shared runner: it has no setting for `--mls-state` as a flag.
 async fn run_hgy(
     home: &Path,
     server_url: &str,
@@ -800,7 +771,7 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
         ks.set_session(
             server_url,
             format!("bba_sess_{}", "a".repeat(64)),
-            now_ms() + 3_600_000,
+            now_unix_ms() + 3_600_000,
         );
         save_keystore(ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
         Ok(())
@@ -1565,7 +1536,7 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
                 &dev_id,
                 &server_url,
                 &dev_signer,
-                now_ms(),
+                now_unix_ms(),
                 &lock,
             )
             .map_err(std::io::Error::other)?;
@@ -1584,7 +1555,7 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
                 },
             );
             loaded
-                .persist_self_groups_locked(&BTreeMap::new(), pass.as_bytes(), now_ms(), &lock)
+                .persist_self_groups_locked(&BTreeMap::new(), pass.as_bytes(), now_unix_ms(), &lock)
                 .map_err(std::io::Error::other)?;
             drop(lock);
         }
@@ -1708,7 +1679,7 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
         bind_ks(&server_url, &ks_path)?;
 
         let dev_signer = base_ks.device_signer().map_err(std::io::Error::other)?;
-        let now = now_ms();
+        let now = now_unix_ms();
         {
             let lock = acquire_mls_state_lock(&mls_path).map_err(std::io::Error::other)?;
             let mut loaded = load_or_init_mls_state(

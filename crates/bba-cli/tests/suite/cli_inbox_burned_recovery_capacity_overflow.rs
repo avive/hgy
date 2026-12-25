@@ -33,6 +33,9 @@
     reason = "CLI E2E test assertions"
 )]
 
+use crate::common::files::now_unix_ms;
+use crate::common::http1::format_imf_fixdate;
+use crate::common::run::hgy_bin;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, UNSTAGED_BURNED_REASON, load_recovered_inbox_items_for_lane,
     save_suppressed_inbox_items,
@@ -91,16 +94,6 @@ impl Drop for TempTestDir {
     }
 }
 
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 fn write_passphrase_file(dir: &Path, pass: &str) -> PathBuf {
     let path = dir.join("pass.txt");
     fs::write(&path, format!("{pass}\n")).expect("write passphrase file");
@@ -111,40 +104,6 @@ fn write_passphrase_file(dir: &Path, pass: &str) -> PathBuf {
             .expect("chmod passphrase file");
     }
     path
-}
-
-fn format_imf_fixdate(unix_ms: u64) -> String {
-    let secs = unix_ms / 1_000;
-    let days = i64::try_from(secs / 86_400).unwrap();
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = u64::try_from(z - era * 146_097).unwrap();
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = i64::try_from(yoe).unwrap() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-    let dow_idx = usize::try_from((days + 4).rem_euclid(7)).unwrap();
-    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        DOW[dow_idx],
-        day,
-        MON[usize::try_from(month - 1).unwrap()],
-        year,
-        hour,
-        min,
-        sec
-    )
 }
 
 #[derive(Clone)]

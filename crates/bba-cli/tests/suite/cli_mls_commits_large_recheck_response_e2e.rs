@@ -9,6 +9,8 @@
     reason = "CLI E2E integration test assertions"
 )]
 
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     PendingCommitReplayPayload, PendingLocalMlsCommit, acquire_mls_state_lock, canonical_device_id,
@@ -22,9 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -76,51 +77,6 @@ fn write_file_0600(path: &Path, bytes: &[u8]) {
     }
 }
 
-async fn read_full_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end;
-    loop {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 2 * 1024 * 1024 {
-            return None;
-        }
-    }
-    let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head_str.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = buf[header_end..(header_end + content_len).min(buf.len())].to_vec();
-    Some((method, path, body))
-}
-
 async fn run_hgy(
     home: &Path,
     server_url: &str,
@@ -129,16 +85,12 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_hgy"))
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
+    HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(keystore)
         .env("HGY_MLS_STATE", mls_state)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .output()
+        .passphrase_file_env(pass_file)
+        .output(args)
         .await
 }
 
@@ -212,7 +164,7 @@ async fn mls_commits_replay_rejection_rechecks_accept_over_four_mib_json_respons
         while let Ok((mut stream, _)) = listener.accept().await {
             let rx = scenario_rx.clone();
             conns.spawn(async move {
-                let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 let sc = rx.borrow().clone();

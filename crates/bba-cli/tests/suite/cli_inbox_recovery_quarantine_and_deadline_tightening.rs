@@ -10,6 +10,9 @@
 //!   messages.
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::format_imf_fixdate;
+use crate::common::run::hgy_bin;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
     callback_failure_retain_deadlines_for_item_at_server_time, claim_watch_dlq_batch_at,
@@ -37,7 +40,7 @@ use bba_proto::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -45,43 +48,6 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(tag: &str) -> Result<PathBuf, std::io::Error> {
-    let dir = std::env::temp_dir().join(format!(
-        "bba-rec-qdt-{tag}-{}-{}",
-        std::process::id(),
-        now_unix_ms()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dir)
-}
-
-fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<(), std::io::Error> {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
 
 #[allow(
     clippy::too_many_arguments,
@@ -167,40 +133,6 @@ fn seal_inbox_alert_item(
         disappearing: None,
         msg_id: None,
     })
-}
-
-fn format_imf_fixdate(unix_ms: u64) -> String {
-    let secs = unix_ms / 1_000;
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-    let dow_idx = (days + 4).rem_euclid(7) as usize;
-    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        DOW[dow_idx],
-        day,
-        MON[(month - 1) as usize],
-        year,
-        hour,
-        min,
-        sec
-    )
 }
 
 async fn start_dynamic_mock_server(

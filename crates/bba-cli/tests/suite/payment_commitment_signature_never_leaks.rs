@@ -8,6 +8,8 @@
 //! 6. Dead-letter rows (`watch-dlq.jsonl`) and `--replay-dlq` callback dispatch
 
 use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::prepare_sealed_opening_or_note_bytes;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -24,13 +26,11 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::path::Path;
+use std::process::Output;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -89,44 +89,6 @@ const INVALID_SIG_CANARIES: &[(&str, PaymentCommitmentReason, &str)] = &[
         "CANARY_BAD_SIG_08_SECRET",
     ),
 ];
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-sig-never-leaks-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn valid_pc(valid_before: u64) -> PaymentCommitment {
     PaymentCommitment {
@@ -202,23 +164,17 @@ async fn run_hgy(
     hooks_cfg: Option<&Path>,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let hgy_home = home.join(".hgy");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("HGY_HOME", &hgy_home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
+    let mut run = HgyRun::new(home)
+        .env("HGY_HOME", home.join(".hgy"))
+        .server_env(server_url)
+        .keystore_env(ks_path)
         .env("HGY_MLS_STATE", mls_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .passphrase_file_env(pass_file)
+        .stdin_null();
     if let Some(hc) = hooks_cfg {
-        cmd.env("HGY_HOOKS_CONFIG", hc);
+        run = run.hooks_config_env(hc);
     }
-    cmd.args(args).output().await
+    run.output(args).await
 }
 
 #[tokio::test]
@@ -288,7 +244,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
     };
 
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let far_exp = ts + 2 * 86_400_000;
     let valid_before = (ts / 1_000) + 3_600;
     let pc_valid = valid_pc(valid_before);

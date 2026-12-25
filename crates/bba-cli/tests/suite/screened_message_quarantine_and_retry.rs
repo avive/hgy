@@ -15,6 +15,8 @@
 //!   `ScreenedMessage::KeptForRetry` never expose commitment signatures or quarantined fields.
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::format_imf_fixdate;
 use bba_cli::hooks_state::{
     DlqMlsReplay, DlqRowBody, DlqScreenedExtras, MAX_WATCH_DLQ_LINES, WatchDlqEntry,
 };
@@ -36,9 +38,8 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -86,80 +87,8 @@ const SIG_SEALED_REPLAY: &str = concat!(
     "1c"
 );
 
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-screened-qr-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
 fn read_str_ctx(path: &Path, label: &str) -> Result<String, Box<dyn std::error::Error>> {
     fs::read_to_string(path).map_err(|e| format!("{label} ({}): {e}", path.display()).into())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-fn format_imf_fixdate(unix_ms: u64) -> String {
-    let secs = unix_ms / 1_000;
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = u64::try_from(z - era * 146_097).unwrap_or(0);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-    let dow_idx = usize::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
-    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        DOW[dow_idx],
-        day,
-        MON[usize::try_from(month - 1).unwrap_or(0)],
-        year,
-        hour,
-        min,
-        sec
-    )
 }
 
 fn make_commitment(valid_before: u64, nonce_fill: u8, sig: &str) -> PaymentCommitment {
@@ -324,7 +253,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         WelcomeJoinOutcome::AlreadyJoined { group_id, .. } => group_id,
     };
 
-    let ts = now_ms();
+    let ts = now_unix_ms();
     let far_exp = ts + 2 * 86_400_000;
     let valid_before = (ts / 1_000) + 3_600;
     let ref_evt = format_typed_id(IdKind::Event, 800_001);
@@ -640,7 +569,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             } else {
                 ("404 Not Found", "application/json", not_found_body.clone())
             };
-            let date_hdr = format_imf_fixdate(now_ms());
+            let date_hdr = format_imf_fixdate(now_unix_ms());
             let resp_head = format!(
                 "HTTP/1.1 {status}\r\nDate: {date_hdr}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -1237,7 +1166,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
         )],
         make_commitment(valid_before, 0x0c, SIG_SEALED_REPLAY),
     )?;
-    let disp_exp_ms = now_ms() + 45_000;
+    let disp_exp_ms = now_unix_ms() + 45_000;
     item_active_dm_disp_fail.disappearing = Some(true);
     item_active_dm_disp_fail.expires_at_ms = disp_exp_ms;
 
@@ -1395,7 +1324,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
     write_mode(&pd_mode_file, b"allow", 0o600)?;
     write_mode(&cb_fail_flag, b"fail", 0o600)?;
     let mut cap_seed = Vec::with_capacity(MAX_WATCH_DLQ_LINES * 220);
-    let far_seed_ts = now_ms();
+    let far_seed_ts = now_unix_ms();
     for idx in 0..MAX_WATCH_DLQ_LINES {
         let row = WatchDlqEntry {
             entry_id: format!("dlq_seed_{idx}"),

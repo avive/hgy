@@ -2,6 +2,8 @@
 //! validated `hgy`-authored plain-text confirmation line in default text mode, keep `--json`
 //! structured output intact, and neutralize hostile server-returned tokens to `[unsafe_*]`.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity};
@@ -13,48 +15,13 @@ use bba_proto::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-plain-dm-writes-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 async fn run_hgy(
     home: &Path,
@@ -65,17 +32,14 @@ async fn run_hgy(
     hooks_path: &Path,
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
-    Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
+        .server_env(server_url)
+        .keystore_env(ks_path)
         .env("HGY_MLS_STATE", mls_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(["--hooks-config", hooks_path.to_str().unwrap_or_default()])
-        .args(args)
-        .output()
+        .passphrase_file_env(pass_file)
+        .hooks_config_flag(hooks_path)
+        .output(args)
         .await
 }
 

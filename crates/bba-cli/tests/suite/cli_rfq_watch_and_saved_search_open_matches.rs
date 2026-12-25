@@ -3,6 +3,9 @@
 //! them in both plain text and additive `--json` `open_matches` output, while keeping exit `0`
 //! with a fallback reminder when the follow-up read fails.
 
+use crate::common::files::temp_dir;
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     CipherSuiteId, IdKind, MarketListingStatus, MarketListingViewDto, MarketSection, RfqViewDto,
@@ -10,11 +13,11 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -27,19 +30,6 @@ const MODE_MULTI_MORE: u8 = 2;
 const MODE_FAIL_503: u8 = 3;
 const MODE_HOSTILE_ID: u8 = 4;
 
-fn isolated_home(tag: &str) -> std::io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-open-matches-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)?;
     #[cfg(unix)]
@@ -50,48 +40,6 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String)> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 64 * 1024 {
-            return None;
-        }
-    }
-    let header_str = std::str::from_utf8(&buf[..header_end]).ok()?;
-    let mut lines = header_str.lines();
-    let first = lines.next()?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let mut content_len: usize = 0;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() < header_end.saturating_add(content_len) {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    Some((method, target))
-}
-
 async fn run_hgy(
     home: &Path,
     server: &str,
@@ -99,26 +47,15 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let home_owned = home.to_path_buf();
-    let server_owned = server.to_string();
-    let ks_owned = ks_path.to_path_buf();
-    let pass_owned = pass_file.to_path_buf();
-    let args_owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_hgy"))
-            .args(&args_owned)
-            .env_clear()
-            .env("HOME", &home_owned)
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HGY_SERVER", &server_owned)
-            .env("HGY_KEYSTORE", &ks_owned)
-            .env("HGY_PASSPHRASE_FILE", &pass_owned)
-            .env("HGY_CONNECT_RETRIES", "0")
-            .current_dir(&home_owned)
-            .output()
-    })
-    .await
-    .map_err(std::io::Error::other)?
+    HgyRun::new(home)
+        .server_env(server)
+        .keystore_env(ks_path)
+        .passphrase_file_env(pass_file)
+        .no_connect_retries()
+        .current_dir(home)
+        .stdin_null()
+        .output(args)
+        .await
 }
 
 fn make_rfq(
@@ -192,7 +129,7 @@ fn make_listing(
 
 #[tokio::test]
 async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> TestResult {
-    let home = isolated_home("m2")?;
+    let home = temp_dir("m2")?;
     let ks_dir = home.join("ks");
     std::fs::create_dir_all(&ks_dir)?;
     #[cfg(unix)]
@@ -284,7 +221,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
             let m2 = srv_m2.clone();
             let mown = srv_mown.clone();
             let msold = srv_msold.clone();
-            let Some((method, target)) = read_http_request(&mut stream).await else {
+            let Some(HttpRequest { method, target, .. }) = read_http_request(&mut stream).await else {
                 continue;
             };
             let path = target.split('?').next().unwrap_or(&target);
@@ -1013,7 +950,7 @@ fn test_posix_quote(s: &str) -> String {
 #[tokio::test]
 async fn rfq_watch_and_saved_search_add_text_reminders_preserve_caller_global_flags_while_json_stays_unchanged()
 -> TestResult {
-    let dir = isolated_home("globals")?;
+    let dir = temp_dir("globals")?;
     let home = dir.join("home dir");
     std::fs::create_dir_all(&home)?;
     #[cfg(unix)]
@@ -1096,7 +1033,7 @@ async fn rfq_watch_and_saved_search_add_text_reminders_preserve_caller_global_fl
             let peer_id = srv_peer.clone();
             let r1 = srv_r1.clone();
             let m1 = srv_m1.clone();
-            let Some((method, target)) = read_http_request(&mut stream).await else {
+            let Some(HttpRequest { method, target, .. }) = read_http_request(&mut stream).await else {
                 continue;
             };
             let path = target.split('?').next().unwrap_or(&target);

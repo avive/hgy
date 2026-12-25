@@ -12,6 +12,8 @@
 //! - Propagated directory `fsync` durability barriers and read-only missing-index reconstruction
 //!   (and fail-closed invalid/rolled-back index refusal) during device-recovery rotation.
 
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::HgyRun;
 use crate::common::signed_rows::stored_commit;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
@@ -39,9 +41,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -125,51 +126,6 @@ fn restore_dir_snapshot(
     Ok(())
 }
 
-async fn read_full_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end;
-    loop {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 2 * 1024 * 1024 {
-            return None;
-        }
-    }
-    let head_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head_str.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut content_len = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = buf[header_end..(header_end + content_len).min(buf.len())].to_vec();
-    Some((method, path, body))
-}
-
 async fn run_hgy(
     home: &Path,
     server_url: &str,
@@ -179,19 +135,15 @@ async fn run_hgy(
     hooks_cfg: Option<&Path>,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", keystore)
+    let mut run = HgyRun::new(home)
+        .server_env(server_url)
+        .keystore_env(keystore)
         .env("HGY_MLS_STATE", mls_state)
-        .env("HGY_PASSPHRASE_FILE", pass_file);
+        .passphrase_file_env(pass_file);
     if let Some(hc) = hooks_cfg {
-        cmd.env("HGY_HOOKS_CONFIG", hc);
+        run = run.hooks_config_env(hc);
     }
-    cmd.output().await
+    run.output(args).await
 }
 
 fn make_proof_json(nonce_hex: &str, amount_atomic: &str) -> String {
@@ -513,7 +465,7 @@ async fn wipe_local_preserves_quarantined_foreign_sentinel_and_reports_skipped()
             let srv_origin = srv_origin.clone();
             let agent_id = agent_id_c.clone();
             conns.spawn(async move {
-                let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 let (status_line, resp_body) = match (method.as_str(), path.as_str()) {
@@ -1002,7 +954,7 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
             let chn_unindexed = chn_unindexed_c.clone();
             let agent = agent_c.clone();
             conns.spawn(async move {
-                let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 let _ = req_tx.send((method.clone(), path.clone()));
@@ -1586,7 +1538,7 @@ async fn interrupted_ordinary_chat_read_recovers_cached_plaintext_and_watermark_
         while let Ok((mut stream, _)) = listener.accept().await {
             let served = served_msgs_rx.clone();
             conns.spawn(async move {
-                let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 let (status_line, resp_body) = match (method.as_str(), path.as_str()) {
@@ -1998,7 +1950,7 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
             let chn = chn_c.clone();
             let alice = alice_c.clone();
             conns.spawn(async move {
-                let Some((method, path, body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, body, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 let (status_line, resp_body) = match (method.as_str(), path.as_str()) {
@@ -3538,7 +3490,7 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
             let ca = commit_a_c.clone();
             let cb = commit_b_c.clone();
             conns.spawn(async move {
-                let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 let (status_line, resp_body) = match (method.as_str(), path.as_str()) {
@@ -3716,7 +3668,7 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
         while let Ok((mut stream, _)) = listener.accept().await {
             let posted_tx = posted_tx.clone();
             conns.spawn(async move {
-                let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
+                let Some(HttpRequest { method, target: path, .. }) = read_http_request(&mut stream).await else {
                     return;
                 };
                 if method == "POST"

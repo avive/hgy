@@ -17,6 +17,8 @@
     reason = "integration test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::personal_state::{
     PersonalStateDeviceKey, open_multi_device_personal_state, seal_multi_device_personal_state,
@@ -36,53 +38,12 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-item-key-durability-{label}-{}-{seq}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -108,7 +69,7 @@ fn make_enrolled_keystore(
     ks.set_session(
         server_url,
         format!("bba_sess_{}", "b".repeat(64)),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     let ks_path = dir.join("keystore.enc");
     save_keystore(&ks_path, pass.as_bytes(), &ks)?;
@@ -224,19 +185,17 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<Output> {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", dir)
+    HgyRun::new(dir)
         .env("XDG_CONFIG_HOME", dir.join("xdg-config"))
         .env("XDG_DATA_HOME", dir.join("xdg-data"))
         .env("XDG_STATE_HOME", dir.join("xdg-state"))
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server)
-        .env("HGY_KEYSTORE", ks_path)
+        .server_env(server)
+        .keystore_env(ks_path)
         .env("HGY_MLS_STATE", dir.join("mls-state.enc"))
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .args(args);
-    cmd.output().await
+        .passphrase_file_env(pass_file)
+        .output(args)
+        .await
 }
 
 struct MockReq {
@@ -498,8 +457,8 @@ async fn item_create_and_recovery_keep_staging_until_post_create_slot_save_succe
                             refunded: 0,
                         },
                         version: 1,
-                        created_at_ms: now_ms(),
-                        updated_at_ms: now_ms(),
+                        created_at_ms: now_unix_ms(),
+                        updated_at_ms: now_unix_ms(),
                     };
                     // Simulate a concurrent device pruning the pre-create slot entry right before
                     // post-create `merge_item_key_into_slot` runs: if `exec_item_create` ignored
@@ -711,7 +670,7 @@ async fn prune_item_keys_slot_rereads_items_and_staging_inside_cas_loop_on_stale
         let c_deleted = hex_lower(&item_key_commitment(&k_deleted));
         let c_live = hex_lower(&item_key_commitment(&k_live));
         let c_concurrent = hex_lower(&item_key_commitment(&k_concurrent));
-        let now = now_ms();
+        let now = now_unix_ms();
 
         struct PruneState {
             seller_id: String,

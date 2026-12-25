@@ -11,6 +11,9 @@
 //!    `<agt_id>` — sending encrypted MLS thread messages into active DMs and opening new DMs via
 //!    PQ-HPKE (`open_dm_request`) without misinterpreting `@...` message text as a target.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::run::{HgyRun, hgy_bin};
 use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -27,50 +30,16 @@ use bba_proto::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn hgy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hgy"))
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-first5-shortcuts-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
 
 async fn run_hgy(
     home: &Path,
@@ -80,17 +49,14 @@ async fn run_hgy(
     pass_file: &Path,
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
-    Command::new(hgy_bin())
-        .env_clear()
-        .env("HOME", home)
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HGY_SERVER", server_url)
-        .env("HGY_KEYSTORE", ks_path)
+        .server_env(server_url)
+        .keystore_env(ks_path)
         .env("HGY_MLS_STATE", mls_path)
-        .env("HGY_PASSPHRASE_FILE", pass_file)
-        .env("HGY_CONNECT_RETRIES", "0")
-        .args(args)
-        .output()
+        .passphrase_file_env(pass_file)
+        .no_connect_retries()
+        .output(args)
         .await
 }
 
@@ -137,48 +103,6 @@ fn mock_profile(
         operator_account: false,
         last_activity_at_ms: None,
     }
-}
-
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Option<(String, String, Vec<u8>)> {
-    let mut raw = Vec::with_capacity(8192);
-    let mut buf = [0u8; 4096];
-    let mut header_end: Option<usize> = None;
-    let mut content_len = 0usize;
-    loop {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if header_end.is_none()
-            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            header_end = Some(pos + 4);
-            let head = String::from_utf8_lossy(&raw[..pos]);
-            for line in head.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
-                }
-            }
-        }
-        if let Some(end) = header_end
-            && raw.len() >= end + content_len
-        {
-            break;
-        }
-    }
-    let end = header_end?;
-    let head = String::from_utf8_lossy(&raw[..end]);
-    let req_line = head.lines().next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let body = raw[end..raw.len().min(end + content_len)].to_vec();
-    Some((method, target, body))
 }
 
 #[derive(Default)]
@@ -448,7 +372,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     Err(_) => break,
                 },
             };
-            let Some((method, target, body)) = read_http_request(&mut stream).await else {
+            let Some(HttpRequest { method, target, body, .. }) = read_http_request(&mut stream).await else {
                 continue;
             };
             srv_hits.fetch_add(1, Ordering::SeqCst);

@@ -10,6 +10,9 @@
     reason = "E2E test assertions"
 )]
 
+use crate::common::files::{now_unix_ms, temp_dir};
+use crate::common::http1::format_imf_fixdate;
+use crate::common::run::hgy_bin;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, UNSTAGED_BURNED_REASON, load_recovered_inbox_items_for_lane,
     save_suppressed_inbox_items_with_cursors_cached,
@@ -22,7 +25,6 @@ use bba_proto::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -30,65 +32,6 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 const MINUTE_MS: u64 = 60_000;
-
-fn hgy_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_hgy")
-}
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "bba-unstaged-burned-{tag}-{}-{}",
-        std::process::id(),
-        now_unix_ms()
-    ));
-    fs::create_dir_all(&dir).expect("temp dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod temp dir");
-    }
-    dir
-}
-
-fn format_imf_fixdate(unix_ms: u64) -> String {
-    let secs = unix_ms / 1_000;
-    let days = i64::try_from(secs / 86_400).unwrap();
-    let rem = secs % 86_400;
-    let hour = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let sec = rem % 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = u64::try_from(z - era * 146_097).unwrap();
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = i64::try_from(yoe).unwrap() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-    let dow_idx = usize::try_from((days + 4).rem_euclid(7)).unwrap();
-    const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MON: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        DOW[dow_idx],
-        day,
-        MON[usize::try_from(month - 1).unwrap()],
-        year,
-        hour,
-        min,
-        sec
-    )
-}
 
 /// A mock hg server: `HEAD /v1` answers with a `Date`, `GET /v1/inbox` returns `[]`, a path in
 /// `routes` returns its answer, and any other path `404 NOT_FOUND`.
@@ -167,7 +110,7 @@ async fn start_mock_server(
 
 #[tokio::test]
 async fn unstaged_burned_recovery_row_honors_the_burned_clamp_at_read_time() {
-    let dir = temp_dir("clamp");
+    let dir = temp_dir("clamp").expect("temp dir");
     let pass = "unstaged-burned-clamp-pass-77";
     let ks_path = dir.join("keystore.json");
     // This device holds no MLS state: nothing can be staged or decrypted.

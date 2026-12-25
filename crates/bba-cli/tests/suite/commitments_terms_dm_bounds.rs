@@ -10,6 +10,8 @@
 //! 3. Pending DM requests, confirmed `NotFound`, unenrolled `init`-only keystores, and empty-home
 //!    accountless callers preserve the 7-day (`168 h`) opening-request horizon unchanged.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore};
 use bba_proto::{
     AuthChallengeResponseDto, AuthSessionResponseDto, DmListResponseDto, DmStatus, DmViewDto,
@@ -17,11 +19,11 @@ use bba_proto::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -34,50 +36,12 @@ const FROM_WALLET: &str = "0x1111111111111111111111111111111111111111";
 const BOB_WALLET: &str = "0x2222222222222222222222222222222222222222";
 const COMMITMENT_DM_BOUNDS_UNKNOWN_HINT: &str = "commitment_dm_bounds_unknown";
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-terms-bounds-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     }
     Ok(())
 }
@@ -99,7 +63,7 @@ fn seed_enrolled_keystore(
     ks.set_session(
         server_url,
         token.to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     save_keystore(ks_path, pass.as_bytes(), &ks).map_err(std::io::Error::other)?;
     Ok(())
@@ -204,6 +168,8 @@ struct MockTermsServerState {
     login_sessions: AtomicUsize,
 }
 
+/// Not the shared reader: hgy sends several requests over one connection here, and `buf` keeps what
+/// came after the last one.
 async fn read_http_request(
     stream: &mut tokio::net::TcpStream,
     buf: &mut Vec<u8>,
@@ -300,7 +266,7 @@ async fn start_mock_terms_server(
                         let chal = AuthChallengeResponseDto {
                             challenge_id: "chl_refresh_test_01".to_string(),
                             challenge_b64: b64_encode(&[9u8; 32]),
-                            expires_at_ms: now_ms().saturating_add(60_000),
+                            expires_at_ms: now_unix_ms().saturating_add(60_000),
                             agent_id: None,
                         };
                         ("200 OK", serde_json::to_vec(&chal).unwrap_or_default())
@@ -310,7 +276,7 @@ async fn start_mock_terms_server(
                         st_conn.expected_token.send_replace(Some(tok.clone()));
                         let sess = AuthSessionResponseDto {
                             session_token: tok,
-                            expires_at_ms: now_ms().saturating_add(3_600_000),
+                            expires_at_ms: now_unix_ms().saturating_add(3_600_000),
                         };
                         ("200 OK", serde_json::to_vec(&sess).unwrap_or_default())
                     } else if method == "GET" && path.starts_with("/v1/dms") {
@@ -408,21 +374,14 @@ async fn run_hgy(
     pass_file: Option<&Path>,
     extra_args: &[&str],
 ) -> TestResult<Output> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
-        .env("HOME", home)
+    let mut run = HgyRun::new(home)
         .env("HGY_HOME", home.join(".hgy"))
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .arg("--server")
-        .arg(server_url);
+        .server_flag(server_url)
+        .stdin_null();
     if let Some(pf) = pass_file {
-        cmd.arg("--passphrase-file").arg(pf);
+        run = run.passphrase_file_flag(pf);
     }
-    cmd.args(extra_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    Ok(cmd.output().await?)
+    Ok(run.output(extra_args).await?)
 }
 
 #[cfg(unix)]
@@ -739,7 +698,7 @@ async fn terms_enrolled_interactive_24h_open_dm_caps_and_refreshes_session() -> 
     let updated_ks = load_keystore(&ks_path, pass.as_bytes()).map_err(std::io::Error::other)?;
     assert_eq!(
         updated_ks
-            .valid_session_for_origin(&base_url, now_ms())
+            .valid_session_for_origin(&base_url, now_unix_ms())
             .map_err(std::io::Error::other)?,
         Some(refreshed_tok.as_str()),
         "refreshed login token must be persisted to keystore"

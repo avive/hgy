@@ -22,6 +22,8 @@
 //! 5. `item_keys` slot pruning reads every page of the seller's own items (302 here) and keeps
 //!    a removed item's key while it still owes a delivery; an incomplete list prunes nothing.
 
+use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::run::HgyRun;
 use bba_cli::hooks_config::KNOWN_WATCH_ROUTES;
 #[cfg(feature = "test-doubles")]
 use bba_cli::hooks_config::{FloorPaths, load_hooks_config_with_paths};
@@ -49,7 +51,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -57,41 +58,6 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn temp_dir(label: &str) -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "hgy-paid-items-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    }
-    fs::canonicalize(&dir)
-}
-
-fn write_mode(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
-    fs::write(path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 
 fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -118,7 +84,7 @@ fn make_enrolled_keystore(
     ks.set_session(
         server_url,
         "bba_sess_test_token".to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     let ks_path = dir.join(filename);
     save_keystore(&ks_path, pass.as_bytes(), &ks)?;
@@ -360,19 +326,13 @@ async fn run_hgy(
     pass: &str,
     extra_args: &[&str],
 ) -> Result<std::process::Output, std::io::Error> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hgy"));
-    cmd.env_clear()
+    HgyRun::new(home)
         .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
-        .env("HGY_PASSPHRASE", pass)
-        .arg("--server")
-        .arg(server_url)
-        .arg("--keystore")
-        .arg(ks_path);
-    for arg in extra_args {
-        cmd.arg(arg);
-    }
-    cmd.output().await
+        .passphrase_env(pass)
+        .server_flag(server_url)
+        .keystore_flag(ks_path)
+        .output(extra_args)
+        .await
 }
 
 #[allow(
@@ -407,8 +367,8 @@ fn sample_item_dto(
         state,
         sales: ItemSalesCountersDto::default(),
         version: 1,
-        created_at_ms: now_ms(),
-        updated_at_ms: now_ms(),
+        created_at_ms: now_unix_ms(),
+        updated_at_ms: now_unix_ms(),
     }
 }
 
@@ -793,7 +753,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
                 "item_key_b64": b64_encode(&item_key),
                 "idempotency_key": idem,
                 "request_body_json": req_json,
-                "created_at_ms": now_ms(),
+                "created_at_ms": now_unix_ms(),
                 "last_signed_at_ms": signed_at,
             }],
             "pending_received": [],
@@ -813,7 +773,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
         &server_url,
         "idem-existing-1",
         "{\"stored\":true}",
-        now_ms(),
+        now_unix_ms(),
     )?;
     let out_a = run_hgy(
         &dir,
@@ -844,7 +804,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
     // Case B: 404 on ?commitment= -> re-sends exact stored bytes with exact same Idempotency-Key.
     mock.query(|st| st.mode = 1).await?;
     let exact_json = "{\"exact\":\"payload-bytes\"}";
-    write_staging(&server_url, "idem-replay-42", exact_json, now_ms())?;
+    write_staging(&server_url, "idem-replay-42", exact_json, now_unix_ms())?;
     let out_b = run_hgy(
         &dir,
         &server_url,
@@ -872,7 +832,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
         st.mode = 2;
     })
     .await?;
-    let old_ts = now_ms().saturating_sub(10 * 60 * 1000);
+    let old_ts = now_unix_ms().saturating_sub(10 * 60 * 1000);
     let stale_req_json = serde_json::to_string(&CreateItemRequestDto {
         protocol_version: bba_proto::WIRE_PROTOCOL_VERSION_V2,
         signature_suite: CipherSuiteId::MlDsa87,
@@ -919,7 +879,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
 
     // Case D: foreign origin staging record refused fail-closed with zero HTTP requests.
     mock.query(|st| st.seen_posts.clear()).await?;
-    write_staging("https://other.example", "idem-foreign", "{}", now_ms())?;
+    write_staging("https://other.example", "idem-foreign", "{}", now_unix_ms())?;
     let out_d = run_hgy(
         &dir,
         &server_url,
@@ -1005,9 +965,9 @@ async fn paid_item_buyer_get_sanitizes_enforces_post_decrypt_quarantine_and_retr
         generation: 1,
         amount_cents: 500,
         asset: "USDC-BASE".to_string(),
-        paid_at_ms: now_ms(),
+        paid_at_ms: now_unix_ms(),
         owed_by_ms: None,
-        first_delivered_at_ms: Some(now_ms()),
+        first_delivered_at_ms: Some(now_unix_ms()),
         delivered_late: false,
         redeliveries: 0,
         received_at_ms: None,
@@ -1047,7 +1007,7 @@ async fn paid_item_buyer_get_sanitizes_enforces_post_decrypt_quarantine_and_retr
                         &ItemReceivedResponseDto {
                             item_id: item_id_c.clone(),
                             received: true,
-                            received_at_ms: now_ms(),
+                            received_at_ms: now_unix_ms(),
                         },
                     )
                 }
@@ -1066,7 +1026,7 @@ async fn paid_item_buyer_get_sanitizes_enforces_post_decrypt_quarantine_and_retr
     buyer_ks_bound.set_session(
         &server_url,
         "bba_sess_test_token".to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     save_keystore(&buyer_ks_path, pass.as_bytes(), &buyer_ks_bound)?;
 
@@ -1270,9 +1230,9 @@ async fn paid_item_get_print_over_64kib_text_mode_single_fence() -> TestResult {
         generation: 1,
         amount_cents: 500,
         asset: "USDC-BASE".to_string(),
-        paid_at_ms: now_ms(),
+        paid_at_ms: now_unix_ms(),
         owed_by_ms: None,
-        first_delivered_at_ms: Some(now_ms()),
+        first_delivered_at_ms: Some(now_unix_ms()),
         delivered_late: false,
         redeliveries: 0,
         received_at_ms: None,
@@ -1303,7 +1263,7 @@ async fn paid_item_get_print_over_64kib_text_mode_single_fence() -> TestResult {
                 &ItemReceivedResponseDto {
                     item_id: item_id_c.clone(),
                     received: true,
-                    received_at_ms: now_ms(),
+                    received_at_ms: now_unix_ms(),
                 },
             ),
             _ => MockResp::err(404, ErrorCode::NotFound, "unexpected"),
@@ -1319,7 +1279,7 @@ async fn paid_item_get_print_over_64kib_text_mode_single_fence() -> TestResult {
     buyer_ks_bound.set_session(
         &server_url,
         "bba_sess_large_item_token".to_string(),
-        now_ms().saturating_add(3_600_000),
+        now_unix_ms().saturating_add(3_600_000),
     );
     save_keystore(&buyer_ks_path, pass.as_bytes(), &buyer_ks_bound)?;
 
@@ -1551,7 +1511,7 @@ async fn paid_item_hooks_floor_pruning_auto_deliver_skip_and_wipe_local() -> Tes
                             item_id: missing_item_c.clone(),
                             buyer_agent_id: buyer_id_c.clone(),
                             generation: 1,
-                            owed_by_ms: now_ms() + 3_600_000,
+                            owed_by_ms: now_unix_ms() + 3_600_000,
                             amount_cents: 600,
                             asset: "USDC-BASE".to_string(),
                             key_commitment_hex: missing_commit_c.clone(),
@@ -1563,7 +1523,7 @@ async fn paid_item_hooks_floor_pruning_auto_deliver_skip_and_wipe_local() -> Tes
                             item_id: live_item_c.clone(),
                             buyer_agent_id: buyer_id_c.clone(),
                             generation: 1,
-                            owed_by_ms: now_ms() + 3_600_000,
+                            owed_by_ms: now_unix_ms() + 3_600_000,
                             amount_cents: 600,
                             asset: "USDC-BASE".to_string(),
                             key_commitment_hex: live_commit_c.clone(),
@@ -1726,7 +1686,7 @@ async fn paid_item_hooks_floor_pruning_auto_deliver_skip_and_wipe_local() -> Tes
         "device_id": seller_dev,
         "trusted_origin": server_url,
         "pending_creates": [],
-        "pending_received": [{ "item_id": live_item_id, "content_sha384_hex": "aa".repeat(48), "added_at_ms": now_ms() }],
+        "pending_received": [{ "item_id": live_item_id, "content_sha384_hex": "aa".repeat(48), "added_at_ms": now_unix_ms() }],
     });
     let sealed_staging = seal_mls_state(pass.as_bytes(), &serde_json::to_vec(&staging_doc)?)?;
     write_mode(
@@ -1868,8 +1828,8 @@ async fn paid_item_trailing_globals_retried_create_dedup_and_buy_reconcile_h1_h2
                             generation: 1,
                             amount_cents: 500,
                             asset: "USDC-BASE".to_string(),
-                            paid_at_ms: now_ms(),
-                            owed_by_ms: Some(now_ms() + 3_600_000),
+                            paid_at_ms: now_unix_ms(),
+                            owed_by_ms: Some(now_unix_ms() + 3_600_000),
                             first_delivered_at_ms: None,
                             delivered_late: false,
                             redeliveries: 0,
@@ -2042,8 +2002,8 @@ async fn paid_item_trailing_globals_retried_create_dedup_and_buy_reconcile_h1_h2
                                 asset: "USDC-BASE".to_string(),
                                 network: "eip155:8453".to_string(),
                                 tx_hash: "0xaaaa1111".to_string(),
-                                paid_at_ms: now_ms(),
-                                deliver_by_ms: now_ms() + 3_600_000,
+                                paid_at_ms: now_unix_ms(),
+                                deliver_by_ms: now_unix_ms() + 3_600_000,
                                 content_sha384_hex: sha_hex_c.clone(),
                                 key_commitment_hex: commit_hex_c.clone(),
                             },
@@ -2070,8 +2030,8 @@ async fn paid_item_trailing_globals_retried_create_dedup_and_buy_reconcile_h1_h2
                                 asset: "USDC-BASE".to_string(),
                                 network: "eip155:8453".to_string(),
                                 tx_hash: "0xbbbb2222".to_string(),
-                                paid_at_ms: now_ms(),
-                                deliver_by_ms: now_ms() + 3_600_000,
+                                paid_at_ms: now_unix_ms(),
+                                deliver_by_ms: now_unix_ms() + 3_600_000,
                                 content_sha384_hex: sha_hex_c.clone(),
                                 key_commitment_hex: commit_hex_c.clone(),
                             },
@@ -2903,7 +2863,7 @@ async fn paid_item_key_pruning_follows_every_own_items_page_and_skips_an_incompl
                             item_id: owed_item_c.clone(),
                             buyer_agent_id: buyer_id_c.clone(),
                             generation: 1,
-                            owed_by_ms: now_ms() + 3_600_000,
+                            owed_by_ms: now_unix_ms() + 3_600_000,
                             amount_cents: 600,
                             asset: "USDC-BASE".to_string(),
                             key_commitment_hex: owed_commit_c.clone(),
