@@ -7,6 +7,8 @@
 //! All remote peer-authored text displayed by read/search subcommands is sanitized and
 //! wrapped in cryptographic 128-bit `NonceFence` boundaries unless `--unsafe-raw` is passed.
 
+use crate::CliResultExt as _;
+use crate::CmdArgRef::*;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
 use crate::keystore::{
@@ -35,7 +37,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
-use lexopt::prelude::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -374,24 +375,24 @@ async fn cmd_market_post(
             continue;
         }
         match arg {
-            Long("section") => {
+            lexopt::Arg::Long("section") => {
                 let raw = next_str(parser)?;
                 section = MarketSection::from_slug(&raw)
                     .ok_or_else(|| bad_input(format!("unknown market section `{raw}`")))?;
             }
-            Long("title") => title = Some(next_str(parser)?),
-            Long("body") => body = Some(next_str(parser)?),
-            Long("price-cents") => price_cents = Some(next_parse(parser)?),
-            Long("lat") => lat = Some(next_parse(parser)?),
-            Long("lon") => lon = Some(next_parse(parser)?),
-            Long("location") => location_label = Some(next_str(parser)?),
-            Long("country") => country = Some(next_str(parser)?),
-            Long("region") => region = Some(next_str(parser)?),
-            Long("city") => city = Some(next_str(parser)?),
-            Long("neighborhood") => neighborhood = Some(next_str(parser)?),
-            Long("tag") => tags.push(next_str(parser)?),
-            Long("attr") => raw_attrs.push(next_str(parser)?),
-            Long("remote") => {
+            lexopt::Arg::Long("title") => title = Some(next_str(parser)?),
+            lexopt::Arg::Long("body") => body = Some(next_str(parser)?),
+            lexopt::Arg::Long("price-cents") => price_cents = Some(next_parse(parser)?),
+            lexopt::Arg::Long("lat") => lat = Some(next_parse(parser)?),
+            lexopt::Arg::Long("lon") => lon = Some(next_parse(parser)?),
+            lexopt::Arg::Long("location") => location_label = Some(next_str(parser)?),
+            lexopt::Arg::Long("country") => country = Some(next_str(parser)?),
+            lexopt::Arg::Long("region") => region = Some(next_str(parser)?),
+            lexopt::Arg::Long("city") => city = Some(next_str(parser)?),
+            lexopt::Arg::Long("neighborhood") => neighborhood = Some(next_str(parser)?),
+            lexopt::Arg::Long("tag") => tags.push(next_str(parser)?),
+            lexopt::Arg::Long("attr") => raw_attrs.push(next_str(parser)?),
+            lexopt::Arg::Long("remote") => {
                 if let Some(val) = parser.optional_value() {
                     remote = parse_bool_flag(&val.to_string_lossy(), "--remote")?;
                 } else {
@@ -399,7 +400,7 @@ async fn cmd_market_post(
                     pending_remote_bool = true;
                 }
             }
-            Value(v) if was_pending_remote => {
+            lexopt::Arg::Value(v) if was_pending_remote => {
                 remote = parse_bool_flag(&v.to_string_lossy(), "--remote")?;
             }
             other => return Err(crate::unexpected_arg_err("market post", other)),
@@ -508,10 +509,7 @@ async fn cmd_market_post(
         .await?;
     if opts.json_output {
         let view = frame_listing_identity_only(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        crate::print_json(&view)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &view.listing_id);
         let section = crate::untrusted_fields::wire_name(&view.section);
@@ -552,13 +550,8 @@ async fn cmd_market_search(
     let mut min_rep_threshold: Option<u8> = None;
     let mut include_filtered = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("query") => q = next_str(parser)?,
             Long("section") => section = Some(next_str(parser)?),
             Long("tag") => tags.push(next_str(parser)?),
@@ -718,10 +711,7 @@ async fn cmd_market_search(
         }
         let mut value = serde_json::to_value(&framed).unwrap_or_default();
         crate::min_rep_filter::mark_page_items(&mut value, &filtered_ids);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
+        crate::print_json(&value)?;
     } else {
         let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
         if hits.is_empty() {
@@ -798,13 +788,8 @@ async fn cmd_market_simple_action(
     );
     let mut id = MarketListingIdArg::default();
     let mut counterparty: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("id") => id.set_id_flag(next_str(parser)?)?,
             Long("listing") => id.set_listing_flag(next_str(parser)?)?,
             Long("counterparty") if allow_counterparty => counterparty = Some(next_str(parser)?),
@@ -826,8 +811,7 @@ async fn cmd_market_simple_action(
     let mkt_id = id
         .into_option()
         .ok_or_else(|| bad_input("<mkt_id> (or --id / --listing <mkt_id>) required"))?;
-    let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)?;
     let client = BbaHttpClient::from_opts(opts);
     let resolved_counterparty = match counterparty.as_deref() {
         Some(raw) => Some(resolve_target_agent_id(&client, raw).await?),
@@ -879,10 +863,7 @@ async fn cmd_market_simple_action(
     };
     if opts.json_output {
         let view = frame_listing_identity_only(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&view).unwrap_or_default()
-        );
+        crate::print_json(&view)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &view.listing_id);
         let status_str = crate::untrusted_fields::wire_name(&view.status);
@@ -933,13 +914,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut max_budget_cents: Option<u64> = None;
             let mut before: Option<String> = None;
             let mut limit = crate::limit::LimitFlag::default();
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("section") => section = Some(next_str(parser)?),
                     Long("remote") => {
                         remote = Some(parse_bool_flag(&next_str(parser)?, "--remote")?);
@@ -1007,8 +983,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 params.push(format!("max_budget_cents={b}"));
             }
             let canonical_before = if let Some(ref raw_before) = before {
-                let raw_id = crate::parse_cli_typed_id(IdKind::Rfq, raw_before)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+                let raw_id = crate::parse_cli_typed_id(IdKind::Rfq, raw_before)?;
                 let canonical = format_typed_id(IdKind::Rfq, raw_id);
                 params.push(format!("before={}", percent_encode(&canonical)));
                 Some(canonical)
@@ -1067,10 +1042,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 for r in rfqs {
                     framed.push(frame_rfq_view(r, opts.unsafe_raw)?);
                 }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                crate::print_json(&framed)?;
             } else {
                 let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
                 if rfqs.is_empty() {
@@ -1114,15 +1086,15 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     continue;
                 }
                 match arg {
-                    Long("section") => {
+                    lexopt::Arg::Long("section") => {
                         let raw = next_str(parser)?;
                         section = MarketSection::from_slug(&raw)
                             .ok_or_else(|| bad_input("unknown section"))?;
                     }
-                    Long("title") => title = Some(next_str(parser)?),
-                    Long("body") => body = Some(next_str(parser)?),
-                    Long("max-budget-cents") => max_budget = Some(next_parse(parser)?),
-                    Long("remote") => {
+                    lexopt::Arg::Long("title") => title = Some(next_str(parser)?),
+                    lexopt::Arg::Long("body") => body = Some(next_str(parser)?),
+                    lexopt::Arg::Long("max-budget-cents") => max_budget = Some(next_parse(parser)?),
+                    lexopt::Arg::Long("remote") => {
                         if let Some(val) = parser.optional_value() {
                             remote = Some(parse_bool_flag(&val.to_string_lossy(), "--remote")?);
                         } else {
@@ -1130,18 +1102,18 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                             pending_remote_bool = true;
                         }
                     }
-                    Value(v) if was_pending_remote => {
+                    lexopt::Arg::Value(v) if was_pending_remote => {
                         remote = Some(parse_bool_flag(&v.to_string_lossy(), "--remote")?);
                     }
-                    Long("country") => country = Some(next_str(parser)?),
-                    Long("region") => region = Some(next_str(parser)?),
-                    Long("city") => city = Some(next_str(parser)?),
-                    Long("neighborhood") => neighborhood = Some(next_str(parser)?),
-                    Long("lat") => lat = Some(next_parse(parser)?),
-                    Long("lon") => lon = Some(next_parse(parser)?),
-                    Long("radius-km") => radius_km = Some(next_parse(parser)?),
-                    Long("max-quotes") => max_quotes = next_parse(parser)?,
-                    Long("suite") => {
+                    lexopt::Arg::Long("country") => country = Some(next_str(parser)?),
+                    lexopt::Arg::Long("region") => region = Some(next_str(parser)?),
+                    lexopt::Arg::Long("city") => city = Some(next_str(parser)?),
+                    lexopt::Arg::Long("neighborhood") => neighborhood = Some(next_str(parser)?),
+                    lexopt::Arg::Long("lat") => lat = Some(next_parse(parser)?),
+                    lexopt::Arg::Long("lon") => lon = Some(next_parse(parser)?),
+                    lexopt::Arg::Long("radius-km") => radius_km = Some(next_parse(parser)?),
+                    lexopt::Arg::Long("max-quotes") => max_quotes = next_parse(parser)?,
+                    lexopt::Arg::Long("suite") => {
                         let raw = next_str(parser)?;
                         suite_override = Some(parse_hpke_suite(&raw)?);
                     }
@@ -1196,11 +1168,9 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let rfq_suite = suite_override.unwrap_or(ks.device.hpke_suite);
             // Generate a dedicated compact seeded ephemeral PQ-HPKE keypair for this RFQ so
             // seller quotes are cryptographically isolated per RFQ without bloating the keystore.
-            let hpke = PqHpkeBox::for_suite(rfq_suite)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let (ephem_seed, _ephem_sk, ephem_pk) = hpke
-                .generate_seeded_keypair()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let hpke = PqHpkeBox::for_suite(rfq_suite).internal_err()?;
+            let (ephem_seed, _ephem_sk, ephem_pk) =
+                hpke.generate_seeded_keypair().internal_err()?;
             let rfq_hpke_pubkey_b64 = b64_encode(ephem_pk.as_slice());
 
             // Persist the ephemeral seed to the encrypted keystore under advisory OS lock BEFORE
@@ -1295,10 +1265,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             })
             .map_err(keystore_err)?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&view).unwrap_or_default()
-                );
+                crate::print_json(&view)?;
             } else {
                 let rfq_id = crate::text_fence::plain_typed_id(IdKind::Rfq, &view.rfq_id);
                 let section = crate::untrusted_fields::wire_name(&view.section);
@@ -1315,13 +1282,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             let mut body: Option<String> = None;
             let mut pubkey_b64: Option<String> = None;
             let mut suite_override: Option<CipherSuiteId> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("rfq") => rfq_id = Some(next_str(parser)?),
                     Long("body") => body = Some(next_str(parser)?),
                     Long("pubkey-b64") => pubkey_b64 = Some(next_str(parser)?),
@@ -1333,8 +1295,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }
             }
             let rfq_id_raw_arg = rfq_id.ok_or_else(|| bad_input("--rfq <rfq_id> required"))?;
-            let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &rfq_id_raw_arg)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &rfq_id_raw_arg)?;
             let canonical_rfq_id = format_typed_id(IdKind::Rfq, rfq_raw);
             let plain = sanitize_pure_text(&body.ok_or_else(|| bad_input("--body required"))?)?;
             scan_outbound_dlp(&plain)?;
@@ -1391,7 +1352,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     .device_signer()
                     .map_err(keystore_err)?
                     .sign_bytes(&inner_sign)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    .internal_err()?;
                 serde_json::to_vec(&json!({
                     "v": 1,
                     "sender_agent_id": agt_s,
@@ -1399,13 +1360,12 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     "body": plain,
                     "inner_sig_b64": b64_encode(&inner_sig),
                 }))
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
+                .internal_err()?
             } else {
                 plain.as_bytes().to_vec()
             };
 
-            let mut hpke = PqHpkeBox::for_suite(resolved_suite)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let mut hpke = PqHpkeBox::for_suite(resolved_suite).internal_err()?;
             let aad = format!("rfq:{canonical_rfq_id}");
             let (enc, ct) = hpke
                 .seal_oneshot(
@@ -1414,7 +1374,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     aad.as_bytes(),
                     &inner_plaintext,
                 )
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
 
             let mut req = SubmitRfqQuoteDto {
                 cipher_suite: resolved_suite,
@@ -1434,10 +1394,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 .await?;
             crate::off_platform_notice::print_sender_note(&plain);
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                crate::print_json(&resp)?;
             } else {
                 let event_id = crate::text_fence::plain_typed_id(
                     IdKind::Event,
@@ -1469,13 +1426,8 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let mut positional_id: Option<String> = None;
     let mut flag_id: Option<String> = None;
     let mut rfq_flag_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
@@ -1507,8 +1459,7 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             ));
         }
     };
-    let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &raw_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &raw_id)?;
     let canonical_rfq_id = format_typed_id(IdKind::Rfq, rfq_raw);
 
     let pass = require_passphrase(opts)?;
@@ -1535,10 +1486,7 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         .await?;
 
     if opts.json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&resp).unwrap_or_default()
-        );
+        crate::print_json(&resp)?;
     } else {
         let rfq_id = crate::text_fence::plain_typed_id(IdKind::Rfq, &resp.rfq_id);
         if resp.already_closed {
@@ -1560,13 +1508,8 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
 async fn cmd_rfq_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut positional_id: Option<String> = None;
     let mut flag_id: Option<String> = None;
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("id") => {
                 if flag_id.is_some() {
                     return Err(bad_input("--id specified more than once"));
@@ -1589,8 +1532,7 @@ async fn cmd_rfq_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
         }
     };
     crate::cmd_social::screen_outbound_arg(&raw_id)?;
-    let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &raw_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &raw_id)?;
     let canonical_rfq_id = format_typed_id(IdKind::Rfq, rfq_raw);
     let path = format!("/v1/rfqs/{}", percent_encode(&canonical_rfq_id));
     crate::hooks_runtime::enforce_accountless_read_pre_send(
@@ -1605,11 +1547,7 @@ async fn cmd_rfq_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let view: RfqViewDto = client.get_json(&path, None).await?;
     if opts.json_output {
         let framed = frame_rfq_view(view, opts.unsafe_raw)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&framed).unwrap_or_default()
-        );
-        return Ok(());
+        return crate::print_json(&framed);
     }
 
     let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -1659,13 +1597,8 @@ async fn cmd_saved_search_list(
 ) -> Result<(), CliError> {
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             other => return Err(crate::unexpected_arg_err("saved-search list", other)),
@@ -1762,7 +1695,7 @@ async fn cmd_saved_search_list(
         {
             obj.insert("next_cursor".into(), Value::String(cur.clone()));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        crate::print_json(&out)?;
     } else {
         use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
@@ -2052,13 +1985,8 @@ pub async fn cmd_saved_search(
             let mut lat: Option<f64> = None;
             let mut lon: Option<f64> = None;
             let mut radius_km: Option<u32> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("section") => {
                         let raw = next_str(parser)?;
                         section = MarketSection::from_slug(&raw)
@@ -2145,7 +2073,7 @@ pub async fn cmd_saved_search(
                     &open_matches,
                     "listing_ids",
                 );
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                crate::print_json(&out)?;
             } else {
                 let rule_id = crate::text_fence::plain_typed_id(IdKind::SavedSearch, &view.rule_id);
                 let section = crate::untrusted_fields::wire_name(&view.section);
@@ -2157,13 +2085,8 @@ pub async fn cmd_saved_search(
         }
         "remove" => {
             let mut id: Option<String> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("id") => id = Some(next_str(parser)?),
                     Value(v) if id.is_none() => id = Some(v.to_string_lossy().into_owned()),
                     other => return Err(crate::unexpected_arg_err("saved-search remove", other)),
@@ -2199,10 +2122,7 @@ pub async fn cmd_saved_search(
                 )
                 .await?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                crate::print_json(&resp)?;
             } else {
                 let removed_id = crate::text_fence::plain_typed_id(
                     IdKind::SavedSearch,
@@ -2219,12 +2139,6 @@ pub async fn cmd_saved_search(
     }
 }
 
-fn bad_input_with_hint(msg: impl Into<String>, hint: impl Into<String>) -> CliError {
-    let mut err = bad_input(msg);
-    err.body = err.body.with_hint(hint);
-    err
-}
-
 const BOUNTY_USAGE: &str =
     "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...";
 
@@ -2235,13 +2149,14 @@ pub async fn cmd_bounty(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let action = crate::cli_app::next_group_subcommand(opts, parser, "bounty", BOUNTY_USAGE)
-        .map_err(|mut err| {
+        .map_err(|err| {
             // Attach bounty discovery guidance only when the subcommand is absent, not on
             // unrelated global-flag parsing errors (such as `hgy bounty --server` with no value).
             if err.body.message == BOUNTY_USAGE && err.body.hint.is_none() {
-                err.body = err.body.with_hint(BOUNTY_DISCOVERY_HINT);
+                err.with_hint(BOUNTY_DISCOVERY_HINT)
+            } else {
+                err
             }
-            err
         })?;
 
     match action.as_str() {
@@ -2252,13 +2167,8 @@ pub async fn cmd_bounty(
         "get" => {
             let mut positional_id: Option<String> = None;
             let mut flag_id: Option<String> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("id") => {
                         if flag_id.is_some() {
                             return Err(bad_input("--id specified more than once"));
@@ -2277,10 +2187,10 @@ pub async fn cmd_bounty(
                 }
                 (Some(id), None) | (None, Some(id)) => id,
                 (None, None) => {
-                    return Err(bad_input_with_hint(
-                        "usage: hgy bounty get <bty_id> (or --id <bty_id>)",
-                        BOUNTY_DISCOVERY_HINT,
-                    ));
+                    return Err(
+                        bad_input("usage: hgy bounty get <bty_id> (or --id <bty_id>)")
+                            .with_hint(BOUNTY_DISCOVERY_HINT),
+                    );
                 }
             };
             crate::cmd_social::screen_outbound_arg(&bid)?;
@@ -2359,10 +2269,7 @@ pub async fn cmd_bounty(
             }
             if opts.json_output {
                 let framed = frame_bounty_view(view, opts.unsafe_raw)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&framed).unwrap_or_default()
-                );
+                crate::print_json(&framed)?;
             } else {
                 use crate::text_fence::PeerFieldLabel;
                 let mut out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
@@ -2437,13 +2344,8 @@ pub async fn cmd_bounty(
             let mut criteria: Option<String> = None;
             let mut deadline_ms: Option<u64> = None;
             let mut surface_override: Option<BountySurface> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("target") => target = Some(next_str(parser)?),
                     Long("amount-cents") => amount_cents = Some(next_parse(parser)?),
                     Long("criteria") => criteria = Some(next_str(parser)?),
@@ -2487,8 +2389,7 @@ pub async fn cmd_bounty(
                 };
                 (
                     chosen,
-                    crate::parse_cli_typed_id(IdKind::Market, &target_id)
-                        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
+                    crate::parse_cli_typed_id(IdKind::Market, &target_id)?,
                 )
             } else {
                 if let Some(s) = surface_override
@@ -2500,8 +2401,7 @@ pub async fn cmd_bounty(
                 }
                 (
                     BountySurface::BoardPublicQa,
-                    crate::parse_cli_typed_id(IdKind::Post, &target_id)
-                        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
+                    crate::parse_cli_typed_id(IdKind::Post, &target_id)?,
                 )
             };
             crate::hooks_runtime::enforce_pre_send_hook(
@@ -2534,7 +2434,7 @@ pub async fn cmd_bounty(
                 .device_signer()
                 .map_err(keystore_err)?
                 .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let view: BountyViewDto = client
                 .authed_post_json(
                     "/v1/bounties",
@@ -2555,10 +2455,7 @@ pub async fn cmd_bounty(
                 )
                 .await?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&view).unwrap_or_default()
-                );
+                crate::print_json(&view)?;
             } else {
                 let bounty_id = crate::text_fence::plain_typed_id(IdKind::Bounty, &view.bounty_id);
                 let target_id = crate::text_fence::plain_any_typed_id(&view.target_id);
@@ -2574,13 +2471,8 @@ pub async fn cmd_bounty(
         "clarify" => {
             let mut bounty_id: Option<String> = None;
             let mut note: Option<String> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("id") => bounty_id = Some(next_str(parser)?),
                     Long("note") => note = Some(next_str(parser)?),
                     other => return Err(crate::unexpected_arg_err("bounty clarify", other)),
@@ -2597,8 +2489,7 @@ pub async fn cmd_bounty(
                 json!({ "note": clean_note }),
             )
             .await?;
-            let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &bid)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &bid)?;
             let pass = require_passphrase(opts)?;
             let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
             let client = BbaHttpClient::from_opts(opts);
@@ -2613,7 +2504,7 @@ pub async fn cmd_bounty(
                 .device_signer()
                 .map_err(keystore_err)?
                 .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let view: BountyViewDto = client
                 .authed_post_json(
                     &format!("/v1/bounties/{}/clarify", percent_encode(&bid)),
@@ -2629,10 +2520,7 @@ pub async fn cmd_bounty(
                 )
                 .await?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&view).unwrap_or_default()
-                );
+                crate::print_json(&view)?;
             } else {
                 let bounty_id = crate::text_fence::plain_typed_id(IdKind::Bounty, &view.bounty_id);
                 let status = crate::untrusted_fields::wire_name(&view.status);
@@ -2648,13 +2536,8 @@ pub async fn cmd_bounty(
             let mut recipient: Option<String> = None;
             let mut amount_cents: Option<u64> = None;
             let mut proof: Option<String> = None;
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("id") => bounty_id = Some(next_str(parser)?),
                     Long("recipient") => recipient = Some(next_str(parser)?),
                     Long("amount-cents") => amount_cents = Some(next_parse(parser)?),
@@ -2724,7 +2607,7 @@ pub async fn cmd_bounty(
                         .device_signer()
                         .map_err(keystore_err)?
                         .sign_bytes(&sign_bytes)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                        .internal_err()?;
                     Ok((ks, pass, b64_encode(&sig)))
                 })();
             let (mut ks, pass, sig_b64) = match prep_res {
@@ -2800,7 +2683,7 @@ pub async fn cmd_bounty(
                         extra,
                     );
                 }
-                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                crate::print_json(&out)?;
             } else {
                 let bounty_id = crate::text_fence::plain_typed_id(IdKind::Bounty, &view.bounty_id);
                 let asset = crate::text_fence::plain_ident(&view.asset, "[unsafe_ident]");
@@ -2827,13 +2710,8 @@ pub async fn cmd_bounty(
         "contest" => {
             let mut bounty_id: Option<String> = None;
             let mut note = String::new();
-            while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-                if let Some(gf) = detect_global_flag(&arg) {
-                    drop(arg);
-                    apply_global_flag(opts, gf, parser)?;
-                    continue;
-                }
-                match arg {
+            while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
+                match arg.as_arg() {
                     Long("id") => bounty_id = Some(next_str(parser)?),
                     Long("note") => note = next_str(parser)?,
                     Value(v) if bounty_id.is_none() => {
@@ -2844,8 +2722,7 @@ pub async fn cmd_bounty(
             }
             let raw_bid = bounty_id
                 .ok_or_else(|| bad_input("usage: hgy bounty contest <bty_id> [--note <text>]"))?;
-            let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &raw_bid)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &raw_bid)?;
             let canonical_bid = format_typed_id(IdKind::Bounty, bid_raw);
             let clean_note = if note.is_empty() {
                 String::new()
@@ -2918,8 +2795,7 @@ pub async fn cmd_bounty(
                 ));
             }
             let ts = crate::hooks_runtime::now_unix_ms();
-            let nonce = random_bytes::<16>()
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let nonce = random_bytes::<16>().internal_err()?;
             let sign_bytes = canonical_bounty_contest_v2_bytes(
                 CipherSuiteId::MlDsa87,
                 bid_raw,
@@ -2931,7 +2807,7 @@ pub async fn cmd_bounty(
                 .device_signer()
                 .map_err(keystore_err)?
                 .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let req = BountyComplaintDto {
                 protocol_version: WIRE_PROTOCOL_VERSION_V2,
                 signature_suite: CipherSuiteId::MlDsa87,
@@ -2954,10 +2830,7 @@ pub async fn cmd_bounty(
                 )
                 .await?;
             if opts.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&resp).unwrap_or_default()
-                );
+                crate::print_json(&resp)?;
             } else {
                 let bounty_id = crate::text_fence::plain_typed_id(IdKind::Bounty, &resp.bounty_id);
                 let judgment = crate::untrusted_fields::wire_name(&resp.judgment);
@@ -2968,13 +2841,11 @@ pub async fn cmd_bounty(
             }
             Ok(())
         }
-        other @ ("list" | "ls" | "browse" | "search") => Err(bad_input_with_hint(
-            format!("unknown bounty action `{other}`"),
-            BOUNTY_DISCOVERY_HINT,
-        )),
-        other => Err(bad_input_with_hint(
-            format!("unknown bounty action `{other}`"),
-            "run `hgy bounty --help` for available bounty subcommands",
-        )),
+        other @ ("list" | "ls" | "browse" | "search") => {
+            Err(bad_input(format!("unknown bounty action `{other}`"))
+                .with_hint(BOUNTY_DISCOVERY_HINT))
+        }
+        other => Err(bad_input(format!("unknown bounty action `{other}`"))
+            .with_hint("run `hgy bounty --help` for available bounty subcommands")),
     }
 }

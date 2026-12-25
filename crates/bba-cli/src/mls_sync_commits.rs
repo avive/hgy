@@ -1,6 +1,7 @@
 //! Stateful PQ-MLS External Commit, admin `Add` + automatic Living Doc epoch re-wrap, and
 //! admin `Remove` commit orchestration on [`crate::mls_sync::MlsSession`].
 
+use crate::CliResultExt as _;
 use crate::client::{
     BbaHttpClient, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext,
     percent_encode,
@@ -659,8 +660,7 @@ pub(crate) async fn settle_channel_access_pay(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-    let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_str)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_str)?;
     let pay_req =
         signed_payment_on_quote(ks, payer_raw, channel_raw, &pay.quote, &pay.payment_proof)?;
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
@@ -851,8 +851,7 @@ impl MlsSession {
             expected_latest_msg_id,
         } = join;
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
             let (gi_bytes, tree_bytes, expected_epoch, verified_gid) = self
                 .fetch_and_verify_group_info(
@@ -877,8 +876,8 @@ impl MlsSession {
                         "server epoch ({expected_epoch}) moved ahead of local epoch ({}) on {channel_id} before frontier-guarded External Commit; read unread messages before sending",
                         local_grp.epoch().as_u64()
                     ),
-                );
-                stop.body = stop.body.with_hint("unread_messages_first");
+                )
+                .with_hint("unread_messages_first");
                 stop.body.retryable = false;
                 return Err(stop);
             }
@@ -965,7 +964,7 @@ impl MlsSession {
                     let group = self
                         .mls
                         .promote_staged_external_commit(staged)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                        .internal_err()?;
                     let gid = group.group_id().as_slice().to_vec();
                     self.ensure_group_id_not_bound_to_other_channel(channel_id, &gid)?;
                     let canon_chan = Self::canonical_channel_key(channel_id);
@@ -1004,8 +1003,8 @@ impl MlsSession {
                         format!(
                             "newer live message ({latest}) arrived on {channel_id} before External Commit resync; read unread messages before sending"
                         ),
-                    );
-                    stop.body = stop.body.with_hint("unread_messages_first");
+                    )
+                    .with_hint("unread_messages_first");
                     stop.body.retryable = false;
                     stop.body.details = err.body.details;
                     return Err(stop);
@@ -1020,8 +1019,8 @@ impl MlsSession {
                             "group {channel_id} epoch changed concurrently during frontier-guarded External Commit ({}); read unread messages before sending",
                             err.body.message
                         ),
-                    );
-                    stop.body = stop.body.with_hint("unread_messages_first");
+                    )
+                    .with_hint("unread_messages_first");
                     stop.body.retryable = false;
                     return Err(stop);
                 }
@@ -1100,8 +1099,7 @@ impl MlsSession {
         let mut out = Vec::with_capacity(claim_resp.key_packages.len());
         let mut seen_devices: HashSet<u64> = HashSet::with_capacity(claim_resp.key_packages.len());
         for kp in claim_resp.key_packages {
-            let did_raw = parse_typed_id(IdKind::Device, &kp.device_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let did_raw = parse_typed_id(IdKind::Device, &kp.device_id)?;
             if !seen_devices.insert(did_raw) {
                 continue;
             }
@@ -1519,14 +1517,10 @@ impl MlsSession {
             .await?
             || prior_promoted.is_some();
         let _ = self.take_last_promoted_pending_commit(channel_id);
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut target_raws = Vec::with_capacity(target_agents.len());
         for a in target_agents {
-            target_raws.push(
-                parse_typed_id(IdKind::Agent, a)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-            );
+            target_raws.push(parse_typed_id(IdKind::Agent, a)?);
         }
         target_raws.sort_unstable();
         target_raws.dedup();
@@ -1979,11 +1973,11 @@ impl MlsSession {
                 let mut err = CliError::local(
                     ErrorCode::NotFound,
                     "some target agent(s) have no available uploaded PQ-MLS KeyPackages",
-                );
-                err.body.retryable = true;
-                err.body = err.body.with_hint(
+                )
+                .with_hint(
                     "the remaining recipient(s) haven't published keys yet; they will once they next run hgy; try again later",
                 );
+                err.body.retryable = true;
                 return Err(attach_partial_add_progress(
                     err,
                     channel_id,
@@ -1997,11 +1991,11 @@ impl MlsSession {
             let mut err = CliError::local(
                 ErrorCode::NotFound,
                 "target agent(s) have no available uploaded PQ-MLS KeyPackages",
-            );
-            err.body.retryable = true;
-            err.body = err.body.with_hint(
+            )
+            .with_hint(
                 "the recipient hasn't published keys yet; it will once it next runs hgy; try again later",
             );
+            err.body.retryable = true;
             return Err(err);
         }
 
@@ -2017,11 +2011,11 @@ impl MlsSession {
         let mut err = CliError::local(
             ErrorCode::NotFound,
             "target agent(s) have no available uploaded PQ-MLS KeyPackages",
-        );
-        err.body.retryable = true;
-        err.body = err.body.with_hint(
+        )
+        .with_hint(
             "the recipient hasn't published keys yet; it will once it next runs hgy; try again later",
         );
+        err.body.retryable = true;
         Err(err)
     }
 
@@ -2157,8 +2151,7 @@ impl MlsSession {
         hook_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker,
     ) -> Result<RemoveCommitOutcome, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         self.set_removing_agents(remove_agents);
         let bundle_managed = self.is_bundle_managed()?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
@@ -2370,7 +2363,7 @@ impl MlsSession {
             let staged = self
                 .mls
                 .stage_remove_device_leaves_bytes(&mut group, &targets)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             // Persist the staged Remove commit + SHA-384 intent + isolated `.pending.enc` replay
             // payload BEFORE dispatching HTTP so an accepted commit whose response is lost or
             // delayed never strands this device!

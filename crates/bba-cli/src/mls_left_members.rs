@@ -271,8 +271,7 @@ async fn list_left_members(
             .filter(|item| item.community_id == no_community)
             .take(LEFT_MEMBERS_PAGE)
         {
-            let id = parse_typed_id(IdKind::Agent, &item.agent_id)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+            let id = parse_typed_id(IdKind::Agent, &item.agent_id)?;
             left.push((id, format_typed_id(IdKind::Agent, id)));
         }
         if !left.is_empty() || !page.has_more || page.next_cursor.is_none() {

@@ -14,6 +14,7 @@
 //!   reservations are dropped by the next reader after recounting from the files, and a missing or
 //!   unreadable ledger is rebuilt cleanly from the files.
 
+use crate::CliResultExt as _;
 use crate::client::CliError;
 use crate::inbox_recovery::{
     MAX_INBOX_RECOVERY_IRREPLACEABLE_BYTES, MAX_INBOX_RECOVERY_IRREPLACEABLE_ITEMS,
@@ -483,8 +484,7 @@ fn save_ledger_locked(
 }
 
 fn new_reservation_id(pid: u32, now_ms: u64) -> Result<String, CliError> {
-    let rnd = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let rnd = random_bytes::<8>().internal_err()?;
     let mut hex = String::with_capacity(16);
     for b in rnd {
         use std::fmt::Write as _;

@@ -9,6 +9,7 @@ use super::burned_spool::burned_watch_spool_lock_path;
 use super::group_store::groups_root_dir;
 use super::io::{bundle_unpack_journal_path, decode_mls_state_sealed_bytes_for_bundle};
 use super::types::{BundleSlotV1, MAX_MLS_STATE_FILE_BYTES};
+use crate::CliResultExt as _;
 use crate::cli_app::{GlobalOpts, bad_input};
 use crate::client::CliError;
 use crate::cmd_inbox_unread::state::{UnreadStateFile, UnreadStateIdentity};
@@ -912,7 +913,7 @@ pub(crate) fn preflight_existing_home_ownership_for_unpack(
                             None,
                         ))
                     })
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+                    .internal_err()?;
                     res?
                 }
             }

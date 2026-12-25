@@ -13,6 +13,7 @@
 //! A fixed expiry runs from the send, whoever fetches it, but the list of unread messages doesn't
 //! tell the two apart.
 
+use crate::CliResultExt as _;
 use crate::cli_app::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::LocalKeystoreState;
@@ -193,9 +194,7 @@ impl MlsSession {
                 tokio::time::sleep(ACCEPTED_RETRY_WAIT).await;
             }
         }
-        self.mls
-            .merge_pending_commit(group)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+        self.mls.merge_pending_commit(group).internal_err()
     }
 
     /// Whether our accepted commit in `channel_id` waits for this device's next read.
@@ -709,8 +708,7 @@ impl MlsSession {
 }
 
 fn event_raw(id: &str) -> Result<u64, CliError> {
-    parse_typed_id(IdKind::Event, id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))
+    Ok(parse_typed_id(IdKind::Event, id)?)
 }
 
 fn since_query(cursor: u64) -> String {

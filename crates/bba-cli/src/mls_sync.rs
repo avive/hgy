@@ -6,6 +6,7 @@
 //! (up to 3 retries), and automatically re-wraps cached Living Doc heads and `edit_instructions`
 //! policies into `E+1` after admin member `Add` commits.
 
+use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
@@ -87,7 +88,7 @@ pub(crate) fn now_unix_ms() -> u64 {
 }
 
 pub(crate) fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+    random_bytes::<16>().internal_err()
 }
 
 fn header_indicates_epoch_pruned(headers: &http::HeaderMap) -> bool {
@@ -320,8 +321,7 @@ pub(crate) struct BundleBookkeepingReport {
 }
 
 pub(crate) fn bundle_send_conflict(message: impl Into<String>, hint: &str) -> CliError {
-    let mut err = CliError::local(ErrorCode::Conflict, message);
-    err.body = err.body.with_hint(hint);
+    let mut err = CliError::local(ErrorCode::Conflict, message).with_hint(hint);
     err.body.retryable = false;
     err
 }
@@ -1045,9 +1045,7 @@ impl ReadOnlyMlsSnapshot {
         let Some(gid) = self.channel_group_ids.get(channel_id) else {
             return Ok(None);
         };
-        self.mls
-            .load_group(gid)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
+        self.mls.load_group(gid).internal_err()
     }
 }
 
@@ -1177,10 +1175,8 @@ impl MlsSession {
             .device_id
             .clone()
             .ok_or_else(|| keystore_err("missing device_id in keystore; complete signup first"))?;
-        let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        let self_device_raw = parse_typed_id(IdKind::Device, &self_device_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
+        let self_device_raw = parse_typed_id(IdKind::Device, &self_device_id)?;
         let expected_origin = ks
             .trusted_origin_str()
             .map(str::to_string)
@@ -1618,10 +1614,7 @@ impl MlsSession {
             return Ok(None);
         };
         if self.mls.has_loaded_group(&gid) {
-            return self
-                .mls
-                .load_group(&gid)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()));
+            return self.mls.load_group(&gid).internal_err();
         }
         let (grp, reconciled) =
             self.group_store
@@ -2011,7 +2004,7 @@ impl MlsSession {
             .device_signer()
             .map_err(keystore_err)?
             .sign_bytes(&sign_bytes)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            .internal_err()?;
         let req = ClaimDeviceStateGenerationRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             expected_generation,
@@ -2209,8 +2202,7 @@ impl MlsSession {
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
         allow_unconfirmed_epoch_for_initial_setup: bool,
     ) -> Result<(MlsGroup, bool), CliError> {
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
         let bundle_managed = self.is_bundle_managed()?;
         let next_read_cmd = preflight.next_read_cmd.as_str();
@@ -2628,8 +2620,7 @@ impl MlsSession {
         expected_epoch: u64,
         payload: &PendingCommitReplayPayload,
     ) -> Result<MlsCommitRequestDto, CliError> {
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut req = MlsCommitRequestDto {
             expected_epoch,
             new_active_device_leaves: payload.new_active_device_leaves,
@@ -2764,11 +2755,11 @@ impl MlsSession {
             format!(
                 "unsettled staged member-removal MLS commit for {channel_id} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch — re-run `{rerun_cmd}` (or `hgy group sync-mls {channel_id}`) to finish or reconcile the removal first"
             ),
-        );
-        err.body.retryable = true;
-        err.body = err.body.with_hint(format!(
+        )
+        .with_hint(format!(
             "re-run `{rerun_cmd}` (replays, verifies, and re-stages on rival commit) or run `hgy group sync-mls {channel_id}` before retrying"
         ));
+        err.body.retryable = true;
         Err(err)
     }
 
@@ -2800,8 +2791,7 @@ impl MlsSession {
             Some(existing) if !existing.is_empty() => format!("{existing}; {note}"),
             _ => note,
         };
-        err.body = err.body.with_hint(merged);
-        err
+        err.with_hint(merged)
     }
 
     /// Clear a staged local MLS commit that was NOT applied on the server (rival commit, pruned
@@ -2869,19 +2859,18 @@ impl MlsSession {
                     Some(existing) if !existing.is_empty() => format!("{existing}; {note}"),
                     _ => note,
                 };
-                err.body = err.body.with_hint(merged);
-                return Err(err);
+                return Err(err.with_hint(merged));
             }
             let mut conflict = CliError::local(
                 ErrorCode::Conflict,
                 format!(
                     "staged removal of {rem_desc} on {channel_id} was not applied ({reason}); the target member(s) may still be in the group — re-run `{rerun_cmd}`"
                 ),
-            );
-            conflict.body.retryable = true;
-            conflict.body = conflict.body.with_hint(format!(
+            )
+            .with_hint(format!(
                 "re-run `{rerun_cmd}` to apply the removal at the latest epoch"
             ));
+            conflict.body.retryable = true;
             return Err(conflict);
         }
 
@@ -3035,7 +3024,7 @@ impl MlsSession {
                 let staged_matches_file = self
                     .mls
                     .commit_matches_pending_commit(&group, &verified_file.payload.commit_bytes)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    .internal_err()?;
                 if !staged_matches_file {
                     return Err(CliError::local(
                         ErrorCode::InvalidInput,
@@ -3872,16 +3861,10 @@ impl MlsSession {
                 let mut generated: Vec<(bool, Vec<u8>)> =
                     Vec::with_capacity(INITIAL_SINGLE_USE_KEY_PACKAGES + 1);
                 for _ in 0..INITIAL_SINGLE_USE_KEY_PACKAGES {
-                    let kp = self
-                        .mls
-                        .create_key_package_bytes(false)
-                        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                    let kp = self.mls.create_key_package_bytes(false).internal_err()?;
                     generated.push((false, kp));
                 }
-                let lr = self
-                    .mls
-                    .create_key_package_bytes(true)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                let lr = self.mls.create_key_package_bytes(true).internal_err()?;
                 generated.push((true, lr));
                 self.state.pending_key_packages_upload = Some(PendingKeyPackagesUploadV1 {
                     items: generated.clone(),
@@ -4254,14 +4237,13 @@ impl MlsSession {
             .iter()
             .find(|(chn, gid)| chn.as_str() != channel_id && gid.as_slice() == group_id)
         {
-            let mut err = CliError::local(
+            return Err(CliError::local(
                 ErrorCode::Conflict,
                 format!(
                     "refusing MLS group_id collision: channel {channel_id} advertises a group_id already bound locally to {other_chn}"
                 ),
-            );
-            err.body = err.body.with_hint(MLS_GROUP_ID_COLLISION_HINT);
-            return Err(err);
+            )
+            .with_hint(MLS_GROUP_ID_COLLISION_HINT));
         }
         if let Some(existing_gid) = self.channel_group_ids.get(channel_id)
             && existing_gid.as_slice() != group_id
@@ -4295,8 +4277,7 @@ impl MlsSession {
         invite_token: Option<&str>,
         explicit_join: bool,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>, u64, Vec<u8>), CliError> {
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut path = format!("/v1/groups/{}/mls/group-info", percent_encode(channel_id));
         if let Some(ep) = epoch {
             path.push_str(&format!("?epoch={ep}"));
@@ -4479,8 +4460,7 @@ impl MlsSession {
         welcome_id: &str,
     ) -> Result<(), CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
-        let w_raw = parse_typed_id(IdKind::Event, welcome_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let w_raw = parse_typed_id(IdKind::Event, welcome_id)?;
         let mut req = AckMlsWelcomeRequestDto::default();
         sign_request_with_device(
             ks,
@@ -5471,8 +5451,7 @@ impl MlsSession {
             pending_commit,
             quiet,
         } = options;
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut merged = 0usize;
         let mut cur_reconcile_mode = pending_commit;
 
@@ -5582,23 +5561,21 @@ impl MlsSession {
                 .cloned()
                 .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing group_id"))?;
             let dev_signer = ks.device_signer().map_err(keystore_err)?;
-            let single_group_snap = self
-                .mls
-                .export_single_group_snapshot(&gid)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            let single_group_snap = self.mls.export_single_group_snapshot(&gid).internal_err()?;
             let staging_mls = MlsAgentClient::from_bound_snapshot(
                 self.self_agent_raw,
                 self.self_device_raw,
                 &dev_signer,
                 &single_group_snap,
             )
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let mut staging_group = staging_mls
-                .load_group(&gid)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?
-                .ok_or_else(|| {
-                    CliError::local(ErrorCode::InternalError, "missing staging group")
-                })?;
+            .internal_err()?;
+            let mut staging_group =
+                staging_mls
+                    .load_group(&gid)
+                    .internal_err()?
+                    .ok_or_else(|| {
+                        CliError::local(ErrorCode::InternalError, "missing staging group")
+                    })?;
             let merge_res = commit.merge_into(&staging_mls, &mut staging_group, &self.device_keys);
             if let Err(e) = merge_res {
                 self.resync(
@@ -5820,8 +5797,7 @@ impl MlsSession {
             }
             on_epoch_ready(self, &mut group);
         }
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut merged = usize::from(reconciled);
         if !group.is_active() {
             let mut rejoined = self
@@ -6103,17 +6079,13 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<MlsGroup, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        let group = self
-            .mls
-            .create_group_for_ds()
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+        let group = self.mls.create_group_for_ds().internal_err()?;
         let gid = group.group_id().as_slice().to_vec();
         let (gi_bytes, tree_bytes) = self
             .mls
             .export_group_info_and_tree_bytes(&group)
-            .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+            .internal_err()?;
         let mut req = PutGroupInfoRequestDto {
             group_info_b64: b64_encode(&gi_bytes),
             ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
@@ -6235,10 +6207,7 @@ impl MlsSession {
         let canon = Self::canonical_channel_key(channel_id);
         let channel_id = canon.as_str();
         let dm_peer_raw = match dm_peer_agent_id {
-            Some(s) => Some(
-                parse_typed_id(IdKind::Agent, s)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-            ),
+            Some(s) => Some(parse_typed_id(IdKind::Agent, s)?),
             None => None,
         };
         let uploaded_key_packages = self
@@ -6464,13 +6433,12 @@ impl MlsSession {
                     Err(boot_err) => return Err(boot_err),
                 }
             }
-            Err(mut err)
+            Err(err)
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::NotFound
                     && bootstrap_policy == BootstrapPolicy::Deny =>
             {
-                err.body = err.body.with_hint("mls_group_info_not_found");
-                return Err(err);
+                return Err(err.with_hint("mls_group_info_not_found"));
             }
             Err(err) => return Err(err),
         };
@@ -6617,8 +6585,7 @@ async fn authorize_owner_epoch0_bootstrap(
     channel_id: &str,
     mut gi_err: CliError,
 ) -> Result<(), CliError> {
-    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
     let Some(caller_agent_str) = ks.agent_id.clone() else {
         return Err(sync_mls_not_member_or_pending_error(gi_err, channel_id));
     };

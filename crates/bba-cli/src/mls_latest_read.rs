@@ -425,13 +425,13 @@ pub(crate) async fn run_mls_read_latest(
                 } else {
                     holding_channels.join(", ")
                 };
-                let mut err = CliError::local(
+                let err = CliError::local(
                     ErrorCode::ServiceUnavailable,
                     format!(
                         "local kept/muted store is at irreplaceable capacity ({reason}; kept_slots={kept_avail_slots}, kept_bytes={kept_avail_bytes}, muted_slots={muted_avail_slots}, muted_bytes={muted_avail_bytes}; held by {hint_chns}); read or drain those groups/DMs first before consuming more pages on {channel_id}"
                     ),
-                );
-                err.body = err.body.with_hint("retention_full");
+                )
+                .with_hint("retention_full");
                 if page_idx == 0 {
                     return Err(err);
                 }
@@ -726,8 +726,8 @@ pub(crate) async fn run_mls_read_latest(
                         format!(
                             "the local store is full on {channel_id}, and nothing in it can be shown now: a `[post_decrypt]` hook held the messages back, or they can't be decrypted yet; repair the hook, then read again"
                         ),
-                    );
-                    err.body = err.body.with_hint("retention_full");
+                    )
+                    .with_hint("retention_full");
                     err.body.retryable = false;
                     ingest_loop_err = Some(err);
                 }

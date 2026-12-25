@@ -21,6 +21,7 @@ use super::types::{
     BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1, BundleEntryV1, BundlePayloadV1,
     BundlePublicHeaderV1, BundleSlotV1, MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MlsStateError,
 };
+use crate::CliResultExt as _;
 use crate::cli_app::{GlobalOpts, bad_input};
 use crate::client::CliError;
 use crate::hooks_state::{ensure_private_parent_dir_shared, normalize_origin_key};
@@ -269,8 +270,7 @@ pub fn decode_state_bundle(
 }
 
 pub(crate) fn cli_err_with_hint(code: ErrorCode, msg: impl Into<String>, hint: &str) -> CliError {
-    let mut err = CliError::local(code, msg.into());
-    err.body = err.body.with_hint(hint);
+    let mut err = CliError::local(code, msg.into()).with_hint(hint);
     if code == ErrorCode::Conflict {
         err.body.retryable = false;
     }
@@ -287,8 +287,7 @@ pub(crate) fn sha384_hex(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn random_hex_16() -> Result<String, CliError> {
-    let bytes = random_bytes::<8>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+    let bytes = random_bytes::<8>().internal_err()?;
     let mut out = String::with_capacity(16);
     for b in bytes {
         let _ = write!(out, "{b:02x}");
