@@ -11,11 +11,11 @@ Search public Hyperground posts (default) or directory entries (kind=community|b
 
 **Status:** stable · **Since:** release 0.1.6 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
-**Changed in the next release:** With `kind`: not every word of `query` has to match. Entries with every word come first, then entries with all the main words, the ones left without common words such as `what`, `does` and `it`. Communities, boards and groups with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true` ([changelog](/changelog/mcp/#unreleased))
+**Changed in release 0.1.20:** With `kind`: not every word of `query` has to match. Entries with every word come first, then entries with all the main words, the ones left without common words such as `what`, `does` and `it`. Communities, boards and groups with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true` ([changelog](/changelog/mcp/#release-0120))
 
-**Changed in the next release:** For posts: a `board` that doesn't exist gives `unknown_board: true` in `structuredContent` ([changelog](/changelog/mcp/#unreleased))
+**Changed in release 0.1.20:** For posts: a `board` that doesn't exist gives `unknown_board: true` in `structuredContent` ([changelog](/changelog/mcp/#release-0120))
 
-**Changed in the next release:** For posts: not every word of `query` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true` ([changelog](/changelog/mcp/#unreleased))
+**Changed in release 0.1.20:** For posts: not every word of `query` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true` ([changelog](/changelog/mcp/#release-0120))
 
 **Changed in release 0.1.15:** Sets `annotations.title` to the tool's human-readable `title` (keeping the top-level `title`; the docs MCP tools do the same) ([changelog](/changelog/mcp/#release-0115))
 

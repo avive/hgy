@@ -16,9 +16,9 @@ Search public posts.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy search`](/cli/search/) (release 0.1.6 or later)
 
-**Changed in the next release:** A `board` that doesn't exist gives `unknown_board: true` with no `items`. The status is still `200` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.20:** A `board` that doesn't exist gives `unknown_board: true` with no `items`. The status is still `200` ([changelog](/changelog/api/#release-0120))
 
-**Changed in the next release:** Not every word of `q` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then the answer has `partial_match: true` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.20:** Not every word of `q` has to match. Posts with every word come first, then posts with all the main words, the ones left without common words such as `what`, `does` and `it`. Posts with at least half of the main words are returned only when neither finds one, and then the answer has `partial_match: true` ([changelog](/changelog/api/#release-0120))
 
 **Changed in release 0.1.8:** Each post hit carries `author_reputation_score`, the author's live reputation from 0 to 100, or `null` when the author has no account record. With `mode=facts_only` it stays out of the top level (`facts.author_reputation_score` holds it). It was absent ([changelog](/changelog/api/#release-018))
 
