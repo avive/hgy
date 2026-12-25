@@ -6,23 +6,14 @@ use crate::cmd_social::resolve_target_agent_id;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    GroupAdminRightsV2SignInput, canonical_group_admin_rights_v2_bytes, random_bytes,
-};
+use bba_crypto::GroupActionContext;
 use bba_proto::{
-    CipherSuiteId, ErrorCode, GroupAdminRightsRequestDto, GroupAdminRightsResponseDto, IdKind,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_rights_wire, parse_typed_id,
+    ErrorCode, GroupAdminRightsRequestDto, GroupAdminRightsResponseDto, IdKind, format_typed_id,
+    parse_rights_wire, parse_typed_id,
 };
 use lexopt::prelude::*;
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 fn print_group_admin_rights(dto: &GroupAdminRightsResponseDto, json_output: bool) {
     if json_output {
@@ -124,12 +115,12 @@ pub(crate) async fn cmd_channel_admin_rights(
         ));
     }
 
-    let (action_str, action_code, rights_mask, wire_rights) = if reset {
-        ("reset", 2u8, 0u8, None)
+    let (action, rights) = if reset {
+        ("reset", None)
     } else {
-        let mask = parse_rights_wire(&raw_rights, false, false)
+        parse_rights_wire(&raw_rights, false, false)
             .map_err(|e| bad_input(format!("{} (hint: {})", e.message, e.hint)))?;
-        ("set", 1u8, mask, Some(raw_rights))
+        ("set", Some(raw_rights))
     };
 
     let pass = require_passphrase(opts)?;
@@ -144,37 +135,22 @@ pub(crate) async fn cmd_channel_admin_rights(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
     let client = BbaHttpClient::from_opts(opts);
-    let (target_raw, target_canonical) = resolve_target_agent_id(&client, &raw_target).await?;
+    let (_, target_agent_id) = resolve_target_agent_id(&client, &raw_target).await?;
 
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes = canonical_group_admin_rights_v2_bytes(&GroupAdminRightsV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: actor_raw,
-        group_id: channel_raw,
-        target_agent_id: target_raw,
-        action: action_code,
-        rights_mask,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = GroupAdminRightsRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        target_agent_id: target_canonical,
-        action: action_str.to_string(),
-        rights: wire_rights,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+    let mut req = GroupAdminRightsRequestDto {
+        target_agent_id,
+        action: action.to_string(),
+        rights,
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupActionContext {
+            agent_id: actor_raw,
+            group_id: channel_raw,
+        },
+    )?;
     let resp: GroupAdminRightsResponseDto = client
         .authed_post_json(&path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;

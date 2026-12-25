@@ -10,21 +10,18 @@ use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{MlsChatTarget, MlsReadArgs, MlsSendArgs, run_mls_read, run_mls_send};
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
-    JoinCommitProbeOutcome, MlsSession, fresh_v2_nonce, now_unix_ms,
+    JoinCommitProbeOutcome, MlsSession, now_unix_ms,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
 };
-use bba_crypto::{
-    AccessPayContext, ToFollowersConfigV3SignInput, canonical_to_followers_config_v3_bytes,
-};
+use bba_crypto::{AccessPayContext, SigningAgent};
 use bba_proto::{
-    AccessPassDto, AccessPlaceKind, CipherSuiteId, ConfigureToFollowersStreamDto, DirectPayKind,
-    ErrorCode, IdKind, PayAccessRequestDto, PendingStreamEvictionDto, ToFollowersAdmissionPolicy,
-    ToFollowersStreamDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    AccessPassDto, AccessPlaceKind, ConfigureToFollowersStreamDto, DirectPayKind, ErrorCode,
+    IdKind, PayAccessRequestDto, PendingStreamEvictionDto, ToFollowersAdmissionPolicy,
+    ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -252,36 +249,19 @@ async fn cmd_stream_configure(
         current.as_ref().and_then(|c| c.auto_delete_ttl_ms)
     };
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_to_followers_config_v3_bytes(&ToFollowersConfigV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: self_agent_raw,
+    let mut req = ConfigureToFollowersStreamDto {
         admission_policy: policy,
         members_can_reply,
         auto_delete_ttl_ms: ttl_ms,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = ConfigureToFollowersStreamDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        admission_policy: policy,
-        members_can_reply,
-        auto_delete_ttl_ms: ttl_ms,
-        pay_config: None,
-        existing_members_policy: None,
-        notice_period_days: None,
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: self_agent_raw,
+        },
+    )?;
 
     let resp: ToFollowersStreamDto = client
         .authed_put_json(

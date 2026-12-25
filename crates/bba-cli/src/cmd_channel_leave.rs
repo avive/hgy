@@ -7,15 +7,15 @@ use crate::cmd_channel::set_channel_arg;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_state::resolve_mls_state_path;
-use crate::mls_sync::{MlsSession, fresh_v2_nonce, now_unix_ms};
+use crate::mls_sync::MlsSession;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase,
+    parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::canonical_group_leave_v2_bytes;
+use bba_crypto::GroupActionContext;
 use bba_proto::{
-    CipherSuiteId, ErrorCode, GroupMembershipDto, IdKind, LeaveGroupRequestDto,
-    LeaveGroupResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
+    ErrorCode, GroupMembershipDto, IdKind, LeaveGroupRequestDto, LeaveGroupResponseDto,
+    format_typed_id, parse_typed_id,
 };
 use lexopt::prelude::*;
 use serde_json::json;
@@ -61,32 +61,20 @@ pub(crate) async fn cmd_channel_leave(
         .as_deref()
         .and_then(|id| parse_typed_id(IdKind::Agent, id).ok())
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
     // The server names what `--yes` agrees to when one of these is needed and missing.
-    let sign_bytes = canonical_group_leave_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        agent_raw,
-        group_raw,
-        yes,
-        yes,
-        signed_at_ms,
-        &nonce,
-    );
-    let signature = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = LeaveGroupRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = LeaveGroupRequestDto {
         confirm_close: yes,
         confirm_paid_time: yes,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&signature),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupActionContext {
+            agent_id: agent_raw,
+            group_id: group_raw,
+        },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client

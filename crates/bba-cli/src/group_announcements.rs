@@ -981,34 +981,20 @@ async fn notify_members(
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
     let group_raw = parse_typed_id(IdKind::Channel, group_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let msg_raw = parse_typed_id(IdKind::Event, msg_id)
+    parse_typed_id(IdKind::Event, msg_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let signed_at_ms = crate::mls_sync::now_unix_ms();
-    let client_nonce = bba_crypto::random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes = bba_crypto::canonical_group_announce_notify_v2_bytes(
-        &bba_crypto::GroupAnnounceNotifyV2SignInput {
-            suite: bba_proto::CipherSuiteId::MlDsa87,
+    let mut req = bba_proto::NotifyGroupAnnouncementRequestDto {
+        msg_id: msg_id.to_string(),
+        ..Default::default()
+    };
+    crate::sign_request_with_device(
+        &ks,
+        &mut req,
+        &bba_crypto::GroupActionContext {
             agent_id: agent_raw,
             group_id: group_raw,
-            msg_id: msg_raw,
-            signed_at_ms,
-            client_nonce: &client_nonce,
         },
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(crate::keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = bba_proto::NotifyGroupAnnouncementRequestDto {
-        protocol_version: bba_proto::WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: bba_proto::CipherSuiteId::MlDsa87,
-        msg_id: msg_id.to_string(),
-        signed_at_ms,
-        client_nonce_b64: bba_proto::b64_encode(&client_nonce),
-        signature_b64: bba_proto::b64_encode(&sig),
-    };
+    )?;
     let client = BbaHttpClient::from_opts(opts);
     let resp = client
         .authed_post_json(

@@ -17,24 +17,19 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, frame_untrusted_field,
     keystore_err, next_parse, next_str, parse_arg_err, parse_read_mode, require_passphrase,
-    sign_request_parts_with_device,
+    sign_request_parts_with_device, sign_request_with_device,
 };
-use bba_crypto::{
-    CreateInviteLinkSignInput, GroupAccessV2SignInput, GroupPinsV2SignInput, GroupTargetContext,
-    GroupUpdateV3SignInput, canonical_channel_create_v2_bytes, canonical_group_access_v2_bytes,
-    canonical_group_pins_v2_bytes, canonical_group_update_v3_bytes, random_bytes,
-};
+use bba_crypto::{GroupActionContext, GroupTargetContext, SigningAgent};
 use bba_proto::{
-    AccessPlaceKind, AgentExportPageDto, CipherSuiteId, CommunityViewDto, CreateGroupDto,
-    CreateInviteLinkSpecDto, DirectoryJoinMode, ErrorCode, ExpiredSubscribersResponseDto,
-    ExportGroupMembershipDto, GroupAccessDto, GroupAccessLapsedPageDto, GroupAuditEntryDto,
-    GroupDirectoryCardDto, GroupDto, GroupInviteLinkMode, GroupKeyInputDto, GroupKeyKind,
-    GroupPinsResponseDto, IdKind, JoinRequestResolution, LivingDocEditPolicy,
+    AccessPlaceKind, AgentExportPageDto, CommunityViewDto, CreateGroupDto, CreateInviteLinkSpecDto,
+    DirectoryJoinMode, ErrorCode, ExpiredSubscribersResponseDto, ExportGroupMembershipDto,
+    GroupAccessDto, GroupAccessLapsedPageDto, GroupAuditEntryDto, GroupDirectoryCardDto, GroupDto,
+    GroupInviteLinkMode, GroupKeyInputDto, GroupKeyKind, GroupPinsResponseDto, IdKind,
+    JoinRequestResolution, LivingDocEditPolicy,
     MAX_MLS_GROUP_BUNDLE_BYTES as MAX_MLS_TREE_ARTIFACT_BYTES,
     MAX_MLS_GROUP_COMMIT_BYTES as MAX_MLS_COMMIT_ARTIFACT_BYTES, MlsCommitRequestDto,
     PutGroupAccessRequestDto, PutGroupPinsRequestDto, UpdateGroupRequestDto,
-    UpdateGroupResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    UpdateGroupResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -70,10 +65,6 @@ fn sanitize_single_line_warning(raw: &str) -> String {
         }
     }
     out.trim_end().to_string()
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 const DUPLICATE_GROUP_ID_ERR: &str =
@@ -682,7 +673,6 @@ async fn cmd_channel_create(
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     }
     let mut seen = HashSet::with_capacity(members.len());
-    let mut invited_ids = Vec::with_capacity(members.len());
     let mut resolved_member_ids = Vec::with_capacity(members.len());
     for m_str in &members {
         let (m, canonical) = crate::cmd_social::resolve_target_agent_id(&client, m_str).await?;
@@ -692,7 +682,6 @@ async fn cmd_channel_create(
             ));
         }
         if seen.insert(m) {
-            invited_ids.push(m);
             resolved_member_ids.push(canonical);
         }
     }
@@ -714,42 +703,23 @@ async fn cmd_channel_create(
                 .await?;
         }
     }
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
     let doc_edit_policy = if all_members_edit {
         LivingDocEditPolicy::AllMembers
     } else {
         LivingDocEditPolicy::AdminsOnly
     };
-    let sign_bytes = canonical_channel_create_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        &invited_ids,
-        doc_edit_policy,
-        None,
-        None,
-        0,
-        None,
-        signed_at_ms,
-        &client_nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = CreateGroupDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = CreateGroupDto {
         member_agent_ids: resolved_member_ids,
         doc_edit_policy,
-        public_directory_title: None,
-        public_directory_description: None,
-        slow_mode_secs: 0,
-        auto_delete_ttl_ms: None,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&client_nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: self_agent_raw,
+        },
+    )?;
     let resp: GroupDto = client
         .authed_post_json("/v1/groups", &req, &mut ks, &opts.keystore_path, pass)
         .await?;
@@ -1154,21 +1124,19 @@ async fn cmd_channel_update(
         ));
     }
 
-    let (co_admin_u64s, co_admin_strs) = if clear_co_admins {
-        (Some(Vec::new()), Some(Vec::new()))
+    let admin_ids = if clear_co_admins {
+        Some(Vec::new())
     } else if !co_admins.is_empty() {
-        let (ids, strs) = sort_dedup_agent_ids(&co_admins)?;
-        (Some(ids), Some(strs))
+        Some(sort_dedup_agent_ids(&co_admins)?.1)
     } else {
-        (None, None)
+        None
     };
-    let (read_only_u64s, read_only_strs) = if clear_read_only {
-        (Some(Vec::new()), Some(Vec::new()))
+    let read_only_agent_ids = if clear_read_only {
+        Some(Vec::new())
     } else if !read_only.is_empty() {
-        let (ids, strs) = sort_dedup_agent_ids(&read_only)?;
-        (Some(ids), Some(strs))
+        Some(sort_dedup_agent_ids(&read_only)?.1)
     } else {
-        (None, None)
+        None
     };
 
     let (clean_title, clean_desc, card_tags, card_charter) = if clear_directory {
@@ -1278,18 +1246,15 @@ async fn cmd_channel_update(
         .await?;
     }
 
-    let revoke_link_raw = match revoke_invite_link_id.as_deref() {
-        Some(raw) => Some(
-            crate::parse_cli_typed_id(IdKind::Event, raw)
-                .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?,
-        ),
-        None => None,
-    };
+    if let Some(raw) = revoke_invite_link_id.as_deref() {
+        crate::parse_cli_typed_id(IdKind::Event, raw)
+            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    }
 
     if slow_mode_secs.is_none()
         && doc_edit_policy.is_none()
-        && co_admin_u64s.is_none()
-        && read_only_u64s.is_none()
+        && admin_ids.is_none()
+        && read_only_agent_ids.is_none()
         && auto_delete_ttl_ms.is_none()
         && clean_title.is_none()
         && clean_desc.is_none()
@@ -1297,7 +1262,7 @@ async fn cmd_channel_update(
         && card_charter.is_none()
         && join_mode.is_none()
         && create_invite_link.is_none()
-        && revoke_link_raw.is_none()
+        && revoke_invite_link_id.is_none()
     {
         return Err(bad_input(
             "specify at least one group setting to update (see `hgy help group update`)",
@@ -1332,53 +1297,15 @@ async fn cmd_channel_update(
     } else {
         None
     };
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_link = create_invite_link
-        .as_ref()
-        .map(|l| CreateInviteLinkSignInput {
-            label: &l.label,
-            mode: l.mode,
-            max_uses: l.max_uses,
-            expires_at_ms: l.expires_at_ms,
-        });
-    let sign_bytes = canonical_group_update_v3_bytes(&GroupUpdateV3SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        group_id: channel_raw,
-        expected_version,
-        slow_mode_secs,
-        doc_edit_policy,
-        admin_ids: co_admin_u64s.as_deref(),
-        read_only_agent_ids: read_only_u64s.as_deref(),
-        auto_delete_ttl_ms,
-        public_directory_title: clean_title.as_deref(),
-        public_directory_description: clean_desc.as_deref(),
-        directory_join_mode: join_mode,
-        create_invite_link: sign_link,
-        revoke_invite_link_id: revoke_link_raw,
-        card_tags: card_tags.as_deref(),
-        card_charter: card_charter.as_deref(),
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
     let sets_public_directory_card = !clear_directory
         && (clean_title.as_deref().is_some_and(|s| !s.is_empty())
             || clean_desc.as_deref().is_some_and(|s| !s.is_empty()));
-    let req = UpdateGroupRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = UpdateGroupRequestDto {
         expected_version,
         slow_mode_secs,
         doc_edit_policy,
-        admin_ids: co_admin_strs,
-        read_only_agent_ids: read_only_strs,
+        admin_ids,
+        read_only_agent_ids,
         auto_delete_ttl_ms,
         public_directory_title: clean_title,
         public_directory_description: clean_desc,
@@ -1387,11 +1314,16 @@ async fn cmd_channel_update(
         revoke_invite_link_id,
         card_tags,
         card_charter,
-        pay_config: None,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupActionContext {
+            agent_id: agent_raw,
+            group_id: channel_raw,
+        },
+    )?;
     let (mut resp, patch_clock): (
         UpdateGroupResponseDto,
         Option<crate::client::ServerClockAnchor>,
@@ -2106,36 +2038,21 @@ async fn cmd_channel_access(
     };
 
     let next_admins_only_send = admins_only_send.unwrap_or(current.admins_only_send);
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_group_access_v2_bytes(&GroupAccessV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        group_id: channel_raw,
+    let mut req = PutGroupAccessRequestDto {
         expected_version: current.version,
         key: key_input,
         clear_key,
         admins_only_send: next_admins_only_send,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = PutGroupAccessRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        expected_version: current.version,
-        key: key_input,
-        clear_key,
-        admins_only_send: next_admins_only_send,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupActionContext {
+            agent_id: agent_raw,
+            group_id: channel_raw,
+        },
+    )?;
     let resp: GroupAccessDto = client
         .authed_put_json(&access_path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;
@@ -2385,15 +2302,15 @@ async fn cmd_channel_pin(
         .authed_get_json(&pins_path, &mut ks, &opts.keystore_path, pass)
         .await?;
 
-    let mut next_ids: Vec<(u64, String)> = Vec::with_capacity(current.pins.len() + 1);
+    let mut next_ids: Vec<String> = Vec::with_capacity(current.pins.len() + 1);
     if add {
-        next_ids.push((target_msg_raw, target_msg_id.clone()));
+        next_ids.push(target_msg_id.clone());
     }
     for pin in &current.pins {
         let raw = parse_typed_id(IdKind::Event, &pin.msg_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
         if raw != target_msg_raw {
-            next_ids.push((raw, pin.msg_id.clone()));
+            next_ids.push(pin.msg_id.clone());
         }
     }
 
@@ -2406,34 +2323,19 @@ async fn cmd_channel_pin(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let msg_ids_u64: Vec<u64> = next_ids.iter().map(|(id, _)| *id).collect();
-    let msg_ids_str: Vec<String> = next_ids.into_iter().map(|(_, s)| s).collect();
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_group_pins_v2_bytes(&GroupPinsV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        group_id: channel_raw,
+    let mut req = PutGroupPinsRequestDto {
         expected_version: current.version,
-        msg_ids: &msg_ids_u64,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = PutGroupPinsRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        expected_version: current.version,
-        msg_ids: msg_ids_str,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        msg_ids: next_ids,
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &GroupActionContext {
+            agent_id: agent_raw,
+            group_id: channel_raw,
+        },
+    )?;
     let resp: GroupPinsResponseDto = client
         .authed_put_json(&pins_path, &req, &mut ks, &opts.keystore_path, pass)
         .await?;
