@@ -8,19 +8,18 @@
 //! Private slot plaintext is held strictly in RAM (`Zeroizing<Vec<u8>>`) and never written to
 //! disk, logged, or interpolated into errors.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
-use crate::hooks_runtime::now_unix_ms;
 use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
-    HpkePrivateKey, PersonalStateDeviceKey, PersonalStateError, PersonalStatePutV2SignInput,
-    canonical_personal_state_put_v2_bytes, open_multi_device_personal_state, random_bytes,
-    seal_multi_device_personal_state,
+    HpkePrivateKey, PersonalStateContext, PersonalStateDeviceKey, PersonalStateError,
+    open_multi_device_personal_state, seal_multi_device_personal_state,
 };
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, ErrorCode, IdKind, PersonalDmPrefsStateV1,
     PersonalMutesStateV1, PersonalStateViewDto, PutEncryptedPersonalStateDto,
-    PutPersonalStateResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, parse_typed_id,
+    PutPersonalStateResponseDto, b64_decode, b64_encode, parse_typed_id,
 };
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -147,37 +146,21 @@ pub(crate) async fn put_slot_plain(
         other => CliError::local(ErrorCode::InvalidInput, other.to_string()),
     })?;
 
-    let nonce = random_bytes::<16>()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let signed_at_ms = now_unix_ms();
-    let sign_bytes = canonical_personal_state_put_v2_bytes(&PersonalStatePutV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        slot,
-        expected_version,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key: &sealed.encapsulated_key,
-        ciphertext: &sealed.ciphertext,
-        signed_at_ms,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
-
-    let req = PutEncryptedPersonalStateDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = PutEncryptedPersonalStateDto {
         cipher_suite: sealed.cipher_suite,
         encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         expected_version: Some(expected_version),
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &PersonalStateContext {
+            agent_id: agent_raw,
+            slot: slot.to_string(),
+        },
+    )?;
     let path = format!("/v1/state/{slot}");
     client.authed_put_json(&path, &req, ks, ks_path, pass).await
 }

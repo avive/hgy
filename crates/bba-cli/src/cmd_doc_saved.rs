@@ -1,6 +1,7 @@
 //! Shared Living Markdown Docs (including separate admin-signed `edit_instructions` policies)
 //! and private `Saved Messages` self-inbox writes.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_doc_mls::{execute_doc_rollback, resolve_doc_key_and_session};
 use crate::keystore::{LocalKeystoreState, load_keystore};
@@ -13,19 +14,17 @@ use crate::{
     keystore_err, next_parse, next_str, parse_arg_err, require_passphrase,
 };
 use bba_crypto::{
-    HpkePublicKey, InboxSavedV2SignInput, LivingDocDeleteV2SignInput, PROTOCOL_VERSION, PqHpkeBox,
-    SavedDeviceSealSignItem, aes256_gcm_open, aes256_gcm_seal, canonical_inbox_saved_v2_bytes,
-    canonical_living_doc_delete_v2_bytes, canonical_living_doc_policy_bytes,
-    canonical_living_doc_put_bytes, living_doc_aead_aad, living_doc_head_digest_sha384,
-    living_doc_policy_aead_aad, random_bytes, saved_message_aead_aad, verify_ml_dsa_87,
+    HpkePublicKey, LivingDocContext, PROTOCOL_VERSION, PqHpkeBox, SigningAgent, aes256_gcm_open,
+    aes256_gcm_seal, canonical_living_doc_policy_bytes, living_doc_aead_aad,
+    living_doc_head_digest_sha384, living_doc_policy_aead_aad, random_bytes,
+    saved_message_aead_aad, verify_ml_dsa_87,
 };
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, DeleteLivingDocRequestDto, DeleteLivingDocResponseDto,
     DeviceInboxSealDto, ErrorCode, IdKind, LivingDocPolicyViewDto, LivingDocSummaryDto,
     LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, PublicAgentDeviceKeyDto,
     PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, SaveInboxMessageRequestDto,
-    SavedInboxMessageResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    SavedInboxMessageResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_TEXT_BYTES, sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
@@ -151,10 +150,6 @@ fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
 }
 
 struct VerifiedPolicyEnvelope {
@@ -718,31 +713,22 @@ pub(crate) async fn cmd_doc(
                 living_doc_aead_aad(channel_raw, &clean_name, next_version, resolved.mls_epoch);
             let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean.as_bytes())
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let dev_signer = ks.device_signer().map_err(keystore_err)?;
-            let sign_bytes = canonical_living_doc_put_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                channel_raw,
-                &clean_name,
-                exp_ver,
-                pol_ver,
-                resolved.mls_epoch,
-                &nonce,
-                &ct,
-            );
-            let sig = dev_signer
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = PutLivingDocRequestDto {
-                protocol_version: PROTOCOL_VERSION,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = PutLivingDocRequestDto {
                 expected_version: exp_ver,
                 policy_version: pol_ver,
                 mls_epoch: resolved.mls_epoch,
                 nonce_b64: b64_encode(&nonce),
                 ciphertext_b64: b64_encode(&ct),
-                author_signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &LivingDocContext {
+                    group_id: channel_raw,
+                    doc_name: clean_name.clone(),
+                },
+            )?;
             let bundle_managed = resolved
                 .session
                 .as_ref()
@@ -1349,29 +1335,21 @@ pub(crate) async fn cmd_doc(
                 living_doc_policy_aead_aad(channel_raw, &clean_name, next_pv, resolved.mls_epoch);
             let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean.as_bytes())
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let dev_signer = ks.device_signer().map_err(keystore_err)?;
-            let sign_bytes = canonical_living_doc_policy_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                channel_raw,
-                &clean_name,
-                expected_policy_version,
-                resolved.mls_epoch,
-                &nonce,
-                &ct,
-            );
-            let sig = dev_signer
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = PutLivingDocPolicyRequestDto {
-                protocol_version: PROTOCOL_VERSION,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = PutLivingDocPolicyRequestDto {
                 expected_policy_version,
                 mls_epoch: resolved.mls_epoch,
                 nonce_b64: b64_encode(&nonce),
                 ciphertext_b64: b64_encode(&ct),
-                admin_signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &LivingDocContext {
+                    group_id: channel_raw,
+                    doc_name: clean_name.clone(),
+                },
+            )?;
             let bundle_managed = resolved
                 .session
                 .as_ref()
@@ -1785,32 +1763,19 @@ pub(crate) async fn cmd_doc(
                 (None, _) => None,
             };
 
-            let signed_at_ms = now_unix_ms();
-            let client_nonce = fresh_v2_nonce()?;
-            let sign_bytes = canonical_living_doc_delete_v2_bytes(&LivingDocDeleteV2SignInput {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
-                channel_id: channel_raw,
-                doc_name: &clean_name,
-                expected_version,
-                expected_head_sha384: expected_head_digest.as_ref(),
-                signed_at_ms,
-                client_nonce: &client_nonce,
-            });
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let req = DeleteLivingDocRequestDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = DeleteLivingDocRequestDto {
                 expected_version,
                 expected_head_sha384_b64: expected_head_digest.as_ref().map(|d| b64_encode(d)),
-                signed_at_ms: Some(signed_at_ms),
-                client_nonce_b64: Some(b64_encode(&client_nonce)),
-                signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(
+                &ks,
+                &mut req,
+                &LivingDocContext {
+                    group_id: channel_raw,
+                    doc_name: clean_name.clone(),
+                },
+            )?;
             let resp: DeleteLivingDocResponseDto = client
                 .authed_delete_json(
                     &format!(
@@ -2026,17 +1991,9 @@ pub(crate) async fn cmd_save(
         resolve_own_device_hpke_targets(&client, &mut ks, opts, pass, &agent_id_str).await?;
     let aad = saved_message_aead_aad(&agent_id_str, &client_saved_id);
 
-    struct SealedDeviceNote {
-        dev_raw: u64,
-        dev_str: String,
-        suite: CipherSuiteId,
-        enc: Vec<u8>,
-        ct: Vec<u8>,
-    }
-
-    let mut seal_bytes: Vec<SealedDeviceNote> = Vec::with_capacity(targets.len());
-    for (dev_raw, dev_str, suite, pk_bytes) in targets {
-        let mut hpke = PqHpkeBox::for_suite(suite)
+    let mut device_seals = Vec::with_capacity(targets.len());
+    for (_, device_id, cipher_suite, pk_bytes) in targets {
+        let mut hpke = PqHpkeBox::for_suite(cipher_suite)
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
         let (enc, ct) = hpke
             .seal_oneshot(
@@ -2046,69 +2003,29 @@ pub(crate) async fn cmd_save(
                 clean.as_bytes(),
             )
             .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-        seal_bytes.push(SealedDeviceNote {
-            dev_raw,
-            dev_str,
-            suite,
-            enc,
-            ct,
+        device_seals.push(DeviceInboxSealDto {
+            device_id,
+            cipher_suite,
+            encapsulated_key_b64: b64_encode(&enc),
+            ciphertext_b64: b64_encode(&ct),
         });
     }
 
-    let signed_at_ms = now_unix_ms();
-    let client_nonce = fresh_v2_nonce()?;
-    let sign_seals: Vec<SavedDeviceSealSignItem<'_>> = seal_bytes
-        .iter()
-        .map(|s| SavedDeviceSealSignItem {
-            device_id: s.dev_raw,
-            cipher_suite: s.suite,
-            encapsulated_key: &s.enc,
-            ciphertext: &s.ct,
-        })
-        .collect();
-    let sign_bytes = canonical_inbox_saved_v2_bytes(&InboxSavedV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: agent_raw,
-        client_saved_id: &client_saved_id,
-        cipher_suite: ks.device.hpke_suite,
-        encapsulated_key: &[],
-        ciphertext: &[],
-        device_seals: &sign_seals,
-        silent,
-        auto_delete_ttl_ms,
-        signed_at_ms,
-        client_nonce: &client_nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let device_seals = seal_bytes
-        .into_iter()
-        .map(|s| DeviceInboxSealDto {
-            device_id: s.dev_str,
-            cipher_suite: s.suite,
-            encapsulated_key_b64: b64_encode(&s.enc),
-            ciphertext_b64: b64_encode(&s.ct),
-        })
-        .collect();
-
-    let req = SaveInboxMessageRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = SaveInboxMessageRequestDto {
         client_saved_id,
         cipher_suite: ks.device.hpke_suite,
-        encapsulated_key_b64: String::new(),
-        ciphertext_b64: String::new(),
         device_seals,
         silent,
         auto_delete_ttl_ms,
-        signed_at_ms,
-        client_nonce_b64: b64_encode(&client_nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SigningAgent {
+            agent_id: agent_raw,
+        },
+    )?;
     let resp: SavedInboxMessageResponseDto = client
         .authed_post_json("/v1/inbox/saved", &req, &mut ks, &opts.keystore_path, pass)
         .await?;

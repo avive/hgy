@@ -2,19 +2,18 @@
 //! and named writers (`hgy doc access-get|lock|unlock|writers`, `PUT/GET
 //! /v1/groups/{id}/docs/{name}/access`, `bba-living-doc-access-v2`).
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
 use crate::keystore::load_keystore;
-use crate::mls_sync::{fresh_v2_nonce, now_unix_ms};
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
     next_str, parse_arg_err, require_passphrase,
 };
-use bba_crypto::{LivingDocAccessV2SignInput, canonical_living_doc_access_v2_bytes};
+use bba_crypto::LivingDocAccessContext;
 use bba_proto::{
-    CipherSuiteId, ErrorCode, IdKind, LivingDocAccessMode, LivingDocAccessViewDto,
-    MAX_LIVING_DOC_NAMED_WRITERS, PutLivingDocAccessRequestDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, format_typed_id, parse_typed_id,
+    ErrorCode, IdKind, LivingDocAccessMode, LivingDocAccessViewDto, MAX_LIVING_DOC_NAMED_WRITERS,
+    PutLivingDocAccessRequestDto, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -223,38 +222,24 @@ pub(crate) async fn cmd_doc_access(
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_living_doc_access_v2_bytes(&LivingDocAccessV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: self_agent_raw,
-        channel_id: channel_raw,
-        doc_name: &doc_name,
-        expected_access_version: expected_ver,
-        mode,
-        writer_agent_ids: &writer_raw_ids,
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = PutLivingDocAccessRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = PutLivingDocAccessRequestDto {
         expected_access_version: expected_ver,
         mode,
         writer_agent_ids: writer_raw_ids
             .iter()
             .map(|&id| format_typed_id(IdKind::Agent, id))
             .collect(),
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &LivingDocAccessContext {
+            agent_id: self_agent_raw,
+            group_id: channel_raw,
+            doc_name: doc_name.clone(),
+        },
+    )?;
 
     let resp: LivingDocAccessViewDto = client
         .authed_put_json(&access_path, &req, &mut ks, &opts.keystore_path, pass)

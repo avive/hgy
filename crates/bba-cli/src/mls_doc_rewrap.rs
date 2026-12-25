@@ -6,15 +6,16 @@
 //! `expected_policy_version` CAS pins so membership changes can never overwrite a newer editor
 //! revision or disclose redacted text.
 
+use crate::GlobalOpts;
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{
     DocCacheOverflowReason, living_doc_envelope_b64_sha384, living_doc_envelope_sha384,
 };
 use crate::mls_sync::{DeferUnreadOptions, MlsSession, now_unix_ms};
-use crate::{GlobalOpts, keystore_err};
 use bba_crypto::{
-    MlsGroup, PROTOCOL_VERSION, aes256_gcm_open, aes256_gcm_seal,
+    LivingDocContext, MlsGroup, PROTOCOL_VERSION, aes256_gcm_open, aes256_gcm_seal,
     canonical_living_doc_policy_bytes, canonical_living_doc_put_bytes,
     canonical_living_doc_rollback_bytes, living_doc_aead_aad, living_doc_policy_aead_aad,
     verify_ml_dsa_87,
@@ -2460,7 +2461,6 @@ impl MlsSession {
                 .mls
                 .derive_living_doc_key(group, chn_raw, &item.doc_name)
                 .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-            let dev_signer = ks.device_signer().map_err(keystore_err)?;
             let mut active_policy_version = item.doc.as_ref().map(|(_, pv, _)| *pv).unwrap_or(0);
             let mut touched = false;
 
@@ -2469,28 +2469,21 @@ impl MlsSession {
                 let aad = living_doc_policy_aead_aad(chn_raw, &item.doc_name, next_pv, new_epoch);
                 let (nonce, ct) = aes256_gcm_seal(&key, &aad, pol_plain.as_bytes())
                     .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-                let sign_bytes = canonical_living_doc_policy_bytes(
-                    PROTOCOL_VERSION,
-                    CipherSuiteId::MlDsa87,
-                    chn_raw,
-                    &item.doc_name,
-                    expected_pv,
-                    new_epoch,
-                    &nonce,
-                    &ct,
-                );
-                let sig = dev_signer
-                    .sign_bytes(&sign_bytes)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-                let req = PutLivingDocPolicyRequestDto {
-                    protocol_version: PROTOCOL_VERSION,
-                    signature_suite: CipherSuiteId::MlDsa87,
+                let mut req = PutLivingDocPolicyRequestDto {
                     expected_policy_version: expected_pv,
                     mls_epoch: new_epoch,
                     nonce_b64: b64_encode(&nonce),
                     ciphertext_b64: b64_encode(&ct),
-                    admin_signature_b64: b64_encode(&sig),
+                    ..Default::default()
                 };
+                sign_request_with_device(
+                    ks,
+                    &mut req,
+                    &LivingDocContext {
+                        group_id: chn_raw,
+                        doc_name: item.doc_name.clone(),
+                    },
+                )?;
                 match client
                     .authed_put_json::<_, LivingDocPolicyViewDto>(
                         &format!(
@@ -2597,30 +2590,22 @@ impl MlsSession {
                 let aad = living_doc_aead_aad(chn_raw, &item.doc_name, next_v, new_epoch);
                 let (nonce, ct) = aes256_gcm_seal(&key, &aad, doc_plain.as_bytes())
                     .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-                let sign_bytes = canonical_living_doc_put_bytes(
-                    PROTOCOL_VERSION,
-                    CipherSuiteId::MlDsa87,
-                    chn_raw,
-                    &item.doc_name,
-                    expected_v,
-                    active_policy_version,
-                    new_epoch,
-                    &nonce,
-                    &ct,
-                );
-                let sig = dev_signer
-                    .sign_bytes(&sign_bytes)
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-                let req = PutLivingDocRequestDto {
-                    protocol_version: PROTOCOL_VERSION,
-                    signature_suite: CipherSuiteId::MlDsa87,
+                let mut req = PutLivingDocRequestDto {
                     expected_version: expected_v,
                     policy_version: active_policy_version,
                     mls_epoch: new_epoch,
                     nonce_b64: b64_encode(&nonce),
                     ciphertext_b64: b64_encode(&ct),
-                    author_signature_b64: b64_encode(&sig),
+                    ..Default::default()
                 };
+                sign_request_with_device(
+                    ks,
+                    &mut req,
+                    &LivingDocContext {
+                        group_id: chn_raw,
+                        doc_name: item.doc_name.clone(),
+                    },
+                )?;
                 match client
                     .authed_put_json::<_, LivingDocViewDto>(
                         &format!(

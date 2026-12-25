@@ -11,6 +11,7 @@
 //! - reading the name for `group read` (a live, verified fetch) and for every other command (the
 //!   local snapshot cache, which only ever holds trusted heads).
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_doc_mls::ResolvedDocKey;
 use crate::keystore::{LocalKeystoreState, load_keystore};
@@ -20,7 +21,7 @@ use crate::mls_state::{
 };
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession,
-    bundle_epoch_conflict_error, fresh_v2_nonce, is_mls_epoch_conflict, now_unix_ms,
+    bundle_epoch_conflict_error, is_mls_epoch_conflict, now_unix_ms,
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -28,14 +29,12 @@ use crate::{
     keystore_err, next_str, parse_arg_err, require_passphrase,
 };
 use bba_crypto::{
-    LivingDocAccessV2SignInput, PROTOCOL_VERSION, aes256_gcm_open, aes256_gcm_seal,
-    canonical_living_doc_access_v2_bytes, canonical_living_doc_put_bytes, living_doc_aead_aad,
+    LivingDocAccessContext, LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad,
 };
 use bba_proto::{
-    CipherSuiteId, ErrorCode, GroupAdminRightsResponseDto, GroupDto, IdKind, LivingDocAccessMode,
+    ErrorCode, GroupAdminRightsResponseDto, GroupDto, IdKind, LivingDocAccessMode,
     LivingDocAccessViewDto, LivingDocPolicyViewDto, LivingDocViewDto, PutLivingDocAccessRequestDto,
-    PutLivingDocRequestDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    PutLivingDocRequestDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection, scan_outbound_dlp,
@@ -1072,34 +1071,20 @@ async fn ensure_locked(
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let self_raw = parse_typed_id(IdKind::Agent, &self_agent_id)
         .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_living_doc_access_v2_bytes(&LivingDocAccessV2SignInput {
-        suite: CipherSuiteId::MlDsa87,
-        agent_id: self_raw,
-        channel_id: group_raw,
-        doc_name: GROUP_NAME_DOC,
+    let mut req = PutLivingDocAccessRequestDto {
         expected_access_version: current.access_version,
         mode: LivingDocAccessMode::LockedAdminsOnly,
-        writer_agent_ids: &[],
-        signed_at_ms: ts,
-        client_nonce: &nonce,
-    });
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = PutLivingDocAccessRequestDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        expected_access_version: current.access_version,
-        mode: LivingDocAccessMode::LockedAdminsOnly,
-        writer_agent_ids: Vec::new(),
-        signed_at_ms: ts,
-        client_nonce_b64: b64_encode(&nonce),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &LivingDocAccessContext {
+            agent_id: self_raw,
+            group_id: group_raw,
+            doc_name: GROUP_NAME_DOC.to_string(),
+        },
+    )?;
     let _: LivingDocAccessViewDto = client
         .authed_put_json(&access_path, &req, ks, &opts.keystore_path, pass)
         .await?;
@@ -1126,32 +1111,22 @@ async fn put_body(
     let aad = living_doc_aead_aad(group_raw, GROUP_NAME_DOC, next_version, resolved.mls_epoch);
     let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, body.as_bytes())
         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let sign_bytes = canonical_living_doc_put_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        group_raw,
-        GROUP_NAME_DOC,
-        kept.version,
-        kept.policy_version,
-        resolved.mls_epoch,
-        &nonce,
-        &ct,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = PutLivingDocRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = PutLivingDocRequestDto {
         expected_version: kept.version,
         policy_version: kept.policy_version,
         mls_epoch: resolved.mls_epoch,
         nonce_b64: b64_encode(&nonce),
         ciphertext_b64: b64_encode(&ct),
-        author_signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &LivingDocContext {
+            group_id: group_raw,
+            doc_name: GROUP_NAME_DOC.to_string(),
+        },
+    )?;
     let view: LivingDocViewDto = client
         .authed_put_json(&doc_path(group_id), &req, ks, &opts.keystore_path, pass)
         .await?;

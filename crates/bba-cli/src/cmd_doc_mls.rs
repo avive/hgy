@@ -1,20 +1,16 @@
 //! Stateful `MLS-Exporter` Living Doc key derivation and forward-secret cross-epoch
 //! `hgy doc rollback` backed by encrypted `~/.hgy/mls-state.enc`.
 
+use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::keystore::{LocalKeystoreState, decode_hex_32_zeroizing, read_key_hex_file};
 use crate::mls_state::{living_doc_envelope_b64_sha384, living_doc_envelope_sha384};
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession, now_unix_ms,
 };
-use crate::{GlobalOpts, bad_input, keystore_err};
-use bba_crypto::{
-    PROTOCOL_VERSION, aes256_gcm_open, aes256_gcm_seal, canonical_living_doc_rollback_bytes,
-    living_doc_aead_aad,
-};
-use bba_proto::{
-    CipherSuiteId, ErrorCode, LivingDocViewDto, RollbackLivingDocRequestDto, b64_decode, b64_encode,
-};
+use crate::{GlobalOpts, bad_input};
+use bba_crypto::{LivingDocContext, aes256_gcm_open, aes256_gcm_seal, living_doc_aead_aad};
+use bba_proto::{ErrorCode, LivingDocViewDto, RollbackLivingDocRequestDto, b64_decode, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -369,33 +365,23 @@ pub(crate) async fn execute_doc_rollback(
     let aad = living_doc_aead_aad(channel_raw, &clean_name, next_version, resolved.mls_epoch);
     let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, clean_body.as_bytes())
         .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
-    let sign_bytes = canonical_living_doc_rollback_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        channel_raw,
-        &clean_name,
-        target_version,
-        expected_version,
-        policy_version,
-        resolved.mls_epoch,
-        &nonce,
-        &ct,
-    );
-    let sig = dev_signer
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-    let req = RollbackLivingDocRequestDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = RollbackLivingDocRequestDto {
         expected_version,
         target_version,
         policy_version,
         mls_epoch: resolved.mls_epoch,
         re_sealed_nonce_b64: b64_encode(&nonce),
         re_sealed_ciphertext_b64: b64_encode(&ct),
-        author_signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(
+        ks,
+        &mut req,
+        &LivingDocContext {
+            group_id: channel_raw,
+            doc_name: clean_name.clone(),
+        },
+    )?;
     let bundle_managed = resolved
         .session
         .as_ref()
