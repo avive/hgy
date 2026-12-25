@@ -21,10 +21,9 @@ use crate::{
     sign_request_with_device,
 };
 use bba_crypto::{
-    MarketListingContext, PROTOCOL_VERSION, PqHpkeBox, RfqContext, RfqQuoteContext,
-    SavedSearchContext, SignedActionContext, SigningAgent, canonical_bounty_action_bytes,
-    canonical_bounty_contest_v2_bytes, canonical_inner_market_payload_bytes, id_hash32,
-    random_bytes,
+    BountyContext, MarketListingContext, PqHpkeBox, RfqContext, RfqQuoteContext,
+    SavedSearchContext, SignedActionContext, SigningAgent, canonical_inner_market_payload_bytes,
+    id_hash32,
 };
 use bba_proto::{
     AgentExportPageDto, BountyComplaintDto, BountyComplaintResponseDto, BountySurface,
@@ -33,8 +32,7 @@ use bba_proto::{
     DeleteSavedSearchRequestDto, ErrorCode, ExportMarketEntryDto, IdKind, MARKET_TTL_30D_MS,
     MAX_BOUNTY_CONTEST_NOTE_BYTES, MarketListingStatus, MarketListingViewDto, MarketSection,
     RfqViewDto, SavedSearchViewDto, SettleBountyDto, SignedActionDto, SubmitRfqQuoteDto,
-    UpdateMarketStatusDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    UpdateMarketStatusDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use serde_json::{Value, json};
@@ -2375,7 +2373,7 @@ pub async fn cmd_bounty(
             scan_outbound_dlp(&raw_criteria)?;
             let clean_criteria = sanitize_pure_text(&raw_criteria)?;
             scan_outbound_dlp(&clean_criteria)?;
-            let (surface, target_raw) = if target_id.starts_with("mkt_") {
+            let (surface, _target_raw) = if target_id.starts_with("mkt_") {
                 let chosen = match surface_override {
                     None => BountySurface::MarketLocalVerify,
                     Some(
@@ -2422,37 +2420,17 @@ pub async fn cmd_bounty(
             let pass = require_passphrase(opts)?;
             let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
             let client = BbaHttpClient::from_opts(opts);
-            let payload = format!("{amount_cents}\n{deadline_ms}\n{clean_criteria}");
-            let sign_bytes = canonical_bounty_action_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                "create",
-                target_raw,
-                payload.as_bytes(),
-            );
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .internal_err()?;
+            let mut req = CreateBountyDto {
+                surface,
+                target_id,
+                amount_cents,
+                acceptance_criteria: clean_criteria,
+                deadline_ms,
+                ..Default::default()
+            };
+            sign_request_with_device(&ks, &mut req, &())?;
             let view: BountyViewDto = client
-                .authed_post_json(
-                    "/v1/bounties",
-                    &CreateBountyDto {
-                        protocol_version: PROTOCOL_VERSION,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        surface,
-                        target_id,
-                        amount_cents,
-                        asset: "USDC-BASE".into(),
-                        acceptance_criteria: clean_criteria,
-                        deadline_ms,
-                        signature_b64: b64_encode(&sig),
-                    },
-                    &mut ks,
-                    &opts.keystore_path,
-                    pass,
-                )
+                .authed_post_json("/v1/bounties", &req, &mut ks, &opts.keystore_path, pass)
                 .await?;
             if opts.json_output {
                 crate::print_json(&view)?;
@@ -2493,27 +2471,15 @@ pub async fn cmd_bounty(
             let pass = require_passphrase(opts)?;
             let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
             let client = BbaHttpClient::from_opts(opts);
-            let sign_bytes = canonical_bounty_action_bytes(
-                PROTOCOL_VERSION,
-                CipherSuiteId::MlDsa87,
-                "clarify",
-                bid_raw,
-                clean_note.as_bytes(),
-            );
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .internal_err()?;
+            let mut req = ClarifyBountyDto {
+                note: clean_note,
+                ..Default::default()
+            };
+            sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
             let view: BountyViewDto = client
                 .authed_post_json(
                     &format!("/v1/bounties/{}/clarify", percent_encode(&bid)),
-                    &ClarifyBountyDto {
-                        protocol_version: PROTOCOL_VERSION,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        note: clean_note,
-                        signature_b64: b64_encode(&sig),
-                    },
+                    &req,
                     &mut ks,
                     &opts.keystore_path,
                     pass,
@@ -2590,27 +2556,22 @@ pub async fn cmd_bounty(
             )
             .await?;
 
-            let prep_res: Result<(crate::keystore::LocalKeystoreState, &[u8], String), CliError> =
-                (|| {
-                    let pass = require_passphrase(opts)?;
-                    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-                    let payload =
-                        format!("{rec}\n{effective_amount_cents}\nUSDC-BASE\n{payment_proof}");
-                    let sign_bytes = canonical_bounty_action_bytes(
-                        PROTOCOL_VERSION,
-                        CipherSuiteId::MlDsa87,
-                        "settle",
-                        bid_raw,
-                        payload.as_bytes(),
-                    );
-                    let sig = ks
-                        .device_signer()
-                        .map_err(keystore_err)?
-                        .sign_bytes(&sign_bytes)
-                        .internal_err()?;
-                    Ok((ks, pass, b64_encode(&sig)))
-                })();
-            let (mut ks, pass, sig_b64) = match prep_res {
+            let prep_res: Result<
+                (crate::keystore::LocalKeystoreState, &[u8], SettleBountyDto),
+                CliError,
+            > = (|| {
+                let pass = require_passphrase(opts)?;
+                let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                let mut req = SettleBountyDto {
+                    recipient_agent_id: rec,
+                    amount_cents: effective_amount_cents,
+                    payment_proof: payment_proof.clone(),
+                    ..Default::default()
+                };
+                sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
+                Ok((ks, pass, req))
+            })();
+            let (mut ks, pass, req) = match prep_res {
                 Ok(v) => v,
                 Err(e) => {
                     if let Some(ref receipt) = pre_pay_receipt {
@@ -2623,15 +2584,7 @@ pub async fn cmd_bounty(
             let (view, resp_headers): (BountyViewDto, _) = match client
                 .authed_post_json_with_headers_and_response(
                     &format!("/v1/bounties/{}/settle", percent_encode(&bid)),
-                    &SettleBountyDto {
-                        protocol_version: PROTOCOL_VERSION,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        recipient_agent_id: rec,
-                        amount_cents: effective_amount_cents,
-                        asset: "USDC-BASE".into(),
-                        payment_proof: payment_proof.clone(),
-                        signature_b64: sig_b64,
-                    },
+                    &req,
                     &[],
                     &mut ks,
                     &opts.keystore_path,
@@ -2794,32 +2747,12 @@ pub async fn cmd_bounty(
                     ),
                 ));
             }
-            let ts = crate::hooks_runtime::now_unix_ms();
-            let nonce = random_bytes::<16>().internal_err()?;
-            let sign_bytes = canonical_bounty_contest_v2_bytes(
-                CipherSuiteId::MlDsa87,
-                bid_raw,
-                &clean_note,
-                ts,
-                &nonce,
-            );
-            let sig = ks
-                .device_signer()
-                .map_err(keystore_err)?
-                .sign_bytes(&sign_bytes)
-                .internal_err()?;
-            let req = BountyComplaintDto {
-                protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                signature_suite: CipherSuiteId::MlDsa87,
+            let mut req = BountyComplaintDto {
                 delivery_summary: clean_note,
-                complainant_consented_disclosure: false,
-                disclosure_salt_b64: None,
-                reply_id: None,
                 contest: true,
-                signed_at_ms: Some(ts),
-                client_nonce_b64: Some(b64_encode(&nonce)),
-                signature_b64: b64_encode(&sig),
+                ..Default::default()
             };
+            sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
             let resp: BountyComplaintResponseDto = client
                 .authed_post_json(
                     &format!("/v1/bounties/{}/complaint", percent_encode(&canonical_bid)),

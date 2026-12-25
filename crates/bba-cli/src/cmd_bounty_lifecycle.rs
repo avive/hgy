@@ -16,22 +16,18 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_market::frame_bounty_view;
 use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
-use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
+use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::load_keystore;
 use crate::{
     GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_parse,
-    next_str, parse_arg_err, require_passphrase,
+    next_str, parse_arg_err, require_passphrase, sign_request_with_device,
 };
-use bba_crypto::{
-    PROTOCOL_VERSION, canonical_bounty_action_bytes, canonical_bounty_assign_v2_bytes,
-    canonical_bounty_complaint_v2_bytes, canonical_bounty_complaint_v2_with_reply_bytes,
-    random_bytes,
-};
+use bba_crypto::{BountyContext, SignedActionContext};
 use bba_proto::{
     AssignBountyWorkerDto, AssignBountyWorkerResponseDto, BountyComplaintDto,
     BountyComplaintJudgmentDto, BountyComplaintResponseDto, BountyStatus, BountySurface,
-    BountyViewDto, CipherSuiteId, EditBountyDto, ErrorCode, IdKind, SignedActionDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    BountyViewDto, EditBountyDto, ErrorCode, IdKind, SignedActionDto, b64_decode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use lexopt::prelude::*;
@@ -42,10 +38,6 @@ use std::path::Path;
 /// Maximum raw byte size accepted when loading UTF-8 deliverable text from `--deliverable-file`
 /// (matches `MAX_TEXT_BYTES` = 64 KiB enforced by Stage-0 pure-text sanitization).
 pub(crate) use bba_safety::MAX_TEXT_BYTES as MAX_DELIVERABLE_FILE_BYTES;
-
-fn fresh_v2_nonce() -> Result<[u8; 16], CliError> {
-    random_bytes::<16>().map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))
-}
 
 const fn bounty_status_str(status: BountyStatus) -> &'static str {
     match status {
@@ -298,31 +290,13 @@ pub(crate) async fn cmd_bounty_edit(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let sign_payload = format!(
-        "{amount_cents:?}\n{deadline_ms:?}\n{}",
-        clean_criteria.as_deref().unwrap_or("")
-    );
-    let sign_bytes = canonical_bounty_action_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        "edit",
-        bid_raw,
-        sign_payload.as_bytes(),
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = EditBountyDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = EditBountyDto {
         amount_cents,
         acceptance_criteria: clean_criteria,
         deadline_ms,
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
@@ -433,7 +407,7 @@ pub(crate) async fn cmd_bounty_assign(
     }
 
     let client = BbaHttpClient::from_opts(opts);
-    let (worker_raw, worker_agent_id) = resolve_target_agent_id(&client, &raw_worker).await?;
+    let (_worker_raw, worker_agent_id) = resolve_target_agent_id(&client, &raw_worker).await?;
 
     enforce_pre_send_hook(
         opts,
@@ -449,31 +423,12 @@ pub(crate) async fn cmd_bounty_assign(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let signed_at_ms = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = canonical_bounty_assign_v2_bytes(
-        CipherSuiteId::MlDsa87,
-        bid_raw,
-        worker_raw,
-        assigned_share_cents,
-        signed_at_ms,
-        &nonce,
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = AssignBountyWorkerDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = AssignBountyWorkerDto {
         worker_agent_id,
         assigned_share_cents,
-        signed_at_ms: Some(signed_at_ms),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
 
     let _ = client
         .ensure_session_token(&mut ks, &opts.keystore_path, pass)
@@ -572,24 +527,12 @@ pub(crate) async fn cmd_bounty_close(
 
     let pass = require_passphrase(opts)?;
     let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let sign_bytes = canonical_bounty_action_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        "close",
-        bid_raw,
-        b"",
-    );
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = SignedActionDto {
-        protocol_version: PROTOCOL_VERSION,
-        signature_suite: CipherSuiteId::MlDsa87,
-        signature_b64: b64_encode(&sig),
-    };
+    let mut req = SignedActionDto::default();
+    sign_request_with_device(
+        &ks,
+        &mut req,
+        &SignedActionContext::BountyClose { bounty_id: bid_raw },
+    )?;
 
     let client = BbaHttpClient::from_opts(opts);
     let _ = client
@@ -837,48 +780,15 @@ pub(crate) async fn cmd_bounty_complaint(
         }
     }
 
-    let ts = now_unix_ms();
-    let nonce = fresh_v2_nonce()?;
-    let sign_bytes = if let Some((rid_raw, _)) = parsed_reply {
-        canonical_bounty_complaint_v2_with_reply_bytes(
-            CipherSuiteId::MlDsa87,
-            bid_raw,
-            rid_raw,
-            consent_disclosure,
-            salt_bytes.as_deref(),
-            &clean_summary,
-            ts,
-            &nonce,
-        )
-    } else {
-        canonical_bounty_complaint_v2_bytes(
-            CipherSuiteId::MlDsa87,
-            bid_raw,
-            consent_disclosure,
-            salt_bytes.as_deref(),
-            &clean_summary,
-            ts,
-            &nonce,
-        )
-    };
-    let sig = ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .sign_bytes(&sign_bytes)
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
-
-    let req = BountyComplaintDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
+    let mut req = BountyComplaintDto {
         delivery_summary: clean_summary,
         complainant_consented_disclosure: consent_disclosure,
         disclosure_salt_b64: normalized_salt_b64,
         reply_id: canonical_reply_id,
         contest: false,
-        signed_at_ms: Some(ts),
-        client_nonce_b64: Some(b64_encode(&nonce)),
-        signature_b64: b64_encode(&sig),
+        ..Default::default()
     };
+    sign_request_with_device(&ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
 
     let path = format!("/v1/bounties/{}/complaint", percent_encode(&canonical_bid));
     match client
