@@ -8,7 +8,7 @@
 
 use crate::GlobalOpts;
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{
     DocCacheOverflowReason, living_doc_envelope_b64_sha384, living_doc_envelope_sha384,
@@ -379,8 +379,7 @@ impl MlsSession {
         page_cache: Option<&mut Option<DocsListPageCache>>,
     ) -> Result<Vec<(String, bool)>, CliError> {
         let cur_epoch = group.epoch().as_u64();
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut local_cache_slot: Option<DocsListPageCache> = None;
         let cache_slot = page_cache.unwrap_or(&mut local_cache_slot);
         if cache_slot.is_none() {
@@ -513,7 +512,7 @@ impl MlsSession {
             let cur_key = self
                 .mls
                 .derive_living_doc_key(group, chn_raw, &doc_name)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             if pol_needs {
                 match client
                     .authed_get_json::<LivingDocPolicyViewDto>(
@@ -1529,8 +1528,7 @@ impl MlsSession {
         best_effort_for_remove: bool,
         breaker: Option<&mut HookPassBreaker>,
     ) -> Result<PreparedDocRewraps, CliError> {
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let cur_epoch = group.epoch().as_u64();
         let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
         let doc_names = match self
@@ -1578,7 +1576,7 @@ impl MlsSession {
             let cur_key = self
                 .mls
                 .derive_living_doc_key(group, chn_raw, &doc_name)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
 
             let mut planned_pol: Option<(u64, String)> = None;
             let mut live_pol_ver = 0u64;
@@ -2432,8 +2430,7 @@ impl MlsSession {
         plan: &[VerifiedDocRewrap],
         allow_just_committed_unconfirmed_epoch: bool,
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
-        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         if self.is_bundle_managed()? {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if allow_just_committed_unconfirmed_epoch {
@@ -2460,15 +2457,15 @@ impl MlsSession {
             let key = self
                 .mls
                 .derive_living_doc_key(group, chn_raw, &item.doc_name)
-                .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                .internal_err()?;
             let mut active_policy_version = item.doc.as_ref().map(|(_, pv, _)| *pv).unwrap_or(0);
             let mut touched = false;
 
             if let Some((expected_pv, ref pol_plain)) = item.policy {
                 let next_pv = expected_pv.saturating_add(1);
                 let aad = living_doc_policy_aead_aad(chn_raw, &item.doc_name, next_pv, new_epoch);
-                let (nonce, ct) = aes256_gcm_seal(&key, &aad, pol_plain.as_bytes())
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                let (nonce, ct) =
+                    aes256_gcm_seal(&key, &aad, pol_plain.as_bytes()).internal_err()?;
                 let mut req = PutLivingDocPolicyRequestDto {
                     expected_policy_version: expected_pv,
                     mls_epoch: new_epoch,
@@ -2588,8 +2585,8 @@ impl MlsSession {
             if let Some((expected_v, ref doc_plain)) = gated_doc {
                 let next_v = expected_v.saturating_add(1);
                 let aad = living_doc_aead_aad(chn_raw, &item.doc_name, next_v, new_epoch);
-                let (nonce, ct) = aes256_gcm_seal(&key, &aad, doc_plain.as_bytes())
-                    .map_err(|e| CliError::local(ErrorCode::InternalError, e.to_string()))?;
+                let (nonce, ct) =
+                    aes256_gcm_seal(&key, &aad, doc_plain.as_bytes()).internal_err()?;
                 let mut req = PutLivingDocRequestDto {
                     expected_version: expected_v,
                     policy_version: active_policy_version,

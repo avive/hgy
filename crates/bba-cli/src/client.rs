@@ -2502,10 +2502,8 @@ impl BbaHttpClient {
                 "missing device_id in keystore (run `hgy signup` + `hgy verify`)",
             )
         })?;
-        parse_typed_id(IdKind::Agent, &agent_id_str)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
-        parse_typed_id(IdKind::Device, &device_id_str)
-            .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+        parse_typed_id(IdKind::Agent, &agent_id_str)?;
+        parse_typed_id(IdKind::Device, &device_id_str)?;
 
         let chal_client = self.scoped_until(deadline)?;
         let chal_req = AuthChallengeRequestDto {

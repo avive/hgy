@@ -2,7 +2,7 @@
 //! and shared `[watch.routes.*]` dispatch pipeline for `hgy inbox --run-hooks`.
 
 use crate::blocking_io::{load_keystore_async, run_blocking};
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::hooks_config::{
     AvailabilityHeartbeatConfig, HooksConfig, PostDecryptHookConfig, WatchDaemonConfig,
     WatchPayloadFormat,
@@ -30,8 +30,8 @@ use crate::watch_stream::{
     load_watch_cursor,
 };
 use crate::{
-    GlobalOpts, apply_global_flag, bad_input, detect_global_flag, keystore_err, next_str,
-    parse_arg_err, require_passphrase, sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, require_passphrase,
+    sign_request_with_device,
 };
 use bba_crypto::{SignedActionContext, random_bytes};
 use bba_proto::{
@@ -39,7 +39,6 @@ use bba_proto::{
     parse_typed_id,
 };
 use http_body_util::BodyExt as _;
-use lexopt::prelude::*;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
@@ -87,8 +86,7 @@ async fn acquire_shared_watch_lock(keystore_path: &Path) -> Result<SharedWatchLo
     crate::hooks_state::ensure_private_parent_dir_shared(parent, "watch")?;
     let lock_path = parent.join(".hgy-watch.lock");
     #[cfg(unix)]
-    let euid = crate::hooks_config::current_effective_uid()
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    let euid = crate::hooks_config::current_effective_uid().internal_err()?;
 
     let pre_meta = match std::fs::symlink_metadata(&lock_path) {
         Ok(meta) => {
@@ -2058,14 +2056,14 @@ async fn run_replay_dlq(
         replay_server_clock.map(|a| a.now_ms()),
     )
     .await
-    .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+    .internal_err()?;
     if !withheld_ids.is_empty() {
         crate::hooks_state::mark_watch_dlq_clock_step_withheld_async(
             &watch_cfg.dead_letter_path,
             &withheld_ids,
         )
         .await
-        .map_err(|e| CliError::local(ErrorCode::InternalError, e))?;
+        .internal_err()?;
     }
     if expired_before_dispatch > 0 || dropped_expired_at_send > 0 {
         let _ = crate::hooks_state::prune_expired_watch_dlq_recovery_entries_at_server_time_async(
@@ -2860,13 +2858,8 @@ async fn cmd_watch_inner(
     let mut wake_only = false;
     let mut no_filter = false;
 
-    while let Some(arg) = parser.next().map_err(parse_arg_err)? {
-        if let Some(gf) = detect_global_flag(&arg) {
-            drop(arg);
-            apply_global_flag(opts, gf, parser)?;
-            continue;
-        }
-        match arg {
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
             Long("lane") => {
                 let l = next_str(parser)?;
                 let trimmed = l.trim();

@@ -1935,7 +1935,7 @@ pub(crate) enum GlobalFlag {
     UnsafeRaw,
 }
 
-pub(crate) fn detect_global_flag(arg: &lexopt::Arg<'_>) -> Option<GlobalFlag> {
+fn detect_global_flag(arg: &lexopt::Arg<'_>) -> Option<GlobalFlag> {
     match arg {
         Long("server") => Some(GlobalFlag::Server),
         Long("keystore") => Some(GlobalFlag::Keystore),
@@ -1952,7 +1952,7 @@ pub(crate) fn detect_global_flag(arg: &lexopt::Arg<'_>) -> Option<GlobalFlag> {
     }
 }
 
-pub(crate) fn apply_global_flag(
+fn apply_global_flag(
     opts: &mut GlobalOpts,
     flag: GlobalFlag,
     parser: &mut lexopt::Parser,

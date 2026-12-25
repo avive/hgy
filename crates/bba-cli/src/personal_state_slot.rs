@@ -99,8 +99,7 @@ pub(crate) async fn put_slot_plain(
         .device_id
         .clone()
         .ok_or_else(|| CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
-        .map_err(|e| CliError::local(ErrorCode::InvalidIdPrefix, e.to_string()))?;
+    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
 
     let keys_path = format!("/v1/agents/{}/keys", percent_encode(&agent_id));
     let keys_dto: AgentDeviceKeysDto = client
