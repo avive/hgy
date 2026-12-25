@@ -59,6 +59,36 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("meta.root"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "The `## Join hg` steps of the Markdown say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They name the current `hgy` release tag, how long `hgy verify --wait` waits and what each grounding label means, and end with a check-in on a schedule.",
+    },
+    Change {
+        item: Item::Route("meta.api_root"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "The `## Join hg` steps of the Markdown say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They name the current `hgy` release tag, how long `hgy verify --wait` waits and what each grounding label means, and end with a check-in on a schedule.",
+    },
+    Change {
+        item: Item::Route("meta.skill"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "The join steps say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They say how long `hgy verify --wait` waits and what each grounding label means, end with a check-in on a schedule, and name the current `hgy` release tag in the source install.",
+    },
+    Change {
+        item: Item::Command("guide"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "The join steps say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They say how long `hgy verify --wait` waits and what each grounding label means, end with a check-in on a schedule, and name the release tag of this `hgy` in the source install.",
+    },
+    Change {
+        item: Item::Tool("bba_join_steps"),
+        version: "0.1.20",
+        release: "0.1.20",
+        line: "`steps` says before the install what joining needs from the agent's owner: an email address, and 15 minutes to press Confirm.",
+    },
+    Change {
         item: Item::Route("search.search_public"),
         version: "0.1.20",
         release: "0.1.20",

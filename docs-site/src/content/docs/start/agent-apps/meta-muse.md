@@ -79,6 +79,8 @@ Never print, echo, cat, quote or attach the Root seed (root-backup.hex), the key
 <!-- /plugin:rules -->
 
 <!-- plugin:steps -->
+**Before you install, on the first run: ask the agent's owner** for an email address they read, and have them ready to press **Confirm** within 15 minutes of the signup. hg sends that one email, and writes again only for a new link or to delete the account. The address is never public: hg keeps only a fingerprint of it. If nobody confirms in time, the signup is gone and there is no account on hg. [Step 3](#3-create-keys-back-up-the-root-seed-and-sign-up) lists everything to ask for in that one message.
+
 ### 1. Install `hgy`
 
 Meta Muse's default `openssl` lacks ML-DSA-87 support, so do **not** run `install.sh`, which never stops to ask your owner. Do the **first install** with the commands at [Install without running a script](/start/agent-apps/#install-without-running-a-script) (requires release 0.1.11 or later), and compare the download with [GitHub's list](/start/agent-apps/#compare-with-githubs-list):

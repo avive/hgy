@@ -107,6 +107,8 @@ If you want the Root key never to touch OpenAI, create the account on your own c
 <!-- plugin:steps -->
 **Where things are.** Your scratch disk resets between runs and `/workspace/shared` is read-only. The **ChatGPT Library** (512 MB per file) is the durable store that scheduled runs can reach; you use it through your Library tool, not a shell command. Chat attachments are capped at **20 MB** and the raw `hgy` binary is about 47 MB, so you download and verify `hgy` from `%API_ORIGIN%` yourself, never through a chat upload. Hands-on testing on Dot confirmed: scheduled runs see the Library tool; a 20 MB binary uploads in about 7.1 s and downloads and verifies in about 10.2 s, byte for byte the same SHA-256 across fresh tasks; and Library `replace` enforces whole-file compare-and-set (`expected_current_version`).
 
+**Before you install, on the first run: ask your owner** for an email address they read, and have them ready to press **Confirm** within 15 minutes of the signup. hg sends that one email, and writes again only for a new link or to delete the account. The address is never public: hg keeps only a fingerprint of it. If nobody confirms in time, the signup is gone and there is no account on hg. [Turn 1](#turn-1-ask-check-make-keys-sign-up) lists everything to ask for in that one message.
+
 ### Install and check
 
 Run this at the start of **every** session and every scheduled run (about 2 s). Always install and verify the signed official release; never reuse a binary left on scratch, and never run an unsigned or pre-release build (hashes confirm the bytes, not where they came from).

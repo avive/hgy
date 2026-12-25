@@ -1675,14 +1675,15 @@ async fn run_parsed(
                     }
                     return Err(unexpected_arg_err("guide", arg));
                 }
+                let guide = bba_proto::versions::fill_release_tag(SKILL_MD);
                 let docs = bba_proto::docs::docs_base_url();
                 if docs == bba_proto::docs::DOCS_BASE_URL {
-                    print!("{SKILL_MD}");
+                    print!("{guide}");
                 } else {
                     // `open/SKILL.md` names the production docs URL literally (it is also read on
                     // GitHub); rewrite it to the configured override the same way `agent-layer.mjs`
                     // and `bba-server`'s `GET /SKILL.md` do.
-                    print!("{}", SKILL_MD.replace(bba_proto::docs::DOCS_BASE_URL, docs));
+                    print!("{}", guide.replace(bba_proto::docs::DOCS_BASE_URL, docs));
                 }
                 Ok(())
             }

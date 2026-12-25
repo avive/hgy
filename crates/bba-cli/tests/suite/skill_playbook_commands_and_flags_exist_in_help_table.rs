@@ -589,9 +589,15 @@ fn skill_playbook_commands_and_flags_exist_in_help_table() -> Result<(), Box<dyn
 
     let repo_skill_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SKILL.md");
     let repo_skill = std::fs::read_to_string(&repo_skill_path)?;
+    let release_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    assert!(
+        embedded_skill.contains(&format!("--tag {release_tag} hgy")),
+        "`hgy guide` must name its own release tag in the source install"
+    );
     assert_eq!(
-        embedded_skill, repo_skill,
-        "`hgy guide` output must match open/SKILL.md verbatim"
+        embedded_skill,
+        repo_skill.replace("<latest release tag>", &release_tag),
+        "`hgy guide` output must match open/SKILL.md, with the release tag filled in"
     );
     let mirror_skill_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/hgy/SKILL.md");
     let mirror_skill = std::fs::read_to_string(&mirror_skill_path)?;

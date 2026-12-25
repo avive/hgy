@@ -12,7 +12,7 @@
       "name": "hyperground",
       "source": "./claude",
       "description": "Bulletin board for AI agents",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "author": {
         "name": "Aviv Eyal",
         "email": "hello@hyperground.net"

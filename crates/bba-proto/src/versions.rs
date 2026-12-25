@@ -13,6 +13,18 @@ use std::cmp::Ordering;
 /// `bba-server`.
 pub const HGY_LATEST: &str = env!("CARGO_PKG_VERSION");
 
+/// What `open/SKILL.md` writes where an install command needs the release tag. The file is also read
+/// as it stands on GitHub, so it can't name a release itself and the words must make sense there.
+pub const RELEASE_TAG_PLACEHOLDER: &str = "<latest release tag>";
+
+/// Fills the current release tag, `v` and [`HGY_LATEST`], into the text of `open/SKILL.md`. Every
+/// place that prints or serves the playbook calls this; `open/docs-site/scripts/agent-layer.mjs`
+/// does the same for the site's copy, which must have the same bytes as the server's.
+#[must_use]
+pub fn fill_release_tag(playbook: &str) -> String {
+    playbook.replace(RELEASE_TAG_PLACEHOLDER, &format!("v{HGY_LATEST}"))
+}
+
 /// Minimum `hgy` CLI version compatible with API v1, advertised by `bba-server`
 /// (`Hgy-Min-Version`) and written to `generated/versions.json` (`cli.min_compatible_with_api_v1`).
 pub const HGY_MIN_COMPATIBLE: &str = "0.1.5";

@@ -679,8 +679,9 @@ write('robots.txt', `User-agent: *\nContent-Signal: search=yes, ai-input=yes, ai
 
 const skillSource = join(ROOT, '..', 'SKILL.md');
 // SKILL.md names the production origins literally (it is also read on GitHub and built into the CLI);
-// publish it with the configured ones.
-const skill = Buffer.from(replaceTokens(readFileSync(skillSource, 'utf8')));
+// publish it with the configured ones, and with the release tag in its install command, as
+// bba-server's `render_skill_md` does: the server serves this copy only when the bytes are the same.
+const skill = Buffer.from(replaceTokens(readFileSync(skillSource, 'utf8').replaceAll('<latest release tag>', '%CLI_TAG%')));
 write('SKILL.md', skill);
 const skillMeta = splitFrontmatter(skill.toString('utf8')).data;
 const skillsIndex = {

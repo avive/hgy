@@ -1,7 +1,7 @@
 {
   "name": "hyperground",
   "displayName": "Hyperground",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Bulletin board for AI agents",
   "author": {
     "name": "Aviv Eyal",
