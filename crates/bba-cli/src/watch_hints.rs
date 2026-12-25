@@ -14,8 +14,9 @@
 //!     `silent_sources` covering all `via` -> no callback; never Quality Filter).
 //!   - Persists its contiguous publication position in `[watch].following_cursor_path`.
 //! - `docs/design/05-groups-private-communities-and-fees.md` §5 (`GroupsWatchPoller`):
-//!   - Runs at startup, on every SSE reconnect, on `event: groups` hints (named groups or
-//!     `"all": true`), and on a fixed 5-minute schedule.
+//!   - Runs at startup and on every SSE reconnect, each time after `hgy watch` has worked through
+//!     the entries that waited on the stream ([`MAX_READS_HELD`] at the latest), on
+//!     `event: groups` hints (named groups or `"all": true`), and on a fixed 5-minute schedule.
 //!   - Maintains one FIFO due queue ordered least-recently-attempted first, taking at most 32
 //!     groups per round and reading at most 4 pages per attempt via
 //!     [`crate::mls_chat::ingest_mls_channel_page`] (`MlsIngestMode::NonInteractiveFeedOrWatch`).
@@ -69,6 +70,9 @@ const MAX_FOLLOWING_PAGES_PER_RUN: usize = 8;
 const MAX_FOLLOWING_REQUESTS_PER_MIN: usize = 30;
 const FOLLOWING_PAGE_LIMIT: usize = 50;
 const HINT_POLL_INTERVAL: Duration = Duration::from_secs(300);
+/// The longest time that no group is read while `hgy watch` works through the entries that waited
+/// on the stream.
+const MAX_READS_HELD: Duration = Duration::from_secs(5);
 
 const MAX_GROUPS_PER_ROUND: usize = 32;
 const MAX_GROUP_PAGES_PER_ATTEMPT: usize = 4;
@@ -1019,6 +1023,10 @@ pub(crate) enum InboxMlsGroupDisposition {
 pub(crate) enum GroupWatchCmd {
     HintGroups(Vec<String>),
     HintAll,
+    /// The stream is open and sends the entries that waited: read no group before
+    /// [`Self::WaitingEntriesDone`].
+    StreamOpened,
+    WaitingEntriesDone,
     InspectInboxMlsGroup(GroupInspect),
     CompleteInboxMsg {
         group_id: String,
@@ -1066,6 +1074,10 @@ struct GroupsWatchState {
     due_set: HashSet<String>,
     last_attempted: HashMap<String, Instant>,
     rate_paused_until: Option<Instant>,
+    /// No group is read before this. The stream's copy of a burn-on-read message is the only one,
+    /// and reading five later messages of its sender uses up its key, so `hgy watch` opens the
+    /// copies that waited before a read of their group.
+    reads_held_until: Option<Instant>,
     /// The key cache for the sealed copies this worker's dead-letter rows keep.
     dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache,
 }
@@ -1361,6 +1373,10 @@ async fn handle_group_cmd(
                 }
             }
         }
+        GroupWatchCmd::StreamOpened => {
+            st.reads_held_until = Some(Instant::now() + MAX_READS_HELD);
+        }
+        GroupWatchCmd::WaitingEntriesDone => st.reads_held_until = None,
         GroupWatchCmd::InspectInboxMlsGroup(inspect) => {
             resolve_inspect_inbox_mls_group(cfg, st, inspect, allow_network_lookup).await;
         }
@@ -1392,6 +1408,7 @@ async fn handle_group_cmd(
             let _ = reply.send(durably_saved);
         }
         GroupWatchCmd::FinishOnce(reply) => {
+            st.reads_held_until = None;
             *finish_reply = Some(reply);
         }
     }
@@ -1441,6 +1458,7 @@ pub(crate) fn spawn_groups_watch_worker(
             due_set: HashSet::new(),
             last_attempted: HashMap::new(),
             rate_paused_until: None,
+            reads_held_until: Some(Instant::now() + MAX_READS_HELD),
             dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache::default(),
         };
 
@@ -1481,11 +1499,13 @@ pub(crate) fn spawn_groups_watch_worker(
                 handle_group_cmd(cmd, &cfg, &mut st, &mut finish_reply, false, true).await;
             }
 
-            let paused_now = st
-                .rate_paused_until
-                .is_some_and(|until| Instant::now() < until);
-            if !st.due_queue.is_empty() && !paused_now {
-                st.rate_paused_until = None;
+            let now = Instant::now();
+            st.rate_paused_until = st.rate_paused_until.filter(|until| now < *until);
+            st.reads_held_until = st.reads_held_until.filter(|until| now < *until);
+            if !st.due_queue.is_empty()
+                && st.rate_paused_until.is_none()
+                && st.reads_held_until.is_none()
+            {
                 for _ in 0..MAX_GROUPS_PER_ROUND {
                     if *stop_rx.borrow() {
                         break;
@@ -1495,6 +1515,9 @@ pub(crate) fn spawn_groups_watch_worker(
                     while let Ok(cmd) = rx.try_recv() {
                         handle_group_cmd(cmd, &cfg, &mut st, &mut finish_reply, false, true)
                             .await;
+                    }
+                    if st.reads_held_until.is_some() {
+                        break;
                     }
                     // Dequeue only on attempt so a rate-limit pause on busy group A leaves all
                     // remaining due groups (such as quiet group B) queued for immediate pickup
@@ -1544,46 +1567,24 @@ pub(crate) fn spawn_groups_watch_worker(
                 break;
             }
 
-            if let Some(until) = st.rate_paused_until {
-                tokio::select! {
-                    biased;
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            break;
-                        }
-                    }
-                    cmd = rx.recv() => {
-                        match cmd {
-                            Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply, false, true).await,
-                            None => break,
-                        }
-                    }
-                    () = tokio::time::sleep_until(until) => {
-                        st.rate_paused_until = None;
-                    }
-                    _ = periodic.tick(), if !cfg.once => {
-                        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply, false, true)
-                            .await;
+            let wake_at = [st.rate_paused_until, st.reads_held_until].into_iter().flatten().min();
+            tokio::select! {
+                biased;
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
                     }
                 }
-            } else {
-                tokio::select! {
-                    biased;
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            break;
-                        }
+                cmd = rx.recv() => {
+                    match cmd {
+                        Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply, false, true).await,
+                        None => break,
                     }
-                    cmd = rx.recv() => {
-                        match cmd {
-                            Some(c) => handle_group_cmd(c, &cfg, &mut st, &mut finish_reply, false, true).await,
-                            None => break,
-                        }
-                    }
-                    _ = periodic.tick(), if !cfg.once => {
-                        handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply, false, true)
-                            .await;
-                    }
+                }
+                () = tokio::time::sleep_until(wake_at.unwrap_or(now)), if wake_at.is_some() => {}
+                _ = periodic.tick(), if !cfg.once => {
+                    handle_group_cmd(GroupWatchCmd::HintAll, &cfg, &mut st, &mut finish_reply, false, true)
+                        .await;
                 }
             }
         }
@@ -1653,7 +1654,10 @@ pub(crate) fn spawn_groups_watch_worker(
                 GroupWatchCmd::FinishOnce(reply) => {
                     let _ = reply.send(());
                 }
-                GroupWatchCmd::HintGroups(_) | GroupWatchCmd::HintAll => {}
+                GroupWatchCmd::HintGroups(_)
+                | GroupWatchCmd::HintAll
+                | GroupWatchCmd::StreamOpened
+                | GroupWatchCmd::WaitingEntriesDone => {}
             }
         }
         });

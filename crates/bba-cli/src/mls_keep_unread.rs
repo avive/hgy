@@ -48,6 +48,9 @@ pub(crate) enum UnreadOnLeave {
     Keep,
     /// The caller is a read, which prints them in this run.
     Read,
+    /// Save them first, those with a timer of their own too: the groups worker of `hgy watch` reads
+    /// the group next and hands them over. They keep their deadlines.
+    KeepForWatch,
     /// Give them up: `hgy group sync-mls --skip-unread`.
     GiveUp,
 }
@@ -58,7 +61,7 @@ enum Stage {
     BeforeCommit,
     /// The server accepted our commit: save everything, or leave the commit unmerged.
     AfterAccepted,
-    /// A read is running and prints what is saved.
+    /// A read is running, or comes next, and prints what is saved.
     DuringRead,
 }
 
@@ -156,6 +159,41 @@ impl MlsSession {
         .await
     }
 
+    /// Save the unread messages of `group`'s current epoch before this device follows a commit of
+    /// another member. A read decrypts them by itself on the way.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's usual request arguments, the group, its state and what to save"
+    )]
+    pub(crate) async fn keep_unread_before_their_commit(
+        &mut self,
+        client: &BbaHttpClient,
+        ks: &mut LocalKeystoreState,
+        opts: &GlobalOpts,
+        passphrase: &[u8],
+        channel_id: &str,
+        group: &mut MlsGroup,
+        server_epoch: u64,
+        unread: UnreadOnLeave,
+    ) -> Result<(), CliError> {
+        let stage = match unread {
+            UnreadOnLeave::Keep => Stage::BeforeCommit,
+            UnreadOnLeave::KeepForWatch => Stage::DuringRead,
+            UnreadOnLeave::Read | UnreadOnLeave::GiveUp => return Ok(()),
+        };
+        self.keep_unread(
+            client,
+            ks,
+            opts,
+            passphrase,
+            channel_id,
+            group,
+            stage,
+            server_epoch,
+        )
+        .await
+    }
+
     /// Merge our own staged commit, which the server has accepted, after saving the unread messages
     /// of the epoch it ends. On an error the commit stays staged, and the next command that settles
     /// it starts here again.
@@ -175,7 +213,7 @@ impl MlsSession {
     ) -> Result<(), CliError> {
         let stage = match unread {
             UnreadOnLeave::Keep => Some(Stage::AfterAccepted),
-            UnreadOnLeave::Read => Some(Stage::DuringRead),
+            UnreadOnLeave::Read | UnreadOnLeave::KeepForWatch => Some(Stage::DuringRead),
             UnreadOnLeave::GiveUp => None,
         };
         if let Some(stage) = stage {

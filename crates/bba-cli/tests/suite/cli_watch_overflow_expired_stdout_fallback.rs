@@ -684,7 +684,7 @@ async fn watch_sse_full_queue_overflow_expired_delivers_once_on_stdout_without_d
                         let _ = stream.flush().await;
 
                         // Wait for callback #1 to connect plus a brief settle window (<350 ms
-                        // `ONCE_IDLE_TIMEOUT`) so all 256 tasks sit in `join_set`, then emit #257.
+                        // `STREAM_SILENCE_TIMEOUT`) so all 256 tasks sit in `join_set`, then emit #257.
                         let _ = tokio::time::timeout(
                             std::time::Duration::from_secs(5),
                             connected_clone.notified(),

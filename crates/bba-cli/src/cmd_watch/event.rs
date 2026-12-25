@@ -1,7 +1,8 @@
 //! One event of the inbox stream, from its receipt to its callback: read it, apply the mutes, keep
 //! what a failure would lose, and hand it to the route.
 
-use super::jobs::CoalescedJobFallbackContext;
+use super::jobs::{CoalescedJobFallbackContext, has_own_text};
+use super::later_epoch::NOT_FOLLOWED;
 use super::payload::EventPayload;
 use super::{
     MAX_WATCH_PENDING_QUEUE, RATE_LIMIT_REACHED, TargetedGroupExpiryCtx, WatchRun,
@@ -11,7 +12,9 @@ use super::{
 };
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
 use crate::hooks_config::WatchRouteConfig;
-use crate::hooks_runtime::{WatchDlqEntry, dispatch_watch_route, now_unix_ms};
+use crate::hooks_runtime::{
+    WatchDlqAppendOutcome, WatchDlqEntry, dispatch_watch_route, now_unix_ms,
+};
 use crate::inbox_decrypt::{
     ClaimedMlsRawRead, DecryptedInboxItem, MlsReadOnlyBatch, MlsReplayRawRead,
 };
@@ -41,14 +44,14 @@ enum EventEnd {
 }
 
 /// The group copy that this event has claimed from the groups worker: group and message ID.
-type GroupCopyClaim = Option<(String, String)>;
+pub(super) type GroupCopyClaim = Option<(String, String)>;
 
-struct StreamEvent<'e> {
+pub(super) struct StreamEvent<'e> {
     cursor: &'e str,
-    item: &'e SealedInboxItemDto,
+    pub(super) item: &'e SealedInboxItemDto,
     /// A burned item's 15-minute window runs from its receipt here on both clocks.
     received_at_ms: u64,
-    received_server_now_ms: Option<u64>,
+    pub(super) received_server_now_ms: Option<u64>,
 }
 
 /// The text of an MLS message as its dead-letter row keeps it. Empty after a quarantine.
@@ -56,6 +59,32 @@ struct StreamEvent<'e> {
 struct ShownText {
     parts: Vec<String>,
     prose: Vec<String>,
+}
+
+/// Why the text of a burn-on-read message has to wait. The server has no copy any more, so the
+/// sealed one goes to the dead-letter file, or to stdout without a route.
+#[derive(Clone, Copy)]
+enum Unopened {
+    /// Another `hgy` step held the local MLS state.
+    StateLocked,
+    /// It is from this epoch, after a change of the group that this device has not followed.
+    NewerEpoch(u64),
+}
+
+impl Unopened {
+    fn row_error(self) -> &'static str {
+        match self {
+            Self::StateLocked => "local MLS state locked during burn-on-read message delivery",
+            Self::NewerEpoch(_) => NOT_FOLLOWED,
+        }
+    }
+
+    fn cause(self) -> &'static str {
+        match self {
+            Self::StateLocked => "another hgy holds the local MLS state",
+            Self::NewerEpoch(_) => "this device could not follow the group's last change yet",
+        }
+    }
 }
 
 /// What opening an MLS item in memory gave.
@@ -71,11 +100,11 @@ struct OpenedMls {
     is_unscreened: bool,
     /// Live `[post_decrypt]` accepted an explicit quarantine verdict on this MLS item.
     is_quarantined: bool,
-    /// A burn-on-read message arrived while another `hgy` step held the local MLS state lock: the
-    /// server already burned its copy on SSE delivery, so we must never hand back the claim and
-    /// skip it. Preserve the sealed envelope in the DLQ (when a route is configured)
-    /// or intact on stdout (when unrouted).
-    is_locked_burned: bool,
+    /// Set for a burn-on-read message that can't be opened yet. Its claim is never handed back: no
+    /// read of the group has it.
+    unopened: Option<Unopened>,
+    /// The sealed row and the protected copy of this message are on disk already.
+    set_aside: Option<BurnedMessage>,
     /// The groups worker has the message back and delivers it from its own read.
     is_handed_back: bool,
     /// The mute that matches the decrypted text.
@@ -90,11 +119,12 @@ struct Delivery<'e> {
     group_expiry: Option<TargetedGroupExpiryCtx>,
     burned: Option<BurnedMessage>,
     is_unscreened: bool,
-    is_locked_burned: bool,
+    unopened: Option<Unopened>,
+    is_set_aside: bool,
 }
 
 /// The message ID in the group, from the claim or from the item itself.
-fn group_msg_id(item: &SealedInboxItemDto, claim: &GroupCopyClaim) -> Option<String> {
+pub(super) fn group_msg_id(item: &SealedInboxItemDto, claim: &GroupCopyClaim) -> Option<String> {
     claim
         .as_ref()
         .map(|(_, m)| m.clone())
@@ -227,7 +257,7 @@ impl WatchRun<'_> {
             EventEnd::Started => {}
             EventEnd::Blocked | EventEnd::Stop => self.jobs.tracker.record_failed_blocking(cursor),
         }
-        matches!(end, EventEnd::Stop)
+        matches!(end, EventEnd::Stop) || std::mem::take(&mut self.jobs.must_stop)
     }
 
     async fn deliver_event(
@@ -297,7 +327,7 @@ impl WatchRun<'_> {
             && dec.is_opaque
             && crate::inbox_decrypt::is_mls_inbox_item(item)
         {
-            opened = match self.open_mls_item(item, &mut dec, mls_batch, claim).await {
+            opened = match self.open_or_follow(event, &mut dec, mls_batch, claim).await {
                 Ok(opened) => opened,
                 Err(e) => {
                     crate::cli_eprintln!(
@@ -335,11 +365,14 @@ impl WatchRun<'_> {
                 return EventEnd::Stop;
             }
         }
-        if let Some(reason) = suppressed
-            && !self.keep_suppressed(event, reason, claim).await
-        {
-            self.jobs.tracker.dlq_write_failed = true;
-            return EventEnd::Stop;
+        if let Some(reason) = suppressed {
+            if !self.keep_suppressed(event, reason, claim).await {
+                self.jobs.tracker.dlq_write_failed = true;
+                return EventEnd::Stop;
+            }
+            if let Some(message) = opened.set_aside.take() {
+                self.jobs.store.release_burned(vec![message]).await;
+            }
         }
 
         // Trigger an immediate `[items] auto_deliver` round on `on_item_sold` or
@@ -472,6 +505,29 @@ impl WatchRun<'_> {
         false
     }
 
+    /// [`Self::open_mls_item`]. For a burn-on-read message from after a change of its group, it
+    /// follows the change and opens the message then.
+    async fn open_or_follow(
+        &mut self,
+        event: &StreamEvent<'_>,
+        dec: &mut DecryptedInboxItem,
+        mls_batch: &mut MlsReadOnlyBatch,
+        claim: &mut GroupCopyClaim,
+    ) -> Result<OpenedMls, CliError> {
+        let item = event.item;
+        let mut opened = self.open_mls_item(item, dec, mls_batch, claim).await?;
+        if let Some(Unopened::NewerEpoch(epoch)) = opened.unopened
+            && let Some((group_id, _)) = claim.clone()
+            && let Some(message) = self.set_aside(event, dec, claim).await
+        {
+            if self.follow_change(&group_id, epoch, mls_batch).await {
+                opened = self.open_mls_item(item, dec, mls_batch, claim).await?;
+            }
+            opened.set_aside = Some(message);
+        }
+        Ok(opened)
+    }
+
     /// An `mls_group` item this device can decrypt in memory shows its text, screened by
     /// `[post_decrypt]` and fenced as `hgy inbox` shows it, and stays unread for `hgy dm read` /
     /// `hgy group read`. One a discreet mute matches is suppressed as an HPKE item is (a claimed
@@ -512,6 +568,7 @@ impl WatchRun<'_> {
         // the worker delivers it from its own read, never hg's pointer line.
         let mut already_decrypted_locally = false;
         let is_group_or_stream = dec.route == "on_group_message" || item.lane != "dm";
+        let is_burned = item.burned_on_read == Some(true);
         let raw = match claim {
             _ if crate::inbox_decrypt::in_memory_decrypt_off_for_tests() => Ok(None),
             Some((gid, mid)) => mls_batch
@@ -524,8 +581,13 @@ impl WatchRun<'_> {
                         // message, so the groups worker can never refetch it. Keep the claim and
                         // preserve the sealed envelope locally (DLQ when routed, intact stdout when
                         // unrouted) instead of handing back and advancing the cursor past it.
-                        opened.is_locked_burned = item.burned_on_read == Some(true);
-                        opened.is_handed_back = !opened.is_locked_burned;
+                        opened.unopened = is_burned.then_some(Unopened::StateLocked);
+                        opened.is_handed_back = !is_burned;
+                        None
+                    }
+                    ClaimedMlsRawRead::NewerEpoch(epoch) => {
+                        opened.unopened = is_burned.then_some(Unopened::NewerEpoch(epoch));
+                        opened.is_handed_back = !is_burned;
                         None
                     }
                     ClaimedMlsRawRead::AlreadyDecryptedLocally => {
@@ -544,8 +606,8 @@ impl WatchRun<'_> {
                         None
                     }
                     MlsReplayRawRead::Unavailable => {
-                        opened.is_locked_burned =
-                            mls_batch.is_lock_blocked() && item.burned_on_read == Some(true);
+                        opened.unopened = (is_burned && mls_batch.is_lock_blocked())
+                            .then_some(Unopened::StateLocked);
                         None
                     }
                     MlsReplayRawRead::NoText
@@ -858,8 +920,11 @@ impl WatchRun<'_> {
         // delivery so ordinary callback failures and concurrent `hgy dm/group
         // read` runs can never retire its MLS decryption key. Spool failure is a
         // hard error so we never acknowledge or advance cursor without protection.
+        let is_set_aside = opened.set_aside.is_some();
         let protected = if self.mls_state_belongs_to_other {
             Ok(None)
+        } else if is_set_aside {
+            Ok(opened.set_aside.take())
         } else {
             self.jobs
                 .store
@@ -906,7 +971,8 @@ impl WatchRun<'_> {
             group_expiry,
             burned,
             is_unscreened: opened.is_unscreened,
-            is_locked_burned: opened.is_locked_burned,
+            unopened: opened.unopened,
+            is_set_aside,
         };
         match route_cfg {
             Some(route_cfg) => self.call_route(delivery, row, route_cfg, claim).await,
@@ -933,7 +999,7 @@ impl WatchRun<'_> {
     /// The row never outlives the message on either clock: a targeted group copy's own local
     /// deadline, or a burned item's 15 minutes from its receipt on both local and server clocks,
     /// bounds it independently of any local clock correction before failure.
-    fn dead_letter_row(
+    pub(super) fn dead_letter_row(
         &self,
         event: &StreamEvent<'_>,
         dec: &DecryptedInboxItem,
@@ -985,17 +1051,11 @@ impl WatchRun<'_> {
     ) -> EventEnd {
         // A live hook that failed to run decided nothing: the callback gets nothing (nor the
         // mirror), and the row keeps the message to screen again on replay.
-        let mut skip_mirror = delivery.is_unscreened || delivery.is_locked_burned;
+        let mut skip_mirror = delivery.is_unscreened || delivery.unopened.is_some();
         let (refusal, debounce_wait) = if delivery.is_unscreened {
             (Some(("[post_decrypt] failed to run", "hook-failed")), None)
-        } else if delivery.is_locked_burned {
-            (
-                Some((
-                    "local MLS state locked during burn-on-read message delivery",
-                    "mls-locked",
-                )),
-                None,
-            )
+        } else if let Some(unopened) = delivery.unopened {
+            (Some((unopened.row_error(), "unopened")), None)
         } else if self.jobs.running.len() >= MAX_WATCH_PENDING_QUEUE {
             (
                 Some(("watch pending callback queue full", "overflow")),
@@ -1047,7 +1107,16 @@ impl WatchRun<'_> {
         let event_id = &delivery.dec.event_id;
         row.error = reason.into();
         row.failed_at_ms = now_unix_ms();
-        match append_watch_dlq_with_retry(self.jobs.store.dlq_path(), &row).await {
+        let has_row = delivery.is_set_aside && !has_own_text(&row);
+        let appended = if has_row {
+            Ok(WatchDlqAppendOutcome {
+                appended: 0,
+                skipped_expired: 0,
+            })
+        } else {
+            append_watch_dlq_with_retry(self.jobs.store.dlq_path(), &row).await
+        };
+        match appended {
             Ok(outcome) if outcome.skipped_expired > 0 => {
                 if let Some(message) = delivery.burned.take() {
                     self.jobs.store.release_burned(vec![message]).await;
@@ -1081,9 +1150,13 @@ impl WatchRun<'_> {
                 Ok(true)
             }
             Ok(_) => {
-                if delivery.is_locked_burned {
+                if !has_row && let Some(message) = delivery.burned.take() {
+                    self.jobs.store.release_set_aside(message).await;
+                }
+                if let Some(unopened) = delivery.unopened {
                     crate::cli_eprintln!(
-                        "hgy watch: another hgy holds the local MLS state, so the hook did not get burn-on-read message {event_id}; `hgy watch --replay-dlq` sends it, within 15 minutes"
+                        "hgy watch: {}, so the hook did not get burn-on-read message {event_id}; `hgy watch --replay-dlq` sends it, within 15 minutes",
+                        unopened.cause()
                     );
                 }
                 Ok(false)

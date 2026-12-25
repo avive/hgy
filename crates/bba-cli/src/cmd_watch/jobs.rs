@@ -5,12 +5,13 @@ use super::{
     RATE_LIMIT_REACHED, SHUTDOWN_DRAIN_TIMEOUT, append_watch_dlq_with_retry, write_watch_stdout,
 };
 use crate::hooks_runtime::{WatchDlqEntry, now_unix_ms};
+use crate::hooks_state::DlqMlsReplay;
 use crate::message_delivery::{BurnedMessage, DeliveryStore};
 use crate::watch_coalesce::WatchCoalescerHandle;
 use crate::watch_hints::GroupWatchCmd;
 use crate::watch_stream::{CompleteJobDlqState, WatchAckTracker, WatchJobOutcome};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::watch as tokio_watch;
@@ -25,6 +26,11 @@ pub(super) struct CoalescedJobFallbackContext {
     pub(super) is_live_hook_unscreened: bool,
     pub(super) payload: Value,
     pub(super) stdout_already_mirrored: bool,
+}
+
+/// Whether a replay of `row` needs no protected copy, because the row holds the text itself.
+pub(super) fn has_own_text(row: &WatchDlqEntry) -> bool {
+    matches!(row.mls_replay, Some(DlqMlsReplay::LocalSealed))
 }
 
 /// The callbacks under way, what is kept for each of them, and the cursor they move.
@@ -55,6 +61,8 @@ pub(super) struct WatchJobs {
     pub(super) device_id: String,
     pub(super) lanes: Vec<String>,
     pub(super) exclude_silent: bool,
+    /// A callback that ended during [`Self::settle_during`] means that the watch has to stop.
+    pub(super) must_stop: bool,
 }
 
 impl WatchJobs {
@@ -154,13 +162,15 @@ impl WatchJobs {
     }
 
     /// The dead-letter row is on disk. Its message stays protected as long as the row needs it.
-    async fn finish_persisted(&mut self, job_id: u64, appended: usize) {
+    async fn finish_persisted(&mut self, job_id: u64, row: &WatchDlqEntry, appended: usize) {
         let state = self.tracker.finish_dlq_persisted(job_id, appended);
-        let burned = self.burned_spooled.remove(&job_id);
-        if let Some(message) = burned
-            && state != CompleteJobDlqState::PersistedToDlq
-        {
+        let Some(message) = self.burned_spooled.remove(&job_id) else {
+            return;
+        };
+        if state != CompleteJobDlqState::PersistedToDlq {
             self.store.release_burned(vec![message]).await;
+        } else if has_own_text(row) {
+            self.store.release_set_aside(message).await;
         }
     }
 
@@ -265,7 +275,8 @@ impl WatchJobs {
                                 entry.event_id
                             );
                         }
-                        self.finish_persisted(job_id, append_out.appended).await;
+                        self.finish_persisted(job_id, &entry, append_out.appended)
+                            .await;
                     }
                     Err(e) => {
                         crate::cli_eprintln!("hgy watch: failed writing DLQ: {e}");
@@ -297,7 +308,8 @@ impl WatchJobs {
                         }
                         Ok(append_out) => {
                             self.rate_limit_fallbacks.remove(&job_id);
-                            self.finish_persisted(job_id, append_out.appended).await;
+                            self.finish_persisted(job_id, &entry, append_out.appended)
+                                .await;
                             false
                         }
                         Err(dlq_err) => {
@@ -347,6 +359,33 @@ impl WatchJobs {
         fatal_stop
     }
 
+    /// Do `work`, and end the callbacks that return meanwhile. Otherwise a kill during the work makes
+    /// the next start call them again.
+    ///
+    /// The end of a callback can wait for the groups worker, and the worker for something that `work`
+    /// holds. So the two run side by side, and an end that has begun is always completed.
+    pub(super) async fn settle_during<T>(&mut self, work: impl Future<Output = T>) -> T {
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+        let work = async move {
+            let output = work.await;
+            drop(done_tx);
+            output
+        };
+        let settling = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut done_rx => break,
+                    Some(returned) = self.running.join_next(), if !self.running.is_empty() => {
+                        let must_stop = self.settle(returned).await;
+                        self.must_stop |= must_stop;
+                    }
+                }
+            }
+        };
+        tokio::join!(work, settling).0
+    }
+
     /// Stop all work and end what is under way: wait a bounded time for the callbacks that run,
     /// write the others to the dead-letter file, and save the cursor.
     pub(super) async fn drain(&mut self) {
@@ -390,14 +429,27 @@ impl WatchJobs {
         // flushing the cursor so no event is ever silently lost across shutdown. Retain
         // burned-watch spool protection for every job durably persisted to DLQ; release it for
         // expired/unpersisted ones.
+        let with_text: HashSet<u64> = self
+            .burned_spooled
+            .keys()
+            .filter(|id| {
+                self.tracker
+                    .clone_in_flight(**id)
+                    .is_some_and(|row| has_own_text(&row))
+            })
+            .copied()
+            .collect();
         let persisted_dlq_jobs = self
             .tracker
             .dead_letter_remaining_in_flight(self.store.dlq_path());
-        let release_after_shutdown: Vec<BurnedMessage> = self
-            .burned_spooled
-            .drain()
-            .filter_map(|(job_id, sp)| (!persisted_dlq_jobs.contains(&job_id)).then_some(sp))
-            .collect();
+        let mut release_after_shutdown: Vec<BurnedMessage> = Vec::new();
+        for (job_id, message) in std::mem::take(&mut self.burned_spooled) {
+            if !persisted_dlq_jobs.contains(&job_id) {
+                release_after_shutdown.push(message);
+            } else if with_text.contains(&job_id) {
+                self.store.release_set_aside(message).await;
+            }
+        }
         if !release_after_shutdown.is_empty() {
             self.store.release_burned(release_after_shutdown).await;
         }

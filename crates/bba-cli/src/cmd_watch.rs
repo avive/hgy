@@ -53,6 +53,7 @@ use zeroize::Zeroizing;
 
 mod event;
 mod jobs;
+mod later_epoch;
 mod payload;
 
 use jobs::WatchJobs;
@@ -60,7 +61,9 @@ use payload::EventPayload;
 
 const MAX_WATCH_PENDING_QUEUE: usize = 256;
 pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const ONCE_IDLE_TIMEOUT: Duration = Duration::from_millis(350);
+/// When the stream sends no entry for this long, the entries that waited are out: `--once` ends,
+/// and the groups are read.
+pub(crate) const STREAM_SILENCE_TIMEOUT: Duration = Duration::from_millis(350);
 /// Steady-state SSE read-idle timeout (server emits keepalive comments every ~15s) so half-open
 /// TCP sockets are detected and reconnected with `Last-Event-ID`.
 pub(crate) const STREAM_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -3408,6 +3411,7 @@ async fn cmd_watch_inner(
             rate_limit_fallbacks: HashMap::new(),
             non_coalesced_abort_handles: HashMap::new(),
             stdout_broken_reason: None,
+            must_stop: false,
             store,
             coalescer,
             groups_tx,
@@ -3433,6 +3437,9 @@ async fn cmd_watch_inner(
     let mut signaled_shutdown = false;
     let mut is_first_connect = true;
     let mut has_connected_once = false;
+    // The entries that waited on the stream are not all worked through. It stays set over a
+    // reconnect, so a stream that keeps breaking off can't hold the groups' reads back for good.
+    let mut is_catching_up = false;
     let mut sse_clock_skew_warned = false;
     while !exit_loop {
         if run.jobs.is_shutting_down() {
@@ -3493,6 +3500,11 @@ async fn cmd_watch_inner(
         let resp = match stream_resp {
             Ok(r) => {
                 backoff_ms = MIN_RECONNECT_BACKOFF_MS;
+                if let Some(ref tx) = run.jobs.groups_tx
+                    && !is_catching_up
+                {
+                    is_catching_up = tx.try_send(GroupWatchCmd::StreamOpened).is_ok();
+                }
                 if has_connected_once {
                     // Doc 02 §6 & Doc 05 §5: poll `following` and `groups` on every SSE reconnect.
                     if let Some(ref tx) = following_tx {
@@ -3667,6 +3679,8 @@ async fn cmd_watch_inner(
         let mut resync_immediate = false;
         let mut pending_drain_frames: usize = 0;
         let mut last_stream_activity = Instant::now();
+        // Without the keepalive comments, which the server sends when it has no entry to send.
+        let mut last_entry_activity = Instant::now();
 
         loop {
             if run.jobs.reap().await {
@@ -3714,7 +3728,7 @@ async fn cmd_watch_inner(
                         }
                         continue;
                     }
-                    () = tokio::time::sleep(ONCE_IDLE_TIMEOUT) => {
+                    () = tokio::time::sleep(STREAM_SILENCE_TIMEOUT) => {
                         exit_loop = true;
                         break;
                     }
@@ -3742,6 +3756,13 @@ async fn cmd_watch_inner(
                         continue;
                     }
                     f = body.frame() => f,
+                    () = tokio::time::sleep_until(last_entry_activity + STREAM_SILENCE_TIMEOUT), if is_catching_up => {
+                        is_catching_up = false;
+                        if let Some(ref tx) = run.jobs.groups_tx {
+                            let _ = tx.try_send(GroupWatchCmd::WaitingEntriesDone);
+                        }
+                        continue;
+                    }
                     () = tokio::time::sleep_until(idle_deadline) => {
                         crate::cli_eprintln!(
                             "hgy watch: stream read idle timeout ({}s); reconnecting",
@@ -3773,6 +3794,7 @@ async fn cmd_watch_inner(
                     break;
                 }
             };
+            let is_keepalive = messages.is_empty() && !sse_parser.has_pending_data();
 
             let mls_groups: Vec<String> = messages
                 .iter()
@@ -3833,6 +3855,10 @@ async fn cmd_watch_inner(
                 if msg.event.as_deref() == Some("groups") {
                     // Live hints carry NO `id:` line and never touch `stream_cursor`.
                     if !exit_loop && let Some(ref tx) = run.jobs.groups_tx {
+                        // The server sends no hint before the entries that waited.
+                        if std::mem::take(&mut is_catching_up) {
+                            let _ = tx.try_send(GroupWatchCmd::WaitingEntriesDone);
+                        }
                         match crate::client::decode_server_json_str::<bba_proto::GroupsHintEventDto>(
                             "groups hint",
                             &msg.data,
@@ -3888,6 +3914,9 @@ async fn cmd_watch_inner(
             // Reset the read-idle timer AFTER processing this frame batch so slow local
             // decrypt/filter work never falsely triggers a stream read-idle reconnect.
             last_stream_activity = Instant::now();
+            if !is_keepalive {
+                last_entry_activity = last_stream_activity;
+            }
 
             // If wall-clock time diverged from the monotonic `Instant` by more than 2 seconds
             // (system sleep / hibernate or an NTP step), schedule an immediate reconnect so the

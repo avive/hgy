@@ -5869,18 +5869,17 @@ impl MlsSession {
                     hit_epoch_cap = true;
                     break;
                 }
-                if unread == UnreadOnLeave::Keep {
-                    self.keep_unread_before_commit(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        channel_id,
-                        &mut group,
-                        server_epoch,
-                    )
-                    .await?;
-                }
+                self.keep_unread_before_their_commit(
+                    client,
+                    ks,
+                    opts,
+                    passphrase,
+                    channel_id,
+                    &mut group,
+                    server_epoch,
+                    unread,
+                )
+                .await?;
                 if c.epoch != local_ep + 1 {
                     let mut rejoined = self
                         .resync(

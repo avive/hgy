@@ -12,8 +12,8 @@ use crate::CliResultExt as _;
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_watch::{
-    AbortJoinSetOnDrop, MAX_RECONNECT_BACKOFF_MS, MIN_RECONNECT_BACKOFF_MS, ONCE_IDLE_TIMEOUT,
-    SHUTDOWN_DRAIN_TIMEOUT, STREAM_READ_IDLE_TIMEOUT, backoff_with_jitter,
+    AbortJoinSetOnDrop, MAX_RECONNECT_BACKOFF_MS, MIN_RECONNECT_BACKOFF_MS, SHUTDOWN_DRAIN_TIMEOUT,
+    STREAM_READ_IDLE_TIMEOUT, STREAM_SILENCE_TIMEOUT, backoff_with_jitter,
     wait_for_shutdown_signal, wait_for_shutdown_signal_value,
 };
 use crate::hooks_config::{
@@ -1118,7 +1118,7 @@ pub(crate) async fn run_wake_watch(
             };
         let sse_idle_deadline = stream_body.as_ref().map(|_| {
             if once {
-                last_stream_activity + ONCE_IDLE_TIMEOUT
+                last_stream_activity + STREAM_SILENCE_TIMEOUT
             } else {
                 last_stream_activity + STREAM_READ_IDLE_TIMEOUT
             }

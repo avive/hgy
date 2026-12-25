@@ -32,6 +32,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::time::Duration;
 use zeroize::{Zeroize as _, Zeroizing};
 
 #[derive(Debug, Deserialize)]
@@ -3387,6 +3388,8 @@ pub struct MlsReadOnlyBatch {
     groups: HashMap<String, MlsGroup>,
     attempted: usize,
     never_wait: bool,
+    /// The next [`Self::prepare_async`] waits this long for the lock all the same.
+    wait_once: Option<Duration>,
     /// The last [`Self::prepare`] found the MLS state lock held and opened nothing.
     lock_blocked: bool,
 }
@@ -3398,6 +3401,8 @@ pub enum ClaimedMlsRawRead {
     /// Another step (usually the groups worker, reading that group) holds the MLS state lock: the
     /// claim is handed back, and the worker delivers the message from its own read.
     Locked,
+    /// From this epoch, which the device has not reached: it has to follow the group's commits first.
+    NewerEpoch(u64),
     /// This device already decrypted this message locally (`SecretReuseError` /
     /// `CannotDecryptOwnMessage`, or `TooDistantInThePast` backed by local decryption evidence)
     /// and no cached plaintext remains.
@@ -3566,7 +3571,8 @@ impl MlsReadOnlyBatch {
             }
         }
         self.lock_blocked = false;
-        if self.snapshot.is_none() && self.never_wait {
+        let wait_once = self.wait_once.take();
+        if self.snapshot.is_none() && self.never_wait && wait_once.is_none() {
             let locked = if mls_state_lock_held_for_tests() {
                 true
             } else {
@@ -3591,7 +3597,7 @@ impl MlsReadOnlyBatch {
                 pass,
                 &self.wanted_groups,
                 &self.cached_refs,
-                None,
+                wait_once,
             )
             .await
             {
@@ -3725,9 +3731,27 @@ impl MlsReadOnlyBatch {
         Ok(match read {
             MlsReplayRawRead::Readable(raw) => ClaimedMlsRawRead::Readable(raw),
             MlsReplayRawRead::Unavailable if self.lock_blocked => ClaimedMlsRawRead::Locked,
+            MlsReplayRawRead::Unavailable => self.newer_epoch_of(item, group_id).map_or(
+                ClaimedMlsRawRead::NotReadable,
+                ClaimedMlsRawRead::NewerEpoch,
+            ),
             MlsReplayRawRead::AlreadyDecryptedLocally => ClaimedMlsRawRead::AlreadyDecryptedLocally,
             _ => ClaimedMlsRawRead::NotReadable,
         })
+    }
+
+    fn newer_epoch_of(&self, item: &SealedInboxItemDto, group_id: &str) -> Option<u64> {
+        let group = self.groups.get(group_id)?;
+        let ct = b64_decode(&item.ciphertext_b64).ok()?;
+        let (id, epoch) = inspect_private_application_message_header(&ct)?;
+        (id == group.group_id().as_slice() && epoch > group.epoch().as_u64()).then_some(epoch)
+    }
+
+    /// Read the MLS state from disk again for the next item, and wait up to `limit` for its lock.
+    pub(crate) fn reopen_waiting(&mut self, limit: Duration) {
+        self.snapshot = None;
+        self.groups.clear();
+        self.wait_once = Some(limit);
     }
 
     /// Async variant of [`Self::replay_sealed_raw`] loading `ReadOnlyMlsSnapshot` off Tokio worker

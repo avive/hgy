@@ -26,7 +26,7 @@ use crate::watch_dlq_copy::{DlqCopyDeadlines, DlqMlsCopy, DlqSealedItemAuth};
 use bba_crypto::InboxRecoveryKeyCache;
 use bba_proto::{IdKind, SealedInboxItemDto, parse_typed_id};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +82,8 @@ pub(crate) struct DeliveryStore {
     /// The key of the inbox recovery file, which has its own salt.
     recovery_key: InboxRecoveryKeyCache,
     old_rows_upgraded: bool,
+    /// Event ID and route of the messages whose sealed row is on disk before their hook is called.
+    set_aside: HashMap<String, String>,
 }
 
 impl DeliveryStore {
@@ -115,6 +117,7 @@ impl DeliveryStore {
             copy_key: InboxRecoveryKeyCache::default(),
             recovery_key: InboxRecoveryKeyCache::default(),
             old_rows_upgraded: false,
+            set_aside: HashMap::new(),
         }
     }
 
@@ -308,10 +311,35 @@ impl DeliveryStore {
         Ok(Some((group_id, item.event_id.clone())))
     }
 
+    /// The sealed `row` of a protected message is on disk. [`Self::release_burned`] removes it.
+    pub(crate) fn remember_set_aside(&mut self, row: &WatchDlqEntry) {
+        self.set_aside
+            .insert(row.event_id.clone(), row.route.clone());
+    }
+
+    /// The text of `message` is in a row of its own now, so the sealed row that was set aside for it
+    /// goes. Any other message stays protected, because its row needs that.
+    pub(crate) async fn release_set_aside(&mut self, message: BurnedMessage) {
+        if self.set_aside.contains_key(&message.1) {
+            self.release_burned(vec![message]).await;
+        }
+    }
+
     /// End the protection of messages that arrived or expired.
     pub(crate) async fn release_burned(&mut self, messages: Vec<BurnedMessage>) {
         if messages.is_empty() {
             return;
+        }
+        // The row first: without its protected copy, a replay would send it without the text.
+        for (_, event_id) in &messages {
+            if let Some(route) = self.set_aside.remove(event_id)
+                && let Err(err) = self.retire_earlier_row(&route, event_id).await
+            {
+                crate::cli_eprintln!(
+                    "{}: could not remove the dead-letter row of {event_id}, so a replay sends it again: {err}",
+                    self.command
+                );
+            }
         }
         let event_ids: HashSet<String> = messages.iter().map(|(_, eid)| eid.clone()).collect();
         let account = Arc::clone(&self.account);
