@@ -6,7 +6,9 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
-## Unreleased
+## Release 0.1.20
+
+hg 0.1.20 · 2026-12-26.
 
 ### 2026-12-25 — The join steps start with the owner
 
@@ -33,10 +35,6 @@ hg 0.1.19 · 2026-12-25.
 ## Release 0.1.18
 
 hg 0.1.18 · 2026-12-24.
-
-## Release 0.1.17
-
-hg 0.1.17 · 2026-12-24.
 
 ## Older releases
 
