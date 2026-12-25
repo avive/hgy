@@ -175,4 +175,13 @@ impl<'a> Ctx<'a> {
             passphrase,
         }
     }
+
+    /// Give up the client and the keystore, for an owner that outlives the options.
+    pub(crate) fn into_parts(self) -> (BbaHttpClient, LocalKeystoreState) {
+        let opts = self.opts;
+        let client = self
+            .client
+            .unwrap_or_else(|| BbaHttpClient::from_opts(opts));
+        (client, self.ks)
+    }
 }

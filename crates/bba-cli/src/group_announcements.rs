@@ -1087,16 +1087,9 @@ async fn local_announcement_items(
     let filter_engine = if no_filter || ids.is_empty() {
         None
     } else {
-        let (client, ks, ks_path, pass) = ctx.parts();
         Some(
-            crate::inbox_filter::InboxFilterEngine::load(
-                session.self_agent_id.clone(),
-                client,
-                ks,
-                ks_path,
-                pass,
-            )
-            .await?,
+            crate::inbox_filter::InboxFilterEngine::load(session.self_agent_id.clone(), &mut ctx)
+                .await?,
         )
     };
     let mut filtered = 0usize;

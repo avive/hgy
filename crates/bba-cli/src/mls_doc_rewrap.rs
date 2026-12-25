@@ -8,8 +8,8 @@
 
 use crate::GlobalOpts;
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
-use crate::keystore::LocalKeystoreState;
+use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::ctx::Ctx;
 use crate::mls_state::{
     DocCacheOverflowReason, living_doc_envelope_b64_sha384, living_doc_envelope_sha384,
 };
@@ -306,20 +306,15 @@ impl MlsSession {
     /// departing) member are never missed.
     async fn discover_channel_doc_names(
         &self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<Vec<String>, CliError> {
         let cached = self.state.cached_doc_names_for_channel(channel_id);
-        let summaries = client
-            .authed_get_json::<Vec<LivingDocSummaryDto>>(
-                &format!("/v1/groups/{}/docs", percent_encode(channel_id)),
-                ks,
-                &opts.keystore_path,
-                passphrase,
-            )
+        let summaries = ctx
+            .get_json::<Vec<LivingDocSummaryDto>>(&format!(
+                "/v1/groups/{}/docs",
+                percent_encode(channel_id)
+            ))
             .await?;
         let mut merged = std::collections::BTreeSet::new();
         for name in cached {
@@ -363,16 +358,9 @@ impl MlsSession {
     /// `group.epoch()`, and returns staged `(doc_name, is_policy)` awaiting-rewrap marks for the
     /// caller to apply strictly AFTER the epoch actually advances (so failed merges or External
     /// Commits never leave current-epoch docs pinned).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "pre-epoch capture of live docs and policies before outgoing epoch key retirement"
-    )]
     pub(crate) async fn capture_live_doc_heads_at_current_epoch(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         breaker: Option<&mut HookPassBreaker>,
@@ -383,13 +371,11 @@ impl MlsSession {
         let mut local_cache_slot: Option<DocsListPageCache> = None;
         let cache_slot = page_cache.unwrap_or(&mut local_cache_slot);
         if cache_slot.is_none() {
-            let fetched = match client
-                .authed_get_json::<Vec<LivingDocSummaryDto>>(
-                    &format!("/v1/groups/{}/docs", percent_encode(channel_id)),
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
+            let fetched = match ctx
+                .get_json::<Vec<LivingDocSummaryDto>>(&format!(
+                    "/v1/groups/{}/docs",
+                    percent_encode(channel_id)
+                ))
                 .await
             {
                 Ok(summaries) => DocsListPageCache::Summaries(summaries),
@@ -398,7 +384,7 @@ impl MlsSession {
                         && !is_reversible_access_denial(&err)
                         && self.state.clear_channel_pending_doc_rewraps(channel_id)
                     {
-                        let _ = self.save(passphrase);
+                        let _ = self.save(ctx.passphrase);
                     }
                     crate::cli_eprintln!(
                         "hgy doc: skipping pre-advance doc capture for {channel_id} ({}: {}); local cached docs preserved",
@@ -487,11 +473,11 @@ impl MlsSession {
 
         if pending.is_empty() {
             if cache_updated {
-                self.save(passphrase)?;
+                self.save(ctx.passphrase)?;
             }
             return Ok(Vec::new());
         }
-        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
         let mut local_breaker = HookPassBreaker::unbounded();
         let active_breaker: &mut HookPassBreaker = match breaker {
             Some(b) => b,
@@ -514,17 +500,12 @@ impl MlsSession {
                 .derive_living_doc_key(group, chn_raw, &doc_name)
                 .internal_err()?;
             if pol_needs {
-                match client
-                    .authed_get_json::<LivingDocPolicyViewDto>(
-                        &format!(
-                            "/v1/groups/{}/docs/{}/policy",
-                            percent_encode(channel_id),
-                            percent_encode(&doc_name)
-                        ),
-                        ks,
-                        &opts.keystore_path,
-                        passphrase,
-                    )
+                match ctx
+                    .get_json::<LivingDocPolicyViewDto>(&format!(
+                        "/v1/groups/{}/docs/{}/policy",
+                        percent_encode(channel_id),
+                        percent_encode(&doc_name)
+                    ))
                     .await
                 {
                     Ok(pol) if pol.mls_epoch == cur_epoch => {
@@ -553,10 +534,7 @@ impl MlsSession {
                         } else {
                             match self
                                 .verify_and_decrypt_live_policy(
-                                    client,
-                                    ks,
-                                    opts,
-                                    passphrase,
+                                    ctx,
                                     channel_id,
                                     chn_raw,
                                     &doc_name,
@@ -680,7 +658,7 @@ impl MlsSession {
                                 }
                                 Err(err) => {
                                     if cache_updated && self.state.doc_cache_within_bounds() {
-                                        let _ = self.save(passphrase);
+                                        let _ = self.save(ctx.passphrase);
                                     }
                                     return Err(err);
                                 }
@@ -700,24 +678,19 @@ impl MlsSession {
                     }
                     Err(err) => {
                         if cache_updated && self.state.doc_cache_within_bounds() {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         return Err(err);
                     }
                 }
             }
             if doc_needs {
-                match client
-                    .authed_get_json::<LivingDocViewDto>(
-                        &format!(
-                            "/v1/groups/{}/docs/{}",
-                            percent_encode(channel_id),
-                            percent_encode(&doc_name)
-                        ),
-                        ks,
-                        &opts.keystore_path,
-                        passphrase,
-                    )
+                match ctx
+                    .get_json::<LivingDocViewDto>(&format!(
+                        "/v1/groups/{}/docs/{}",
+                        percent_encode(channel_id),
+                        percent_encode(&doc_name)
+                    ))
                     .await
                 {
                     Ok(doc) => {
@@ -729,20 +702,16 @@ impl MlsSession {
                         let untrusted_name = if doc_name == crate::group_name::GROUP_NAME_DOC
                             && crate::group_name::capture_checks_name_author()
                         {
-                            match crate::group_name::head_is_trusted(
-                                client,
-                                ks,
-                                &opts.keystore_path,
-                                passphrase,
-                                channel_id,
-                                &doc,
+                            let (client, ks, ks_path, pass) = ctx.parts();
+                            let trusted = crate::group_name::head_is_trusted(
+                                client, ks, ks_path, pass, channel_id, &doc,
                             )
-                            .await
-                            {
+                            .await;
+                            match trusted {
                                 Ok(trusted) => !trusted,
                                 Err(err) => {
                                     if cache_updated && self.state.doc_cache_within_bounds() {
-                                        let _ = self.save(passphrase);
+                                        let _ = self.save(ctx.passphrase);
                                     }
                                     return Err(err);
                                 }
@@ -798,10 +767,7 @@ impl MlsSession {
                             } else {
                                 match self
                                     .verify_and_decrypt_live_doc(
-                                        client,
-                                        ks,
-                                        opts,
-                                        passphrase,
+                                        ctx,
                                         channel_id,
                                         chn_raw,
                                         &doc_name,
@@ -946,7 +912,7 @@ impl MlsSession {
                                     }
                                     Err(err) => {
                                         if cache_updated && self.state.doc_cache_within_bounds() {
-                                            let _ = self.save(passphrase);
+                                            let _ = self.save(ctx.passphrase);
                                         }
                                         return Err(err);
                                     }
@@ -966,7 +932,7 @@ impl MlsSession {
                     }
                     Err(err) => {
                         if cache_updated && self.state.doc_cache_within_bounds() {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         return Err(err);
                     }
@@ -1051,7 +1017,7 @@ impl MlsSession {
                     .extend(uncached_overflow_docs.iter().cloned());
             } else {
                 if cache_updated {
-                    let _ = self.save(passphrase);
+                    let _ = self.save(ctx.passphrase);
                 }
                 let skipped_list: Vec<String> = uncached_overflow_docs.into_iter().collect();
                 let other_pending: Vec<String> = if overflow_hit_total_byte_limit {
@@ -1100,7 +1066,7 @@ impl MlsSession {
             }
         }
         if cache_updated {
-            self.save(passphrase)?;
+            self.save(ctx.passphrase)?;
         }
         Ok(staged_cur_epoch_pending_marks)
     }
@@ -1112,10 +1078,7 @@ impl MlsSession {
     /// strictly AFTER `join_via_external_commit` succeeds.
     pub(crate) async fn capture_docs_before_external_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<Vec<(String, bool)>, CliError> {
         let Some(group) = self.load_channel_group(channel_id)? else {
@@ -1127,10 +1090,7 @@ impl MlsSession {
         let mut unbounded = HookPassBreaker::unbounded();
         match self
             .capture_live_doc_heads_at_current_epoch(
-                client,
-                ks,
-                opts,
-                passphrase,
+                ctx,
                 channel_id,
                 &group,
                 Some(&mut unbounded),
@@ -1156,10 +1116,7 @@ impl MlsSession {
     )]
     async fn verify_and_decrypt_live_policy(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         chn_raw: u64,
         doc_name: &str,
@@ -1205,7 +1162,7 @@ impl MlsSession {
             )
         })?;
         let admin_pk = self
-            .resolve_device_pubkey(client, ks, opts, passphrase, admin_aid, admin_did)
+            .resolve_device_pubkey(ctx, admin_aid, admin_did)
             .await?;
         let sign_bytes = canonical_living_doc_policy_bytes(
             PROTOCOL_VERSION,
@@ -1322,10 +1279,7 @@ impl MlsSession {
     )]
     async fn verify_and_decrypt_live_doc(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         chn_raw: u64,
         doc_name: &str,
@@ -1364,8 +1318,7 @@ impl MlsSession {
                 format!("invalid doc author_signature_b64 on `{doc_name}`: {e}"),
             )
         })?;
-        self.prefetch_agent_keys(client, ks, opts, passphrase, author_aid)
-            .await?;
+        self.prefetch_agent_keys(ctx, author_aid).await?;
         let sign_bytes = if let Some(target_ver) = doc.is_rollback_to {
             canonical_living_doc_rollback_bytes(
                 PROTOCOL_VERSION,
@@ -1513,16 +1466,9 @@ impl MlsSession {
     /// payloads or laundered re-seals from blocking removal) while its verified plaintext and
     /// SHA-384 envelope digest stay cached in `mls-state.enc` without being published so a later
     /// `hgy group sync-mls` re-screens and re-seals it once the hook recovers.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "authenticates and decrypts live Living Doc heads and policies under current epoch E prior to epoch advance"
-    )]
     pub(crate) async fn prepare_verified_living_doc_rewraps(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         best_effort_for_remove: bool,
@@ -1530,11 +1476,8 @@ impl MlsSession {
     ) -> Result<PreparedDocRewraps, CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let cur_epoch = group.epoch().as_u64();
-        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
-        let doc_names = match self
-            .discover_channel_doc_names(client, ks, opts, passphrase, channel_id)
-            .await
-        {
+        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+        let doc_names = match self.discover_channel_doc_names(ctx, channel_id).await {
             Ok(names) => names,
             Err(err) if best_effort_for_remove && is_non_retryable_structured_client_skip(&err) => {
                 crate::cli_eprintln!(
@@ -1568,7 +1511,7 @@ impl MlsSession {
         let has_pd_hook = post_decrypt_cfg
             .as_ref()
             .is_some_and(|c| !c.hooks.is_empty());
-        let has_ps_hook = crate::hooks_runtime::load_hooks_config_for_opts(opts)?
+        let has_ps_hook = crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?
             .is_some_and(|c| !c.pre_send.is_empty());
         let now = now_unix_ms();
 
@@ -1581,17 +1524,12 @@ impl MlsSession {
             let mut planned_pol: Option<(u64, String)> = None;
             let mut live_pol_ver = 0u64;
             let mut policy_skipped = false;
-            match client
-                .authed_get_json::<LivingDocPolicyViewDto>(
-                    &format!(
-                        "/v1/groups/{}/docs/{}/policy",
-                        percent_encode(channel_id),
-                        percent_encode(&doc_name)
-                    ),
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
+            match ctx
+                .get_json::<LivingDocPolicyViewDto>(&format!(
+                    "/v1/groups/{}/docs/{}/policy",
+                    percent_encode(channel_id),
+                    percent_encode(&doc_name)
+                ))
                 .await
             {
                 Ok(pol) => {
@@ -1599,10 +1537,7 @@ impl MlsSession {
                     if pol.mls_epoch == cur_epoch {
                         match self
                             .verify_and_decrypt_live_policy(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 chn_raw,
                                 &doc_name,
@@ -1670,7 +1605,7 @@ impl MlsSession {
                             }
                             Ok(LiveDocVerifyOutcome::HookRuntimeFailure { mut err, .. }) => {
                                 if cache_updated {
-                                    let _ = self.save(passphrase);
+                                    let _ = self.save(ctx.passphrase);
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}`"
@@ -1691,7 +1626,7 @@ impl MlsSession {
                             }
                             Err(err) => {
                                 if cache_updated {
-                                    let _ = self.save(passphrase);
+                                    let _ = self.save(ctx.passphrase);
                                 }
                                 return Err(err);
                             }
@@ -1765,7 +1700,7 @@ impl MlsSession {
                                             }
                                             Err(mut err) => {
                                                 if cache_updated {
-                                                    let _ = self.save(passphrase);
+                                                    let _ = self.save(ctx.passphrase);
                                                 }
                                                 err.body = err.body.with_hint(format!(
                                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}` before retrying"
@@ -1816,7 +1751,7 @@ impl MlsSession {
                 }
                 Err(err) => {
                     if cache_updated {
-                        let _ = self.save(passphrase);
+                        let _ = self.save(ctx.passphrase);
                     }
                     return Err(err);
                 }
@@ -1824,17 +1759,12 @@ impl MlsSession {
 
             let mut planned_doc: Option<(u64, u64, String)> = None;
             let mut doc_skipped = false;
-            match client
-                .authed_get_json::<LivingDocViewDto>(
-                    &format!(
-                        "/v1/groups/{}/docs/{}",
-                        percent_encode(channel_id),
-                        percent_encode(&doc_name)
-                    ),
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
+            match ctx
+                .get_json::<LivingDocViewDto>(&format!(
+                    "/v1/groups/{}/docs/{}",
+                    percent_encode(channel_id),
+                    percent_encode(&doc_name)
+                ))
                 .await
             {
                 Ok(doc) => {
@@ -1850,16 +1780,12 @@ impl MlsSession {
                     // `unreadable` too.
                     let mut name_trust_err: Option<CliError> = None;
                     let untrusted_name = if doc_name == crate::group_name::GROUP_NAME_DOC {
-                        match crate::group_name::head_is_trusted(
-                            client,
-                            ks,
-                            &opts.keystore_path,
-                            passphrase,
-                            channel_id,
-                            &doc,
+                        let (client, ks, ks_path, pass) = ctx.parts();
+                        let trusted = crate::group_name::head_is_trusted(
+                            client, ks, ks_path, pass, channel_id, &doc,
                         )
-                        .await
-                        {
+                        .await;
+                        match trusted {
                             Ok(trusted) => !trusted,
                             Err(err) => {
                                 name_trust_err = Some(err);
@@ -1872,7 +1798,7 @@ impl MlsSession {
                     if let Some(err) = name_trust_err {
                         if !best_effort_for_remove {
                             if cache_updated {
-                                let _ = self.save(passphrase);
+                                let _ = self.save(ctx.passphrase);
                             }
                             return Err(err);
                         }
@@ -1894,10 +1820,7 @@ impl MlsSession {
                     } else if doc.mls_epoch == cur_epoch {
                         match self
                             .verify_and_decrypt_live_doc(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 chn_raw,
                                 &doc_name,
@@ -1975,7 +1898,7 @@ impl MlsSession {
                             }
                             Ok(LiveDocVerifyOutcome::HookRuntimeFailure { mut err, .. }) => {
                                 if cache_updated {
-                                    let _ = self.save(passphrase);
+                                    let _ = self.save(ctx.passphrase);
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` before retrying"
@@ -2024,7 +1947,7 @@ impl MlsSession {
                                     );
                                 }
                                 if cache_updated {
-                                    let _ = self.save(passphrase);
+                                    let _ = self.save(ctx.passphrase);
                                 }
                                 return Err(err);
                             }
@@ -2111,7 +2034,7 @@ impl MlsSession {
                                             }
                                             Err(mut err) => {
                                                 if cache_updated {
-                                                    let _ = self.save(passphrase);
+                                                    let _ = self.save(ctx.passphrase);
                                                 }
                                                 err.body = err.body.with_hint(format!(
                                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` before retrying"
@@ -2160,7 +2083,7 @@ impl MlsSession {
                 }
                 Err(err) => {
                     if cache_updated {
-                        let _ = self.save(passphrase);
+                        let _ = self.save(ctx.passphrase);
                     }
                     return Err(err);
                 }
@@ -2194,7 +2117,7 @@ impl MlsSession {
                     }
                     HookCircuitDecision::Run(timeout_cap) => {
                         let (res, hook_elapsed) = screen_outbound_rewrap_with_timeout_cap_timed(
-                            opts,
+                            ctx.opts,
                             channel_id,
                             "doc policy-put",
                             &doc_name,
@@ -2240,7 +2163,7 @@ impl MlsSession {
                                 planned_pol = None;
                             } else {
                                 if cache_updated {
-                                    let _ = self.save(passphrase);
+                                    let _ = self.save(ctx.passphrase);
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}` or adjust [pre_send] / timeout_ms in hooks.toml before retrying"
@@ -2279,7 +2202,7 @@ impl MlsSession {
                     }
                     HookCircuitDecision::Run(timeout_cap) => {
                         let (res, hook_elapsed) = screen_outbound_rewrap_with_timeout_cap_timed(
-                            opts,
+                            ctx.opts,
                             channel_id,
                             "doc put",
                             &doc_name,
@@ -2324,7 +2247,7 @@ impl MlsSession {
                                 planned_doc = None;
                             } else {
                                 if cache_updated {
-                                    let _ = self.save(passphrase);
+                                    let _ = self.save(ctx.passphrase);
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "replace or remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` (or adjust [pre_send] / timeout_ms in hooks.toml) before retrying"
@@ -2352,7 +2275,7 @@ impl MlsSession {
             }
         }
         if cache_updated {
-            self.save(passphrase)?;
+            self.save(ctx.passphrase)?;
         }
         Ok(PreparedDocRewraps {
             plan,
@@ -2365,24 +2288,15 @@ impl MlsSession {
     /// using strictly the verified `expected_policy_version` / `expected_version` CAS pins.
     /// Preserves version conflicts (never overwriting concurrent edits) and surfaces retryable
     /// errors while keeping the committed epoch and verified snapshots safely persisted.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "applies version-pinned Living Doc re-wraps under the new MLS-Exporter epoch"
-    )]
     pub(crate) async fn apply_verified_living_doc_rewraps(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
     ) -> Result<Vec<String>, CliError> {
         let (rewrapped, maybe_err) = self
-            .apply_verified_living_doc_rewraps_detailed_inner(
-                client, ks, opts, passphrase, channel_id, group, plan, false,
-            )
+            .apply_verified_living_doc_rewraps_detailed_inner(ctx, channel_id, group, plan, false)
             .await?;
         if let Some(err) = maybe_err {
             return Err(err);
@@ -2395,36 +2309,20 @@ impl MlsSession {
     /// minted epoch in `unconfirmed_epoch_groups`: preserves `rewrapped_docs` / `rewrap_error`
     /// while still enforcing an open generation claim (`claim_open == true`), no resync marks, and
     /// no unsettled pending commit at the write boundary.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "applies version-pinned Living Doc re-wraps under the new MLS-Exporter epoch and preserves partial progress"
-    )]
     pub(crate) async fn apply_verified_living_doc_rewraps_for_post_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
-        self.apply_verified_living_doc_rewraps_detailed_inner(
-            client, ks, opts, passphrase, channel_id, group, plan, true,
-        )
-        .await
+        self.apply_verified_living_doc_rewraps_detailed_inner(ctx, channel_id, group, plan, true)
+            .await
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "applies version-pinned Living Doc re-wraps under the new MLS-Exporter epoch with bundle write-boundary enforcement"
-    )]
     async fn apply_verified_living_doc_rewraps_detailed_inner(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         plan: &[VerifiedDocRewrap],
@@ -2474,24 +2372,21 @@ impl MlsSession {
                     ..Default::default()
                 };
                 sign_request_with_device(
-                    ks,
+                    &ctx.ks,
                     &mut req,
                     &LivingDocContext {
                         group_id: chn_raw,
                         doc_name: item.doc_name.clone(),
                     },
                 )?;
-                match client
-                    .authed_put_json::<_, LivingDocPolicyViewDto>(
+                match ctx
+                    .put_json::<_, LivingDocPolicyViewDto>(
                         &format!(
                             "/v1/groups/{}/docs/{}/policy",
                             percent_encode(channel_id),
                             percent_encode(&item.doc_name)
                         ),
                         &req,
-                        ks,
-                        &opts.keystore_path,
-                        passphrase,
                     )
                     .await
                 {
@@ -2596,24 +2491,21 @@ impl MlsSession {
                     ..Default::default()
                 };
                 sign_request_with_device(
-                    ks,
+                    &ctx.ks,
                     &mut req,
                     &LivingDocContext {
                         group_id: chn_raw,
                         doc_name: item.doc_name.clone(),
                     },
                 )?;
-                match client
-                    .authed_put_json::<_, LivingDocViewDto>(
+                match ctx
+                    .put_json::<_, LivingDocViewDto>(
                         &format!(
                             "/v1/groups/{}/docs/{}",
                             percent_encode(channel_id),
                             percent_encode(&item.doc_name)
                         ),
                         &req,
-                        ks,
-                        &opts.keystore_path,
-                        passphrase,
                     )
                     .await
                 {
@@ -2686,7 +2578,7 @@ impl MlsSession {
             }
         }
         let save_err = if !rewrapped.is_empty() || settled_updated {
-            self.save(passphrase).err()
+            self.save(ctx.passphrase).err()
         } else {
             None
         };
@@ -2709,10 +2601,7 @@ impl MlsSession {
     /// prior per-epoch settlement marks so mid-epoch role/unmute changes are retried cleanly.
     pub(crate) async fn retry_pending_living_doc_rewraps(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         ignore_settled: bool,
     ) -> Result<Vec<String>, CliError> {
@@ -2728,13 +2617,13 @@ impl MlsSession {
         }
         let Some(group) = self.load_channel_group(channel_id)? else {
             if self.state.clear_channel_pending_doc_rewraps(channel_id) {
-                let _ = self.save(passphrase);
+                let _ = self.save(ctx.passphrase);
             }
             return Ok(Vec::new());
         };
         if !group.is_active() {
             if self.state.clear_channel_pending_doc_rewraps(channel_id) {
-                let _ = self.save(passphrase);
+                let _ = self.save(ctx.passphrase);
             }
             return Ok(Vec::new());
         }
@@ -2743,11 +2632,8 @@ impl MlsSession {
             .state
             .clear_stale_current_epoch_pending_doc_rewraps(channel_id, cur_epoch)
             > 0;
-        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
-        let doc_names = match self
-            .discover_channel_doc_names(client, ks, opts, passphrase, channel_id)
-            .await
-        {
+        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+        let doc_names = match self.discover_channel_doc_names(ctx, channel_id).await {
             Ok(names) => names,
             Err(err) if is_non_retryable_structured_client_skip(&err) => {
                 if matches!(err.server_http_status, Some(402..=404))
@@ -2756,7 +2642,7 @@ impl MlsSession {
                     cache_updated |= self.state.clear_channel_pending_doc_rewraps(channel_id);
                 }
                 if cache_updated {
-                    let _ = self.save(passphrase);
+                    let _ = self.save(ctx.passphrase);
                 }
                 crate::cli_eprintln!(
                     "hgy doc: skipping pending living-doc re-seal check on {channel_id} ({}: {}); local cached docs preserved",
@@ -2767,7 +2653,7 @@ impl MlsSession {
             }
             Err(err) => {
                 if cache_updated {
-                    let _ = self.save(passphrase);
+                    let _ = self.save(ctx.passphrase);
                 }
                 return Err(err);
             }
@@ -2785,17 +2671,12 @@ impl MlsSession {
                         .state
                         .is_doc_rewrap_settled_at_epoch(channel_id, &doc_name, true, cur_epoch))
             {
-                match client
-                    .authed_get_json::<LivingDocPolicyViewDto>(
-                        &format!(
-                            "/v1/groups/{}/docs/{}/policy",
-                            percent_encode(channel_id),
-                            percent_encode(&doc_name)
-                        ),
-                        ks,
-                        &opts.keystore_path,
-                        passphrase,
-                    )
+                match ctx
+                    .get_json::<LivingDocPolicyViewDto>(&format!(
+                        "/v1/groups/{}/docs/{}/policy",
+                        percent_encode(channel_id),
+                        percent_encode(&doc_name)
+                    ))
                     .await
                 {
                     Ok(live_pol) => {
@@ -2872,17 +2753,12 @@ impl MlsSession {
                         .state
                         .is_doc_rewrap_settled_at_epoch(channel_id, &doc_name, false, cur_epoch))
             {
-                match client
-                    .authed_get_json::<LivingDocViewDto>(
-                        &format!(
-                            "/v1/groups/{}/docs/{}",
-                            percent_encode(channel_id),
-                            percent_encode(&doc_name)
-                        ),
-                        ks,
-                        &opts.keystore_path,
-                        passphrase,
-                    )
+                match ctx
+                    .get_json::<LivingDocViewDto>(&format!(
+                        "/v1/groups/{}/docs/{}",
+                        percent_encode(channel_id),
+                        percent_encode(&doc_name)
+                    ))
                     .await
                 {
                     Ok(live_doc) => {
@@ -2908,16 +2784,12 @@ impl MlsSession {
                         let untrusted_name = if doc_name == crate::group_name::GROUP_NAME_DOC
                             && live_doc.mls_epoch < cur_epoch
                         {
-                            match crate::group_name::head_is_trusted(
-                                client,
-                                ks,
-                                &opts.keystore_path,
-                                passphrase,
-                                channel_id,
-                                &live_doc,
+                            let (client, ks, ks_path, pass) = ctx.parts();
+                            let trusted = crate::group_name::head_is_trusted(
+                                client, ks, ks_path, pass, channel_id, &live_doc,
                             )
-                            .await
-                            {
+                            .await;
+                            match trusted {
                                 Ok(trusted) => !trusted,
                                 Err(err) => {
                                     name_trust_err = Some(err);
@@ -3055,9 +2927,14 @@ impl MlsSession {
                         first_blocked_err = Some(err);
                     }
                     planned_pol = None;
-                } else if let Err(err) =
-                    screen_outbound_rewrap(opts, channel_id, "doc policy-put", &doc_name, pol_plain)
-                        .await
+                } else if let Err(err) = screen_outbound_rewrap(
+                    ctx.opts,
+                    channel_id,
+                    "doc policy-put",
+                    &doc_name,
+                    pol_plain,
+                )
+                .await
                 {
                     if is_doc_content_or_policy_refusal(&err) {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
@@ -3122,7 +2999,8 @@ impl MlsSession {
                     }
                     planned_doc = None;
                 } else if let Err(err) =
-                    screen_outbound_rewrap(opts, channel_id, "doc put", &doc_name, doc_plain).await
+                    screen_outbound_rewrap(ctx.opts, channel_id, "doc put", &doc_name, doc_plain)
+                        .await
                 {
                     if is_doc_content_or_policy_refusal(&err) {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
@@ -3165,15 +3043,13 @@ impl MlsSession {
             }
         }
         if cache_updated {
-            let _ = self.save(passphrase);
+            let _ = self.save(ctx.passphrase);
         }
         let apply_res = if plan.is_empty() {
             Ok(Vec::new())
         } else {
-            self.apply_verified_living_doc_rewraps(
-                client, ks, opts, passphrase, channel_id, &group, &plan,
-            )
-            .await
+            self.apply_verified_living_doc_rewraps(ctx, channel_id, &group, &plan)
+                .await
         };
         match apply_res {
             Ok(rewrapped) => {
@@ -3206,10 +3082,7 @@ impl MlsSession {
     /// error to stderr without breaking the caller's command.
     pub(crate) async fn best_effort_rewrap_cached_living_docs_after_epoch_advance(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) {
         if self.is_bundle_managed().unwrap_or(true) {
@@ -3229,7 +3102,7 @@ impl MlsSession {
             .filter(|g| g.is_active())
         else {
             if self.state.clear_channel_pending_doc_rewraps(channel_id) {
-                let _ = self.save(passphrase);
+                let _ = self.save(ctx.passphrase);
             }
             return;
         };
@@ -3239,7 +3112,7 @@ impl MlsSession {
             .clear_stale_current_epoch_pending_doc_rewraps(channel_id, cur_epoch)
             > 0
         {
-            let _ = self.save(passphrase);
+            let _ = self.save(ctx.passphrase);
         }
         let cached_docs = self.state.cached_doc_names_for_channel(channel_id);
         let has_unsettled_prior_epoch = cached_docs.iter().any(|doc_name| {
@@ -3262,7 +3135,7 @@ impl MlsSession {
             return;
         }
         match self
-            .retry_pending_living_doc_rewraps(client, ks, opts, passphrase, channel_id, false)
+            .retry_pending_living_doc_rewraps(ctx, channel_id, false)
             .await
         {
             Ok(_) => {}
@@ -3287,16 +3160,11 @@ impl MlsSession {
     /// holds no joined non-DM channels with cached Living Docs/policies. Multi-member channels
     /// (`local_epoch >= 1` or `members().count() > 1`) never advance past unread commits here, and
     /// any error or unread-preserving deferral stays silent so `hgy inbox` output is unaffected.
-    pub(crate) async fn best_effort_auto_reseal_channels_from_inbox(
-        opts: &GlobalOpts,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        passphrase: &[u8],
-    ) {
-        if ks.agent_id.is_none() || ks.device_id.is_none() {
+    pub(crate) async fn best_effort_auto_reseal_channels_from_inbox(ctx: &mut Ctx<'_>) {
+        if ctx.ks.agent_id.is_none() || ctx.ks.device_id.is_none() {
             return;
         }
-        let Ok(Some(mut session)) = Self::open_if_exists(opts, ks, passphrase) else {
+        let Ok(Some(mut session)) = Self::open_if_exists(ctx.opts, &ctx.ks, ctx.passphrase) else {
             return;
         };
         // Bundle-managed devices keep `hgy inbox` strictly read-only wrt MLS epochs and Living
@@ -3326,10 +3194,7 @@ impl MlsSession {
             if is_solo_epoch_zero {
                 match session
                     .sync_channel_commits_defer_unread(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
+                        ctx,
                         &chn,
                         None,
                         DeferUnreadOptions {
@@ -3350,9 +3215,7 @@ impl MlsSession {
             }
             if !deferred {
                 session
-                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                        client, ks, opts, passphrase, &chn,
-                    )
+                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, &chn)
                     .await;
             }
         }

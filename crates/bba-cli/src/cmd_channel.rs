@@ -669,17 +669,8 @@ async fn cmd_channel_create(
     {
         let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         if session.is_bundle_managed()? {
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             session
-                .claim_device_state_generation_for_write(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
-                    None,
-                    "hgy group sync-mls",
-                )
+                .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
                 .await?;
         }
     }
@@ -727,18 +718,8 @@ async fn cmd_channel_create(
             pause_after_new_epoch_bootstrap: false,
             non_bundle_catch_up_mode: CommitCatchUpMode::Skip,
         };
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
         let _ = session
-            .prepare_channel_group_for_write(
-                client,
-                ks,
-                opts_ref,
-                pass,
-                &resp.group_id,
-                &preflight,
-                None,
-            )
+            .prepare_channel_group_for_write(&mut ctx, &resp.group_id, &preflight, None)
             .await?;
         Ok(())
     }

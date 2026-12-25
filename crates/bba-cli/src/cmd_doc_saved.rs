@@ -753,12 +753,8 @@ pub(crate) async fn cmd_doc(
             }
             let _ = std::io::Write::flush(&mut std::io::stdout());
             if let Some(ref mut session) = resolved.session {
-                let opts_ref = ctx.opts;
-                let (client, ks, _, pass) = ctx.parts();
                 session
-                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                        client, ks, opts_ref, pass, &channel,
-                    )
+                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(&mut ctx, &channel)
                     .await;
             }
             Ok(())
@@ -806,14 +802,9 @@ pub(crate) async fn cmd_doc(
                         .load_channel_group(&channel)?
                         .is_some_and(|g| g.is_active());
                 if needs_sync {
-                    let opts_ref = ctx.opts;
-                    let (client, ks, _, pass) = ctx.parts();
                     let _ = session
                         .sync_channel_commits_defer_unread(
-                            client,
-                            ks,
-                            opts_ref,
-                            pass,
+                            &mut ctx,
                             &channel,
                             None,
                             crate::mls_sync::DeferUnreadOptions::default(),
@@ -1335,12 +1326,8 @@ pub(crate) async fn cmd_doc(
             }
             let _ = std::io::Write::flush(&mut std::io::stdout());
             if let Some(ref mut session) = resolved.session {
-                let opts_ref = ctx.opts;
-                let (client, ks, _, pass) = ctx.parts();
                 session
-                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                        client, ks, opts_ref, pass, &channel,
-                    )
+                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(&mut ctx, &channel)
                     .await;
             }
             Ok(())
@@ -1386,14 +1373,9 @@ pub(crate) async fn cmd_doc(
                         .load_channel_group(&channel)?
                         .is_some_and(|g| g.is_active());
                 if needs_sync {
-                    let opts_ref = ctx.opts;
-                    let (client, ks, _, pass) = ctx.parts();
                     let _ = session
                         .sync_channel_commits_defer_unread(
-                            client,
-                            ks,
-                            opts_ref,
-                            pass,
+                            &mut ctx,
                             &channel,
                             None,
                             crate::mls_sync::DeferUnreadOptions::default(),

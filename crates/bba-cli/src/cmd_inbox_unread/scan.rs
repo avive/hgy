@@ -7,7 +7,7 @@
 //! decryption or advances receive ratchets; opens an existing local `mls-state.enc` only on a
 //! best-effort basis to read cached group names.
 
-use crate::client::{AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
+use crate::client::{ApiRequest, AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
 use crate::cmd_inbox_unread::state::{
     ActiveMuteSnapshot, PendingAckDelta, STORED_INBOX_LANES, StreamAckDelta, StreamCompaction,
     UnreadStateFile, UnreadStateIdentity, compute_active_mute_snapshot, event_id_raw,
@@ -3098,13 +3098,9 @@ async fn finish_lane_unread_meta_pages(
             path.push_str("&since=");
             path.push_str(&percent_encode(cur));
         }
-        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) = {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            client
-                .authed_get_json_with_clock(&path, ks, ks_path, pass)
-                .await?
-        };
-        if let Some(anchor) = clock_opt {
+        let res = ctx.send(&ApiRequest::get(&path)).await?;
+        let page: UnreadMetaPageDto = res.decode_json()?;
+        if let Some(anchor) = res.server_clock {
             let srv_now = anchor.now_ms();
             latest_server_now_ms =
                 Some(latest_server_now_ms.map_or(srv_now, |cur| cur.max(srv_now)));
@@ -3152,13 +3148,9 @@ async fn finish_group_unread_meta_pages(
             path.push_str("&since=");
             path.push_str(&percent_encode(cur));
         }
-        let (page, clock_opt): (UnreadMetaPageDto, Option<crate::client::ServerClockAnchor>) = {
-            let (client, ks, ks_path, pass) = ctx.parts();
-            client
-                .authed_get_json_with_clock(&path, ks, ks_path, pass)
-                .await?
-        };
-        if let Some(anchor) = clock_opt {
+        let res = ctx.send(&ApiRequest::get(&path)).await?;
+        let page: UnreadMetaPageDto = res.decode_json()?;
+        if let Some(anchor) = res.server_clock {
             let srv_now = anchor.now_ms();
             latest_server_now_ms =
                 Some(latest_server_now_ms.map_or(srv_now, |cur| cur.max(srv_now)));

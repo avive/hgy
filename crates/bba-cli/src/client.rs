@@ -1997,16 +1997,6 @@ impl BbaHttpClient {
             .decode_json()
     }
 
-    pub async fn get_json_with_headers<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        bearer: Option<&str>,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<T, CliError> {
-        let req = ApiRequest::get(path_and_query).headers(extra_headers);
-        self.send(&req, bearer).await?.decode_json()
-    }
-
     /// Dispatch an HTTP request with automatic short-backoff retries strictly when `method == GET`
     /// and the client failed before establishing a TCP/TLS connection (`e.is_connect()`). Never
     /// retries writes (`POST`/`PUT`/`PATCH`/`DELETE`), timeouts, or post-connect transport errors.
@@ -2870,116 +2860,6 @@ impl BbaHttpClient {
         self.send_authed(&req, ks, ks_path, passphrase)
             .await?
             .decode_json()
-    }
-
-    /// Authenticated `GET` returning parsed JSON, raw response headers, and an optional
-    /// [`ServerClockAnchor`] captured the instant the HTTP response headers arrived (before body
-    /// transfer and JSON parsing so slow bodies never appear as client clock skew).
-    pub async fn authed_get_json_with_response_headers_and_clock<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, HeaderMap, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::get(path_and_query);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.headers, res.server_clock))
-    }
-
-    /// Authenticated `GET` returning parsed JSON and an optional [`ServerClockAnchor`] captured
-    /// the instant the HTTP response headers arrived.
-    pub async fn authed_get_json_with_clock<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::get(path_and_query);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.server_clock))
-    }
-
-    /// Authenticated `POST` returning parsed JSON and an optional [`ServerClockAnchor`] captured
-    /// the instant the HTTP response headers arrived.
-    pub async fn authed_post_json_with_clock<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::json(Method::POST, path_and_query, body)?;
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.server_clock))
-    }
-
-    pub async fn authed_get_json_with_headers_and_cap<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<T, CliError> {
-        let req = ApiRequest::get(path_and_query)
-            .headers(extra_headers)
-            .cap(max_response_bytes);
-        self.send_authed(&req, ks, ks_path, passphrase)
-            .await?
-            .decode_json()
-    }
-
-    /// Authenticated `GET` with custom request headers and a caller-supplied response body cap
-    /// (for large endpoints such as `GET /v1/groups/{id}/mls/commits` carrying up to 4 MiB decoded
-    /// commits), returning both the parsed JSON and raw response headers.
-    pub async fn authed_get_json_with_response_headers_and_cap<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        extra_headers: &[(&str, &str)],
-        max_response_bytes: usize,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, HeaderMap), CliError> {
-        let req = ApiRequest::get(path_and_query)
-            .headers(extra_headers)
-            .cap(max_response_bytes);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.headers))
-    }
-
-    pub async fn authed_post_json_with_headers_and_response<B: Serialize, T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        body: &B,
-        extra_headers: &[(&str, &str)],
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, HeaderMap), CliError> {
-        let req = ApiRequest::json(Method::POST, path_and_query, body)?.headers(extra_headers);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.headers))
-    }
-
-    /// Authenticated `POST` of pre-serialized JSON, with the same bytes on the repeat after a session
-    /// refresh. Returns the answer's headers and the [`ServerClockAnchor`] captured when they arrived.
-    pub async fn authed_post_raw_json_bytes_with_headers_response_and_clock<T: DeserializeOwned>(
-        &self,
-        path_and_query: &str,
-        raw_json: &[u8],
-        extra_headers: &[(&str, &str)],
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        passphrase: &[u8],
-    ) -> Result<(T, HeaderMap, Option<ServerClockAnchor>), CliError> {
-        let req = ApiRequest::post_bytes(path_and_query, raw_json).headers(extra_headers);
-        let res = self.send_authed(&req, ks, ks_path, passphrase).await?;
-        Ok((res.decode_json()?, res.headers, res.server_clock))
     }
 
     /// Issue one lightweight, non-consuming `HEAD /v1` probe to anchor a fresh HTTP `Date`

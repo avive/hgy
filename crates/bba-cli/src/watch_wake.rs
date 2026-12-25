@@ -528,9 +528,7 @@ async fn fetch_live_heads_snapshot(
             path.push_str("&live_heads_cursor=");
             path.push_str(&percent_encode(cur));
         }
-        let resp: StreamPositionListResponseDto = client
-            .get_json_with_headers(&path, Some(bearer), &[])
-            .await?;
+        let resp: StreamPositionListResponseDto = client.get_json(&path, Some(bearer)).await?;
         let Some(lh) = resp.live_heads else {
             break;
         };
@@ -597,10 +595,7 @@ async fn check_group_unread_meta_activity(
             path.push_str("&since=");
             path.push_str(&percent_encode(cur));
         }
-        let page: UnreadMetaPageDto = match client
-            .get_json_with_headers(&path, Some(bearer), &[])
-            .await
-        {
+        let page: UnreadMetaPageDto = match client.get_json(&path, Some(bearer)).await {
             Ok(p) => p,
             Err(e)
                 if matches!(

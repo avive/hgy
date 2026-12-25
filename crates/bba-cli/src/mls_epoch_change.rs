@@ -47,9 +47,8 @@
 //! Dropping our own staged commit goes the other way: the note in `mls-state.enc` first, then the
 //! group, then `.pending.enc`.
 
-use crate::cli_app::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError};
-use crate::keystore::LocalKeystoreState;
+use crate::client::CliError;
+use crate::ctx::Ctx;
 use crate::mls_doc_rewrap::{DocsListPageCache, HookPassBreaker};
 use crate::mls_sync::{MlsSession, format_external_commit_resync_failure};
 use crate::mls_sync_commits::ExternalJoin;
@@ -199,16 +198,9 @@ impl MlsSession {
     /// caller decrypts the messages of the new epoch afterwards.
     ///
     /// Boxed: the futures of the walks that call it are large, and have overflowed the stack before.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the reason, the permission and the documents"
-    )]
-    pub(crate) fn resync<'a>(
+    pub(crate) fn resync<'a, 'c>(
         &'a mut self,
-        client: &'a BbaHttpClient,
-        ks: &'a mut LocalKeystoreState,
-        opts: &'a GlobalOpts,
-        passphrase: &'a [u8],
+        ctx: &'a mut Ctx<'c>,
         channel_id: &'a str,
         reason: ResyncReason,
         allow_external_commit: bool,
@@ -228,30 +220,20 @@ impl MlsSession {
                     breaker,
                     page_cache,
                 } => {
-                    self.capture_docs_before_resync(
-                        client, ks, opts, passphrase, channel_id, breaker, page_cache,
-                    )
-                    .await?
+                    self.capture_docs_before_resync(ctx, channel_id, breaker, page_cache)
+                        .await?
                 }
             };
             crate::cli_eprintln!("hgy mls: {}", reason.notice(channel_id));
             let joined = self
-                .replace_group_by_external_commit(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
-                    channel_id,
-                    &marks,
-                    ExternalJoin::default(),
-                )
+                .replace_group_by_external_commit(ctx, channel_id, &marks, ExternalJoin::default())
                 .await?;
             joined.map_err(|err| {
                 if matches!(reason, ResyncReason::LeafRemoved { .. })
                     && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::NotFound)
                     && self.state.clear_channel_pending_doc_rewraps(channel_id)
                 {
-                    let _ = self.save(passphrase);
+                    let _ = self.save(ctx.passphrase);
                 }
                 let cause = format_external_commit_resync_failure(&err);
                 CliError::local(err.body.code, reason.failure(channel_id, &cause))
@@ -259,16 +241,9 @@ impl MlsSession {
         })
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the hook breaker and the page of documents"
-    )]
     async fn capture_docs_before_resync(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         breaker: Option<&mut HookPassBreaker>,
         page_cache: Option<&mut Option<DocsListPageCache>>,
@@ -277,9 +252,7 @@ impl MlsSession {
             return Ok(DocMarks::new());
         };
         match self
-            .capture_live_doc_heads_at_current_epoch(
-                client, ks, opts, passphrase, channel_id, &group, breaker, page_cache,
-            )
+            .capture_live_doc_heads_at_current_epoch(ctx, channel_id, &group, breaker, page_cache)
             .await
         {
             Err(err) if !is_retryable_pre_ext_capture_err(&err) => Ok(DocMarks::new()),
@@ -294,16 +267,9 @@ impl MlsSession {
     /// that nothing was sent, because step 7 can refuse too, after hg accepted the rejoin. The inner
     /// error is the join's, its save included, and untouched, because callers read its status, its
     /// hint and its payment fields. A failure of the last save is ignored.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the documents and the join"
-    )]
     pub(crate) async fn replace_group_by_external_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         marks: &[(String, bool)],
         join: ExternalJoin<'_>,
@@ -313,21 +279,18 @@ impl MlsSession {
         if let Ok(Some(old)) = self.load_channel_group(channel_id)
             && old.is_active()
         {
-            let _ = self.materialize_staged_burned_for_group(channel_id, &old, passphrase)?;
+            let _ = self.materialize_staged_burned_for_group(channel_id, &old, ctx.passphrase)?;
         }
         // Boxed: the future of the join is large, and `group join` and `social stream join` would hold
         // it inside their own.
-        let group = match Box::pin(
-            self.join_via_external_commit(client, ks, opts, passphrase, channel_id, join),
-        )
-        .await
-        {
+        let group = match Box::pin(self.join_via_external_commit(ctx, channel_id, join)).await {
             Ok(group) => group,
             Err(err) => return Ok(Err(err)),
         };
-        let decrypted = self.materialize_staged_burned_for_group(channel_id, &group, passphrase)?;
+        let decrypted =
+            self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
         if self.apply_staged_doc_pending_marks(channel_id, marks) || decrypted {
-            let _ = self.save(passphrase);
+            let _ = self.save(ctx.passphrase);
         }
         Ok(Ok(group))
     }

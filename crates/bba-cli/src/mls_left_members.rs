@@ -4,9 +4,8 @@
 //! `hgy` can take its devices out of the encrypted group. Moving to a new epoch makes unread
 //! messages of the current one unreadable, so a group with unread messages is left for later.
 
-use crate::cli_app::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::keystore::LocalKeystoreState;
+use crate::client::{CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::mls_doc_rewrap::HookPassBreaker;
 use crate::mls_sync::{DeferUnreadOptions, MAX_MLS_CONFLICT_RETRIES, MlsSession};
 use bba_proto::{
@@ -45,17 +44,11 @@ impl MlsSession {
     /// sync: the members are already cut off, and the next sync tries again.
     pub(crate) async fn sync_left_member_keys(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         report: &mut LeftMemberKeys,
     ) {
-        match self
-            .remove_left_member_keys(client, ks, opts, passphrase, channel_id, report)
-            .await
-        {
+        match self.remove_left_member_keys(ctx, channel_id, report).await {
             Ok(true) => {}
             Ok(false) => report
                 .left_members_pending_groups
@@ -76,10 +69,7 @@ impl MlsSession {
     /// `Ok(false)` when members are left to remove but the group has to be read first.
     async fn remove_left_member_keys(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         report: &mut LeftMemberKeys,
     ) -> Result<bool, CliError> {
@@ -92,7 +82,7 @@ impl MlsSession {
         let mut commits = 0usize;
         let mut conflicts = 0usize;
         loop {
-            let left = list_left_members(client, ks, opts, passphrase, channel_id).await?;
+            let left = list_left_members(ctx, channel_id).await?;
             if left.is_empty() {
                 return Ok(true);
             }
@@ -111,10 +101,7 @@ impl MlsSession {
                 );
                 return Ok(false);
             }
-            if self
-                .has_unread_group_messages(client, ks, opts, passphrase, channel_id)
-                .await?
-            {
+            if self.has_unread_group_messages(ctx, channel_id).await? {
                 crate::cli_eprintln!(
                     "hgy mls: {} member(s) left {channel_id} and still hold a key; removing it would make your unread messages unreadable, so read them first with `hgy group read {channel_id} --unread`, then run `hgy group sync-mls {channel_id}` again",
                     left.len()
@@ -125,10 +112,7 @@ impl MlsSession {
             let mut hook_breaker = HookPassBreaker::new();
             match self
                 .commit_remove_agents_with_breaker(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
+                    ctx,
                     channel_id,
                     &ids,
                     &names,
@@ -160,10 +144,7 @@ impl MlsSession {
                     conflicts += 1;
                     let synced = self
                         .sync_channel_commits_defer_unread(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             None,
                             DeferUnreadOptions {
@@ -173,8 +154,7 @@ impl MlsSession {
                         )
                         .await?;
                     if synced.deferred_for_unread {
-                        let still_left =
-                            list_left_members(client, ks, opts, passphrase, channel_id).await?;
+                        let still_left = list_left_members(ctx, channel_id).await?;
                         return Ok(still_left.is_empty());
                     }
                 }
@@ -187,10 +167,7 @@ impl MlsSession {
     /// device hasn't read.
     async fn has_unread_group_messages(
         &self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<bool, CliError> {
         let canon = Self::canonical_channel_key(channel_id);
@@ -219,9 +196,7 @@ impl MlsSession {
             path.push_str("&since=");
             path.push_str(&format_typed_id(IdKind::Event, read_to.max_event_id));
         }
-        let page: UnreadMetaPageDto = client
-            .authed_get_json(&path, ks, &opts.keystore_path, passphrase)
-            .await?;
+        let page: UnreadMetaPageDto = ctx.get_json(&path).await?;
         Ok(page.has_more
             || page
                 .items
@@ -233,10 +208,7 @@ impl MlsSession {
 /// The next members that left and still hold a key, empty when the caller isn't the group's owner
 /// or an admin.
 async fn list_left_members(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_id: &str,
 ) -> Result<Vec<(u64, String)>, CliError> {
     // A server older than this filter ignores it and lists community bans, which name a community.
@@ -251,10 +223,7 @@ async fn list_left_members(
             path.push_str("&after=");
             path.push_str(&percent_encode(cursor));
         }
-        let page: GroupRemovalsPageDto = match client
-            .authed_get_json(&path, ks, &opts.keystore_path, passphrase)
-            .await
-        {
+        let page: GroupRemovalsPageDto = match ctx.get_json(&path).await {
             Ok(page) => page,
             Err(err)
                 if err.parsed_from_api_error

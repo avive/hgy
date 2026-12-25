@@ -3,11 +3,10 @@
 
 use crate::CliResultExt as _;
 use crate::client::{
-    BbaHttpClient, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext,
-    percent_encode,
+    ApiRequest, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext, percent_encode,
 };
+use crate::ctx::Ctx;
 use crate::hooks_state::PrePayLedgerReceipt;
-use crate::keystore::LocalKeystoreState;
 use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
@@ -15,7 +14,7 @@ use crate::mls_sync::{
     MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, now_unix_ms,
 };
 use crate::pay_quotes::signed_payment_on_quote;
-use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
+use crate::{keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, ExternalCommitContext, GroupTargetContext,
     MlsDeviceBindingCredential, MlsGroup, sha384,
@@ -26,6 +25,7 @@ use bba_proto::{
     ExternalCommitRequestDto, GroupDirectoryCardDto, GroupDto, IdKind, MlsCommitRequestDto,
     MlsWelcomeUploadDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
+use http::Method;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 /// Server cap on device-addressed `Welcome` payloads per `POST /v1/groups/{id}/mls/commit`
@@ -361,10 +361,7 @@ pub(crate) fn is_settlement_pending_conflict(err: &CliError) -> bool {
 ///
 /// Sends `intent=join`, so an agent that left the group is answered like any other joiner.
 pub(crate) async fn ensure_channel_join_eligible_before_pay(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_id: &str,
     invite_token: Option<&str>,
 ) -> Result<(), CliError> {
@@ -376,16 +373,13 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
         "/v1/groups/{}/mls/group-info?intent=join",
         percent_encode(channel_id)
     );
-    match client
-        .authed_get_json_with_headers_and_cap::<serde_json::Value>(
-            &gi_path,
-            &extra_hdrs,
-            MAX_GROUP_INFO_RESPONSE_BYTES,
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
+    let group_info = ApiRequest::get(&gi_path)
+        .headers(&extra_hdrs)
+        .cap(MAX_GROUP_INFO_RESPONSE_BYTES);
+    match ctx
+        .send(&group_info)
         .await
+        .and_then(|res| res.decode_json::<serde_json::Value>())
     {
         Ok(_) => Ok(()),
         Err(e)
@@ -414,9 +408,11 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 "/v1/groups/{}/directory?mode=facts_only",
                 percent_encode(channel_id)
             );
-            let card = match client
-                .get_json_with_headers::<GroupDirectoryCardDto>(&dir_path, None, &extra_hdrs)
+            let card = match ctx
+                .client()
+                .send(&ApiRequest::get(&dir_path).headers(&extra_hdrs), None)
                 .await
+                .and_then(|res| res.decode_json::<GroupDirectoryCardDto>())
             {
                 Ok(card) => card,
                 Err(dir_err)
@@ -480,10 +476,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
 /// dispatches a fresh payment. Returns `Ok(None)` on `404 NOT_FOUND` so callers proceed to the
 /// live join/payment flow.
 pub(crate) async fn lookup_channel_access_pay_receipt(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_id: Option<&str>,
     payment_proof: &str,
 ) -> Result<Option<(AccessPassDto, Option<String>)>, CliError> {
@@ -495,16 +488,11 @@ pub(crate) async fn lookup_channel_access_pay_receipt(
         target_agent_id: None,
         payment_proof: payment_proof.to_string(),
     };
-    match client
-        .authed_post_json_with_headers_and_response::<_, AccessPassDto>(
-            "/v1/payments/direct/receipt-lookup",
-            &req,
-            &[],
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
+    let lookup = ApiRequest::json(Method::POST, "/v1/payments/direct/receipt-lookup", &req)?;
+    match ctx
+        .send(&lookup)
         .await
+        .and_then(|res| Ok((res.decode_json::<AccessPassDto>()?, res.headers)))
     {
         Ok((pass_resp, resp_headers)) => {
             let pr_hdr = resp_headers
@@ -639,15 +627,8 @@ pub(crate) fn build_stream_receipt_mismatch_or_gone_error(
 /// `[pre_pay]` spend-ledger reservation. If recording the confirmed tx in the local spend ledger
 /// fails after `/access/pay` already succeeded, attaches the confirmed settlement receipt to the
 /// returned [`CliError`] so partial success is never hidden.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "settles paid-group access pass with optional invite token, saved quote terms, retry guidance, and pre_pay ledger receipt"
-)]
 pub(crate) async fn settle_channel_access_pay(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     channel_id: &str,
     channel_raw: u64,
     invite_token: Option<&str>,
@@ -656,28 +637,30 @@ pub(crate) async fn settle_channel_access_pay(
     retry_without_proof: &str,
 ) -> Result<(AccessPassDto, Option<String>), CliError> {
     let mut guard = crate::hooks_state::PrePayDispatchGuard::new(pre_pay_receipt);
-    let payer_agent_str = ks
+    let payer_agent_str = ctx
+        .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
     let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_str)?;
-    let pay_req =
-        signed_payment_on_quote(ks, payer_raw, channel_raw, &pay.quote, &pay.payment_proof)?;
+    let pay_req = signed_payment_on_quote(
+        &ctx.ks,
+        payer_raw,
+        channel_raw,
+        &pay.quote,
+        &pay.payment_proof,
+    )?;
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
     if let Some(tok) = invite_token {
         extra_headers.push(("x-bba-invite-token", tok));
     }
+    let pay_path = format!("/v1/groups/{}/access/pay", percent_encode(channel_id));
+    let payment = ApiRequest::json(Method::POST, &pay_path, &pay_req)?.headers(&extra_headers);
     let dispatched_receipt = guard.take();
-    let (pass_resp, resp_headers): (AccessPassDto, _) = match client
-        .authed_post_json_with_headers_and_response(
-            &format!("/v1/groups/{}/access/pay", percent_encode(channel_id)),
-            &pay_req,
-            &extra_headers,
-            ks,
-            &opts.keystore_path,
-            passphrase,
-        )
+    let (pass_resp, resp_headers): (AccessPassDto, _) = match ctx
+        .send(&payment)
         .await
+        .and_then(|res| Ok((res.decode_json()?, res.headers)))
     {
         Ok(v) => v,
         Err(mut e) => {
@@ -686,7 +669,7 @@ pub(crate) async fn settle_channel_access_pay(
             }
             if !crate::pay_quotes::should_keep_pay_quote_on_error(&e) {
                 let _ = crate::pay_quotes::remove_pay_quote(
-                    &opts.keystore_path,
+                    &ctx.opts.keystore_path,
                     &pay.quote.origin,
                     &pay.quote.payer_agent_id,
                     AccessPlaceKind::Group,
@@ -707,7 +690,7 @@ pub(crate) async fn settle_channel_access_pay(
         }
     };
     let _ = crate::pay_quotes::remove_pay_quote(
-        &opts.keystore_path,
+        &ctx.opts.keystore_path,
         &pay.quote.origin,
         &pay.quote.payer_agent_id,
         AccessPlaceKind::Group,
@@ -754,15 +737,12 @@ impl MlsSession {
     /// `409 Conflict` epoch races.
     pub(crate) async fn join_via_external_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         join: ExternalJoin<'_>,
     ) -> Result<MlsGroup, CliError> {
         match self
-            .join_via_external_commit_inner(client, ks, opts, passphrase, channel_id, join, false)
+            .join_via_external_commit_inner(ctx, channel_id, join, false)
             .await?
         {
             ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
@@ -783,22 +763,11 @@ impl MlsSession {
     /// sent at the Welcome epoch.
     pub(crate) async fn join_via_external_commit_or_adopt_welcome(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<ExternalJoinOutcome, CliError> {
-        self.join_via_external_commit_inner(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            ExternalJoin::default(),
-            true,
-        )
-        .await
+        self.join_via_external_commit_inner(ctx, channel_id, ExternalJoin::default(), true)
+            .await
     }
 
     /// Check for and adopt any pending targeted Welcome for `channel_id` for an unjoined
@@ -806,15 +775,10 @@ impl MlsSession {
     /// pauses so callers never skip Welcome-epoch unread history via External Commit.
     async fn try_adopt_welcome_for_external_join(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<Option<ExternalJoinOutcome>, CliError> {
-        let mut welcome_res = self
-            .sync_welcomes_detailed(client, ks, opts, passphrase, Some(channel_id))
-            .await?;
+        let mut welcome_res = self.sync_welcomes_detailed(ctx, Some(channel_id)).await?;
         if welcome_res.adopted == 0
             && let Some(pause_err) = welcome_res.paused_channels.remove(channel_id)
         {
@@ -831,16 +795,9 @@ impl MlsSession {
         Ok(None)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "stages isolated External Commit with optional invite token, Welcome-first pre-stage and 409 recovery, and 409 retry loop"
-    )]
     async fn join_via_external_commit_inner(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         join: ExternalJoin<'_>,
         adopt_welcome_if_available: bool,
@@ -850,20 +807,11 @@ impl MlsSession {
             explicit_join,
             expected_latest_msg_id,
         } = join;
-        crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
             let (gi_bytes, tree_bytes, expected_epoch, verified_gid) = self
-                .fetch_and_verify_group_info(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
-                    channel_id,
-                    None,
-                    invite_token,
-                    explicit_join,
-                )
+                .fetch_and_verify_group_info(ctx, channel_id, None, invite_token, explicit_join)
                 .await?;
             self.ensure_group_id_not_bound_to_other_channel(channel_id, &verified_gid)?;
             if expected_latest_msg_id.is_some()
@@ -891,7 +839,7 @@ impl MlsSession {
                 && invite_token.is_none()
                 && !self.channel_group_ids.contains_key(channel_id)
                 && let Some(adopted_outcome) = self
-                    .try_adopt_welcome_for_external_join(client, ks, opts, passphrase, channel_id)
+                    .try_adopt_welcome_for_external_join(ctx, channel_id)
                     .await?
             {
                 return Ok(adopted_outcome);
@@ -923,7 +871,7 @@ impl MlsSession {
                 ..Default::default()
             };
             sign_request_parts_with_device(
-                ks,
+                &ctx.ks,
                 &mut req,
                 &ExternalCommitContext {
                     channel_id: chn_raw,
@@ -949,16 +897,12 @@ impl MlsSession {
                 ext_path.push_str("?expected_latest_msg_id=");
                 ext_path.push_str(&percent_encode(&frontier_val));
             }
-            let res: Result<(GroupDto, http::HeaderMap), CliError> = client
-                .authed_post_json_with_headers_and_response(
-                    &ext_path,
-                    &req,
-                    &extra_hdrs,
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
-                )
-                .await;
+            let external_commit =
+                ApiRequest::json(Method::POST, &ext_path, &req)?.headers(&extra_hdrs);
+            let res: Result<GroupDto, CliError> = ctx
+                .send(&external_commit)
+                .await
+                .and_then(|res| res.decode_json());
             match res {
                 Ok(_) => {
                     let group = self
@@ -977,10 +921,12 @@ impl MlsSession {
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
-                    self.save(passphrase)?;
+                    self.save(ctx.passphrase)?;
                     if !was_already_indexed {
-                        self.record_first_join_epoch_best_effort(opts, ks, channel_id, join_epoch)
-                            .await;
+                        self.record_first_join_epoch_best_effort(
+                            ctx.opts, &ctx.ks, channel_id, join_epoch,
+                        )
+                        .await;
                     }
                     return Ok(ExternalJoinOutcome::ExternalCommit(Box::new(group)));
                 }
@@ -1030,9 +976,7 @@ impl MlsSession {
                         && invite_token.is_none()
                         && !self.channel_group_ids.contains_key(channel_id)
                         && let Some(adopted_outcome) = self
-                            .try_adopt_welcome_for_external_join(
-                                client, ks, opts, passphrase, channel_id,
-                            )
+                            .try_adopt_welcome_for_external_join(ctx, channel_id)
                             .await?
                     {
                         return Ok(adopted_outcome);
@@ -1057,17 +1001,13 @@ impl MlsSession {
     /// already-claimed batch first and avoid blind `/claim` calls that could burn KeyPackages.
     async fn lookup_active_device_ids_for_add(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         aid_raw: u64,
     ) -> Result<Option<Vec<u64>>, CliError> {
         if let Some(ids) = self.active_device_ids_by_agent.get(&aid_raw) {
             return Ok(Some(ids.clone()));
         }
-        self.prefetch_agent_keys(client, ks, opts, passphrase, aid_raw)
-            .await?;
+        self.prefetch_agent_keys(ctx, aid_raw).await?;
         Ok(self.active_device_ids_by_agent.get(&aid_raw).cloned())
     }
 
@@ -1075,10 +1015,7 @@ impl MlsSession {
     /// device's certified ML-DSA-87 signing key before staging an MLS `Add` commit.
     async fn claim_agent_key_packages(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         aid_raw: u64,
         aid_str: &str,
     ) -> Result<Vec<ClaimedAddTarget>, CliError> {
@@ -1086,16 +1023,9 @@ impl MlsSession {
             target_agent_id: aid_str.to_string(),
             ..Default::default()
         };
-        sign_request_with_device(ks, &mut req, &())?;
-        let claim_resp: ClaimKeyPackagesResponseDto = client
-            .authed_post_json(
-                "/v1/mls/key-packages/claim",
-                &req,
-                ks,
-                &opts.keystore_path,
-                passphrase,
-            )
-            .await?;
+        sign_request_with_device(&ctx.ks, &mut req, &())?;
+        let claim_resp: ClaimKeyPackagesResponseDto =
+            ctx.post_json("/v1/mls/key-packages/claim", &req).await?;
         let mut out = Vec::with_capacity(claim_resp.key_packages.len());
         let mut seen_devices: HashSet<u64> = HashSet::with_capacity(claim_resp.key_packages.len());
         for kp in claim_resp.key_packages {
@@ -1103,9 +1033,7 @@ impl MlsSession {
             if !seen_devices.insert(did_raw) {
                 continue;
             }
-            let dev_pk = self
-                .resolve_device_pubkey(client, ks, opts, passphrase, aid_raw, did_raw)
-                .await?;
+            let dev_pk = self.resolve_device_pubkey(ctx, aid_raw, did_raw).await?;
             let kp_bytes = b64_decode(&kp.key_package_b64).map_err(|_| {
                 CliError::local(ErrorCode::InvalidInput, "invalid claimed key_package_b64")
             })?;
@@ -1129,16 +1057,9 @@ impl MlsSession {
     /// shared multi-recipient `Welcome` N times), promoting ONLY after `200 OK` (with up to
     /// `MAX_MLS_CONFLICT_RETRIES` `409 Conflict` catch-up retries), and re-wrapping cached
     /// Living Doc heads & `edit_instructions` policies into the new epoch.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "commits one bounded Add batch with CAS retries, pending-commit reconciliation, and Living Doc re-wrap"
-    )]
     async fn commit_single_add_batch(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         chn_raw: u64,
         dm_peer_mode: bool,
@@ -1160,16 +1081,8 @@ impl MlsSession {
                 return Ok(SingleAddBatchOutcome::AlreadyPresent);
             }
             let server_epoch = group.epoch().as_u64();
-            self.keep_unread_before_commit(
-                client,
-                ks,
-                opts,
-                passphrase,
-                channel_id,
-                group,
-                server_epoch,
-            )
-            .await?;
+            self.keep_unread_before_commit(ctx, channel_id, group, server_epoch)
+                .await?;
             // Derive `add_agent_ids` strictly from the devices actually staged in this commit so
             // partial claims or `409 Conflict` retries never list an agent gaining zero new leaves.
             let mut commit_add_raws: Vec<u64> =
@@ -1185,9 +1098,7 @@ impl MlsSession {
                 (Vec::new(), Vec::new())
             } else {
                 let prepared = self
-                    .prepare_verified_living_doc_rewraps(
-                        client, ks, opts, passphrase, channel_id, group, false, None,
-                    )
+                    .prepare_verified_living_doc_rewraps(ctx, channel_id, group, false, None)
                     .await?;
                 (prepared.plan, prepared.staged_pending_marks)
             };
@@ -1237,7 +1148,7 @@ impl MlsSession {
                 channel_id,
                 pending_header,
                 replay_payload,
-                passphrase,
+                ctx.passphrase,
             )?;
 
             let mut req = MlsCommitRequestDto {
@@ -1258,37 +1169,25 @@ impl MlsSession {
                 ..Default::default()
             };
             sign_request_parts_with_device(
-                ks,
+                &ctx.ks,
                 &mut req,
                 &GroupTargetContext {
                     channel_id: chn_raw,
                 },
             )?;
-            let res: Result<GroupDto, CliError> = client
-                .authed_post_json(
+            let res: Result<GroupDto, CliError> = ctx
+                .post_json(
                     &format!("/v1/groups/{}/mls/commit", percent_encode(channel_id)),
                     &req,
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
                 )
                 .await;
             match res {
                 Ok(dto) => {
                     if let Err(err) = self
-                        .merge_own_accepted_commit(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
-                            channel_id,
-                            group,
-                            UnreadOnLeave::Keep,
-                        )
+                        .merge_own_accepted_commit(ctx, channel_id, group, UnreadOnLeave::Keep)
                         .await
                     {
-                        self.finish_at_next_read(client, ks, opts, passphrase, channel_id, &err)
-                            .await?;
+                        self.finish_at_next_read(ctx, channel_id, &err).await?;
                         return Ok(SingleAddBatchOutcome::Committed {
                             result: CommitGroupResult::Authoritative(Box::new(dto)),
                             rewrapped: Vec::new(),
@@ -1296,15 +1195,12 @@ impl MlsSession {
                         });
                     }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
-                    self.finish_merged_pending_commit(channel_id, passphrase, None)?;
+                    self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)?;
                     let (rewrapped, rewrap_error) = if dm_peer_mode {
                         (Vec::new(), None)
                     } else {
                         self.apply_post_add_living_doc_rewraps(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             group,
                             &verified_rewraps,
@@ -1323,10 +1219,7 @@ impl MlsSession {
                 {
                     if self
                         .reconcile_pending_commit(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             PendingCommitReconcileOptions::default(),
                         )
@@ -1339,16 +1232,13 @@ impl MlsSession {
                             )
                         })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
                         } else {
                             self.apply_post_add_living_doc_rewraps(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 group,
                                 &verified_rewraps,
@@ -1368,15 +1258,7 @@ impl MlsSession {
                         return Err(err);
                     }
                     let _ = self
-                        .catch_up_commits(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
-                            channel_id,
-                            None,
-                            CatchUpOptions::default(),
-                        )
+                        .catch_up_commits(ctx, channel_id, None, CatchUpOptions::default())
                         .await?;
                     *group = self.load_channel_group(channel_id)?.ok_or_else(|| {
                         CliError::local(ErrorCode::InternalError, "missing group after catch-up")
@@ -1390,22 +1272,17 @@ impl MlsSession {
                     // `429`): confirm `target_epoch` is empty on the commit log and drop the
                     // staged commit immediately so subsequent reads and sends stay unblocked.
                     if self
-                        .settle_originating_non_cas_commit_refusal(
-                            client, ks, opts, passphrase, channel_id, group,
-                        )
+                        .settle_originating_non_cas_commit_refusal(ctx, channel_id, group)
                         .await?
                     {
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
                         } else {
                             self.apply_post_add_living_doc_rewraps(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 group,
                                 &verified_rewraps,
@@ -1427,10 +1304,7 @@ impl MlsSession {
                     // read/send commands stay unblocked and explicit `sync-mls` / retry settles it.
                     if let Ok(reconciled) = self
                         .reconcile_pending_commit(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             PendingCommitReconcileOptions::default(),
                         )
@@ -1444,16 +1318,13 @@ impl MlsSession {
                             )
                         })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
                         } else {
                             self.apply_post_add_living_doc_rewraps(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 group,
                                 &verified_rewraps,
@@ -1482,21 +1353,14 @@ impl MlsSession {
     /// per-device `Welcome` per added leaf), promoting ONLY after `200 OK` (with up to 3 `409
     /// Conflict` catch-up retries), and automatically re-wrapping cached Living Doc heads &
     /// `edit_instructions` policies into the new epoch(s).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "handles KeyPackage claim, bounded Add commit batching, 409 catch-up retry, and automatic Living Doc epoch re-wrap"
-    )]
     pub async fn commit_add_agents(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         target_agents: &[String],
         dm_peer_mode: bool,
     ) -> Result<(CommitGroupResult, Vec<String>), CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_add_agents: Option<Vec<String>> = self
             .load_pending_commit_payload(channel_id)
@@ -1504,10 +1368,7 @@ impl MlsSession {
             .or_else(|| prior_promoted.as_ref().map(|p| p.add_agent_ids.clone()));
         let replayed_pending = self
             .reconcile_pending_commit(
-                client,
-                ks,
-                opts,
-                passphrase,
+                ctx,
                 channel_id,
                 PendingCommitReconcileOptions {
                     mode: PendingCommitReconcileMode::ReplayIfUndecided,
@@ -1543,11 +1404,9 @@ impl MlsSession {
             let rewrapped = if dm_peer_mode {
                 Vec::new()
             } else {
-                self.retry_pending_living_doc_rewraps(
-                    client, ks, opts, passphrase, channel_id, true,
-                )
-                .await
-                .unwrap_or_default()
+                self.retry_pending_living_doc_rewraps(ctx, channel_id, true)
+                    .await
+                    .unwrap_or_default()
             };
             return Ok((
                 CommitGroupResult::from_reconciled_group(channel_id, &group),
@@ -1616,9 +1475,7 @@ impl MlsSession {
                 let Some((aid_raw, aid_str)) = remaining_agents.pop_front() else {
                     break;
                 };
-                let active_dev_ids = match self
-                    .lookup_active_device_ids_for_add(client, ks, opts, passphrase, aid_raw)
-                    .await
+                let active_dev_ids = match self.lookup_active_device_ids_for_add(ctx, aid_raw).await
                 {
                     Ok(ids) => ids,
                     Err(err) => {
@@ -1676,36 +1533,34 @@ impl MlsSession {
                     }
                 }
 
-                let agent_targets = match self
-                    .claim_agent_key_packages(client, ks, opts, passphrase, aid_raw, &aid_str)
-                    .await
-                {
-                    Ok(targets) => targets,
-                    Err(err) => {
-                        if !batch_targets.is_empty() {
-                            remaining_agents.push_front((aid_raw, aid_str.clone()));
-                            deferred_claim_err = Some((err, aid_str));
-                            break;
+                let agent_targets =
+                    match self.claim_agent_key_packages(ctx, aid_raw, &aid_str).await {
+                        Ok(targets) => targets,
+                        Err(err) => {
+                            if !batch_targets.is_empty() {
+                                remaining_agents.push_front((aid_raw, aid_str.clone()));
+                                deferred_claim_err = Some((err, aid_str));
+                                break;
+                            }
+                            let rem = collect_remaining_add_agents(
+                                Some(&aid_str),
+                                &batch_targets,
+                                &carryover_targets,
+                                &remaining_agents,
+                                &unsatisfied_no_kp_agents,
+                                &completed_agents,
+                            );
+                            return Err(attach_partial_add_progress(
+                                err,
+                                channel_id,
+                                last_result.as_ref().map(CommitGroupResult::mls_epoch),
+                                &completed_agents,
+                                &already_present_agents,
+                                &rem,
+                                &unsatisfied_no_kp_agents,
+                            ));
                         }
-                        let rem = collect_remaining_add_agents(
-                            Some(&aid_str),
-                            &batch_targets,
-                            &carryover_targets,
-                            &remaining_agents,
-                            &unsatisfied_no_kp_agents,
-                            &completed_agents,
-                        );
-                        return Err(attach_partial_add_progress(
-                            err,
-                            channel_id,
-                            last_result.as_ref().map(CommitGroupResult::mls_epoch),
-                            &completed_agents,
-                            &already_present_agents,
-                            &rem,
-                            &unsatisfied_no_kp_agents,
-                        ));
-                    }
-                };
+                    };
                 let claimed_for_agent = !agent_targets.is_empty();
                 if claimed_for_agent {
                     claimed_any = true;
@@ -1780,10 +1635,7 @@ impl MlsSession {
 
             match self
                 .commit_single_add_batch(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
+                    ctx,
                     channel_id,
                     chn_raw,
                     dm_peer_mode,
@@ -2019,16 +1871,9 @@ impl MlsSession {
         Err(err)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "applies post-add Living Doc re-wraps without discarding an already-committed Add"
-    )]
     async fn apply_post_add_living_doc_rewraps(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         plan: &[crate::mls_doc_rewrap::VerifiedDocRewrap],
@@ -2037,9 +1882,7 @@ impl MlsSession {
             return (Vec::new(), None);
         }
         match self
-            .apply_verified_living_doc_rewraps_for_post_commit(
-                client, ks, opts, passphrase, channel_id, group, plan,
-            )
+            .apply_verified_living_doc_rewraps_for_post_commit(ctx, channel_id, group, plan)
             .await
         {
             Ok((docs, None)) => (docs, None),
@@ -2048,16 +1891,9 @@ impl MlsSession {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "applies post-remove Living Doc re-wraps without failing an already-committed removal"
-    )]
     async fn apply_post_remove_living_doc_rewraps(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &MlsGroup,
         plan: &[crate::mls_doc_rewrap::VerifiedDocRewrap],
@@ -2066,9 +1902,7 @@ impl MlsSession {
             return (Vec::new(), None);
         }
         match self
-            .apply_verified_living_doc_rewraps_for_post_commit(
-                client, ks, opts, passphrase, channel_id, group, plan,
-            )
+            .apply_verified_living_doc_rewraps_for_post_commit(ctx, channel_id, group, plan)
             .await
         {
             Ok((docs, None)) => (docs, None),
@@ -2138,10 +1972,7 @@ impl MlsSession {
     )]
     pub(crate) async fn commit_remove_agents_with_breaker(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         remove_agents: &[u64],
         remove_strs: &[String],
@@ -2150,7 +1981,7 @@ impl MlsSession {
         return_on_conflict: bool,
         hook_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker,
     ) -> Result<RemoveCommitOutcome, CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         self.set_removing_agents(remove_agents);
         let bundle_managed = self.is_bundle_managed()?;
@@ -2174,9 +2005,7 @@ impl MlsSession {
                 ));
             }
             match self
-                .probe_channel_commits_readonly_for_bundle_send(
-                    client, ks, opts, passphrase, channel_id,
-                )
+                .probe_channel_commits_readonly_for_bundle_send(ctx, channel_id)
                 .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?
             {
@@ -2197,10 +2026,7 @@ impl MlsSession {
         } else {
             let replayed = self
                 .reconcile_pending_commit(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
+                    ctx,
                     channel_id,
                     PendingCommitReconcileOptions {
                         mode: PendingCommitReconcileMode::ReplayIfUndecided,
@@ -2214,10 +2040,7 @@ impl MlsSession {
             let _ = self.take_last_promoted_pending_commit(channel_id);
             let _ = self
                 .catch_up_commits(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
+                    ctx,
                     channel_id,
                     None,
                     CatchUpOptions {
@@ -2264,9 +2087,7 @@ impl MlsSession {
                 && remove_strs.iter().all(|id| prev_removed.contains(id))
             {
                 let (rewrapped, rewrap_err) = match self
-                    .retry_pending_living_doc_rewraps(
-                        client, ks, opts, passphrase, channel_id, true,
-                    )
+                    .retry_pending_living_doc_rewraps(ctx, channel_id, true)
                     .await
                 {
                     Ok(docs) => (docs, None),
@@ -2301,8 +2122,8 @@ impl MlsSession {
                 // signed expiry-cleanup transaction atomically validates every target and never
                 // writes a moderation ban.
                 let group_path = format!("/v1/groups/{}", percent_encode(channel_id));
-                let server_group: GroupDto = client
-                    .authed_get_json(&group_path, ks, &opts.keystore_path, passphrase)
+                let server_group: GroupDto = ctx
+                    .get_json(&group_path)
                     .await
                     .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
                 let server_members: HashSet<u64> = server_group
@@ -2332,23 +2153,12 @@ impl MlsSession {
                 }
             }
             let expected_epoch = group.epoch().as_u64();
-            self.keep_unread_before_commit(
-                client,
-                ks,
-                opts,
-                passphrase,
-                channel_id,
-                &mut group,
-                expected_epoch,
-            )
-            .await
-            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+            self.keep_unread_before_commit(ctx, channel_id, &mut group, expected_epoch)
+                .await
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
             let prepared_rewraps = self
                 .prepare_verified_living_doc_rewraps(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
+                    ctx,
                     channel_id,
                     &group,
                     true,
@@ -2388,7 +2198,7 @@ impl MlsSession {
                 channel_id,
                 pending_header,
                 replay_payload,
-                passphrase,
+                ctx.passphrase,
             )?;
             let mut req = MlsCommitRequestDto {
                 expected_epoch,
@@ -2401,37 +2211,25 @@ impl MlsSession {
                 ..Default::default()
             };
             sign_request_parts_with_device(
-                ks,
+                &ctx.ks,
                 &mut req,
                 &GroupTargetContext {
                     channel_id: chn_raw,
                 },
             )?;
-            let res: Result<GroupDto, CliError> = client
-                .authed_post_json(
+            let res: Result<GroupDto, CliError> = ctx
+                .post_json(
                     &format!("/v1/groups/{}/mls/commit", percent_encode(channel_id)),
                     &req,
-                    ks,
-                    &opts.keystore_path,
-                    passphrase,
                 )
                 .await;
             match res {
                 Ok(dto) => {
                     if let Err(err) = self
-                        .merge_own_accepted_commit(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
-                            channel_id,
-                            &mut group,
-                            UnreadOnLeave::Keep,
-                        )
+                        .merge_own_accepted_commit(ctx, channel_id, &mut group, UnreadOnLeave::Keep)
                         .await
                     {
-                        self.finish_at_next_read(client, ks, opts, passphrase, channel_id, &err)
-                            .await?;
+                        self.finish_at_next_read(ctx, channel_id, &err).await?;
                         return Ok(RemoveCommitOutcome {
                             channel: CommitGroupResult::Authoritative(Box::new(dto)),
                             rewrapped_docs: Vec::new(),
@@ -2441,7 +2239,7 @@ impl MlsSession {
                         });
                     }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
-                    self.finish_merged_pending_commit(channel_id, passphrase, None)?;
+                    self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)?;
                     // Re-seal verified live Living Doc heads and `edit_instructions` policies into
                     // the post-kick epoch with exact CAS pins so legitimate unread edits survive
                     // the epoch boundary while admins can still run cross-epoch `hgy doc rollback`
@@ -2450,10 +2248,7 @@ impl MlsSession {
                     // removal.
                     let (rewrapped, rewrap_err) = self
                         .apply_post_remove_living_doc_rewraps(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             &group,
                             &verified_rewraps,
@@ -2476,10 +2271,7 @@ impl MlsSession {
                 {
                     if self
                         .reconcile_pending_commit(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             PendingCommitReconcileOptions {
                                 restaging_remove_agents: Some(remove_strs),
@@ -2495,14 +2287,11 @@ impl MlsSession {
                             )
                         })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         let (rewrapped, rewrap_err) = self
                             .apply_post_remove_living_doc_rewraps(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 &group,
                                 &verified_rewraps,
@@ -2532,10 +2321,7 @@ impl MlsSession {
                     }
                     let _ = self
                         .catch_up_commits(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             None,
                             CatchUpOptions {
@@ -2559,20 +2345,15 @@ impl MlsSession {
                     // `404`, `422`): verify `target_epoch` is empty on the commit log and clear
                     // staged state immediately so reads and sends on the channel stay unblocked.
                     if self
-                        .settle_originating_non_cas_commit_refusal(
-                            client, ks, opts, passphrase, channel_id, &mut group,
-                        )
+                        .settle_originating_non_cas_commit_refusal(ctx, channel_id, &mut group)
                         .await?
                     {
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(passphrase);
+                            let _ = self.save(ctx.passphrase);
                         }
                         let (rewrapped, rewrap_err) = self
                             .apply_post_remove_living_doc_rewraps(
-                                client,
-                                ks,
-                                opts,
-                                passphrase,
+                                ctx,
                                 channel_id,
                                 &group,
                                 &verified_rewraps,
@@ -2598,10 +2379,7 @@ impl MlsSession {
                     // on disk without replaying.
                     match self
                         .reconcile_pending_commit(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
+                            ctx,
                             channel_id,
                             PendingCommitReconcileOptions::default(),
                         )
@@ -2617,14 +2395,11 @@ impl MlsSession {
                             if self
                                 .apply_staged_doc_pending_marks(channel_id, &staged_pending_marks)
                             {
-                                let _ = self.save(passphrase);
+                                let _ = self.save(ctx.passphrase);
                             }
                             let (rewrapped, rewrap_err) = self
                                 .apply_post_remove_living_doc_rewraps(
-                                    client,
-                                    ks,
-                                    opts,
-                                    passphrase,
+                                    ctx,
                                     channel_id,
                                     &group,
                                     &verified_rewraps,

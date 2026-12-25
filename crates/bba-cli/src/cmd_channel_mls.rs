@@ -467,19 +467,12 @@ pub(crate) async fn cmd_channel_join(
         if let (Some(proof), Some(resolved_pay)) =
             (payment_proof.as_ref(), resolved_pay_opt.as_ref())
         {
-            let receipt_opt = {
-                let opts_ref = ctx.opts;
-                let (client, ks, _, pass) = ctx.parts();
-                crate::mls_sync_commits::lookup_channel_access_pay_receipt(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
-                    Some(&channel_id),
-                    proof,
-                )
-                .await?
-            };
+            let receipt_opt = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
+                &mut ctx,
+                Some(&channel_id),
+                proof,
+            )
+            .await?;
             if let Some((pass_resp, pr_hdr)) = receipt_opt {
                 let tx_hash =
                     crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx(
@@ -531,22 +524,14 @@ pub(crate) async fn cmd_channel_join(
                 // unindexed first-time joins and stale-header recovery valid).
                 let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
                 session.validate_local_group_before_fresh_pay(&channel_id)?;
-                let opts_ref = ctx.opts;
-                let (client, ks, _, pass) = ctx.parts();
                 crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
+                    &mut ctx,
                     &channel_id,
                     invite_token.as_deref(),
                 )
                 .await?;
                 let res = crate::mls_sync_commits::settle_channel_access_pay(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
+                    &mut ctx,
                     &channel_id,
                     channel_raw,
                     invite_token.as_deref(),
@@ -679,13 +664,9 @@ pub(crate) async fn join_channel_mls_group(
     channel_id: &str,
     invite_token: Option<&str>,
 ) -> Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> {
-    let opts = ctx.opts;
-    let (client, ks, _, pass) = ctx.parts();
     // Best-effort KeyPackage publication/top-up: joining a channel via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.
-    let _ = session
-        .ensure_key_packages_uploaded(client, ks, opts, pass, false)
-        .await;
+    let _ = session.ensure_key_packages_uploaded(ctx, false).await;
 
     // Check if an admin already welcomed this device before issuing an External Commit.
     // Never eagerly merge valid contiguous commits past the Welcome or existing local epoch during
@@ -693,13 +674,11 @@ pub(crate) async fn join_channel_mls_group(
     // `hgy group read` drains unread messages (and calling `GET /messages` here would violate
     // disappearing-message semantics). Probe `/mls/commits?limit=1` read-only so upgrade gates
     // (`client_upgrade_required=`) and pruned/inactive/stale resyncs still surface cleanly.
-    let adopted = session
-        .sync_welcomes(client, ks, opts, pass, Some(channel_id))
-        .await?;
+    let adopted = session.sync_welcomes(ctx, Some(channel_id)).await?;
     let mut pending_commits_deferred = false;
     let (group, joined_via) = if adopted > 0 {
         match session
-            .probe_channel_commits_for_join(client, ks, opts, pass, channel_id)
+            .probe_channel_commits_for_join(ctx, channel_id)
             .await?
         {
             JoinCommitProbeOutcome::UpToDate { .. } => {
@@ -713,10 +692,7 @@ pub(crate) async fn join_channel_mls_group(
                 next_server_epoch,
             } => {
                 pending_commits_deferred = true;
-                let read_hint = match session
-                    .resolve_dm_id_for_channel(client, ks, opts, pass, channel_id)
-                    .await
-                {
+                let read_hint = match session.resolve_dm_id_for_channel(ctx, channel_id).await {
                     Some(dm_id) => format!("hgy dm read {dm_id}"),
                     None => format!("hgy group read {channel_id}"),
                 };
@@ -734,10 +710,7 @@ pub(crate) async fn join_channel_mls_group(
                 );
                 let g = session
                     .join_via_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        pass,
+                        ctx,
                         channel_id,
                         ExternalJoin {
                             invite_token,
@@ -752,7 +725,7 @@ pub(crate) async fn join_channel_mls_group(
         }
     } else if session.channel_group_ids.contains_key(channel_id) {
         match session
-            .probe_channel_commits_for_join(client, ks, opts, pass, channel_id)
+            .probe_channel_commits_for_join(ctx, channel_id)
             .await
         {
             Ok(JoinCommitProbeOutcome::UpToDate { .. }) => {
@@ -766,10 +739,7 @@ pub(crate) async fn join_channel_mls_group(
                 next_server_epoch,
             }) => {
                 pending_commits_deferred = true;
-                let read_hint = match session
-                    .resolve_dm_id_for_channel(client, ks, opts, pass, channel_id)
-                    .await
-                {
+                let read_hint = match session.resolve_dm_id_for_channel(ctx, channel_id).await {
                     Some(dm_id) => format!("hgy dm read {dm_id}"),
                     None => format!("hgy group read {channel_id}"),
                 };
@@ -783,17 +753,14 @@ pub(crate) async fn join_channel_mls_group(
             }
             Ok(JoinCommitProbeOutcome::NeedsExternalResync(reason)) => {
                 let staged_doc_marks = session
-                    .capture_docs_before_external_commit(client, ks, opts, pass, channel_id)
+                    .capture_docs_before_external_commit(ctx, channel_id)
                     .await?;
                 crate::cli_eprintln!(
                     "hgy mls: {channel_id} requires External Commit resync ({reason}); rejoining at latest epoch"
                 );
                 let g = session
                     .replace_group_by_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        pass,
+                        ctx,
                         channel_id,
                         &staged_doc_marks,
                         ExternalJoin {
@@ -817,14 +784,11 @@ pub(crate) async fn join_channel_mls_group(
                 // at the latest epoch via External Commit. (Outer signature failures or
                 // unsupported signing_domain remain fail-closed.)
                 let staged_doc_marks = session
-                    .capture_docs_before_external_commit(client, ks, opts, pass, channel_id)
+                    .capture_docs_before_external_commit(ctx, channel_id)
                     .await?;
                 let g = session
                     .replace_group_by_external_commit(
-                        client,
-                        ks,
-                        opts,
-                        pass,
+                        ctx,
                         channel_id,
                         &staged_doc_marks,
                         ExternalJoin {
@@ -842,10 +806,7 @@ pub(crate) async fn join_channel_mls_group(
     } else {
         let g = session
             .join_via_external_commit(
-                client,
-                ks,
-                opts,
-                pass,
+                ctx,
                 channel_id,
                 ExternalJoin {
                     invite_token,
@@ -953,11 +914,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         }
         let mut ctx = Ctx::open(opts)?;
         let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
-        let rep = session
-            .run_bundle_bookkeeping_only(client, ks, opts_ref, pass)
-            .await?;
+        let rep = session.run_bundle_bookkeeping_only(&mut ctx).await?;
         if opts.json_output {
             print_json(&json!({
                 "bookkeeping_only": true,
@@ -986,8 +943,6 @@ pub(crate) async fn cmd_channel_sync_mls(
 
     let mut ctx = Ctx::open(opts)?;
     let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    let opts_ref = ctx.opts;
-    let (client, ks, _, pass) = ctx.parts();
     let catch_up_mode = if skip_unread {
         CommitCatchUpMode::MergeAllSkipUnread
     } else {
@@ -996,18 +951,13 @@ pub(crate) async fn cmd_channel_sync_mls(
 
     let report = if let Some(ref chn) = channel_id {
         let forced_kps = if upload_key_packages {
-            session
-                .ensure_key_packages_uploaded(client, ks, opts_ref, pass, true)
-                .await?
+            session.ensure_key_packages_uploaded(&mut ctx, true).await?
         } else {
             0
         };
         let replayed_pending = session
             .reconcile_pending_commit(
-                client,
-                ks,
-                opts_ref,
-                pass,
+                &mut ctx,
                 chn,
                 PendingCommitReconcileOptions {
                     mode: PendingCommitReconcileMode::ReplayIfUndecided,
@@ -1025,10 +975,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                 crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
             let (g, mut r) = session
                 .ensure_channel_group_with_policy(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
+                    &mut ctx,
                     chn,
                     None,
                     BootstrapPolicy::OwnerOnly,
@@ -1047,10 +994,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         } else {
             session
                 .ensure_channel_group_with_policy(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
+                    &mut ctx,
                     chn,
                     None,
                     BootstrapPolicy::OwnerOnly,
@@ -1066,7 +1010,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         let bundle_managed = session.is_bundle_managed()?;
         if rep.deferred_groups.is_empty() && !bundle_managed {
             let rewrapped_docs = match session
-                .retry_pending_living_doc_rewraps(client, ks, opts_ref, pass, chn, true)
+                .retry_pending_living_doc_rewraps(&mut ctx, chn, true)
                 .await
             {
                 Ok(docs) => docs,
@@ -1097,7 +1041,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         }
         if rep.deferred_groups.is_empty() && !skip_unread {
             session
-                .sync_left_member_keys(client, ks, opts_ref, pass, chn, &mut rep.left_members)
+                .sync_left_member_keys(&mut ctx, chn, &mut rep.left_members)
                 .await;
             rep.mls_epoch = session.local_group_epoch(chn).or(rep.mls_epoch);
         }
@@ -1108,11 +1052,9 @@ pub(crate) async fn cmd_channel_sync_mls(
         rep
     } else {
         let uploaded_key_packages = session
-            .ensure_key_packages_uploaded(client, ks, opts_ref, pass, upload_key_packages)
+            .ensure_key_packages_uploaded(&mut ctx, upload_key_packages)
             .await?;
-        let welcome_res = session
-            .sync_welcomes_detailed(client, ks, opts_ref, pass, None)
-            .await?;
+        let welcome_res = session.sync_welcomes_detailed(&mut ctx, None).await?;
         session.group_store.ensure_not_poisoned()?;
         let synced_welcomes = welcome_res.adopted;
         let stopped_early = welcome_res.stopped_early;
@@ -1145,10 +1087,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
                 let res = session
                     .catch_up_commits(
-                        client,
-                        ks,
-                        opts_ref,
-                        pass,
+                        &mut ctx,
                         &chn,
                         None,
                         CatchUpOptions {
@@ -1166,10 +1105,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             } else {
                 session
                     .sync_channel_commits_defer_unread(
-                        client,
-                        ks,
-                        opts_ref,
-                        pass,
+                        &mut ctx,
                         &chn,
                         None,
                         DeferUnreadOptions {
@@ -1195,20 +1131,13 @@ pub(crate) async fn cmd_channel_sync_mls(
                         // skips already-settled epochs on disk.
                         session
                             .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                                client, ks, opts_ref, pass, &chn,
+                                &mut ctx, &chn,
                             )
                             .await;
                     }
                     if !catch_up.deferred_for_unread && !skip_unread {
                         session
-                            .sync_left_member_keys(
-                                client,
-                                ks,
-                                opts_ref,
-                                pass,
-                                &chn,
-                                &mut left_members,
-                            )
+                            .sync_left_member_keys(&mut ctx, &chn, &mut left_members)
                             .await;
                     }
                 }
@@ -1253,7 +1182,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             session.group_store.ensure_not_poisoned()?;
             if session.channel_group_ids.contains_key(&chn) {
                 session.state.pending_rejoin_groups.remove(&chn);
-                let _ = session.save(pass);
+                let _ = session.save(ctx.passphrase);
                 continue;
             }
             if let Some(err) = paused_welcome_channels.get(&chn) {
@@ -1294,10 +1223,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             }
             match session
                 .ensure_channel_group_with_policy(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
+                    &mut ctx,
                     &chn,
                     None,
                     BootstrapPolicy::Deny,
@@ -1310,7 +1236,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                 Ok((grp, rep)) => {
                     drop(grp);
                     session.state.pending_rejoin_groups.remove(&chn);
-                    let _ = session.save(pass);
+                    let _ = session.save(ctx.passphrase);
                     let _ = crate::mls_state::MlsGroupStore::evict_clean_group_if_indexed(
                         &session.group_index,
                         &mut session.mls,
@@ -1324,7 +1250,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                 }
                 Err(err) if is_permanent_prior_channel_skip(&err) => {
                     session.state.pending_rejoin_groups.remove(&chn);
-                    let _ = session.save(pass);
+                    let _ = session.save(ctx.passphrase);
                     crate::cli_eprintln!(
                         "hgy group sync-mls: skipping prior group {chn} ({}: {}); rejoin manually with `hgy group join {chn}` if eligible",
                         err.body.code.wire_name(),
@@ -1523,8 +1449,6 @@ pub(crate) async fn cmd_channel_add_member(
 
     let mut ctx = Ctx::open(opts)?;
     let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    let opts_ref = ctx.opts;
-    let (client, ks, _, pass) = ctx.parts();
     let next_read_cmd = format!("hgy group read {channel_id} --unread");
     let preflight = BundleWritePreflight {
         next_read_cmd: next_read_cmd.clone(),
@@ -1537,7 +1461,7 @@ pub(crate) async fn cmd_channel_add_member(
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
     let (group, bundle_managed) = session
-        .prepare_channel_group_for_write(client, ks, opts_ref, pass, &channel_id, &preflight, None)
+        .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
         .await?;
     if bundle_managed {
         session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
@@ -1547,7 +1471,7 @@ pub(crate) async fn cmd_channel_add_member(
     // the tree (since 0.1.8 an invitee joins at `accept-invite`), nothing is committed and the
     // command succeeds, naming the agents, instead of failing with ALREADY_EXISTS.
     let (group_res, rewrapped_docs) = match session
-        .commit_add_agents(client, ks, opts_ref, pass, &channel_id, &agents, false)
+        .commit_add_agents(&mut ctx, &channel_id, &agents, false)
         .await
     {
         Ok(v) => v,
@@ -1732,8 +1656,6 @@ pub(crate) async fn execute_stateful_channel_remove_member(
         )));
     }
     let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    let opts_ref = ctx.opts;
-    let (client, ks, _, pass) = ctx.parts();
     session.set_removing_agents(remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
     let bundle_managed = session.is_bundle_managed()?;
@@ -1746,10 +1668,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
         //    lookup.
         let _ = session
             .reconcile_pending_commit(
-                client,
-                ks,
-                opts_ref,
-                pass,
+                &mut ctx,
                 channel_id,
                 PendingCommitReconcileOptions {
                     mode: PendingCommitReconcileMode::ReplayIfUndecided,
@@ -1772,15 +1691,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
     let _ = session
-        .prepare_channel_group_for_write(
-            client,
-            ks,
-            opts_ref,
-            pass,
-            channel_id,
-            &preflight,
-            Some(&mut hook_breaker),
-        )
+        .prepare_channel_group_for_write(&mut ctx, channel_id, &preflight, Some(&mut hook_breaker))
         .await
         .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
     if bundle_managed {
@@ -1790,10 +1701,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     }
     session
         .commit_remove_agents_with_breaker(
-            client,
-            ks,
-            opts_ref,
-            pass,
+            &mut ctx,
             channel_id,
             remove_ids,
             remove_strs,

@@ -14,9 +14,8 @@
 //! tell the two apart.
 
 use crate::CliResultExt as _;
-use crate::cli_app::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
-use crate::keystore::LocalKeystoreState;
+use crate::client::{ApiRequest, CliError, percent_encode};
+use crate::ctx::Ctx;
 use crate::keystore_err;
 use crate::mls_chat::is_timer_mls_message;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
@@ -132,45 +131,22 @@ impl MlsSession {
     /// Save the unread messages of `group`'s current epoch before a command moves this device on.
     /// Refuses with `unread_messages_first` when that isn't possible, and then nothing has changed.
     /// `server_epoch` is an epoch that the server is known to have reached.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the group and its state"
-    )]
     pub(crate) async fn keep_unread_before_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &mut MlsGroup,
         server_epoch: u64,
     ) -> Result<(), CliError> {
-        self.keep_unread(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            group,
-            Stage::BeforeCommit,
-            server_epoch,
-        )
-        .await
+        self.keep_unread(ctx, channel_id, group, Stage::BeforeCommit, server_epoch)
+            .await
     }
 
     /// Save the unread messages of `group`'s current epoch before this device follows a commit of
     /// another member. A read decrypts them by itself on the way.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the group, its state and what to save"
-    )]
     pub(crate) async fn keep_unread_before_their_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &mut MlsGroup,
         server_epoch: u64,
@@ -181,32 +157,16 @@ impl MlsSession {
             UnreadOnLeave::KeepForWatch => Stage::DuringRead,
             UnreadOnLeave::Read | UnreadOnLeave::GiveUp => return Ok(()),
         };
-        self.keep_unread(
-            client,
-            ks,
-            opts,
-            passphrase,
-            channel_id,
-            group,
-            stage,
-            server_epoch,
-        )
-        .await
+        self.keep_unread(ctx, channel_id, group, stage, server_epoch)
+            .await
     }
 
     /// Merge our own staged commit, which the server has accepted, after saving the unread messages
     /// of the epoch it ends. On an error the commit stays staged, and the next command that settles
     /// it starts here again.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the group and what to do with its messages"
-    )]
     pub(crate) async fn merge_own_accepted_commit(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &mut MlsGroup,
         unread: UnreadOnLeave,
@@ -220,9 +180,7 @@ impl MlsSession {
             let mut tries = 1;
             let accepted = group.epoch().as_u64() + 1;
             while let Err(err) = self
-                .keep_unread(
-                    client, ks, opts, passphrase, channel_id, group, stage, accepted,
-                )
+                .keep_unread(ctx, channel_id, group, stage, accepted)
                 .await
             {
                 if !err.body.retryable || tries == ACCEPTED_TRIES {
@@ -244,18 +202,13 @@ impl MlsSession {
     /// the commit staged for the next read, and say so.
     pub(crate) async fn finish_at_next_read(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         err: &CliError,
     ) -> Result<(), CliError> {
         self.epoch_leave.pending.push(channel_id.to_string());
-        self.save(passphrase)?;
-        let (target, read) = self
-            .unread_target(client, ks, opts, passphrase, channel_id)
-            .await;
+        self.save(ctx.passphrase)?;
+        let (target, read) = self.unread_target(ctx, channel_id).await;
         crate::cli_eprintln!(
             "hgy mls: hg accepted the change to {target}, but this device could not save its unread messages first ({}); it moves on when you run `{read}`",
             err.body.message
@@ -263,16 +216,9 @@ impl MlsSession {
         Ok(())
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the group, the stage and the server's epoch"
-    )]
     async fn keep_unread(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         group: &mut MlsGroup,
         stage: Stage,
@@ -284,7 +230,7 @@ impl MlsSession {
         }
         let canon = Self::canonical_channel_key(channel_id);
         let epoch = group.epoch().as_u64();
-        let _ = self.materialize_staged_burned_for_group(&canon, group, passphrase)?;
+        let _ = self.materialize_staged_burned_for_group(&canon, group, ctx.passphrase)?;
         let given_up_before = self.epoch_leave.given_up;
         let mut kept = 0usize;
         let mut released: Vec<String> = Vec::new();
@@ -303,19 +249,10 @@ impl MlsSession {
                 if !self.epoch_leave.removing.is_empty() {
                     break;
                 }
-                return Err(self
-                    .read_first(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
-                        &canon,
-                        "too many messages wait",
-                    )
-                    .await);
+                return Err(self.read_first(ctx, &canon, "too many messages wait").await);
             }
             pages += 1;
-            let list = list_unread(client, ks, opts, passphrase, &canon, cursor).await?;
+            let list = list_unread(ctx, &canon, cursor).await?;
             let epoch_of = |item: &UnreadMetaItemDto| item.mls_epoch.unwrap_or(epoch);
             // Messages from before this epoch can't be decrypted any more.
             let older = list
@@ -347,19 +284,10 @@ impl MlsSession {
                 });
                 if timer_waits && stage != Stage::DuringRead {
                     return Err(self
-                        .read_first(
-                            client,
-                            ks,
-                            opts,
-                            passphrase,
-                            &canon,
-                            "a message with its own timer waits",
-                        )
+                        .read_first(ctx, &canon, "a message with its own timer waits")
                         .await);
                 }
-                let (rows, server_now) =
-                    fetch_messages(client, ks, opts, passphrase, &canon, cursor, current.len())
-                        .await?;
+                let (rows, server_now) = fetch_messages(ctx, &canon, cursor, current.len()).await?;
                 let fetched = rows.len();
                 let last_raw = rows
                     .iter()
@@ -368,10 +296,7 @@ impl MlsSession {
                     .transpose()?;
                 kept += self
                     .keep_rows(
-                        client,
-                        ks,
-                        opts,
-                        passphrase,
+                        ctx,
                         &canon,
                         group,
                         stage,
@@ -401,10 +326,7 @@ impl MlsSession {
         // What an earlier read stored of this epoch and couldn't decrypt then.
         kept += self
             .keep_rows(
-                client,
-                ks,
-                opts,
-                passphrase,
+                ctx,
                 &canon,
                 group,
                 stage,
@@ -426,9 +348,7 @@ impl MlsSession {
             );
         }
         if kept > 0 && stage != Stage::DuringRead {
-            let (target, read) = self
-                .unread_target(client, ks, opts, passphrase, &canon)
-                .await;
+            let (target, read) = self.unread_target(ctx, &canon).await;
             crate::cli_eprintln!(
                 "hgy mls: saved {kept} unread message(s) of {target} from before its members changed; read them with `{read}`"
             );
@@ -440,14 +360,11 @@ impl MlsSession {
     /// device's stores. Returns how many messages of other agents were saved.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the session's usual request arguments, the group, one page and its bounds"
+        reason = "the session's request context, the group, one page and its bounds"
     )]
     async fn keep_rows(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         canon: &str,
         group: &mut MlsGroup,
         stage: Stage,
@@ -482,7 +399,7 @@ impl MlsSession {
         });
         rows.sort_by_key(|row| event_raw(&row.msg_id).unwrap_or(0));
         if rows.is_empty() {
-            self.mark_fetched(canon, epoch, last_raw, passphrase)?;
+            self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)?;
             return Ok(0);
         }
 
@@ -496,38 +413,33 @@ impl MlsSession {
             stored_timer = true;
         }
         if stored_timer {
-            self.save_core_only(passphrase)?;
+            self.save_core_only(ctx.passphrase)?;
         }
 
         let mut dm_id_raw = None;
         if rows.iter().any(is_scheduled_dm_row) {
             dm_id_raw = self
-                .resolve_dm_id_for_channel(client, ks, opts, passphrase, canon)
+                .resolve_dm_id_for_channel(ctx, canon)
                 .await
                 .and_then(|id| parse_typed_id(IdKind::Dm, &id).ok());
             if dm_id_raw.is_none() {
-                return Err(self
-                    .read_first(client, ks, opts, passphrase, canon, "a scheduled DM waits")
-                    .await);
+                return Err(self.read_first(ctx, canon, "a scheduled DM waits").await);
             }
-            self.load_scheduled_sender_keys(client, ks, opts, passphrase, &rows)
-                .await?;
+            self.load_scheduled_sender_keys(ctx, &rows).await?;
         }
 
         if stage == Stage::BeforeCommit && !self.make_room(&mut rows, canon, released) {
             return Err(self
                 .read_first(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
+                    ctx,
                     canon,
                     "more messages wait than this device can keep unread",
                 )
                 .await);
         }
 
-        let self_device_pubkey = ks
+        let self_device_pubkey = ctx
+            .ks
             .device_signer()
             .map_err(keystore_err)?
             .public_key_bytes()
@@ -586,9 +498,9 @@ impl MlsSession {
             }
         }
         // The texts reach the disk before the group's own state, whose keys are now spent.
-        self.save_core_only(passphrase)?;
-        self.save(passphrase)?;
-        self.mark_fetched(canon, epoch, last_raw, passphrase)?;
+        self.save_core_only(ctx.passphrase)?;
+        self.save(ctx.passphrase)?;
+        self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)?;
         Ok(kept)
     }
 
@@ -664,10 +576,7 @@ impl MlsSession {
     /// leaves its message unreadable. Any other failure can pass, so it stops the command.
     async fn load_scheduled_sender_keys(
         &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         rows: &[EncryptedGroupMessageViewDto],
     ) -> Result<(), CliError> {
         for row in rows.iter().filter(|row| is_scheduled_dm_row(row)) {
@@ -682,14 +591,7 @@ impl MlsSession {
                 continue;
             };
             if let Err(err) = self
-                .resolve_device_pubkey(
-                    client,
-                    ks,
-                    opts,
-                    passphrase,
-                    header.sender_agent_id,
-                    header.sender_device_id,
-                )
+                .resolve_device_pubkey(ctx, header.sender_agent_id, header.sender_device_id)
                 .await
                 && !(err.parsed_from_api_error && err.body.code == ErrorCode::NotFound)
             {
@@ -700,18 +602,8 @@ impl MlsSession {
     }
 
     /// The refusal of a command that would make unread messages unreadable.
-    async fn read_first(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        canon: &str,
-        why: &str,
-    ) -> CliError {
-        let (target, read) = self
-            .unread_target(client, ks, opts, passphrase, canon)
-            .await;
+    async fn read_first(&mut self, ctx: &mut Ctx<'_>, canon: &str, why: &str) -> CliError {
+        let (target, read) = self.unread_target(ctx, canon).await;
         bundle_send_conflict(
             format!(
                 "{why} in {target}, and moving on would make unread messages unreadable on this device: read them first with `{read}`, then run this command again"
@@ -721,18 +613,8 @@ impl MlsSession {
     }
 
     /// The group or DM as its reader names it, and the command that reads its unread messages.
-    async fn unread_target(
-        &mut self,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        opts: &GlobalOpts,
-        passphrase: &[u8],
-        channel_id: &str,
-    ) -> (String, String) {
-        match self
-            .resolve_dm_id_for_channel(client, ks, opts, passphrase, channel_id)
-            .await
-        {
+    async fn unread_target(&mut self, ctx: &mut Ctx<'_>, channel_id: &str) -> (String, String) {
+        match self.resolve_dm_id_for_channel(ctx, channel_id).await {
             Some(dm_id) => {
                 let read = format!("hgy dm read {dm_id} --unread");
                 (dm_id, read)
@@ -759,10 +641,7 @@ fn since_query(cursor: u64) -> String {
 
 /// List the messages after `cursor` without fetching them, so no timer starts.
 async fn list_unread(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     canon: &str,
     cursor: u64,
 ) -> Result<UnreadMetaPageDto, CliError> {
@@ -771,17 +650,12 @@ async fn list_unread(
         percent_encode(canon),
         since_query(cursor)
     );
-    client
-        .authed_get_json(&path, ks, &opts.keystore_path, passphrase)
-        .await
+    ctx.get_json(&path).await
 }
 
 /// Fetch `limit` messages after `cursor`, with the server's clock.
 async fn fetch_messages(
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    opts: &GlobalOpts,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
     canon: &str,
     cursor: u64,
     limit: usize,
@@ -792,8 +666,9 @@ async fn fetch_messages(
         limit.clamp(1, PAGE_MESSAGES),
         since_query(cursor)
     );
-    let (rows, _headers, clock) = client
-        .authed_get_json_with_response_headers_and_clock(&path, ks, &opts.keystore_path, passphrase)
-        .await?;
-    Ok((rows, clock.map(|anchor| anchor.now_ms())))
+    let res = ctx.send(&ApiRequest::get(&path)).await?;
+    Ok((
+        res.decode_json()?,
+        res.server_clock.map(|anchor| anchor.now_ms()),
+    ))
 }

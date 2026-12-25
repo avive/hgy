@@ -1435,9 +1435,8 @@ async fn run_replay_dlq(
     // rows stay for the next replay.
     let mut mutes: Option<Result<InboxFilterEngine, String>> = None;
     if any_mls && !mls.no_filter {
-        let (client, ks, ks_path, pass) = mls.ctx.parts();
         mutes = Some(
-            InboxFilterEngine::load(agent_id.to_string(), client, ks, ks_path, pass)
+            InboxFilterEngine::load(agent_id.to_string(), mls.ctx)
                 .await
                 .map_err(|e| e.body.message),
         );
@@ -3052,15 +3051,10 @@ async fn cmd_watch_inner(
     // Ensure this device has published/healthy PQ-MLS KeyPackages before entering the SSE loop so
     // peers can start encrypted DMs while `hgy watch` is running. Best-effort for ordinary server
     // or local MLS issues, but never swallow a terminal proxy refusal / invalid proxy config.
+    if let Err(err) = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await
+        && err.is_non_retryable_network_error()
     {
-        let (client, ks, _, pass_ref) = ctx.parts();
-        if let Err(err) =
-            crate::mls_sync::MlsSession::ensure_key_packages_best_effort(opts, client, ks, pass_ref)
-                .await
-            && err.is_non_retryable_network_error()
-        {
-            return Err(err);
-        }
+        return Err(err);
     }
     // Prune deleted/orphaned seller keys from the encrypted `item_keys` slot at startup (Doc 06 §4).
     if let Err(err) = crate::cmd_item::keys_slot::prune_item_keys_slot(&mut ctx).await
@@ -3072,8 +3066,7 @@ async fn cmd_watch_inner(
     let filter_engine = if no_filter {
         None
     } else {
-        let (client, ks, ks_path, pass_ref) = ctx.parts();
-        Some(InboxFilterEngine::load(agent_id.clone(), client, ks, ks_path, pass_ref).await?)
+        Some(InboxFilterEngine::load(agent_id.clone(), &mut ctx).await?)
     };
 
     opts.emit_no_owner_floor_warning_once();

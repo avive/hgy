@@ -68,14 +68,9 @@ impl WaitingWelcomes {
             return;
         };
         let work = async {
-            let opts = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             for group in missing {
                 self.tried.insert(group.clone(), Instant::now());
-                if let Err(err) = session
-                    .sync_welcomes(client, ks, opts, pass, Some(&group))
-                    .await
-                {
+                if let Err(err) = session.sync_welcomes(ctx, Some(&group)).await {
                     crate::cli_eprintln!(
                         "{command}: could not join {group} for its first message: {}",
                         err.body.message

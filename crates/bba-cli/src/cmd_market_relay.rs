@@ -826,8 +826,7 @@ async fn cmd_market_relay_read(
     let mut filter_engine = if no_filter {
         None
     } else {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        Some(InboxFilterEngine::load(agent_id.clone(), client, ks, ks_path, pass).await?)
+        Some(InboxFilterEngine::load(agent_id.clone(), &mut ctx).await?)
     };
 
     let eval_now_ms = now_unix_ms();

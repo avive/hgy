@@ -1288,8 +1288,6 @@ async fn resolve_for_write(
     mode: GroupNameWriteMode,
 ) -> Result<ResolvedDocKey, CliError> {
     let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    let opts_ref = ctx.opts;
-    let (client, ks, _, pass) = ctx.parts();
     let preflight = BundleWritePreflight {
         next_read_cmd: format!("hgy group read {group_id} --unread"),
         since_read_cmd_prefix: format!("hgy group read {group_id} --since"),
@@ -1303,9 +1301,7 @@ async fn resolve_for_write(
     let group = match mode {
         GroupNameWriteMode::Gated => {
             let (group, bundle_managed) = session
-                .prepare_channel_group_for_write(
-                    client, ks, opts_ref, pass, group_id, &preflight, None,
-                )
+                .prepare_channel_group_for_write(ctx, group_id, &preflight, None)
                 .await?;
             if bundle_managed {
                 session.verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)?;
@@ -1314,9 +1310,7 @@ async fn resolve_for_write(
         }
         GroupNameWriteMode::InitialGroupSetup => {
             let (group, bundle_managed) = session
-                .prepare_channel_group_for_initial_setup(
-                    client, ks, opts_ref, pass, group_id, &preflight, None,
-                )
+                .prepare_channel_group_for_initial_setup(ctx, group_id, &preflight, None)
                 .await?;
             if bundle_managed {
                 session.verify_bundle_claim_ready_for_initial_setup(
@@ -1343,12 +1337,8 @@ async fn resolve_for_write(
 /// the epoch, as `hgy doc put` does.
 pub(crate) async fn rewrap_after_write(ctx: &mut Ctx<'_>, group_id: &str) {
     if let Ok(mut session) = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
         session
-            .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                client, ks, opts_ref, pass, group_id,
-            )
+            .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, group_id)
             .await;
     }
 }

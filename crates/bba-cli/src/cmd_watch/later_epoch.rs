@@ -74,11 +74,15 @@ impl WatchRun<'_> {
         mls_batch: &mut MlsReadOnlyBatch,
     ) -> bool {
         let deadline = Instant::now() + TIME_LIMIT;
-        let opts = self.ctx.opts;
-        let (client, ks, _, pass) = self.ctx.parts();
+        let ctx = &mut self.ctx;
         let work = Box::pin(async {
-            let Some(mut session) =
-                MlsSession::open_if_exists_async(opts, ks, pass, Some(TIME_LIMIT)).await?
+            let Some(mut session) = MlsSession::open_if_exists_async(
+                ctx.opts,
+                &ctx.ks,
+                ctx.passphrase,
+                Some(TIME_LIMIT),
+            )
+            .await?
             else {
                 return Ok(());
             };
@@ -90,10 +94,7 @@ impl WatchRun<'_> {
             };
             session
                 .catch_up_commits_with_epoch_hook(
-                    client,
-                    ks,
-                    opts,
-                    pass,
+                    ctx,
                     group_id,
                     None,
                     Some(epoch),

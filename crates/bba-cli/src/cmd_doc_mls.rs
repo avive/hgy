@@ -77,7 +77,6 @@ pub(crate) async fn resolve_doc_key_and_session(
     // No explicit key file/env provided: derive via `MLS-Exporter` from `~/.hgy/mls-state.enc`!
     let opts = ctx.opts;
     let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
-    let (client, ks, _, passphrase) = ctx.parts();
     let group = if catch_up_mode == CommitCatchUpMode::MergeAll {
         let preflight = BundleWritePreflight {
             next_read_cmd: format!("hgy group read {channel} --unread"),
@@ -94,9 +93,7 @@ pub(crate) async fn resolve_doc_key_and_session(
             non_bundle_catch_up_mode: catch_up_mode,
         };
         let (group, bundle_managed) = session
-            .prepare_channel_group_for_write(
-                client, ks, opts, passphrase, channel, &preflight, None,
-            )
+            .prepare_channel_group_for_write(ctx, channel, &preflight, None)
             .await?;
         if bundle_managed {
             session.verify_bundle_claim_ready_to_write(channel, &preflight.next_read_cmd)?;
@@ -106,10 +103,7 @@ pub(crate) async fn resolve_doc_key_and_session(
     } else {
         let (group, _rep) = session
             .ensure_channel_group_with_policy(
-                client,
-                ks,
-                opts,
-                passphrase,
+                ctx,
                 channel,
                 None,
                 if allow_bootstrap {
@@ -429,11 +423,8 @@ pub(crate) async fn execute_doc_rollback(
     }
     let _ = std::io::Write::flush(&mut std::io::stdout());
     if let Some(ref mut session) = resolved.session {
-        let (client, ks, _, passphrase) = ctx.parts();
         session
-            .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                client, ks, opts, passphrase, channel,
-            )
+            .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, channel)
             .await;
     }
     Ok(())

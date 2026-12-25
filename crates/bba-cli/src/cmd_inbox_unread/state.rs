@@ -12,7 +12,8 @@
 
 use crate::GlobalOpts;
 use crate::blocking_io::run_blocking;
-use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
+use crate::client::{AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
+use crate::ctx::Ctx;
 #[cfg(unix)]
 use crate::hooks_config::current_effective_uid;
 use crate::hooks_config::{WatchDaemonConfig, resolve_hgy_home_dir};
@@ -2434,12 +2435,10 @@ impl UnreadCursorPlan {
 /// Send the commits request of an [`UnreadCursorPlan`] on its own.
 pub(crate) async fn fetch_commits_check(
     request: Option<AuthedGetSpec<'_>>,
-    client: &BbaHttpClient,
-    ks: &mut LocalKeystoreState,
-    ks_path: &Path,
-    passphrase: &[u8],
+    ctx: &mut Ctx<'_>,
 ) -> Option<Result<RawHttpJsonResponse, CliError>> {
     let spec = request?;
+    let (client, ks, ks_path, passphrase) = ctx.parts();
     match client
         .authed_get_raw_batch(&[spec], ks, ks_path, passphrase)
         .await
@@ -2452,19 +2451,16 @@ pub(crate) async fn fetch_commits_check(
 /// Resolve the `--unread` cursor before a read of several pages (`--latest`), which opens its own
 /// MLS session for every page. Releases the MLS state before the request.
 pub(crate) async fn resolve_unread_cursor(
-    opts: &GlobalOpts,
-    ks: &mut LocalKeystoreState,
-    passphrase: &[u8],
-    client: &BbaHttpClient,
+    ctx: &mut Ctx<'_>,
     group_id: &str,
     ack_event_id: &str,
 ) -> Result<Option<String>, CliError> {
     let group_id_owned = group_id.to_string();
     let ack_event_id_owned = ack_event_id.to_string();
     let Some(plan) = MlsSession::with_existing_async(
-        opts,
-        ks,
-        passphrase,
+        ctx.opts,
+        &ctx.ks,
+        ctx.passphrase,
         None,
         "resolve unread cursor",
         move |session, _| {
@@ -2481,8 +2477,7 @@ pub(crate) async fn resolve_unread_cursor(
     else {
         return Ok(None);
     };
-    let commits =
-        fetch_commits_check(plan.request(), client, ks, &opts.keystore_path, passphrase).await;
+    let commits = fetch_commits_check(plan.request(), ctx).await;
     plan.decide(commits)
 }
 

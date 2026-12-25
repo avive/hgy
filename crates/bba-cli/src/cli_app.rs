@@ -5,7 +5,7 @@
 
 mod signup_pending;
 
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 #[cfg(feature = "test-doubles")]
@@ -5049,10 +5049,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // raw newlines or breaks the single-line JSON stderr contract under `--json`.
     if !defer_key_packages {
         let mut ctx = Ctx::from_parts(opts, pass, client, updated_ks);
-        let (client, ks, _, pass) = ctx.parts();
-        if let Err(kp_err) =
-            mls_sync::MlsSession::ensure_key_packages_best_effort(opts, client, ks, pass).await
-        {
+        if let Err(kp_err) = mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await {
             let safe_code = kp_err.body.code.wire_name();
             let safe_detail: String = kp_err
                 .body
@@ -6347,11 +6344,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     let mut filter_engine = if no_filter && !run_hooks {
         None
     } else {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        Some(
-            inbox_filter::InboxFilterEngine::load(agent_id.clone(), client, ks, ks_path, pass)
-                .await?,
-        )
+        Some(inbox_filter::InboxFilterEngine::load(agent_id.clone(), &mut ctx).await?)
     };
     const MAX_INBOX_FOLLOW_PAGES: usize = 32;
     let mut items: Vec<SealedInboxItemDto> = Vec::new();
@@ -6453,14 +6446,13 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             if let Some(ref s) = cur_since {
                 path.push_str(&format!("&since={}", percent_encode(s)));
             }
-            let page_res = {
-                let (client, ks, ks_path, pass) = ctx.parts();
-                client
-                    .authed_get_json_with_response_headers_and_clock::<Vec<SealedInboxItemDto>>(
-                        &path, ks, ks_path, pass,
-                    )
-                    .await
-            };
+            let page_res = ctx.send(&ApiRequest::get(&path)).await.and_then(|res| {
+                Ok((
+                    res.decode_json::<Vec<SealedInboxItemDto>>()?,
+                    res.headers,
+                    res.server_clock,
+                ))
+            });
             let (page_items, headers, page_clock) = match page_res {
                 Ok(res) => res,
                 Err(err)
@@ -8505,10 +8497,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     // Opportunistically publish or top up PQ-MLS KeyPackages while already talking to the server
     // so peers can initiate encrypted DMs without extra setup.
-    {
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = mls_sync::MlsSession::ensure_key_packages_best_effort(opts, client, ks, pass).await;
-    }
+    let _ = mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
 
     // Recheck all tracked recovery deadlines immediately before JSON serialization / text
     // emission so an item whose server expiry passed while async decryption, `[post_decrypt]`,
@@ -8788,8 +8777,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
         return Err(err);
     }
-    let (client, ks, _, pass) = ctx.parts();
-    mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(opts, client, ks, pass).await;
+    mls_sync::MlsSession::best_effort_auto_reseal_channels_from_inbox(&mut ctx).await;
     Ok(())
 }
 

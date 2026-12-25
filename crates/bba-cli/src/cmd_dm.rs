@@ -612,14 +612,7 @@ async fn open_dm_with_opening_message(
     if let Some(ref mut resv) = pre_pay_resv {
         resv.confirm_accepted()?;
     }
-    {
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts_ref, client, ks, pass,
-        )
-        .await;
-    }
+    let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
     if opts.json_output {
         let resp = frame_dm_view(resp, opts.unsafe_raw)?;
         let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
@@ -880,14 +873,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
 
     // Renew KeyPackages BEFORE taking the read-only local snapshot and screening disappearing
     // previews so a slow network call never delays output past a disappearing deadline.
-    {
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts_ref, client, ks, pass,
-        )
-        .await;
-    }
+    let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
 
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
     let self_wallet = if !all_dms.is_empty() {
@@ -1313,12 +1299,7 @@ async fn cmd_dm_action(
         .await;
     }
     if action == DmRequestAction::Accept {
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(
-            opts_ref, client, ks, pass,
-        )
-        .await;
+        let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
     }
     if opts.json_output {
         let resp = frame_dm_view(resp, opts.unsafe_raw)?;

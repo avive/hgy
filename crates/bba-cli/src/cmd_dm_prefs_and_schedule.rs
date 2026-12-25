@@ -349,8 +349,8 @@ pub(crate) async fn cmd_dm_schedule(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)?;
 
-    let (client, ks, ks_path, pass) = ctx.parts();
-    let mut session = MlsSession::open(opts, ks, pass)?;
+    let pass = ctx.passphrase;
+    let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
     let payload_sha384 = sha384(&payload_bytes).to_vec();
 
     // Check any persisted idempotent request BEFORE hitting the network (`resolve_active_dm_target`)
@@ -437,17 +437,14 @@ pub(crate) async fn cmd_dm_schedule(
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
     let (mut group, bundle_managed) = session
-        .prepare_channel_group_for_write(client, ks, opts, pass, &channel_id, &preflight, None)
+        .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
         .await?;
     session.refuse_if_unsettled_removal_commit(&channel_id, "dm schedule")?;
 
     if !MlsSession::group_has_agent_leaf(&group, peer_raw) {
         let _ = session
             .commit_add_agents(
-                client,
-                ks,
-                opts,
-                pass,
+                &mut ctx,
                 &channel_id,
                 std::slice::from_ref(&peer_agent_id),
                 true,
@@ -488,7 +485,7 @@ pub(crate) async fn cmd_dm_schedule(
                 ));
             }
             let cur_epoch = group.epoch().as_u64();
-            let dev_signer = ks.device_signer().map_err(keystore_err)?;
+            let dev_signer = ctx.ks.device_signer().map_err(keystore_err)?;
             // Seal with self-contained epoch-bound RFC 9420 `MLS-Exporter("bba-scheduled-dm-v1")`
             // (`BBASDM02`) + inner ML-DSA-87 device signature so scheduled DMs NEVER advance or
             // share OpenMLS's live same-epoch sender ratchet and remain verifiable/decryptable
@@ -519,7 +516,7 @@ pub(crate) async fn cmd_dm_schedule(
                 ..Default::default()
             };
             sign_request_with_device(
-                ks,
+                &ctx.ks,
                 &mut req,
                 &ScheduleDmContext {
                     agent_id: self_agent_raw,
@@ -560,8 +557,8 @@ pub(crate) async fn cmd_dm_schedule(
         };
 
         let schedule = ApiRequest::post_bytes(&path, &req_bytes).headers(&header_refs);
-        let post_res: Result<(ScheduledDmViewDto, _), CliError> = client
-            .send_authed(&schedule, ks, ks_path, pass)
+        let post_res: Result<(ScheduledDmViewDto, _), CliError> = ctx
+            .send(&schedule)
             .await
             .and_then(|res| Ok((res.decode_json()?, res.server_clock)));
         match post_res {
@@ -655,10 +652,7 @@ pub(crate) async fn cmd_dm_schedule(
             {
                 if let Err(catch_err) = session
                     .catch_up_commits(
-                        client,
-                        ks,
-                        opts,
-                        pass,
+                        &mut ctx,
                         &channel_id,
                         Some(peer_raw),
                         CatchUpOptions::default(),

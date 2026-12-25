@@ -20,7 +20,6 @@ use bba_proto::{
 use bba_safety::normalize_single_tag;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize as _, Zeroizing};
 
@@ -205,14 +204,8 @@ impl InboxFilterEngine {
 
     /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
     /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
-    pub async fn load(
-        self_agent_id: String,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
-    ) -> Result<Self, CliError> {
-        Self::load_with_extra_get(self_agent_id, client, ks, ks_path, pass, None)
+    pub async fn load(self_agent_id: String, ctx: &mut Ctx<'_>) -> Result<Self, CliError> {
+        Self::load_with_extra_get(self_agent_id, ctx, None)
             .await
             .map(|(engine, _)| engine)
     }
@@ -221,12 +214,10 @@ impl InboxFilterEngine {
     /// there never fails the load.
     pub(crate) async fn load_with_extra_get(
         self_agent_id: String,
-        client: &BbaHttpClient,
-        ks: &mut LocalKeystoreState,
-        ks_path: &Path,
-        pass: &[u8],
+        ctx: &mut Ctx<'_>,
         extra: Option<AuthedGetSpec<'_>>,
     ) -> Result<(Self, Option<Result<RawHttpJsonResponse, CliError>>), CliError> {
+        let (client, ks, ks_path, pass) = ctx.parts();
         let _ = ks.agent_id.as_deref().ok_or_else(|| {
             CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
         })?;

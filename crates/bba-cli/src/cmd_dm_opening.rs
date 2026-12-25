@@ -531,8 +531,7 @@ pub(crate) async fn render_pending_dm_read(
     let filter_engine = if no_filter {
         None
     } else {
-        let (client, ks, ks_path, pass) = ctx.parts();
-        Some(InboxFilterEngine::load(self_agent, client, ks, ks_path, pass).await?)
+        Some(InboxFilterEngine::load(self_agent, &mut ctx).await?)
     };
     let now_ms = crate::mls_sync::now_unix_ms();
     let self_wallet = {

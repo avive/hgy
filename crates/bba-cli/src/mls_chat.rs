@@ -13,8 +13,9 @@
 //!   catch-up retry loop.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
+use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::load_keystore;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
@@ -387,18 +388,9 @@ struct GroupRoster {
 
 /// Read `channel_id`'s roster for naming who can't read a send. Best effort: if the group can't
 /// be read from the server, `None`, and nobody is named.
-async fn fetch_group_roster(
-    client: &BbaHttpClient,
-    ks: &mut crate::keystore::LocalKeystoreState,
-    opts: &GlobalOpts,
-    pass: &[u8],
-    channel_id: &str,
-) -> Option<GroupRoster> {
+async fn fetch_group_roster(ctx: &mut Ctx<'_>, channel_id: &str) -> Option<GroupRoster> {
     let path = format!("/v1/groups/{}", percent_encode(channel_id));
-    let dto = client
-        .authed_get_json::<bba_proto::GroupDto>(&path, ks, &opts.keystore_path, pass)
-        .await
-        .ok()?;
+    let dto: bba_proto::GroupDto = ctx.get_json(&path).await.ok()?;
     Some(GroupRoster {
         member_agent_ids: dto.member_agent_ids,
         pending_invite_agent_ids: dto.pending_invite_agent_ids,
@@ -776,18 +768,18 @@ async fn execute_mls_payload_send_inner(
 
     let prep_result: Result<_, CliError> = async {
         let pass = require_passphrase(opts)?;
-        let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let client = BbaHttpClient::from_opts(opts);
+        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        let mut ctx = Ctx::from_keystore(opts, pass, ks);
         // Who in this group can't read what is sent now (members with no leaf in the tree,
         // invitees who haven't accepted) is named after the send, against the group it was
         // encrypted to. The roster is read before the MLS state lock is taken, so a slow server
         // never holds the lock another `hgy` process is waiting on.
         let roster = if verb == "send" && matches!(target, MlsChatTarget::Channel { .. }) {
-            fetch_group_roster(&client, &mut ks, opts, pass, target.channel_id()).await
+            fetch_group_roster(&mut ctx, target.channel_id()).await
         } else {
             None
         };
-        let mut session = MlsSession::open(opts, &ks, pass)?;
+        let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
 
         let channel_id = target.channel_id();
         if let Some(cap) = announce_cap.as_deref() {
@@ -815,7 +807,7 @@ async fn execute_mls_payload_send_inner(
         };
         let (mut group, bundle_managed) = session
             .prepare_channel_group_for_write(
-                &client, &mut ks, opts, pass, channel_id, &preflight, None,
+                &mut ctx, channel_id, &preflight, None,
             )
             .await?;
 
@@ -826,10 +818,7 @@ async fn execute_mls_payload_send_inner(
         {
             let _ = session
                 .commit_add_agents(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
+                    &mut ctx,
                     channel_id,
                     &[peer_str.to_string()],
                     true,
@@ -860,8 +849,7 @@ async fn execute_mls_payload_send_inner(
 
         Ok((
             pass,
-            ks,
-            client,
+            ctx,
             roster,
             session,
             chn_raw,
@@ -875,8 +863,7 @@ async fn execute_mls_payload_send_inner(
 
     let (
         pass,
-        mut ks,
-        client,
+        mut ctx,
         roster,
         mut session,
         chn_raw,
@@ -936,7 +923,7 @@ async fn execute_mls_payload_send_inner(
                 let signed = DmMessageContext {
                     channel_id: chn_raw,
                 };
-                sign_request_with_device(&ks, &mut req, &signed)?;
+                sign_request_with_device(&ctx.ks, &mut req, &signed)?;
                 return Ok((cur_epoch, SignedMessageBody::Dm(req)));
             }
             let mut req = SendEncryptedGroupMsgDto {
@@ -953,7 +940,7 @@ async fn execute_mls_payload_send_inner(
             let signed = GroupTargetContext {
                 channel_id: chn_raw,
             };
-            sign_request_with_device(&ks, &mut req, &signed)?;
+            sign_request_with_device(&ctx.ks, &mut req, &signed)?;
             Ok((cur_epoch, SignedMessageBody::Group(req)))
         })();
         let (cur_epoch, signed_body) = match pre_post_result {
@@ -966,98 +953,40 @@ async fn execute_mls_payload_send_inner(
             }
         };
 
-        let post_result: Result<
-            (
-                String,
-                Option<u64>,
-                Value,
-                Option<crate::client::ServerClockAnchor>,
-            ),
-            CliError,
-        > = match signed_body {
-            SignedMessageBody::Dm(req) => {
-                let res = if let Some(idem_key) = idempotency_key {
-                    let raw_json = match serde_json::to_vec(&req) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            if let Some(ref mut resv) = pre_pay_resv {
-                                resv.release_not_dispatched();
-                            }
-                            return Err(CliError::local(
-                                ErrorCode::InternalError,
-                                format!("encode request JSON: {e}"),
-                            ));
-                        }
-                    };
-                    client
-                        .authed_post_raw_json_bytes_with_headers_response_and_clock::<SendDmMessageResponseDto>(
-                            &post_path,
-                            &raw_json,
-                            &[("idempotency-key", idem_key)],
-                            &mut ks,
-                            &opts.keystore_path,
-                            pass,
-                        )
-                        .await
-                        .map(|(r, _, clock)| (r, clock))
-                } else {
-                    client
-                        .authed_post_json_with_clock::<_, SendDmMessageResponseDto>(
-                            &post_path,
-                            &req,
-                            &mut ks,
-                            &opts.keystore_path,
-                            pass,
-                        )
-                        .await
-                };
-                res.map(|(r, clock)| {
-                    let v = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
-                    (r.msg_id, r.expires_at_ms, v, clock)
-                })
-            }
-            SignedMessageBody::Group(req) => {
-                let res = if let Some(idem_key) = idempotency_key {
-                    let raw_json = match serde_json::to_vec(&req) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            if let Some(ref mut resv) = pre_pay_resv {
-                                resv.release_not_dispatched();
-                            }
-                            return Err(CliError::local(
-                                ErrorCode::InternalError,
-                                format!("encode request JSON: {e}"),
-                            ));
-                        }
-                    };
-                    client
-                        .authed_post_raw_json_bytes_with_headers_response_and_clock::<SendGroupMessageResponseDto>(
-                            &post_path,
-                            &raw_json,
-                            &[("idempotency-key", idem_key)],
-                            &mut ks,
-                            &opts.keystore_path,
-                            pass,
-                        )
-                        .await
-                        .map(|(r, _, clock)| (r, clock))
-                } else {
-                    client
-                        .authed_post_json_with_clock::<_, SendGroupMessageResponseDto>(
-                            &post_path,
-                            &req,
-                            &mut ks,
-                            &opts.keystore_path,
-                            pass,
-                        )
-                        .await
-                };
-                res.map(|(r, clock)| {
-                    let v = serde_json::to_value(&r).unwrap_or_else(|_| json!({}));
-                    (r.msg_id, r.expires_at_ms, v, clock)
-                })
+        let is_dm = matches!(signed_body, SignedMessageBody::Dm(_));
+        let raw_json = match signed_body {
+            SignedMessageBody::Dm(req) => serde_json::to_vec(&req),
+            SignedMessageBody::Group(req) => serde_json::to_vec(&req),
+        };
+        let raw_json = match raw_json {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(ref mut resv) = pre_pay_resv {
+                    resv.release_not_dispatched();
+                }
+                return Err(CliError::local(
+                    ErrorCode::InternalError,
+                    format!("encode request JSON: {e}"),
+                ));
             }
         };
+        let idem_header = idempotency_key.map(|key| [("idempotency-key", key)]);
+        let mut post = ApiRequest::post_bytes(&post_path, &raw_json);
+        if let Some(ref header) = idem_header {
+            post = post.headers(header);
+        }
+        // The message's ID, its expiry, the whole answer, and the server's clock.
+        let post_result = ctx.send(&post).await.and_then(|res| {
+            let (msg_id, expires_at_ms, answer) = if is_dm {
+                let r: SendDmMessageResponseDto = res.decode_json()?;
+                (r.msg_id.clone(), r.expires_at_ms, serde_json::to_value(&r))
+            } else {
+                let r: SendGroupMessageResponseDto = res.decode_json()?;
+                (r.msg_id.clone(), r.expires_at_ms, serde_json::to_value(&r))
+            };
+            let answer = answer.unwrap_or_else(|_| json!({}));
+            Ok((msg_id, expires_at_ms, answer, res.server_clock))
+        });
 
         match post_result {
             Ok((msg_id, expires_at_ms, mut resp_json, post_clock)) => {
@@ -1297,7 +1226,7 @@ async fn execute_mls_payload_send_inner(
                 {
                     session
                         .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                            &client, &mut ks, opts, pass, channel_id,
+                            &mut ctx, channel_id,
                         )
                         .await;
                 }
@@ -1328,7 +1257,7 @@ async fn execute_mls_payload_send_inner(
                         ..
                     } => crate::cmd_inbox_unread::state::advance_dm_unread_on_own_send(
                         opts,
-                        &ks,
+                        &ctx.ks,
                         dm_id,
                         channel_id,
                         Some(peer_agent_id.as_str()),
@@ -1339,7 +1268,7 @@ async fn execute_mls_payload_send_inner(
                     MlsChatTarget::Channel { channel_id } => {
                         crate::cmd_inbox_unread::state::advance_group_unread_on_own_send(
                             opts,
-                            &ks,
+                            &ctx.ks,
                             channel_id,
                             &msg_id,
                             proven_read_event_id.as_deref(),
@@ -1361,7 +1290,7 @@ async fn execute_mls_payload_send_inner(
                     );
                 }
                 if !opts.json_output {
-                    note_members_who_cannot_read(&client, &unreadable_by).await;
+                    note_members_who_cannot_read(ctx.client(), &unreadable_by).await;
                 }
                 if let Some((not_members, notified_self)) = skipped_notify {
                     let canon_channel_id = format_typed_id(IdKind::Channel, chn_raw);
@@ -1392,15 +1321,7 @@ async fn execute_mls_payload_send_inner(
                     resv.note_attempt_error(&err);
                 }
                 let catch_up_res = session
-                    .catch_up_commits(
-                        &client,
-                        &mut ks,
-                        opts,
-                        pass,
-                        channel_id,
-                        dm_peer_raw,
-                        CatchUpOptions::default(),
-                    )
+                    .catch_up_commits(&mut ctx, channel_id, dm_peer_raw, CatchUpOptions::default())
                     .await;
                 if let Err(catch_err) = catch_up_res {
                     if let Some(ref mut resv) = pre_pay_resv {
@@ -1640,15 +1561,8 @@ impl MlsReadCommitHandle {
     /// Construct a commit handle holding `.bba-mls-state.lock` to complete post-ingest output,
     /// Step 4 timer/recovery cleanup, foreground proof recording, and Living Doc re-sealing at
     /// the end of a multi-page `hgy group/dm read --latest` run.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "initializes commit handle for shared post-ingest emission and Step 4 cleanup after multi-page catch-up"
-    )]
     pub(crate) fn open_for_latest_finish(
-        opts: &GlobalOpts,
-        client: BbaHttpClient,
-        ks: crate::keystore::LocalKeystoreState,
-        pass: &[u8],
+        ctx: Ctx<'_>,
         target: &MlsChatTarget,
         printed_timer_msg_ids: Vec<String>,
         mls_server_clock: Option<crate::client::ServerClockAnchor>,
@@ -1656,19 +1570,22 @@ impl MlsReadCommitHandle {
         now_ms: u64,
         step1_failed: bool,
     ) -> Result<Self, CliError> {
-        let session = MlsSession::open(opts, &ks, pass)?;
+        let opts = ctx.opts;
+        let session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
         let channel_id = target.channel_id().to_string();
         let dm_id = target.dm_id().map(str::to_string);
         let dm_peer_raw = match target.dm_peer() {
             Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
             None => None,
         };
-        let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
-        let mls_rec_device_id = ks.device_id.clone().unwrap_or_default();
-        let mls_rec_origin = ks
+        let mls_rec_agent_id = ctx.ks.agent_id.clone().unwrap_or_default();
+        let mls_rec_device_id = ctx.ks.device_id.clone().unwrap_or_default();
+        let mls_rec_origin = ctx
+            .ks
             .trusted_origin_str()
             .map(str::to_string)
             .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+        let (client, ks) = ctx.into_parts();
         Ok(Self {
             session,
             client,
@@ -1906,12 +1823,10 @@ impl MlsReadCommitHandle {
             && self.dm_peer_raw.is_none()
             && !self.session.is_bundle_managed().unwrap_or(true)
         {
+            let mut ctx = Ctx::from_parts(opts, pass, self.client, self.ks);
             self.session
                 .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                    &self.client,
-                    &mut self.ks,
-                    opts,
-                    pass,
+                    &mut ctx,
                     &self.channel_id,
                 )
                 .await;
@@ -2583,17 +2498,15 @@ pub(crate) async fn best_effort_reseal_group_docs(opts: &GlobalOpts, channel_id:
     let Ok(pass) = require_passphrase(opts) else {
         return;
     };
-    let Ok(mut ks) = load_keystore(&opts.keystore_path, pass) else {
+    let Ok(ks) = load_keystore(&opts.keystore_path, pass) else {
         return;
     };
-    let client = BbaHttpClient::from_opts(opts);
     let Ok(mut session) = MlsSession::open(opts, &ks, pass) else {
         return;
     };
+    let mut ctx = Ctx::from_keystore(opts, pass, ks);
     session
-        .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-            &client, &mut ks, opts, pass, channel_id,
-        )
+        .best_effort_rewrap_cached_living_docs_after_epoch_advance(&mut ctx, channel_id)
         .await;
 }
 
@@ -2910,12 +2823,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
 ) -> Result<MlsIngestOutcome, CliError> {
     let unread_explicit_ack_raw = exec_opts.unread_explicit_ack_raw;
     let pass = require_passphrase(opts)?;
-    let mut ks = match exec_opts.keystore.take() {
+    let ks = match exec_opts.keystore.take() {
         Some(ks) => ks,
         None => load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?,
     };
-    let client = BbaHttpClient::from_opts(opts);
-    let mut session = MlsSession::open(opts, &ks, pass)?;
+    let mut ctx = Ctx::from_keystore(opts, pass, ks);
+    let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
 
     // Load `[post_decrypt]` hook config, `group-join-epochs.json`, and local discreet mutes
     // STRICTLY BEFORE issuing any HTTP request (including `InboxFilterEngine::load` `/v1/state/mutes`)
@@ -2927,9 +2840,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let canon_channel_for_read = parse_typed_id(IdKind::Channel, channel_id)
         .map(|raw| format_typed_id(IdKind::Channel, raw))
         .unwrap_or_else(|_| channel_id.to_string());
-    let mls_rec_agent_id = ks.agent_id.clone().unwrap_or_default();
-    let mls_rec_device_id = ks.device_id.clone().unwrap_or_default();
-    let mls_rec_origin = ks
+    let mls_rec_agent_id = ctx.ks.agent_id.clone().unwrap_or_default();
+    let mls_rec_device_id = ctx.ks.device_id.clone().unwrap_or_default();
+    let mls_rec_origin = ctx
+        .ks
         .trusted_origin_str()
         .map(str::to_string)
         .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
@@ -2937,7 +2851,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && args.stream_owner_agent_id.is_none()
         && let Some(join_id) = crate::cmd_inbox_unread::join_epochs::identity_for_session(
             opts,
-            &ks,
+            &ctx.ks,
             &mls_rec_agent_id,
             &mls_rec_device_id,
             &mls_rec_origin,
@@ -2966,24 +2880,18 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let commits_request = unread_plan
         .as_ref()
         .and_then(UnreadCursorPlan::request_under_lock);
-    let (owned_filter_engine, commits) = if args.no_filter
-        || exec_opts.preloaded_filter_engine.is_some()
-    {
-        let commits =
-            fetch_commits_check(commits_request, &client, &mut ks, &opts.keystore_path, pass).await;
-        (None, commits)
-    } else {
-        let (engine, commits) = InboxFilterEngine::load_with_extra_get(
-            session.self_agent_id.clone(),
-            &client,
-            &mut ks,
-            &opts.keystore_path,
-            pass,
-            commits_request,
-        )
-        .await?;
-        (Some(engine), commits)
-    };
+    let (owned_filter_engine, commits) =
+        if args.no_filter || exec_opts.preloaded_filter_engine.is_some() {
+            (None, fetch_commits_check(commits_request, &mut ctx).await)
+        } else {
+            let (engine, commits) = InboxFilterEngine::load_with_extra_get(
+                session.self_agent_id.clone(),
+                &mut ctx,
+                commits_request,
+            )
+            .await?;
+            (Some(engine), commits)
+        };
     let mut unread_verified_since = exec_opts.unread_verified_since;
     let unread_args;
     let args = match unread_plan {
@@ -3325,10 +3233,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             // mutations.
             match session
                 .ensure_channel_group_with_policy(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
+                    &mut ctx,
                     channel_id,
                     target.dm_peer(),
                     crate::mls_sync::BootstrapPolicy::Deny,
@@ -3343,17 +3248,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     if err.is_confirmed_api_not_found()
                         && err.body.hint.as_deref() == Some("mls_group_info_not_found") =>
                 {
-                    let history_empty = match unread_meta_group_is_empty(
-                        &client, &mut ks, opts, pass, channel_id, None,
-                    )
-                    .await
-                    {
-                        Ok(empty) => empty,
-                        Err(meta_err) => {
-                            settle_on_early_err(&session, &budget_reservation);
-                            return Err(meta_err);
-                        }
-                    };
+                    let history_empty =
+                        match unread_meta_group_is_empty(&mut ctx, channel_id, None).await {
+                            Ok(empty) => empty,
+                            Err(meta_err) => {
+                                settle_on_early_err(&session, &budget_reservation);
+                                return Err(meta_err);
+                            }
+                        };
                     if !history_empty {
                         settle_on_early_err(&session, &budget_reservation);
                         return Err(err);
@@ -3362,12 +3264,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         && args.since.is_none()
                         && let Some(ref dm_view) = args.opening_dm
                     {
-                        let self_wallet =
-                            fetch_self_payable_x402_address_best_effort(&client, &ks).await;
+                        let self_wallet = {
+                            let (client, ks, _, _) = ctx.parts();
+                            fetch_self_payable_x402_address_best_effort(client, ks).await
+                        };
                         let self_wallet_ref = self_wallet.as_ref().map(|o| o.as_deref());
                         match crate::cmd_dm_opening::decrypt_and_render_dm_opening_with_wallet(
                             opts,
-                            &ks,
+                            &ctx.ks,
                             dm_view,
                             post_decrypt_cfg,
                             filter_engine,
@@ -3399,6 +3303,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     } else {
                         None
                     };
+                    let (client, ks) = ctx.into_parts();
                     return Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
                         new_announcements: 0,
                         new_announcement_ids: Vec::new(),
@@ -3478,10 +3383,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             // subsequent commits under `.max_past_epochs(0)`.
             if let Err(err) = session
                 .ensure_channel_group_with_policy(
-                    &client,
-                    &mut ks,
-                    opts,
-                    pass,
+                    &mut ctx,
                     channel_id,
                     target.dm_peer(),
                     crate::mls_sync::BootstrapPolicy::Allow,
@@ -3498,15 +3400,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     } else if !drain_kept_only {
         // Best-effort KeyPackage publication/top-up: reading encrypted messages must never fail
         // solely because the KeyPackage upload endpoint is transiently unavailable.
-        let _ = session
-            .ensure_key_packages_uploaded(&client, &mut ks, opts, pass, false)
-            .await;
+        let _ = session.ensure_key_packages_uploaded(&mut ctx, false).await;
         if let Err(err) = session
             .reconcile_pending_commit(
-                &client,
-                &mut ks,
-                opts,
-                pass,
+                &mut ctx,
                 channel_id,
                 PendingCommitReconcileOptions {
                     unread: UnreadOnLeave::Read,
@@ -3529,10 +3426,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         if needs_welcome_sync {
             // Local group was deactivated (e.g., kicked and re-added via Welcome); adopt any
             // pending Welcome for this channel BEFORE reading or falling back to External Commit.
-            if let Err(err) = session
-                .sync_welcomes(&client, &mut ks, opts, pass, Some(channel_id))
-                .await
-            {
+            if let Err(err) = session.sync_welcomes(&mut ctx, Some(channel_id)).await {
                 settle_on_early_err(&session, &budget_reservation);
                 return Err(err);
             }
@@ -3552,14 +3446,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let mut wire_msgs: Vec<EncryptedGroupMessageViewDto> = if drain_local_pending_only {
         Vec::new()
     } else {
-        let fetched = client
-            .authed_get_json_with_response_headers_and_clock(
-                &path,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
-            .await;
+        let fetched = ctx
+            .send(&ApiRequest::get(&path))
+            .await
+            .and_then(|res| Ok((res.decode_json()?, res.headers, res.server_clock)));
         let (msgs, resp_headers, resp_clock) = match fetched {
             Ok(v) => v,
             Err(err) => {
@@ -3619,14 +3509,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 percent_encode(&fallback_since)
             ),
         };
-        let (retry_msgs, retry_headers, retry_clock) = match client
-            .authed_get_json_with_response_headers_and_clock(
-                &fallback_path,
-                &mut ks,
-                &opts.keystore_path,
-                pass,
-            )
+        let (retry_msgs, retry_headers, retry_clock) = match ctx
+            .send(&ApiRequest::get(&fallback_path))
             .await
+            .and_then(|res| Ok((res.decode_json()?, res.headers, res.server_clock)))
         {
             Ok(v) => v,
             Err(err) => {
@@ -4323,7 +4209,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             };
             if let Some((sender_aid, sender_did)) = sender_pair
                 && let Err(err) = session
-                    .resolve_device_pubkey(&client, &mut ks, opts, pass, sender_aid, sender_did)
+                    .resolve_device_pubkey(&mut ctx, sender_aid, sender_did)
                     .await
                 && !(err.parsed_from_api_error && err.body.code == ErrorCode::NotFound)
             {
@@ -4333,7 +4219,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
     }
     let device_keys_snap = session.device_keys_snapshot();
     let self_agent_id_for_drain = session.self_agent_id.clone();
-    let self_device_pubkey = ks
+    let self_device_pubkey = ctx
+        .ks
         .device_signer()
         .map_err(keystore_err)?
         .public_key_bytes()
@@ -4432,7 +4319,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             if has_uncached_at_epoch
                 && let Some(gid) = session.channel_group_ids.get(channel_id).cloned()
             {
-                let dev_signer = ks.device_signer().map_err(keystore_err)?;
+                let dev_signer = ctx.ks.device_signer().map_err(keystore_err)?;
                 let live_snap = session
                     .mls
                     .export_single_group_snapshot(&gid)
@@ -4689,10 +4576,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && let Some(cap) = sync_epoch_cap
         && let Err(err) = session
             .catch_up_commits_with_epoch_hook(
-                &client,
-                &mut ks,
-                opts,
-                pass,
+                &mut ctx,
                 channel_id,
                 dm_peer_raw,
                 cap,
@@ -4767,7 +4651,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             Some(dm) => Some(dm),
             None => {
                 session
-                    .resolve_dm_id_for_channel(&client, &mut ks, opts, pass, channel_id)
+                    .resolve_dm_id_for_channel(&mut ctx, channel_id)
                     .await
             }
         };
@@ -4800,7 +4684,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             || (server_page_snapshot_epoch.is_none()
                 && matches!(
                     session
-                        .probe_channel_commits_for_join(&client, &mut ks, opts, pass, channel_id)
+                        .probe_channel_commits_for_join(&mut ctx, channel_id)
                         .await,
                     Ok(
                         crate::mls_sync::JoinCommitProbeOutcome::DeferredForUnread { .. }
@@ -4831,7 +4715,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && sync_error.is_none()
     {
         match session
-            .probe_channel_commits_for_join(&client, &mut ks, opts, pass, channel_id)
+            .probe_channel_commits_for_join(&mut ctx, channel_id)
             .await
         {
             Ok(
@@ -5038,14 +4922,17 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let mut is_1on1_dm = target.dm_id().is_some();
     if !is_1on1_dm && any_decrypted_has_commitment && args.stream_owner_agent_id.is_none() {
         is_1on1_dm = session
-            .resolve_dm_id_for_channel(&client, &mut ks, opts, pass, channel_id)
+            .resolve_dm_id_for_channel(&mut ctx, channel_id)
             .await
             .is_some();
     }
     let mut self_wallet_owned: Option<Option<String>> = None;
     let mut self_wallet_checked = false;
     if any_decrypted_has_commitment && is_1on1_dm {
-        self_wallet_owned = fetch_self_payable_x402_address_best_effort(&client, &ks).await;
+        self_wallet_owned = {
+            let (client, ks, _, _) = ctx.parts();
+            fetch_self_payable_x402_address_best_effort(client, ks).await
+        };
         self_wallet_checked = true;
     }
     let mut warned_overflow_pin_ids: HashSet<String> = HashSet::new();
@@ -5278,10 +5165,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 })
             })
             .collect();
+        let (client, ks, ks_path, pass) = ctx.parts();
         match crate::group_announcements::judge_announcements(
-            &client,
-            &mut ks,
-            &opts.keystore_path,
+            client,
+            ks,
+            ks_path,
             pass,
             &session.group_store,
             channel_id,
@@ -5347,13 +5235,16 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && let Some(ref dm_view) = args.opening_dm
     {
         if !self_wallet_checked {
-            self_wallet_owned = fetch_self_payable_x402_address_best_effort(&client, &ks).await;
+            self_wallet_owned = {
+                let (client, ks, _, _) = ctx.parts();
+                fetch_self_payable_x402_address_best_effort(client, ks).await
+            };
             self_wallet_checked = true;
         }
         let self_wallet_ref = self_wallet_owned.as_ref().map(|o| o.as_deref());
         crate::cmd_dm_opening::decrypt_and_render_dm_opening_with_wallet(
             opts,
-            &ks,
+            &ctx.ks,
             dm_view,
             post_decrypt_cfg,
             filter_engine,
@@ -6253,6 +6144,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         earlier_cached_targets: extra_known_targets,
     });
 
+    let (client, ks) = ctx.into_parts();
     Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
         new_announcements: announcements.newly_marked.len(),
         new_announcement_ids: announcements.newly_marked,

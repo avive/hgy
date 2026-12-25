@@ -195,18 +195,8 @@ async fn cmd_stream_configure(
                 pause_after_new_epoch_bootstrap: true,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
             };
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             let (_, bundle_managed) = session
-                .prepare_channel_group_for_write(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
-                    &existing.group_id,
-                    &preflight,
-                    None,
-                )
+                .prepare_channel_group_for_write(&mut ctx, &existing.group_id, &preflight, None)
                 .await?;
             if bundle_managed {
                 session.verify_bundle_claim_ready_to_write(
@@ -215,17 +205,8 @@ async fn cmd_stream_configure(
                 )?;
             }
         } else if session.is_bundle_managed()? {
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             session
-                .claim_device_state_generation_for_write(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
-                    None,
-                    "hgy group sync-mls",
-                )
+                .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
                 .await?;
         }
     }
@@ -283,18 +264,8 @@ async fn cmd_stream_configure(
                 pause_after_new_epoch_bootstrap: false,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
             };
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             let (_, _bundle_managed) = session
-                .prepare_channel_group_for_write(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
-                    &resp.group_id,
-                    &preflight,
-                    None,
-                )
+                .prepare_channel_group_for_write(&mut ctx, &resp.group_id, &preflight, None)
                 .await?;
             Ok(())
         }
@@ -629,14 +600,9 @@ async fn cmd_stream_join(
                     parse_typed_id(IdKind::Agent, s)?,
                 ))
             })?;
-        let receipt_opt = {
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
-            crate::mls_sync_commits::lookup_channel_access_pay_receipt(
-                client, ks, opts_ref, pass, None, &proof,
-            )
-            .await?
-        };
+        let receipt_opt =
+            crate::mls_sync_commits::lookup_channel_access_pay_receipt(&mut ctx, None, &proof)
+                .await?;
         if let Some((pass_resp, pr_hdr)) = receipt_opt {
             let tx_hash = crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx(
                 pre_pay_guard.take(),
@@ -729,13 +695,8 @@ async fn cmd_stream_join(
             // unindexed first-time joins and stale-header recovery valid).
             let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
             session.validate_local_group_before_fresh_pay(&view.group_id)?;
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
-                client,
-                ks,
-                opts_ref,
-                pass,
+                &mut ctx,
                 &view.group_id,
                 None,
             )
@@ -745,10 +706,7 @@ async fn cmd_stream_join(
                 quote,
             };
             let res = crate::mls_sync_commits::settle_channel_access_pay(
-                client,
-                ks,
-                opts_ref,
-                pass,
+                &mut ctx,
                 &view.group_id,
                 channel_raw,
                 None,
@@ -770,11 +728,7 @@ async fn cmd_stream_join(
     // Best-effort KeyPackage publication/top-up: joining a stream via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.
     {
-        let opts_ref = ctx.opts;
-        let (client, ks, _, pass) = ctx.parts();
-        let _ = session
-            .ensure_key_packages_uploaded(client, ks, opts_ref, pass, false)
-            .await;
+        let _ = session.ensure_key_packages_uploaded(&mut ctx, false).await;
     }
 
     // Wrap every post-payment MLS join/sync step so any failure after `/access/pay` succeeded
@@ -782,13 +736,9 @@ async fn cmd_stream_join(
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
     let post_pay_res: Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> = async {
-        let adopted = {
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
-            session
-                .sync_welcomes(client, ks, opts_ref, pass, Some(&view.group_id))
-                .await?
-        };
+        let adopted = session
+            .sync_welcomes(&mut ctx, Some(&view.group_id))
+            .await?;
         let mut pending_commits_deferred = false;
         let join_res: Result<(_, &'static str), CliError> = if adopted > 0
             || ((view.is_member || settled_pass.is_some())
@@ -797,10 +747,8 @@ async fn cmd_stream_join(
             // Preserve unread Welcome-epoch or current-epoch stream broadcasts under
             // `.max_past_epochs(0)` by probing `/mls/commits?limit=1` read-only instead of eagerly
             // merging valid contiguous commits during `social stream join`.
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             match session
-                .probe_channel_commits_for_join(client, ks, opts_ref, pass, &view.group_id)
+                .probe_channel_commits_for_join(&mut ctx, &view.group_id)
                 .await
             {
                 Ok(JoinCommitProbeOutcome::UpToDate { .. }) => session
@@ -831,13 +779,7 @@ async fn cmd_stream_join(
                 }
                 Ok(JoinCommitProbeOutcome::NeedsExternalResync(reason)) => {
                     let staged_doc_marks = session
-                        .capture_docs_before_external_commit(
-                            client,
-                            ks,
-                            opts_ref,
-                            pass,
-                            &view.group_id,
-                        )
+                        .capture_docs_before_external_commit(&mut ctx, &view.group_id)
                         .await?;
                     crate::cli_eprintln!(
                         "hgy mls: stream {} ({}) requires External Commit resync ({reason}); rejoining at latest epoch",
@@ -845,10 +787,7 @@ async fn cmd_stream_join(
                     );
                     session
                         .replace_group_by_external_commit(
-                            client,
-                            ks,
-                            opts_ref,
-                            pass,
+                            &mut ctx,
                             &view.group_id,
                             &staged_doc_marks,
                             ExternalJoin {
@@ -866,20 +805,11 @@ async fn cmd_stream_join(
                         && !crate::mls_sync_commits::is_settlement_pending_conflict(&err) =>
                 {
                     let staged_doc_marks = session
-                        .capture_docs_before_external_commit(
-                            client,
-                            ks,
-                            opts_ref,
-                            pass,
-                            &view.group_id,
-                        )
+                        .capture_docs_before_external_commit(&mut ctx, &view.group_id)
                         .await?;
                     session
                         .replace_group_by_external_commit(
-                            client,
-                            ks,
-                            opts_ref,
-                            pass,
+                            &mut ctx,
                             &view.group_id,
                             &staged_doc_marks,
                             ExternalJoin {
@@ -893,14 +823,9 @@ async fn cmd_stream_join(
                 Err(err) => Err(err),
             }
         } else {
-            let opts_ref = ctx.opts;
-            let (client, ks, _, pass) = ctx.parts();
             session
                 .replace_group_by_external_commit(
-                    client,
-                    ks,
-                    opts_ref,
-                    pass,
+                    &mut ctx,
                     &view.group_id,
                     &[],
                     ExternalJoin {
@@ -1249,14 +1174,9 @@ async fn cmd_stream_evict_pending(
         pause_after_new_epoch_bootstrap: true,
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
     };
-    let opts_ref = ctx.opts;
-    let (client, ks, _, pass) = ctx.parts();
     let (_, bundle_managed) = session
         .prepare_channel_group_for_write(
-            client,
-            ks,
-            opts_ref,
-            pass,
+            &mut ctx,
             &view.group_id,
             &preflight,
             Some(&mut hook_breaker),
@@ -1270,10 +1190,7 @@ async fn cmd_stream_evict_pending(
     }
     let outcome = session
         .commit_remove_agents_with_breaker(
-            client,
-            ks,
-            opts_ref,
-            pass,
+            &mut ctx,
             &view.group_id,
             &remove_ids,
             &remove_strs,
