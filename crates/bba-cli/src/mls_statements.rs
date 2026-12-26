@@ -2,15 +2,17 @@
 //! makes carries.
 
 use crate::blocking_io::run_blocking;
-use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_statement_signing::SignedStatements;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::mls_doc_rewrap::HookPassBreaker;
 use crate::mls_state::{GroupStatementsRecord, GroupStatementsStore};
 use crate::mls_sync::{
-    CatchUpOptions, MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileMode,
+    CatchUpOptions, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES, MlsSession,
+    PendingCommitReconcileMode,
 };
+use crate::mls_sync_commits::GROUP_INFO_UNATTESTED_HINT;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{
     AgentIdentity, MlsPart, MlsParts, decode_group_statements, inspect_mls_commit_message,
@@ -139,6 +141,29 @@ impl MlsSession {
     ) -> Result<GroupStatementsInForce, CliError> {
         let shown = self.shown_statements(ctx, channel_id, shown_in).await?;
         self.newest_of(channel_id, &shown, Some(own)).await
+    }
+
+    /// Whether the encryption of a group was never set up: the server has no GroupInfo of it.
+    pub(crate) async fn has_no_group_info(
+        &self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<bool, CliError> {
+        if self.is_in_group(channel_id) {
+            return Ok(false);
+        }
+        let path = format!("/v1/groups/{}/mls/group-info", percent_encode(channel_id));
+        let request = ApiRequest::get(&path).cap(MAX_GROUP_INFO_RESPONSE_BYTES);
+        match ctx.send(&request).await {
+            Ok(_) => Ok(false),
+            Err(err)
+                if err.parsed_from_api_error
+                    && err.body.hint.as_deref() == Some(GROUP_INFO_UNATTESTED_HINT) =>
+            {
+                Ok(true)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// The same, from what the server has shown already.

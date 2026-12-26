@@ -10,9 +10,7 @@ use bba_crypto::{
     AgentIdentity, CommunityRule, CommunityRuleAdmits, GroupAdminRole, GroupJoinRule, GroupRoles,
     JoinSetting, SigningDevice,
 };
-use bba_proto::{
-    DirectoryJoinMode, ToFollowersAdmissionPolicy, WIRE_ALL_GROUP_RIGHTS, WIRE_RIGHT_MANAGE_SPACES,
-};
+use bba_proto::{WIRE_ALL_GROUP_RIGHTS, WIRE_RIGHT_MANAGE_SPACES};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A group's settings as the server shows them.
@@ -177,26 +175,6 @@ fn community_rule_for(
             number: 1,
             staff: Vec::new(),
         })
-}
-
-/// Whom a group's join mode lets in, as its join rule says it.
-#[must_use]
-pub fn join_setting_of_group(mode: DirectoryJoinMode) -> JoinSetting {
-    match mode {
-        DirectoryJoinMode::InviteOnly => JoinSetting::InviteOnly,
-        DirectoryJoinMode::RequestToJoin => JoinSetting::RequestToJoin,
-        DirectoryJoinMode::Open => JoinSetting::Open,
-    }
-}
-
-/// Whom the admission policy of a followers-only stream lets in, as its join rule says it.
-#[must_use]
-pub fn join_setting_of_stream(policy: ToFollowersAdmissionPolicy) -> JoinSetting {
-    match policy {
-        ToFollowersAdmissionPolicy::Open => JoinSetting::StreamOpen,
-        ToFollowersAdmissionPolicy::ApprovalRequired => JoinSetting::StreamApprovalRequired,
-        ToFollowersAdmissionPolicy::PaidSubscription => JoinSetting::StreamPaidSubscription,
-    }
 }
 
 /// How many agents a join setting lets in without the group owner or an admin.

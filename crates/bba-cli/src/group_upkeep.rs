@@ -19,8 +19,8 @@ use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_link_buyers::BuyersEnd;
 use crate::group_statement_changes::{
-    ServerSettings, ended_links, join_rule_without_lost_openness, join_setting_of_group,
-    join_setting_of_stream, loses_its_signer, roles_without_lost_rights,
+    ServerSettings, ended_links, join_rule_without_lost_openness, loses_its_signer,
+    roles_without_lost_rights,
 };
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
@@ -427,7 +427,7 @@ impl MlsSession {
                     shown,
                     settings: ServerSettings {
                         admins,
-                        join: join_setting_of_group(access.join_mode),
+                        join: access.join_mode.into(),
                         community_key: community_key_of(&access)?,
                     },
                 }))
@@ -450,7 +450,7 @@ impl MlsSession {
                     shown,
                     settings: ServerSettings {
                         admins: BTreeMap::new(),
-                        join: join_setting_of_stream(policy),
+                        join: policy.into(),
                         community_key: None,
                     },
                 }))

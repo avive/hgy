@@ -1,9 +1,12 @@
 //! Signing a group's statements with this device.
 //!
-//! A statement counts for the members only with the certificate of the device that signed it. So a
-//! device without one signs nothing, and [`StatementSigner::of`] is the one place that decides it.
+//! A statement counts for the members only with the certificate of the device that signed it.
+//! [`StatementSigner::of`] is the one place that decides whether this device can sign. A command
+//! that makes a group or changes a signed setting asks [`StatementSigner::required`] before it sends
+//! anything, so no such setting goes unsigned.
 
 use crate::client::{CliError, CliResultExt as _};
+use crate::ctx::Ctx;
 use crate::group_statements::{
     GroupStatementsInForce, VerifiedGroupJoinRule, VerifiedGroupRoles, local_device_proof,
 };
@@ -12,6 +15,7 @@ use bba_crypto::{
     AgentIdentity, DeviceProof, GroupJoinRule, GroupRoles, JoinSetting, MlsPart, RootIdentity,
     SigningDevice,
 };
+use bba_proto::ErrorCode;
 
 /// Statements on their way into a commit or a settings request.
 #[derive(Debug, Clone, Default)]
@@ -51,6 +55,25 @@ impl StatementSigner {
         Some(Self {
             proof: local_device_proof(ks)?,
             device: ks.device_signer().ok()?,
+        })
+    }
+
+    /// For a command that can't go on without a signature that counts. Nothing is changed on the
+    /// server before it.
+    ///
+    /// Only a device without a certificate signs in here. That step signs the certificate when the
+    /// keystore holds the agent's Root seed, and takes one that the server has.
+    pub(crate) async fn required(ctx: &mut Ctx<'_>) -> Result<Self, CliError> {
+        if let Some(signer) = Self::of(&ctx.ks) {
+            return Ok(signer);
+        }
+        ctx.ensure_session_token().await?;
+        Self::of(&ctx.ks).ok_or_else(|| {
+            CliError::local(
+                ErrorCode::Forbidden,
+                "this device has no certificate, and the members of a group follow only what a device with one has signed. Run `hgy device certify` first. It says what your owner has to do.",
+            )
+            .with_hint("device_not_certified")
         })
     }
 

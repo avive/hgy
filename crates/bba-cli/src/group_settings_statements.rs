@@ -10,6 +10,7 @@
 //! a higher number on what it read before would undo the other change.
 
 use crate::client::{CliError, CliResultExt as _};
+use crate::cmd_social_stream::{own_stream, stream_has_no_encryption};
 use crate::ctx::Ctx;
 use crate::group_statement_changes::{SettingsChange, ended_links};
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
@@ -100,10 +101,9 @@ impl SettingsStatements {
         self.signed.roles.as_ref().map(|roles| &roles.parsed)
     }
 
-    /// `None` when nothing in the change is in a statement, or when this device has no certificate:
-    /// then its signature counts for nobody, and the setting goes without one.
+    /// `None` when nothing in the change is in a statement.
     pub(crate) async fn of_change(
-        ctx: &Ctx<'_>,
+        ctx: &mut Ctx<'_>,
         channel_raw: u64,
         shown_in: ShownIn,
         change: SettingsChange,
@@ -111,13 +111,9 @@ impl SettingsStatements {
         if change == SettingsChange::default() {
             return Ok(None);
         }
-        match StatementSigner::of(&ctx.ks) {
-            Some(signer) => {
-                let opened = Self::open(ctx, signer, channel_raw, shown_in, change);
-                opened.await.map(Some)
-            }
-            None => Ok(None),
-        }
+        let signer = StatementSigner::required(ctx).await?;
+        let opened = Self::open(ctx, signer, channel_raw, shown_in, change);
+        opened.await.map(Some)
     }
 
     /// For a command that makes an invite link: `change`, and the hash of the key that comes from
@@ -132,13 +128,7 @@ impl SettingsStatements {
         secret: &[u8; GROUP_INVITE_SECRET_BYTES],
     ) -> Result<(Self, [u8; 48]), CliError> {
         let refuse = |code, why: String| CliError::local(code, format!("No link was made: {why}"));
-        let Some(signer) = StatementSigner::of(&ctx.ks) else {
-            return Err(refuse(
-                ErrorCode::Forbidden,
-                "this device has no certificate, so the group's members would not take a join by the link. Run `hgy device certify` first.".to_owned(),
-            )
-            .with_hint("device_not_certified"));
-        };
+        let signer = StatementSigner::required(ctx).await?;
         let mut statements = Self::open(ctx, signer, channel_raw, ShownIn::Group, change).await?;
         let group = &statements.channel_id;
         let session = &mut statements.session;
@@ -169,6 +159,7 @@ impl SettingsStatements {
                 .await?;
             newest = session.newest_of(group, &shown, Some(&own)).await?;
         }
+        statements.ensure_first_setup_done(ctx, &newest).await?;
         let may_sign = |roles: &GroupRoles| {
             roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) == Some(&own)
         };
@@ -234,10 +225,12 @@ impl SettingsStatements {
     /// The field `waiting_statements_b64` of the next request. `None` when no statement changes, and
     /// in a group that has none in force.
     async fn sign(&mut self, ctx: &mut Ctx<'_>) -> Result<Option<String>, CliError> {
+        let own = self.signer.agent();
         let newest = self
             .session
-            .newest_statements(ctx, &self.channel_id, self.shown_in, &self.signer.agent())
+            .newest_statements(ctx, &self.channel_id, self.shown_in, &own)
             .await?;
+        self.ensure_first_setup_done(ctx, &newest).await?;
         self.signed = self.sign_on(ctx, &newest).await?;
         let parts = self.signed.parts();
         if parts.is_empty() {
@@ -247,6 +240,35 @@ impl SettingsStatements {
         self.newest =
             apply_group_statements(self.channel_raw, &newest, None, &MlsParts(parts)).in_force;
         Ok(Some(field))
+    }
+
+    /// Refuse a change in the time before the group's first GroupInfo. That one carries the settings
+    /// of a new group, and the server would keep a setting that no statement says.
+    async fn ensure_first_setup_done(
+        &self,
+        ctx: &mut Ctx<'_>,
+        newest: &GroupStatementsInForce,
+    ) -> Result<(), CliError> {
+        let group = &self.channel_id;
+        if newest.roles.is_some() || !self.session.has_no_group_info(ctx, group).await? {
+            return Ok(());
+        }
+        Err(match self.shown_in {
+            ShownIn::Group => CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "{group} has no encryption yet. Run `hgy group sync-mls {group}`, then this command again."
+                ),
+            )
+            .with_hint("mls_group_info_not_found"),
+            ShownIn::OwnStream => {
+                let own = format_typed_id(IdKind::Agent, self.signer.agent().agent_id);
+                match own_stream(ctx, &own).await? {
+                    Some(stream) => stream_has_no_encryption(&stream),
+                    None => CliError::local(ErrorCode::NotFound, "you have no followers-only stream"),
+                }
+            }
+        })
     }
 
     async fn sign_on(

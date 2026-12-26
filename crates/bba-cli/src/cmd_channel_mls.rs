@@ -572,7 +572,9 @@ pub(crate) async fn cmd_channel_join(
                 // group fails locally and releases `pre_pay_guard` without spending (while keeping
                 // unindexed first-time joins and stale-header recovery valid).
                 let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-                session.validate_local_group_before_fresh_pay(&channel_id)?;
+                session
+                    .validate_local_group_before_fresh_pay(&channel_id)
+                    .await?;
                 crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                     &mut ctx,
                     &channel_id,
@@ -1235,7 +1237,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     joined_via_external_commit |= catch_up.rejoined_via_external_commit;
                     if catch_up.deferred_for_unread {
                         deferred_groups.push(chn.clone());
-                    } else if !session.is_bundle_managed()? {
+                    } else if !has_bundle {
                         // Re-seal any cached living docs/policies still stuck on an earlier epoch
                         // (for example after a peer's External Commit join or a previously deferred
                         // re-seal). Runs strictly post-advance on non-bundle devices (never pre-write

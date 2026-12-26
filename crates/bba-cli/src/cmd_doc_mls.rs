@@ -84,7 +84,7 @@ pub(crate) async fn resolve_doc_key_and_session(
             is_dm: false,
             dm_peer_agent_id: None,
             bootstrap_policy: if allow_bootstrap {
-                BootstrapPolicy::Allow
+                BootstrapPolicy::OwnerOnly
             } else {
                 BootstrapPolicy::Deny
             },
@@ -107,7 +107,7 @@ pub(crate) async fn resolve_doc_key_and_session(
                 channel,
                 None,
                 if allow_bootstrap {
-                    BootstrapPolicy::Allow
+                    BootstrapPolicy::OwnerOnly
                 } else {
                     BootstrapPolicy::Deny
                 },

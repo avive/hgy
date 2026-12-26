@@ -88,6 +88,15 @@ impl From<MlsCodecError> for CliError {
     }
 }
 
+/// Who may make the first GroupInfo of what this command reads or sends to.
+fn first_group_info_policy(target: &MlsChatTarget) -> BootstrapPolicy {
+    if target.is_dm() {
+        BootstrapPolicy::Dm
+    } else {
+        BootstrapPolicy::OwnerOnly
+    }
+}
+
 /// Target surface for stateful MLS chat operations.
 #[derive(Debug, Clone)]
 pub enum MlsChatTarget {
@@ -806,7 +815,7 @@ async fn execute_mls_payload_send_inner(
             since_read_cmd_prefix: since_read_command_prefix_for_target(target),
             is_dm: target.is_dm(),
             dm_peer_agent_id: target.dm_peer().map(str::to_string),
-            bootstrap_policy: BootstrapPolicy::Allow,
+            bootstrap_policy: first_group_info_policy(target),
             allow_external_join: true,
             pause_after_new_epoch_bootstrap: true,
             non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
@@ -3373,7 +3382,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     &mut ctx,
                     channel_id,
                     target.dm_peer(),
-                    crate::mls_sync::BootstrapPolicy::Allow,
+                    first_group_info_policy(target),
                     true,
                     crate::mls_sync::CommitCatchUpMode::Skip,
                     None,

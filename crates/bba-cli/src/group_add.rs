@@ -144,7 +144,7 @@ impl MlsSession {
             since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
             is_dm: false,
             dm_peer_agent_id: None,
-            bootstrap_policy: BootstrapPolicy::Allow,
+            bootstrap_policy: BootstrapPolicy::OwnerOnly,
             allow_external_join: false,
             pause_after_new_epoch_bootstrap: true,
             non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,

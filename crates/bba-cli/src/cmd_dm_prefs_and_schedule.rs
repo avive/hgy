@@ -436,7 +436,7 @@ pub(crate) async fn cmd_dm_schedule(
         since_read_cmd_prefix: format!("hgy dm read {dm_id} --since"),
         is_dm: true,
         dm_peer_agent_id: Some(peer_agent_id.clone()),
-        bootstrap_policy: BootstrapPolicy::Allow,
+        bootstrap_policy: BootstrapPolicy::Dm,
         allow_external_join: true,
         pause_after_new_epoch_bootstrap: true,
         non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,

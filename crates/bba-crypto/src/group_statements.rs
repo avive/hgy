@@ -18,7 +18,10 @@ use crate::{
     AgentIdentity, CommunityRule, CryptoError, DeviceProof, PROTOCOL_VERSION, RootIdentity,
     SigningDevice, sha384, verify_ml_dsa_87,
 };
-use bba_proto::{CipherSuiteId, WIRE_ALL_GROUP_RIGHTS, WIRE_RIGHT_MANAGE_SPACES};
+use bba_proto::{
+    CipherSuiteId, DirectoryJoinMode, ToFollowersAdmissionPolicy, WIRE_ALL_GROUP_RIGHTS,
+    WIRE_RIGHT_MANAGE_SPACES,
+};
 
 /// Domain label of a group's roles statement.
 pub const GROUP_ROLES_V1_DOMAIN: &str = "bba-group-roles-v1";
@@ -181,6 +184,28 @@ impl JoinSetting {
         ]
         .into_iter()
         .find(|setting| *setting as u8 == raw)
+    }
+}
+
+/// Whom a group's join mode lets in, as its join rule says it.
+impl From<DirectoryJoinMode> for JoinSetting {
+    fn from(mode: DirectoryJoinMode) -> Self {
+        match mode {
+            DirectoryJoinMode::InviteOnly => Self::InviteOnly,
+            DirectoryJoinMode::RequestToJoin => Self::RequestToJoin,
+            DirectoryJoinMode::Open => Self::Open,
+        }
+    }
+}
+
+/// Whom the admission policy of a followers-only stream lets in, as its join rule says it.
+impl From<ToFollowersAdmissionPolicy> for JoinSetting {
+    fn from(policy: ToFollowersAdmissionPolicy) -> Self {
+        match policy {
+            ToFollowersAdmissionPolicy::Open => Self::StreamOpen,
+            ToFollowersAdmissionPolicy::ApprovalRequired => Self::StreamApprovalRequired,
+            ToFollowersAdmissionPolicy::PaidSubscription => Self::StreamPaidSubscription,
+        }
     }
 }
 

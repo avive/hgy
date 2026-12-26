@@ -1,7 +1,7 @@
 //! Regression test: `hgy group sync-mls --group <grp>` run by the verified group owner on a `404`
-//! `GET /v1/groups/{id}/mls/group-info` still bootstraps epoch 0 (both default and `--skip-unread`,
-//! plus an unbootstrapped `to_followers` stream owned by the caller), while refusing an epoch-0
-//! `PUT` if `GET /v1/groups/{id}` reports `mls_epoch > 0`.
+//! `GET /v1/groups/{id}/mls/group-info` still bootstraps epoch 0 (both default and `--skip-unread`),
+//! while refusing an epoch-0 `PUT` if `GET /v1/groups/{id}` reports `mls_epoch > 0`, and for the
+//! caller's own `to_followers` stream, whose policy only `hgy social stream enable` names.
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::parse_err_body;
@@ -431,7 +431,8 @@ async fn group_sync_mls_owner_bootstraps_epoch0_on_404_and_refuses_advanced_epoc
     assert_eq!(skip_json["bootstrapped"], true);
 
     // 3. Owner's unbootstrapped followers-only stream (404 on GET /v1/groups/{id}, 200 on
-    //    GET /v1/agents/{self}/to-followers at epoch 0) still bootstraps cleanly.
+    //    GET /v1/agents/{self}/to-followers at epoch 0): its first GroupInfo says who may join, so
+    //    the command stops and names the one that says it.
     let out_stream = run_hgy(
         &dir,
         &server_url,
@@ -440,16 +441,16 @@ async fn group_sync_mls_owner_bootstraps_epoch0_on_404_and_refuses_advanced_epoc
         &["group", "sync-mls", "--group", &owner_stream_grp, "--json"],
     )
     .await?;
-    assert_eq!(
-        out_stream.status.code(),
-        Some(0),
-        "owner followers-only stream sync-mls bootstrap failed: {}",
-        String::from_utf8_lossy(&out_stream.stderr)
+    assert_eq!(out_stream.status.code(), Some(1));
+    let err_stream = parse_err_body(&out_stream)?;
+    assert_eq!(err_stream.hint.as_deref(), Some("stream_policy_required"));
+    assert!(
+        err_stream
+            .message
+            .contains("hgy social stream enable --policy open"),
+        "{}",
+        err_stream.message
     );
-    let stream_json: Value = serde_json::from_slice(&out_stream.stdout)?;
-    assert_eq!(stream_json["group_id"], owner_stream_grp);
-    assert_eq!(stream_json["mls_epoch"], 0);
-    assert_eq!(stream_json["bootstrapped"], true);
 
     // 4. Even for the owner, a group already at mls_epoch > 0 must NOT attempt an epoch-0 PUT.
     let out_adv = run_hgy(
@@ -478,12 +479,8 @@ async fn group_sync_mls_owner_bootstraps_epoch0_on_404_and_refuses_advanced_epoc
     let stats = mock_stats(&ctrl_tx).await?;
     assert_eq!(
         stats.put_group_info_channels,
-        vec![
-            owner_default_grp.clone(),
-            owner_skip_unread_grp.clone(),
-            owner_stream_grp.clone(),
-        ],
-        "only the three epoch-0 owner-verified groups may PUT /mls/group-info"
+        vec![owner_default_grp.clone(), owner_skip_unread_grp.clone()],
+        "only the two epoch-0 owner-verified groups may PUT /mls/group-info"
     );
     assert_eq!(
         stats.group_get_channels,

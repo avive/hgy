@@ -21,14 +21,14 @@ use crate::cmd_community::{normalize_community_target, now_unix_ms};
 use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
-use crate::group_statement_changes::{SettingsChange, join_setting_of_stream};
+use crate::group_statement_changes::SettingsChange;
 use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
     extract_saved_quote_from_402, load_and_verify_quote_for_proof, remove_pay_quote,
     save_pay_quote, should_keep_pay_quote_on_error, signed_payment_on_quote,
 };
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, unexpected_arg_err};
-use bba_crypto::{AccessPayContext, AccessPriceContext};
+use bba_crypto::{AccessPayContext, AccessPriceContext, JoinSetting};
 use bba_proto::{
     AccessAdmissionKind, AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind,
     AccessPriceDto, CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto,
@@ -369,7 +369,7 @@ pub(crate) async fn cmd_access_price(
         }
     };
     let change = SettingsChange {
-        join: stream_policy.map(join_setting_of_stream),
+        join: stream_policy.map(JoinSetting::from),
         ..Default::default()
     };
     let (resp, statements) =

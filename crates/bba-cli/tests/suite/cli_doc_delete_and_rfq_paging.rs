@@ -9,10 +9,11 @@
 //! - `hgy rfq list --before <rfq_id>` (cursor validation, query forwarding, NonceFence framing, and
 //!   `X-BBA-Has-More` / `X-BBA-Next-Cursor` stderr reporting)
 
+use crate::common::certified_keystore::certify_own_device;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::signed_rows::login_is_signed;
-use bba_cli::keystore::load_keystore;
+use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_cli::mls_state::{
     acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
 };
@@ -1983,6 +1984,14 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
             "device bind failed: {}",
             String::from_utf8_lossy(&out_bind.stderr)
         );
+        // The first statements of a group need a device with a certificate. `device bind` forgets a
+        // Root key that the server doesn't confirm, so this comes after it.
+        update_keystore(ks_p, pass_str.as_bytes(), |ks| {
+            let root = ks.root_identity().map_err(|e| e.to_string())?;
+            ks.set_root_pubkey(Some(root.public_key_bytes()));
+            certify_own_device(ks).map_err(|e| e.to_string())
+        })
+        .map_err(|e| format!("certify the device: {e}"))?;
     }
 
     // 1. Alice bootstraps the channel at epoch 0 and publishes two Living Docs + policies at epoch 0.

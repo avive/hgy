@@ -583,7 +583,13 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
         &["group", "pay", &grp_id],
     )
     .await?;
-    assert_eq!(out_disc.status.code(), Some(3)); // 402 PaymentRequired -> exit 3
+    // 402 PaymentRequired -> exit 3
+    assert_eq!(
+        out_disc.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&out_disc.stderr)
+    );
     assert_eq!(drain(&mut req_rx).len(), 1);
     let q_path = resolve_pay_quotes_path(&ks_path);
     assert!(q_path.exists(), "discovery 402 must write pay-quotes.json");

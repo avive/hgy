@@ -11,7 +11,8 @@ use crate::cmd_channel_mls::join_again_by_invite;
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
-use crate::group_statement_changes::{SettingsChange, join_setting_of_stream};
+use crate::group_statement_changes::SettingsChange;
+use crate::group_statement_signing::StatementSigner;
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{MlsChatTarget, MlsReadArgs, MlsSendArgs, run_mls_read, run_mls_send};
@@ -163,6 +164,10 @@ async fn cmd_stream_configure(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
+    if bootstrap_mls {
+        // The stream's first statements are signed after the server has made it.
+        StatementSigner::required(&mut ctx).await?;
+    }
 
     // On `config` (update), fetch the current stream configuration first so omitted flags preserve
     // existing settings instead of silently resetting them to `enable` defaults.
@@ -190,15 +195,23 @@ async fn cmd_stream_configure(
         (Some(view), None)
     };
 
+    let policy = policy_opt
+        .or_else(|| current.as_ref().map(|c| c.admission_policy))
+        .unwrap_or(ToFollowersAdmissionPolicy::Open);
     if bootstrap_mls {
         let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         if let Some(ref existing) = existing_stream {
+            // Its first setup may have failed, and it may charge since.
+            let policy_now = match existing.admission_policy {
+                paid @ ToFollowersAdmissionPolicy::PaidSubscription => paid,
+                _ => policy,
+            };
             let preflight = BundleWritePreflight {
                 next_read_cmd: format!("hgy group read {} --unread", existing.group_id),
                 since_read_cmd_prefix: format!("hgy group read {} --since", existing.group_id),
                 is_dm: false,
                 dm_peer_agent_id: None,
-                bootstrap_policy: BootstrapPolicy::Allow,
+                bootstrap_policy: BootstrapPolicy::NewGroup(policy_now.into()),
                 allow_external_join: false,
                 pause_after_new_epoch_bootstrap: true,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
@@ -219,9 +232,6 @@ async fn cmd_stream_configure(
         }
     }
 
-    let policy = policy_opt
-        .or_else(|| current.as_ref().map(|c| c.admission_policy))
-        .unwrap_or(ToFollowersAdmissionPolicy::Open);
     let members_can_reply = replies_opt
         .or_else(|| current.as_ref().map(|c| c.members_can_reply))
         .unwrap_or(true);
@@ -259,7 +269,7 @@ async fn cmd_stream_configure(
             // `enable` always sends a policy.
             let sends_policy = bootstrap_mls || policy_opt.is_some();
             let change = SettingsChange {
-                join: (sends_policy && !charges).then(|| join_setting_of_stream(policy)),
+                join: (sends_policy && !charges).then(|| policy.into()),
                 ..Default::default()
             };
             let stream_raw = parse_typed_id(IdKind::Channel, &stream.group_id)?;
@@ -287,7 +297,7 @@ async fn cmd_stream_configure(
                 since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
                 is_dm: false,
                 dm_peer_agent_id: None,
-                bootstrap_policy: BootstrapPolicy::NewGroup(join_setting_of_stream(policy)),
+                bootstrap_policy: BootstrapPolicy::NewGroup(policy.into()),
                 allow_external_join: false,
                 pause_after_new_epoch_bootstrap: false,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
@@ -301,7 +311,7 @@ async fn cmd_stream_configure(
         bootstrap_res.err().map(|err| {
             let code = err.body.code.wire_name();
             let reason = sanitize_single_line_warning(&err.body.message);
-            let next_command = format!("hgy group sync-mls --group {}", resp.group_id);
+            let next_command = enable_command(policy, members_can_reply, ttl_ms);
             (code, reason, next_command)
         })
     } else {
@@ -341,6 +351,39 @@ async fn cmd_stream_configure(
         statements.commit(&mut ctx).await;
     }
     Ok(())
+}
+
+/// The command that makes a stream's encryption with these settings, also when its first try failed.
+fn enable_command(
+    policy: ToFollowersAdmissionPolicy,
+    members_can_reply: bool,
+    ttl_ms: Option<u64>,
+) -> String {
+    let policy = admission_policy_label(policy);
+    let mut command = format!("hgy social stream enable --policy {policy}");
+    if !members_can_reply {
+        command.push_str(" --replies off");
+    }
+    if let Some(ttl_ms) = ttl_ms {
+        command.push_str(&format!(" --ttl-ms {ttl_ms}"));
+    }
+    command
+}
+
+/// The refusal of a command on the agent's own stream while its first setup is not done. Who may
+/// join is signed with that setup, so the agent names it and `hgy` doesn't take it from the server.
+pub(crate) fn stream_has_no_encryption(stream: &ToFollowersStreamDto) -> CliError {
+    let enable =
+        |policy| enable_command(policy, stream.members_can_reply, stream.auto_delete_ttl_ms);
+    CliError::local(
+        ErrorCode::Conflict,
+        format!(
+            "your followers-only stream has no encryption yet. Run `{}`, or `{}` to approve each follower, then this command again.",
+            enable(ToFollowersAdmissionPolicy::Open),
+            enable(ToFollowersAdmissionPolicy::ApprovalRequired),
+        ),
+    )
+    .with_hint("stream_policy_required")
 }
 
 async fn resolve_stream_view(
@@ -769,7 +812,9 @@ async fn cmd_stream_join(
             // group fails locally and releases `pre_pay_guard` without spending (while keeping
             // unindexed first-time joins and stale-header recovery valid).
             let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-            session.validate_local_group_before_fresh_pay(&view.group_id)?;
+            session
+                .validate_local_group_before_fresh_pay(&view.group_id)
+                .await?;
             crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                 &mut ctx,
                 &view.group_id,

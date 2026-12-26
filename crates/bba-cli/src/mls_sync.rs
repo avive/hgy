@@ -19,12 +19,13 @@ use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
-    BundleClaimStateV1, ChannelGroupIndexFileV1, LeftOutReason, LoadedMlsState, LocalMlsStateV2,
-    MlsGroupStore, MlsStateError, MlsStateLock, PendingCommitReplayPayload,
-    PendingKeyPackagesUploadV1, PendingLocalMlsCommit, RememberedKeysFileV1, RememberedKeysStore,
-    StateOwner, acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
-    load_or_init_mls_state, open_remembered_keys, read_remembered_keys_readonly,
-    resolve_mls_state_path, save_mls_state_locked,
+    BundleClaimStateV1, ChannelGroupIndexFileV1, ChannelPendingCommitFileV1, LeftOutReason,
+    LoadedMlsState, LocalMlsStateV2, MlsGroupStore, MlsStateError, MlsStateLock,
+    PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
+    RememberedKeysFileV1, RememberedKeysStore, StateOwner, acquire_mls_state_lock,
+    acquire_mls_state_lock_within, canonical_group_id, load_or_init_mls_state,
+    open_remembered_keys, read_remembered_keys_readonly, resolve_mls_state_path,
+    save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
@@ -175,18 +176,21 @@ pub(crate) enum JoinCommitProbeOutcome {
 pub(crate) enum BootstrapPolicy {
     /// Never bootstrap epoch 0 (e.g. bare `sync-mls` prior-group rejoin or read-only checks).
     Deny,
-    /// Caller already proved ownership or eligibility (e.g. for a 1:1 DM participant, or a
-    /// followers-only stream that the agent owns).
-    Allow,
-    /// The agent has just made the group (`POST /v1/groups`, or a first
-    /// `PUT /v1/social/to-followers`), and this is who may join it. Only then does the first
-    /// `GroupInfo` carry the group's signed statements: this device knows every setting in them
-    /// from its own command, and needs nothing of what the server says.
+    /// A 1:1 DM, which has no signed statements. Either side may make its first `GroupInfo`.
+    Dm,
+    /// This command says who may join the group: `hgy group create`, or `hgy social stream enable`
+    /// for the agent's own stream. The first `GroupInfo` carries the group's signed statements, and
+    /// this device knows every setting in them from its own command. It needs nothing of what the
+    /// server says.
     NewGroup(JoinSetting),
-    /// Verify via `GET /v1/groups/{id}` (or `GET /v1/agents/{self}/to-followers` for an
-    /// unbootstrapped followers-only stream) that the calling agent is the group owner at MLS
-    /// epoch 0 before sending `PUT /v1/groups/{id}/mls/group-info`. Non-owners and non-members
-    /// fail closed without any `PUT`.
+    /// The first setup of the group failed, and this command makes it up. Verify via
+    /// `GET /v1/groups/{id}` that the calling agent is the group owner at MLS epoch 0 before
+    /// sending `PUT /v1/groups/{id}/mls/group-info`. Non-owners and non-members fail closed without
+    /// any `PUT`. The `GroupInfo` carries the settings that every new group has: this group owner,
+    /// no admins, invite only.
+    ///
+    /// A followers-only stream is refused: its policy is in no other command than
+    /// `hgy social stream enable`.
     OwnerOnly,
 }
 
@@ -513,7 +517,7 @@ fn is_terminal_deferred_welcome_ack_miss(err: &CliError) -> bool {
 /// `MlsSession::validate_local_pending_commit_state`.
 struct ValidatedLocalPendingState {
     header: Option<PendingLocalMlsCommit>,
-    disk_file: Option<crate::mls_state::ChannelPendingCommitFileV1>,
+    disk_file: Option<ChannelPendingCommitFileV1>,
     group: Option<MlsGroup>,
 }
 
@@ -2022,6 +2026,20 @@ impl MlsSession {
         self.save(passphrase)
     }
 
+    /// The commit of a group that this device staged, with the file read in a blocking worker.
+    /// `canon` is the group's canonical key.
+    async fn read_staged_commit(
+        &self,
+        canon: &str,
+    ) -> Result<Option<ChannelPendingCommitFileV1>, CliError> {
+        let store = self.group_store.for_reading();
+        let canon = canon.to_owned();
+        run_blocking("read the staged commit", move || {
+            Ok(store.read_pending_commit(&canon)?)
+        })
+        .await
+    }
+
     /// Best-effort read of a staged commit's persisted replay payload from `.pending.enc` (returning
     /// `None` if absent, corrupt, or mismatched against `pending_commits[channel_id]`). The file is
     /// read and decrypted in a blocking worker.
@@ -2033,13 +2051,7 @@ impl MlsSession {
         let wanted = self
             .pending_commit_header(&canon)
             .map(|header| header.commit_sha384.clone());
-        let store = self.group_store.for_reading();
-        let file = run_blocking("read the staged commit", move || {
-            Ok(store.read_pending_commit(&canon)?)
-        })
-        .await
-        .ok()
-        .flatten()?;
+        let file = self.read_staged_commit(&canon).await.ok().flatten()?;
         wanted
             .is_none_or(|wanted| file.commit_sha384 == wanted)
             .then(|| file.payload.clone())
@@ -3131,13 +3143,13 @@ impl MlsSession {
     ///   `local_epoch + 1`, and whenever `.pending.enc` targets `local_epoch -> local_epoch + 1`,
     ///   cryptographically proves `.pending.enc`'s commit matches OpenMLS's staged pending commit
     ///   (preserving valid stale-header recovery when `<grp>.enc` and `.pending.enc` agree).
-    fn validate_local_pending_commit_state(
+    async fn validate_local_pending_commit_state(
         &mut self,
         channel_id: &str,
     ) -> Result<ValidatedLocalPendingState, CliError> {
         let canon = Self::canonical_channel_key(channel_id);
         let header = self.pending_commit_header(&canon).cloned();
-        let disk_file = self.group_store.read_pending_commit(&canon)?;
+        let disk_file = self.read_staged_commit(&canon).await?;
 
         let is_indexed = self.channel_group_ids.contains_key(&canon)
             || self.channel_group_ids.contains_key(channel_id);
@@ -3179,6 +3191,7 @@ impl MlsSession {
             ));
         }
 
+        self.load_channel_group_in_worker(channel_id).await?;
         let Some(group) = self.load_channel_group(channel_id)? else {
             if disk_file.is_some() {
                 return Err(CliError::local(
@@ -3281,11 +3294,11 @@ impl MlsSession {
     /// Pre-payment local consistency guard: verify that local MLS state for `channel_id` (if any)
     /// will not inevitably fail local cross-file validation during post-payment join/probe,
     /// BEFORE dispatching a fresh `/access/pay` settlement.
-    pub(crate) fn validate_local_group_before_fresh_pay(
+    pub(crate) async fn validate_local_group_before_fresh_pay(
         &mut self,
         channel_id: &str,
     ) -> Result<(), CliError> {
-        let _ = self.validate_local_pending_commit_state(channel_id)?;
+        let _ = self.validate_local_pending_commit_state(channel_id).await?;
         Ok(())
     }
 
@@ -3323,7 +3336,7 @@ impl MlsSession {
             header,
             disk_file,
             group: group_opt,
-        } = self.validate_local_pending_commit_state(&canon)?;
+        } = self.validate_local_pending_commit_state(&canon).await?;
 
         let Some(mut group) = group_opt else {
             if header.is_some() && self.remove_pending_commit_header(&canon) {
@@ -3687,7 +3700,7 @@ impl MlsSession {
         // A state bundle can be an older copy, and only the copy that holds the device's state
         // generation may change a group. A refused claim is the error, and leaves the commit staged.
         // Looking whether the server has the commit, above, needs no claim.
-        if self.is_bundle_managed()? {
+        if self.has_state_bundle().await? {
             let (_, next_read_cmd) = self.unread_target(ctx, channel_id).await;
             self.claim_device_state_generation_for_write(ctx, Some(channel_id), &next_read_cmd)
                 .await?;
@@ -5750,9 +5763,11 @@ impl MlsSession {
     ) -> Result<MlsGroup, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
-        let first_statements = match (new_group, StatementSigner::of(&ctx.ks)) {
-            (Some(join), Some(signer)) => signer.of_new_group(chn_raw, join)?,
-            _ => GroupStatementsInForce::default(),
+        let first_statements = match new_group {
+            Some(join) => StatementSigner::required(ctx)
+                .await?
+                .of_new_group(chn_raw, join)?,
+            None => GroupStatementsInForce::default(),
         };
         let carried = CarriedParts {
             group_info: first_statements.group_info_parts(),
@@ -5986,17 +6001,17 @@ impl MlsSession {
                     }
                 }
             }
-            Err(err)
-                if err.parsed_from_api_error
-                    && err.body.code == ErrorCode::NotFound
-                    && bootstrap_policy != BootstrapPolicy::Deny =>
-            {
-                if bootstrap_policy == BootstrapPolicy::OwnerOnly {
-                    authorize_owner_epoch0_bootstrap(ctx, channel_id, err).await?;
-                }
+            Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => {
                 let new_group = match bootstrap_policy {
+                    BootstrapPolicy::Deny => {
+                        return Err(err.with_hint("mls_group_info_not_found"));
+                    }
+                    BootstrapPolicy::Dm => None,
                     BootstrapPolicy::NewGroup(join) => Some(join),
-                    _ => None,
+                    BootstrapPolicy::OwnerOnly => {
+                        authorize_owner_epoch0_bootstrap(ctx, channel_id, err).await?;
+                        Some(JoinSetting::InviteOnly)
+                    }
                 };
                 match self
                     .bootstrap_channel_epoch0(ctx, channel_id, new_group)
@@ -6089,13 +6104,6 @@ impl MlsSession {
                     }
                     Err(boot_err) => return Err(boot_err),
                 }
-            }
-            Err(err)
-                if err.parsed_from_api_error
-                    && err.body.code == ErrorCode::NotFound
-                    && bootstrap_policy == BootstrapPolicy::Deny =>
-            {
-                return Err(err.with_hint("mls_group_info_not_found"));
             }
             Err(err) => return Err(err),
         };
@@ -6289,7 +6297,7 @@ async fn authorize_owner_epoch0_bootstrap(
                         == Some(caller_raw)
                 {
                     if stream.mls_epoch == 0 {
-                        return Ok(());
+                        return Err(crate::cmd_social_stream::stream_has_no_encryption(&stream));
                     }
                     gi_err.body.message = format!(
                         "stream group {channel_id} is already at MLS epoch {} and cannot be re-bootstrapped at epoch 0",

@@ -15,7 +15,8 @@ use crate::ctx::Ctx;
 use crate::group_create_members::{FirstMembers, MAX_FIRST_MEMBERS};
 use crate::group_new_link::NewLink;
 use crate::group_settings_statements::{SettingsStatements, send_setting, send_with_statements};
-use crate::group_statement_changes::{SettingsChange, join_setting_of_group};
+use crate::group_statement_changes::SettingsChange;
+use crate::group_statement_signing::StatementSigner;
 use crate::group_upkeep::keep_up_after;
 use crate::key_check::names::NamedAgent;
 use crate::mls_statements::ShownIn;
@@ -659,6 +660,8 @@ async fn cmd_channel_create(
         .as_deref()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))
         .and_then(|s| Ok(parse_typed_id(IdKind::Agent, s)?))?;
+    // The group's first statements are signed after the server has made it.
+    StatementSigner::required(&mut ctx).await?;
     if members.iter().any(|m| m.starts_with('@')) {
         ctx.ks
             .ensure_trusted_origin(&ctx.opts.server_url)
@@ -1271,7 +1274,7 @@ async fn cmd_channel_update(
     let path = format!("/v1/groups/{}", percent_encode(&channel));
     let change = SettingsChange {
         admins,
-        join: join_mode.map(join_setting_of_group),
+        join: join_mode.map(JoinSetting::from),
         ..Default::default()
     };
     let mut new_link = None;
@@ -1282,7 +1285,7 @@ async fn cmd_channel_update(
             new_link = Some(link);
             Some(statements)
         }
-        _ => SettingsStatements::of_change(&ctx, channel_raw, ShownIn::Group, change).await?,
+        _ => SettingsStatements::of_change(&mut ctx, channel_raw, ShownIn::Group, change).await?,
     };
     let (res, mut statements) = send_with_statements(&mut ctx, statements, async |ctx, waiting| {
         req.waiting_statements_b64 = waiting;

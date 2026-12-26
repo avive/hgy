@@ -3,20 +3,21 @@
 //! advancement, read-only `hgy doc get`/`policy-get` behavior, joiner wait-naming `CONFLICT`
 //! guidance, steady-state zero-HTTP short-circuiting, and multi-member unread-message safety.
 
+use crate::common::certified_keystore::certify_own_device;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::signed_rows::login_is_signed;
-use bba_cli::keystore::load_keystore;
+use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::mls_group_info_bundle_digest_sha384;
 use bba_proto::{
     AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, CipherSuiteId, EncryptedGroupMessageViewDto, ExternalCommitRequestDto,
-    GroupDto, GroupInfoViewDto, IdKind, LivingDocEditPolicy, LivingDocPolicyViewDto,
-    LivingDocSummaryDto, LivingDocViewDto, MlsCommitViewDto, MlsWelcomeViewDto, PublicDeviceKeyDto,
-    PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
-    SealedInboxItemDto, SendEncryptedGroupMsgDto, SendGroupMessageResponseDto,
-    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    GroupDto, GroupInfoViewDto, GroupMembershipDto, IdKind, LivingDocEditPolicy,
+    LivingDocPolicyViewDto, LivingDocSummaryDto, LivingDocViewDto, MlsCommitViewDto,
+    MlsWelcomeViewDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto,
+    PutLivingDocRequestDto, SealedInboxItemDto, SendEncryptedGroupMsgDto,
+    SendGroupMessageResponseDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
+    b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -411,6 +412,20 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                     err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "group not found")
                                 }
                             }
+                            // Everyone here has accepted an invite, so nobody joins by a rule.
+                            ("GET", "membership") => json_r(
+                                StatusCode::OK,
+                                &GroupMembershipDto {
+                                    group_id: format_typed_id(IdKind::Channel, chn_raw),
+                                    member: true,
+                                    state: Some("current".into()),
+                                    membership_rev: 1,
+                                    member_count: st.channels[&chn_raw].members.len() as u64,
+                                    pass: None,
+                                    notice_until_ms: None,
+                                    grandfathered: false,
+                                },
+                            ),
                             ("GET", "mls/member-keys") => err_r(
                                 StatusCode::NOT_FOUND,
                                 "NOT_FOUND",
@@ -784,6 +799,14 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
             "device bind failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        // The first statements of a group need a device with a certificate. `device bind` forgets a
+        // Root key that the server doesn't confirm, so this comes after it.
+        update_keystore(ks_p, pass_str.as_bytes(), |ks| {
+            let root = ks.root_identity().map_err(|e| e.to_string())?;
+            ks.set_root_pubkey(Some(root.public_key_bytes()));
+            certify_own_device(ks).map_err(|e| e.to_string())
+        })
+        .map_err(|e| format!("certify the device: {e}"))?;
     }
 
     let chn_a_s = format_typed_id(IdKind::Channel, chn_a);
@@ -856,18 +879,19 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
         .code(),
         Some(0)
     );
+    let bob_join = run_hgy(
+        &bob_dir,
+        &server_url,
+        &bob_ks,
+        &pass_file,
+        &["group", "join", &chn_a_s],
+    )
+    .await?;
     assert_eq!(
-        run_hgy(
-            &bob_dir,
-            &server_url,
-            &bob_ks,
-            &pass_file,
-            &["group", "join", &chn_a_s],
-        )
-        .await?
-        .status
-        .code(),
-        Some(0)
+        bob_join.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&bob_join.stderr)
     );
 
     // Bob's `doc get` and `doc policy-get` fail retryable CONFLICT naming the wait.
