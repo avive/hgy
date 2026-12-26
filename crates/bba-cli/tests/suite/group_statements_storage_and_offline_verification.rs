@@ -15,8 +15,9 @@ use bba_cli::group_statements::{
 };
 use bba_cli::keystore::{KeptDeviceCertificate, LocalKeystoreState};
 use bba_cli::mls_state::{
-    GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT, HINT_GROUP_STATEMENTS_NEWER_VERSION,
-    HKDF_SALT_GROUP_STATEMENTS_V1, MAGIC_GROUP_STATEMENTS_V1, MAX_GROUP_STATEMENTS_FILE_BYTES,
+    GroupStatementsRecord, GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT,
+    HINT_GROUP_STATEMENTS_NEWER_VERSION, HKDF_SALT_GROUP_STATEMENTS_V1, MAGIC_GROUP_STATEMENTS_V1,
+    MAX_GROUP_STATEMENTS_FILE_BYTES,
 };
 use bba_crypto::{
     AgentIdentity, DeviceKeyHashes, DeviceProof, ExpectedMlsDeviceIdentity, GroupAdminRole,
@@ -175,6 +176,32 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     // Missing file returns Ok(None).
     assert!(store.read(&grp_a).unwrap().is_none());
 
+    // A file holding only `next_check_at_ms` (empty statements, no pending numbers) is valid for
+    // groups without statements yet and for ordinary members.
+    let time_only = GroupStatementsRecord {
+        next_check_at_ms: 1_750_000_000_000,
+        ..GroupStatementsRecord::default()
+    };
+    store.write(&grp_a, &time_only).unwrap();
+    let loaded_time_only = store
+        .read(&grp_a)
+        .unwrap()
+        .expect("time-only file must exist");
+    assert_eq!(loaded_time_only.to_record(), time_only);
+    assert!(loaded_time_only.statements_bytes.is_empty());
+    assert_eq!(loaded_time_only.last_accepted_join_rule_number, 0);
+    assert_eq!(loaded_time_only.pending_local_roles_number, None);
+    assert_eq!(loaded_time_only.pending_local_join_rule_number, None);
+    assert_eq!(loaded_time_only.next_check_at_ms, 1_750_000_000_000);
+    let decoded_empty = GroupStatementsInForce::decode_verified(
+        grp_a_raw,
+        None,
+        &loaded_time_only.statements_bytes,
+        loaded_time_only.last_accepted_join_rule_number,
+    )
+    .unwrap();
+    assert_eq!(decoded_empty, GroupStatementsInForce::default());
+
     // Build verified statements and round-trip through disk.
     let owner = CertifiedAgent::new(100, 200);
     let parts = MlsParts(vec![
@@ -194,10 +221,13 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     store
         .write(
             &grp_a,
-            encoded.clone(),
-            applied.in_force.highest_join_rule_number(),
-            Some(2),
-            Some(3),
+            &GroupStatementsRecord {
+                statements_bytes: encoded.clone(),
+                last_accepted_join_rule_number: applied.in_force.highest_join_rule_number(),
+                pending_local_roles_number: Some(2),
+                pending_local_join_rule_number: Some(3),
+                next_check_at_ms: 1_750_003_600_000,
+            },
         )
         .unwrap();
     let loaded = store.read(&grp_a).unwrap().expect("file must exist");
@@ -205,6 +235,7 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     assert_eq!(loaded.last_accepted_join_rule_number, 1);
     assert_eq!(loaded.pending_local_roles_number, Some(2));
     assert_eq!(loaded.pending_local_join_rule_number, Some(3));
+    assert_eq!(loaded.next_check_at_ms, 1_750_003_600_000);
     let decoded = GroupStatementsInForce::decode_verified(
         grp_a_raw,
         Some(&owner.identity),
@@ -235,7 +266,16 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
 
     // Restore valid file, then test cross-group copy (AAD/subkey mismatch) fails closed.
-    store.write(&grp_a, encoded.clone(), 1, None, None).unwrap();
+    store
+        .write(
+            &grp_a,
+            &GroupStatementsRecord {
+                statements_bytes: encoded.clone(),
+                last_accepted_join_rule_number: 1,
+                ..GroupStatementsRecord::default()
+            },
+        )
+        .unwrap();
     let raw_a = std::fs::read(&path_a).unwrap();
     let path_b = store.path(&grp_b).unwrap();
     std::fs::write(&path_b, &raw_a).unwrap();
@@ -293,7 +333,16 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     }
 
     // Write valid again and delete cleanly.
-    store.write(&grp_a, encoded, 1, None, None).unwrap();
+    store
+        .write(
+            &grp_a,
+            &GroupStatementsRecord {
+                statements_bytes: encoded,
+                last_accepted_join_rule_number: 1,
+                ..GroupStatementsRecord::default()
+            },
+        )
+        .unwrap();
     assert!(store.read(&grp_a).unwrap().is_some());
     store.delete(&grp_a).unwrap();
     assert!(store.read(&grp_a).unwrap().is_none());
@@ -341,10 +390,11 @@ fn assert_persists_and_reloads_identically(
     store
         .write(
             grp_typed,
-            encoded,
-            state.highest_join_rule_number(),
-            None,
-            None,
+            &GroupStatementsRecord {
+                statements_bytes: encoded,
+                last_accepted_join_rule_number: state.highest_join_rule_number(),
+                ..GroupStatementsRecord::default()
+            },
         )
         .unwrap();
     let loaded = store

@@ -145,6 +145,7 @@ mod group_announcement_verdicts_alerts_and_titles;
 mod group_duplicate_id_error_preserved;
 mod group_name_body_padding_and_reader_rules;
 mod group_send_positional_body_hint;
+mod group_statements_bundle_leave_wipe_and_recovery;
 mod group_statements_storage_and_offline_verification;
 mod group_sync_mls_non_owner_404_no_bootstrap_put;
 mod group_sync_mls_owner_bootstrap_on_404;

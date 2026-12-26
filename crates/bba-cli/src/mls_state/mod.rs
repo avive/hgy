@@ -70,7 +70,8 @@ pub use commitment_pins::{
     MAX_TRACKED_UNPINNED_COMMITMENTS, UnpinnedCommitmentRecord, eligible_dm_commitment_pin_request,
 };
 pub use group_statements_store::{
-    GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT, HINT_GROUP_STATEMENTS_NEWER_VERSION,
+    GroupStatementsRecord, GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT,
+    HINT_GROUP_STATEMENTS_NEWER_VERSION,
 };
 pub(crate) use group_store::has_pinned_messages;
 pub use group_store::{

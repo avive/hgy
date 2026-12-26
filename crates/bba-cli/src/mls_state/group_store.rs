@@ -15,6 +15,7 @@ use super::commitment_pins::{
     CommitmentPinsFileV1, HKDF_SALT_COMMITMENT_PINS_V1, MAGIC_COMMITMENT_PINS_V1,
     MAX_COMMITMENT_PINS_FILE_BYTES,
 };
+use super::group_statements_store::{AAD_PREFIX_GROUP_STATEMENTS, GroupStatementsStore};
 use super::io::{
     MlsStateLock, apply_safe_secret_open_flags, save_mls_state_core_locked, save_mls_state_locked,
     sync_parent_dir, trim_state_for_core_budget,
@@ -33,16 +34,17 @@ use super::types::{
     HKDF_SALT_DM_OPENINGS_V1, HKDF_SALT_FEED_PINS_V1, HKDF_SALT_FOREGROUND_READS_V1,
     HKDF_SALT_GROUP_ANNOUNCE_V1, HKDF_SALT_GROUP_INDEX_V1, HKDF_SALT_GROUP_NAME_V1,
     HKDF_SALT_GROUP_PENDING_COMMIT_V1, HKDF_SALT_GROUP_RESET_V1, HKDF_SALT_GROUP_SECRETS_V1,
-    HKDF_SALT_GROUP_STATE_V1, LocalMlsStateV2, MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1,
-    MAGIC_DM_OPENINGS_V1, MAGIC_FEED_PINS_V1, MAGIC_FOREGROUND_READS_V1, MAGIC_GROUP_ANNOUNCE_V1,
-    MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_NAME_V1, MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1,
-    MAGIC_GROUP_SECRETS_V1, MAGIC_GROUP_STATE_V1, MAX_BUNDLE_CLAIM_FILE_BYTES,
+    HKDF_SALT_GROUP_STATE_V1, HKDF_SALT_GROUP_STATEMENTS_V1, LocalMlsStateV2,
+    MAGIC_BUNDLE_CLAIM_V1, MAGIC_CORE_TX_V1, MAGIC_DM_OPENINGS_V1, MAGIC_FEED_PINS_V1,
+    MAGIC_FOREGROUND_READS_V1, MAGIC_GROUP_ANNOUNCE_V1, MAGIC_GROUP_INDEX_V1, MAGIC_GROUP_NAME_V1,
+    MAGIC_GROUP_PENDING_COMMIT_V1, MAGIC_GROUP_RESET_V1, MAGIC_GROUP_SECRETS_V1,
+    MAGIC_GROUP_STATE_V1, MAGIC_GROUP_STATEMENTS_V1, MAX_BUNDLE_CLAIM_FILE_BYTES,
     MAX_CORE_TX_FILE_BYTES, MAX_DM_OPENINGS_FILE_BYTES, MAX_DM_OPENINGS_READ,
     MAX_FEED_PINS_FILE_BYTES, MAX_FOREGROUND_READ_GROUPS, MAX_FOREGROUND_READS_FILE_BYTES,
     MAX_GROUP_ANNOUNCE_FILE_BYTES, MAX_GROUP_INDEX_FILE_BYTES, MAX_GROUP_NAME_FILE_BYTES,
     MAX_GROUP_PENDING_COMMIT_FILE_BYTES, MAX_GROUP_RESET_FILE_BYTES, MAX_GROUP_SECRETS_FILE_BYTES,
-    MAX_GROUP_STATE_FILE_BYTES, MLS_STATE_SCHEMA_VERSION, MlsStateError,
-    PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
+    MAX_GROUP_STATE_FILE_BYTES, MAX_GROUP_STATEMENTS_FILE_BYTES, MLS_STATE_SCHEMA_VERSION,
+    MlsStateError, PendingCommitReplayPayload, PendingLocalMlsCommit, PersistedMlsGroupState,
 };
 use crate::private_file::replace;
 use bba_crypto::{
@@ -145,9 +147,11 @@ pub(super) enum ContainerOpenOutcome<T> {
     WrongKeyFingerprint,
 }
 
-// Note: `MAGIC_BUNDLE_CLAIM_V1` (`BBABCL01`) is deliberately excluded from wrong-key
-// quarantine so a damaged or mismatched `bundle-claim.enc` fails closed (`bundle_claim_corrupt`)
-// instead of silently being quarantined away and disabling bundle-mode send guards.
+// Note: `MAGIC_BUNDLE_CLAIM_V1` (`BBABCL01`) and `MAGIC_GROUP_STATEMENTS_V1` (`BBAGST01`) are
+// deliberately excluded from wrong-key quarantine so a damaged or mismatched `bundle-claim.enc`
+// or `<grp_id>.statements.enc` fails closed (`bundle_claim_corrupt` / `group_statements_corrupt`)
+// instead of silently being quarantined away and disabling bundle-mode send guards or dropping
+// `roles_in_force` and `marked`.
 fn is_known_group_store_magic(prefix: &[u8]) -> bool {
     prefix.len() >= 8
         && matches!(
@@ -181,6 +185,7 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-dmo-")
             || name.starts_with(".bba-fgr-")
             || name.starts_with(".bba-gnm-")
+            || name.starts_with(".bba-gst-")
             || name.starts_with(".bba-cmp-")
             || name.starts_with(".bba-rky-")
             || name.starts_with(".bba-bcl-"))
@@ -738,6 +743,27 @@ impl MlsGroupStore {
             store_key: &self.external_store_key,
             key_fp: self.key_fp,
         })
+    }
+
+    /// This device's store of per-group signed statements (`<grp_id>.statements.enc`).
+    #[must_use]
+    pub fn group_statements(&self) -> GroupStatementsStore {
+        GroupStatementsStore::from_store_identity(&StoreIdentity {
+            mls_state_path: &self.mls_state_path,
+            groups_root: &self.groups_root,
+            device_dir: &self.device_dir,
+            agent_id: &self.agent_id,
+            device_id: &self.device_id,
+            trusted_origin: &self.trusted_origin,
+            store_key: &self.external_store_key,
+            key_fp: self.key_fp,
+        })
+    }
+
+    /// Return `<mls-state-filename>.groups/<canonical_device_id>/<canonical_group_id>.statements.enc`.
+    pub fn group_statements_path(&self, group_id: &str) -> Result<PathBuf, MlsStateError> {
+        let canon = canonical_group_id(group_id)?;
+        Ok(self.device_dir.join(format!("{canon}.statements.enc")))
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/index.enc`.
@@ -2923,6 +2949,7 @@ impl MlsGroupStore {
                 for (path, label) in [
                     (self.group_announce_path(grp)?, "mls group announcements"),
                     (self.group_name_path(grp)?, "mls group name"),
+                    (self.group_statements_path(grp)?, "mls group statements"),
                     (self.group_reset_path(grp)?, "mls group reset"),
                     (self.group_pending_commit_path(grp)?, "mls pending commit"),
                     (self.group_secrets_path(grp)?, "mls group secrets"),
@@ -2951,6 +2978,10 @@ impl MlsGroupStore {
         self.ensure_not_poisoned()?;
         let canon = canonical_group_id(group_id)?;
         let Some(entry) = index.groups.get_mut(&canon) else {
+            // In-place device recovery carries `<grp>.statements.enc` over before the replacement
+            // device rejoins and indexes the group; delete it on confirmed leave even without an
+            // index entry so it does not linger into later state bundles.
+            self.group_statements().delete(&canon)?;
             state.clear_ephemeral_group_caches(&canon);
             state.clear_all_group_doc_caches(&canon);
             return Ok(());
@@ -3796,6 +3827,7 @@ pub enum RecognizedGroupStoreFile {
     GroupReset(String),
     GroupAnnounce(String),
     GroupName(String),
+    GroupStatements(String),
     FeedPins,
     CommitmentPins,
     RememberedKeys,
@@ -3863,6 +3895,12 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     if let Some(stem) = file_name.strip_suffix(".name.enc") {
         if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
             return Some(RecognizedGroupStoreFile::GroupName(stem.to_string()));
+        }
+        return None;
+    }
+    if let Some(stem) = file_name.strip_suffix(".statements.enc") {
+        if !stem.contains('.') && canonical_group_id(stem).ok().as_deref() == Some(stem) {
+            return Some(RecognizedGroupStoreFile::GroupStatements(stem.to_string()));
         }
         return None;
     }
@@ -4111,6 +4149,41 @@ impl MlsGroupStore {
                     &aad,
                     path,
                     "mls group name",
+                ) else {
+                    return false;
+                };
+                matches!(
+                    postcard::take_from_bytes::<GroupStoreRecordIdentity>(&plain),
+                    Ok((f, _))
+                        if f.schema_version == EXTERNAL_GROUP_STORE_SCHEMA_VERSION
+                            && f.agent_id == self.agent_id
+                            && f.device_id == self.device_id
+                            && crate::hooks_state::normalize_origin_key(&f.trusted_origin)
+                                == expected_origin_norm
+                            && f.group_id_typed == *canon_grp
+                )
+            }
+            RecognizedGroupStoreFile::GroupStatements(canon_grp) => {
+                if raw.len() as u64 > MAX_GROUP_STATEMENTS_FILE_BYTES {
+                    return false;
+                }
+                let Ok(subkey) = self.derive_subkey(
+                    HKDF_SALT_GROUP_STATEMENTS_V1,
+                    &self.group_hkdf_info(canon_grp),
+                ) else {
+                    return false;
+                };
+                let aad = build_scoped_aad(AAD_PREFIX_GROUP_STATEMENTS, canon_grp, &self.key_fp);
+                // Only the record's identity is read: a record of this store whose later fields
+                // this release can't decode is still this store's own, and is wiped with it.
+                let Ok(ContainerOpenOutcome::Ok(plain)) = open_binary_container_plaintext(
+                    raw,
+                    MAGIC_GROUP_STATEMENTS_V1,
+                    &self.key_fp,
+                    &subkey,
+                    &aad,
+                    path,
+                    "mls group statements",
                 ) else {
                     return false;
                 };
@@ -4379,6 +4452,9 @@ impl MlsGroupStore {
     ) -> bool {
         let (max_bytes, label) = match kind {
             RecognizedGroupStoreFile::GroupName(_) => (MAX_GROUP_NAME_FILE_BYTES, "mls group name"),
+            RecognizedGroupStoreFile::GroupStatements(_) => {
+                (MAX_GROUP_STATEMENTS_FILE_BYTES, "mls group statements")
+            }
             RecognizedGroupStoreFile::GroupAnnounce(_) => {
                 (MAX_GROUP_ANNOUNCE_FILE_BYTES, "mls group announcements")
             }

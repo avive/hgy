@@ -1068,6 +1068,50 @@ pub struct GroupStatementsFileV1 {
     pub pending_local_roles_number: Option<u64>,
     /// Highest `join_rule` statement number signed locally by this device, cleared once merged.
     pub pending_local_join_rule_number: Option<u64>,
+    /// When `hgy` next checks this group's statements, admins and removals with the server by itself
+    /// (`0`: at the next command).
+    pub next_check_at_ms: u64,
+}
+
+/// Payload fields stored in `<grp_id>.statements.enc` beyond the store identity header.
+///
+/// Implementing [`Default`] lets future fields be added without changing every caller of
+/// [`super::GroupStatementsStore::write`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupStatementsRecord {
+    pub statements_bytes: Vec<u8>,
+    pub last_accepted_join_rule_number: u64,
+    pub pending_local_roles_number: Option<u64>,
+    pub pending_local_join_rule_number: Option<u64>,
+    /// When `hgy` next checks this group's statements, admins and removals with the server by itself
+    /// (`0`: at the next command).
+    pub next_check_at_ms: u64,
+}
+
+impl GroupStatementsFileV1 {
+    /// Extract the mutable payload fields as a [`GroupStatementsRecord`].
+    #[must_use]
+    pub fn into_record(self) -> GroupStatementsRecord {
+        GroupStatementsRecord {
+            statements_bytes: self.statements_bytes,
+            last_accepted_join_rule_number: self.last_accepted_join_rule_number,
+            pending_local_roles_number: self.pending_local_roles_number,
+            pending_local_join_rule_number: self.pending_local_join_rule_number,
+            next_check_at_ms: self.next_check_at_ms,
+        }
+    }
+
+    /// Borrow-clone the mutable payload fields as a [`GroupStatementsRecord`].
+    #[must_use]
+    pub fn to_record(&self) -> GroupStatementsRecord {
+        GroupStatementsRecord {
+            statements_bytes: self.statements_bytes.clone(),
+            last_accepted_join_rule_number: self.last_accepted_join_rule_number,
+            pending_local_roles_number: self.pending_local_roles_number,
+            pending_local_join_rule_number: self.pending_local_join_rule_number,
+            next_check_at_ms: self.next_check_at_ms,
+        }
+    }
 }
 
 /// This device's verdict on one message carrying the announcement mark, taken when the device

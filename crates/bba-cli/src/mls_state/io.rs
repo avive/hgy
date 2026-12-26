@@ -1119,6 +1119,12 @@ pub fn rotate_mls_state_for_device_recovery(
         &old_store.remembered_keys(),
         &new_store.remembered_keys(),
     );
+    // Carry over verified per-group signed statements so the replacement device keeps
+    // `roles_in_force`, `join_rule_in_force`, and `marked` status when rejoining its groups.
+    let _ = super::group_statements_store::carry_over_all(
+        &old_store.group_statements(),
+        &new_store.group_statements(),
+    );
 
     // Link the previous state to its backup FIRST without removing `path`, then atomically
     // replace `path` with the staged new state in a single rename so `mls-state.enc` is never

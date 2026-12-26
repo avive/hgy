@@ -11,12 +11,14 @@
 //! - Only a missing file (`ENOENT`) returns `Ok(None)`.
 
 use super::group_store::{
-    ContainerOpenOutcome, atomic_write_secret_file, build_scoped_aad, canonical_device_id,
-    canonical_group_id, ensure_private_dir_no_symlink, groups_root_dir,
-    open_binary_container_plaintext, read_bounded_secret_file, seal_binary_container,
-    verify_existing_dir_no_symlink,
+    ContainerOpenOutcome, RecognizedGroupStoreFile, atomic_write_secret_file, build_scoped_aad,
+    canonical_device_id, canonical_group_id, classify_recognized_group_store_file,
+    ensure_private_dir_no_symlink, groups_root_dir, open_binary_container_plaintext,
+    read_bounded_secret_file, seal_binary_container, verify_existing_dir_no_symlink,
 };
 use super::io::sync_parent_dir;
+use super::remembered_keys::StoreIdentity;
+pub use super::types::GroupStatementsRecord;
 use super::types::{
     EXTERNAL_GROUP_STORE_SCHEMA_VERSION, GroupStatementsFileV1, HKDF_SALT_GROUP_STATEMENTS_V1,
     LocalMlsStateV2, MAGIC_GROUP_STATEMENTS_V1, MAX_GROUP_STATEMENTS_FILE_BYTES, MlsStateError,
@@ -27,6 +29,7 @@ use bba_crypto::{
     decode_group_statements, derive_external_store_key_fingerprint, derive_external_store_subkey,
 };
 use bba_proto::ErrorCode;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -43,6 +46,85 @@ pub const HINT_GROUP_STATEMENTS_NEWER_VERSION: &str = "group_statements_newer_ve
 
 const LABEL: &str = "mls group statements";
 
+/// Maximum number of per-group statement sidecars carried over during one device recovery.
+const MAX_CARRY_OVER_GROUP_STATEMENTS: usize = 4_096;
+
+/// Carry over every verified `<grp_id>.statements.enc` sidecar from the replaced device's store
+/// into the replacement device's store during in-place device recovery, re-sealing each under the
+/// replacement device's `external_store_key` and `(device_id, key_fp)`.
+///
+/// A single damaged or newer-version sidecar is skipped with a stderr warning so it never blocks
+/// recovery or prevents carrying over other groups' verified statements.
+pub(super) fn carry_over_all(
+    old: &GroupStatementsStore,
+    new: &GroupStatementsStore,
+) -> Result<usize, MlsStateError> {
+    if !old.verify_existing_device_dir()? {
+        return Ok(0);
+    }
+    let entries = std::fs::read_dir(&old.device_dir).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InternalError,
+            format!("read_dir {}: {e}", old.device_dir.display()),
+        )
+    })?;
+    let mut group_ids: BTreeSet<String> = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            MlsStateError::new(
+                ErrorCode::InternalError,
+                format!("read_dir entry {}: {e}", old.device_dir.display()),
+            )
+        })?;
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if let Some(RecognizedGroupStoreFile::GroupStatements(canon_grp)) =
+            classify_recognized_group_store_file(&name)
+        {
+            if group_ids.len() >= MAX_CARRY_OVER_GROUP_STATEMENTS {
+                break;
+            }
+            group_ids.insert(canon_grp);
+        }
+    }
+
+    let mut carried = 0usize;
+    for canon_grp in group_ids {
+        match old.read(&canon_grp) {
+            Ok(Some(file)) => {
+                // Reset `next_check_at_ms` to 0 so the replacement device checks the group with
+                // the server at once on its next command.
+                let mut record = file.into_record();
+                record.next_check_at_ms = 0;
+                if let Err(err) = new.write(&canon_grp, &record) {
+                    crate::cli_eprintln!(
+                        "hgy mls: warning: could not carry over group statements for {canon_grp} during device recovery: {}",
+                        err.message
+                    );
+                } else {
+                    carried = carried.saturating_add(1);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "hgy mls: warning: skipping unreadable group statements for {canon_grp} during device recovery: {}",
+                    err.message
+                );
+            }
+        }
+    }
+    Ok(carried)
+}
+
 /// Device-scoped reader/writer for `<mls-state>.groups/<dev_id>/<grp_id>.statements.enc`.
 #[derive(Clone)]
 pub struct GroupStatementsStore {
@@ -56,6 +138,19 @@ pub struct GroupStatementsStore {
 }
 
 impl GroupStatementsStore {
+    /// Construct a store from an already-validated [`StoreIdentity`].
+    pub(super) fn from_store_identity(identity: &StoreIdentity<'_>) -> Self {
+        Self {
+            groups_root: identity.groups_root.to_path_buf(),
+            device_dir: identity.device_dir.to_path_buf(),
+            agent_id: identity.agent_id.to_string(),
+            device_id: identity.device_id.to_string(),
+            trusted_origin: identity.trusted_origin.to_string(),
+            external_store_key: identity.store_key.clone(),
+            key_fp: identity.key_fp,
+        }
+    }
+
     /// Construct a store bound to `state`'s `external_store_key` and identity.
     pub fn from_state(
         mls_state_path: &Path,
@@ -305,24 +400,22 @@ impl GroupStatementsStore {
     pub fn write(
         &self,
         group_id: &str,
-        statements_bytes: Vec<u8>,
-        last_accepted_join_rule_number: u64,
-        pending_local_roles_number: Option<u64>,
-        pending_local_join_rule_number: Option<u64>,
+        record: &GroupStatementsRecord,
     ) -> Result<(), MlsStateError> {
         let canon = canonical_group_id(group_id)?;
         let target = self.device_dir.join(format!("{canon}.statements.enc"));
-        Self::validate_statements_bytes(&statements_bytes, &target)?;
+        Self::validate_statements_bytes(&record.statements_bytes, &target)?;
         let file = GroupStatementsFileV1 {
             schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
             agent_id: self.agent_id.clone(),
             device_id: self.device_id.clone(),
             trusted_origin: self.trusted_origin.clone(),
             group_id_typed: canon.clone(),
-            statements_bytes,
-            last_accepted_join_rule_number,
-            pending_local_roles_number,
-            pending_local_join_rule_number,
+            statements_bytes: record.statements_bytes.clone(),
+            last_accepted_join_rule_number: record.last_accepted_join_rule_number,
+            pending_local_roles_number: record.pending_local_roles_number,
+            pending_local_join_rule_number: record.pending_local_join_rule_number,
+            next_check_at_ms: record.next_check_at_ms,
         };
         self.seal_and_write(&canon, &file)
     }
