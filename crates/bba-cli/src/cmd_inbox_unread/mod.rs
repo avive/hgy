@@ -1702,6 +1702,15 @@ fn push_next_command(h: &mut crate::text_fence::HeaderLine<'_>, cmd: &str) {
             "--view" => {
                 h.lit("--view");
             }
+            "--include-filtered" => {
+                h.lit("--include-filtered");
+            }
+            "--no-filter" => {
+                h.lit("--no-filter");
+            }
+            "--show-muted" => {
+                h.lit("--show-muted");
+            }
             "requests" => {
                 h.lit("requests");
             }
