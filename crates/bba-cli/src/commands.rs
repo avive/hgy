@@ -9926,7 +9926,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("full|dm_only"),
                 false,
                 Some("full"),
-                "Block scope: `full` severs follows and blocks DMs/replies/reposts/quotes; `dm_only` blocks 1:1 DMs only.",
+                "Block scope: `full` severs follows and blocks DMs/replies/reposts/quotes and group invites; `dm_only` blocks 1:1 DMs only.",
             ),
             "full",
         )],
