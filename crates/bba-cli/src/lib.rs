@@ -88,6 +88,7 @@ mod http_date;
 mod inbox_decrypt;
 mod inbox_filter;
 pub mod inbox_recovery;
+pub mod key_code_confirm;
 pub mod keychain;
 pub mod keystore;
 pub mod last_error;

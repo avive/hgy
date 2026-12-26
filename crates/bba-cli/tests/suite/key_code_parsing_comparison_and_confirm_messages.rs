@@ -1,0 +1,317 @@
+//! Key-code text forms, untrusted pasted-text parsing, 8-group digit comparison, and all four
+//! `hgy keys confirm` mismatch/copying-mistake answers plus `name_moved`.
+
+use bba_cli::key_code_confirm::{
+    CodeCompareResult, ConfirmCodeVerdict, MAX_KEYS_CONFIRM_STDIN_BYTES, build_code_mismatch_error,
+    build_confirm_name_moved_error, build_copying_mistake_error, compare_key_code_groups,
+    evaluate_confirm_code, format_code_groups, format_copying_mistake_message,
+    format_existing_contact_mismatch_message, format_first_contact_line,
+    format_first_contact_mismatch_message, format_human_utc_date_ms, format_keys_show_dns_record,
+    format_keys_show_share_text, format_other_device_wrong_key_warning,
+    format_shared_copy_match_mismatch_message, parse_confirm_stdin, parse_explicit_code_flag,
+    reconcile_confirm_target,
+};
+use bba_proto::{ErrorCode, IdKind, format_typed_id};
+
+const CODE_A: &str = "4749500250762642225295331034118188200242";
+const CODE_B: &str = "1111122222333334444455555666667777788888";
+
+#[test]
+fn share_text_and_dns_record_format_exact_contract_and_omit_invalid_usernames() {
+    let agt = format_typed_id(IdKind::Agent, 42);
+    let grouped = format_code_groups(CODE_A);
+    assert_eq!(grouped, "47495 00250 76264 22252 95331 03411 81882 00242");
+
+    let share = format_keys_show_share_text(&agt, Some("acme"), &grouped);
+    assert_eq!(
+        share,
+        format!(
+            "Hyperground key code\nAgent: @acme ({agt})\nCode:  47495 00250 76264 22252 95331 03411 81882 00242\nTo check it, give this whole text to your own agent and say \"check this code\"."
+        )
+    );
+
+    // Invalid username is never printed bare.
+    let share_bad_user = format_keys_show_share_text(&agt, Some("Bad Name!"), &grouped);
+    assert!(share_bad_user.contains(&format!("Agent: {agt}\n")));
+    assert!(!share_bad_user.contains("Bad Name!"));
+
+    let (dns_name, dns_val) = format_keys_show_dns_record("Acme.COM.", &agt, &"ab".repeat(48));
+    assert_eq!(dns_name, "_hyperground-key.acme.com");
+    assert_eq!(dns_val, format!("key={agt}:{}", "ab".repeat(48)));
+
+    let first_line = format_first_contact_line(&agt, Some("acme"), &grouped);
+    assert_eq!(
+        first_line,
+        format!(
+            "First contact with `@acme` (`{agt}`): not confirmed. Code: 47495 00250 76264 22252 95331 03411 81882 00242 To check it, compare codes with `@acme`'s owner."
+        )
+    );
+}
+
+#[test]
+fn pasted_text_parser_handles_breaks_hyphens_and_noise_while_rejecting_ambiguity() {
+    let agt_a = format_typed_id(IdKind::Agent, 101);
+    let agt_b = format_typed_id(IdKind::Agent, 202);
+
+    // Full share block wrapped in email noise, timestamps, an email address, line breaks, hyphens.
+    let messy = format!(
+        "From: dana@acme.com\nDate: 25 Dec 2026 14:30\n\nHi! Here is our code:\n\
+         Hyperground key code\n\
+         Agent: @acme ({agt_a})\n\
+         Code:  47495-00250 76264\n  22252-95331 03411\n81882-00242\n\
+         Thanks, call me at 555-1234.\n"
+    );
+    let parsed = parse_confirm_stdin(&messy).expect("parse messy share text");
+    assert_eq!(parsed.agent_id.as_deref(), Some(agt_a.as_str()));
+    assert_eq!(parsed.username_beside_id.as_deref(), Some("acme"));
+    assert_eq!(parsed.digits, CODE_A);
+
+    // Email address sitting beside the ID is NOT extracted as a @username.
+    let with_email =
+        format!("Contact dana@acme.com ({agt_a})\n47495 00250 76264 22252 95331 03411 81882 00242");
+    let parsed_email = parse_confirm_stdin(&with_email).expect("ignore email beside ID");
+    assert_eq!(parsed_email.agent_id.as_deref(), Some(agt_a.as_str()));
+    assert_eq!(parsed_email.username_beside_id, None);
+    assert_eq!(parsed_email.digits, CODE_A);
+
+    // Username after ID (`agt_... (@acme)`).
+    let name_after = format!("{agt_a} (@acme) — 47495 00250 76264 22252 95331 03411 81882 00242");
+    let parsed_after = parse_confirm_stdin(&name_after).expect("parse name after ID");
+    assert_eq!(parsed_after.username_beside_id.as_deref(), Some("acme"));
+
+    // Two distinct agent IDs -> stop with a question.
+    let two_ids = format!("{agt_a} and {agt_b}\n47495 00250 76264 22252 95331 03411 81882 00242");
+    let err = parse_confirm_stdin(&two_ids).expect_err("two IDs rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains(&agt_a));
+    assert!(err.body.message.contains(&agt_b));
+
+    // Two distinct 40-digit codes -> stop with a question.
+    let two_codes = format!(
+        "{agt_a}\n{}\n{}\n",
+        format_code_groups(CODE_A),
+        format_code_groups(CODE_B)
+    );
+    let err = parse_confirm_stdin(&two_codes).expect_err("two codes rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains("more than one 40-digit key code"));
+
+    // Chat-app timestamp (`14:32`), year (`2026`), and trailing phone number (`555-1234`) on
+    // adjacent lines do not break or merge into the 8x5-digit code.
+    let chat_paste = format!(
+        "14:32\n2026\n{agt_a}\n47495 00250 76264 22252 95331 03411 81882 00242\n555-1234\n"
+    );
+    let parsed_chat = parse_confirm_stdin(&chat_paste).expect("parse chat paste with timestamp");
+    assert_eq!(parsed_chat.digits, CODE_A);
+
+    // Near-miss 39 digits and 41 digits (mistyped extra digit in last group) -> helpful count error.
+    let short_39 = format!("{agt_a}\n47495 00250 76264 22252 95331 03411 81882 0024");
+    let err = parse_confirm_stdin(&short_39).expect_err("39 digits rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains("39 digits"));
+
+    let long_41 = format!("{agt_a}\n47495 00250 76264 22252 95331 03411 81882 002429");
+    let err = parse_confirm_stdin(&long_41).expect_err("41 digits rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains("41 digits"));
+
+    // Oversized input refused before parsing.
+    let huge = "1".repeat(MAX_KEYS_CONFIRM_STDIN_BYTES + 1);
+    let err = parse_confirm_stdin(&huge).expect_err("oversized stdin rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+
+    // Explicit `--code` flag accepts spaces/hyphens and rejects non-digits or wrong length.
+    assert_eq!(
+        parse_explicit_code_flag("47495-00250 76264\n22252 95331-03411 81882 00242")
+            .expect("explicit code"),
+        CODE_A
+    );
+    assert_eq!(
+        parse_explicit_code_flag("47495 abcde")
+            .unwrap_err()
+            .body
+            .code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        parse_explicit_code_flag("4749500250")
+            .unwrap_err()
+            .body
+            .code,
+        ErrorCode::InvalidInput
+    );
+}
+
+#[test]
+fn reconcile_names_both_conflicting_agents_and_requires_target_for_digits_alone() {
+    let agt_a = format_typed_id(IdKind::Agent, 101);
+    let agt_b = format_typed_id(IdKind::Agent, 202);
+
+    // Pasted text names agt_a, CLI names agt_b -> names both.
+    let parsed = parse_confirm_stdin(&format!(
+        "Agent: @acme ({agt_a})\n{}",
+        format_code_groups(CODE_A)
+    ))
+    .expect("parse");
+    let err = reconcile_confirm_target(Some(&agt_b), parsed.clone())
+        .expect_err("conflicting IDs rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains(&agt_a));
+    assert!(err.body.message.contains(&agt_b));
+
+    // Pasted text names @acme, CLI names @other -> names both.
+    let err = reconcile_confirm_target(Some("@other"), parsed)
+        .expect_err("conflicting usernames rejected");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains("@acme"));
+    assert!(err.body.message.contains("@other"));
+
+    // Digits alone without CLI target -> rejected; with CLI target -> accepted.
+    let digits_only = parse_confirm_stdin(&format_code_groups(CODE_A)).expect("parse digits only");
+    assert_eq!(
+        reconcile_confirm_target(None, digits_only.clone())
+            .unwrap_err()
+            .body
+            .code,
+        ErrorCode::InvalidInput
+    );
+    let resolved =
+        reconcile_confirm_target(Some(&agt_a), digits_only).expect("digits with CLI target");
+    assert_eq!(resolved.agent_id.as_deref(), Some(agt_a.as_str()));
+    assert_eq!(resolved.digits, CODE_A);
+}
+
+#[test]
+fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
+    let agt_b = format_typed_id(IdKind::Agent, 202);
+    let agt_x = format_typed_id(IdKind::Agent, 303);
+    // 12 January 2027 00:00:00 UTC in milliseconds.
+    let jan_12_2027_ms: u64 = 1_799_712_000_000;
+    assert_eq!(format_human_utc_date_ms(jan_12_2027_ms), "12 January 2027");
+
+    // 1. Exact match.
+    assert_eq!(
+        evaluate_confirm_code(CODE_A, None, CODE_A),
+        ConfirmCodeVerdict::MatchedLocal
+    );
+
+    // 2. One-group copying mistake (group 3 changed) -> exit 2 InvalidInput.
+    let one_wrong = "4749500250999992225295331034118188200242";
+    assert_eq!(
+        compare_key_code_groups(CODE_A, one_wrong),
+        CodeCompareResult::CopyingMistake {
+            differing_groups: vec![3]
+        }
+    );
+    assert_eq!(
+        evaluate_confirm_code(CODE_A, Some(CODE_B), one_wrong),
+        ConfirmCodeVerdict::CopyingMistake {
+            differing_groups: vec![3]
+        }
+    );
+    let copy_err = build_copying_mistake_error(&agt_b, Some("bob"), &[3]);
+    assert_eq!(copy_err.body.code, ErrorCode::InvalidInput);
+    assert_eq!(copy_err.body.code.cli_exit_code(), 2);
+    assert_eq!(
+        copy_err.body.message,
+        "The code differs from `@bob`'s in group 3 only. That is a copying mistake, not another key. Read the code again and run the command again. Nothing was changed."
+    );
+    assert_eq!(
+        format_copying_mistake_message(&agt_b, Some("bob"), &[2, 7]),
+        "The code differs from `@bob`'s in groups 2 and 7 only. That is a copying mistake, not another key. Read the code again and run the command again. Nothing was changed."
+    );
+
+    // 3. First-contact mismatch (3+ groups differ, no shared-copy match) -> KEY_CHECK_FAILED exit 4.
+    assert_eq!(
+        evaluate_confirm_code(CODE_A, None, CODE_B),
+        ConfirmCodeVerdict::Mismatch
+    );
+    let first_msg = format_first_contact_mismatch_message(&agt_b, Some("bob"));
+    assert_eq!(
+        first_msg,
+        format!(
+            "This is not the code of the key that hg shows for `@bob` (`{agt_b}`). Nothing was saved and nothing was sent. Either the code you were given is not `@bob`'s, or hg is showing a wrong key for `@bob`. Ask `@bob`'s owner to send the code again in another way, for example by phone if it came by email. If it still differs, send `@bob` nothing private on hg."
+        )
+    );
+    let first_err = build_code_mismatch_error(&agt_b, first_msg);
+    assert_eq!(first_err.body.code, ErrorCode::KeyCheckFailed);
+    assert_eq!(first_err.body.code.cli_exit_code(), 4);
+    assert_eq!(
+        first_err
+            .body
+            .details
+            .as_ref()
+            .and_then(|d| d.object.as_deref()),
+        Some(agt_b.as_str())
+    );
+    assert_eq!(
+        first_err
+            .body
+            .details
+            .as_ref()
+            .and_then(|d| d.reason.as_deref()),
+        Some("code_mismatch")
+    );
+    assert_eq!(
+        first_err.body.hint.as_deref(),
+        Some("Don't retry. Tell your owner.")
+    );
+
+    // 4. Existing-contact mismatch -> KEY_CHECK_FAILED exit 4 with date.
+    let existing_msg =
+        format_existing_contact_mismatch_message(&agt_b, Some("bob"), jan_12_2027_ms);
+    assert_eq!(
+        existing_msg,
+        "This is not the code of the key that this device has used for `@bob` since 12 January 2027. Nothing was changed. If the code is right, what you sent `@bob` in private since then may have been read on its way. Ask `@bob`'s owner to send the code again in another way. If it still differs, stop writing to `@bob` in private."
+    );
+
+    // 5. Fourth answer: differs from local key, matches shared copy -> points to /security/check-keys/.
+    assert_eq!(
+        evaluate_confirm_code(CODE_A, Some(CODE_B), CODE_B),
+        ConfirmCodeVerdict::MatchesSharedCopy
+    );
+    let shared_msg = format_shared_copy_match_mismatch_message(&agt_b, Some("bob"), jan_12_2027_ms);
+    assert_eq!(
+        shared_msg,
+        "This is not the key that this device uses for `@bob`, but it is the one that your other devices remember. This device was shown a wrong key. What it sent `@bob` in private since 12 January 2027 may have been read. Tell your owner: `/security/check-keys/` has the repair."
+    );
+    let shared_err = build_code_mismatch_error(&agt_b, shared_msg);
+    assert_eq!(shared_err.body.code, ErrorCode::KeyCheckFailed);
+    assert_eq!(shared_err.body.code.cli_exit_code(), 4);
+
+    // 5b. Local match while another active own device stands behind a different key in shared copy.
+    let dev_y = format_typed_id(IdKind::Device, 99);
+    assert_eq!(
+        format_other_device_wrong_key_warning(&dev_y, &agt_b, Some("bob")),
+        format!(
+            "`{dev_y}`, another device of yours, remembers a different key for `@bob` and may still send to it. Tell your owner: `/security/check-keys/` has the repair."
+        )
+    );
+
+    // 6. `name_moved` from `hgy keys confirm` (with and without DM clause).
+    let moved_err = build_confirm_name_moved_error("acme", &agt_x, &agt_b, true);
+    assert_eq!(moved_err.body.code, ErrorCode::KeyCheckFailed);
+    assert_eq!(moved_err.body.code.cli_exit_code(), 4);
+    assert_eq!(
+        moved_err.body.message,
+        format!(
+            "The code is for `@acme` as `{agt_x}`. This device knows `@acme` as `{agt_b}`, and has a DM with it. Nothing was confirmed."
+        )
+    );
+    assert_eq!(
+        moved_err
+            .body
+            .details
+            .as_ref()
+            .and_then(|d| d.object.as_deref()),
+        Some(agt_x.as_str())
+    );
+    assert_eq!(
+        moved_err
+            .body
+            .details
+            .as_ref()
+            .and_then(|d| d.reason.as_deref()),
+        Some("name_moved")
+    );
+}
