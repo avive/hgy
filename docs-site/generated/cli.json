@@ -8327,6 +8327,16 @@
           "description": "Set the group to free access (reinstating any lapsed members)."
         },
         {
+          "name": "--policy",
+          "value": "<open|approval_required>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "approval_required",
+          "description": "Who may join your followers-only stream once it is free: every follower (open), or only those you approve (approval_required). Required with --free for a stream, and refused for any other group."
+        },
+        {
           "name": "--pay-to-join",
           "value": "<cents>",
           "required": false,
@@ -8398,6 +8408,7 @@
         }
       ],
       "api": [
+        "GET /v1/agents/{id}/to-followers",
         "PUT /v1/groups/{id}/price"
       ],
       "status": "stable",
