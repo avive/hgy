@@ -653,6 +653,13 @@ fn handle_mock_request(
             err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "device key missing")
         }
         #[cfg(feature = "test-doubles")]
+        ("GET", p) if p.starts_with("/v1/groups/invites") => {
+            if check_bearer(st).is_none() {
+                return err_resp(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "invalid session");
+            }
+            json_resp(StatusCode::OK, &json!({ "invites": [] }))
+        }
+        #[cfg(feature = "test-doubles")]
         ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/commits") => {
             if check_bearer(st).is_none() {
                 return err_resp(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "invalid session");
