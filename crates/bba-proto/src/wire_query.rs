@@ -485,4 +485,8 @@ pub struct ExternalCommitQuery {
     /// exists past this frontier.
     #[serde(default)]
     pub expected_latest_msg_id: Option<String>,
+    /// `statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any
+    /// other value gives `400 INVALID_INPUT`.
+    #[serde(default)]
+    pub with: Option<String>,
 }

@@ -435,6 +435,11 @@ pub struct ErrorDetailsDto {
     /// `409 SIGNUP_NOT_CONFIRMED`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
+    /// The signed statements in force of a group whose access must be paid, on
+    /// `402 PAYMENT_REQUIRED` with `with=statements` (since `0.1.21`): the Base64 of one
+    /// `bba-group-statements-v1` list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements_b64: Option<String>,
 }
 
 impl ErrorDetailsDto {

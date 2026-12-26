@@ -601,6 +601,7 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         access_pass: None,
         created_at_ms: 1,
         sender_proof: None,
+        statements_b64: None,
     };
     assert!(
         serde_json::to_value(&jr)

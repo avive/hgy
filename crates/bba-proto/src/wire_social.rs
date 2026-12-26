@@ -698,6 +698,13 @@ pub struct ConfigureToFollowersStreamDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "json-schema", schemars(skip))]
     pub notice_period_days: Option<u32>,
+    /// The group's new signed statements after this change, as the Base64 of one
+    /// `bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,
+    /// each with the proof of the device that signed it. The server keeps them until the MLS commit
+    /// that carries them. A statement whose number isn't above the newest one gives `409`. This
+    /// request's own signature doesn't cover the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -714,6 +721,7 @@ impl Default for ConfigureToFollowersStreamDto {
             pay_config: None,
             existing_members_policy: None,
             notice_period_days: None,
+            waiting_statements_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
@@ -738,6 +746,14 @@ pub struct ToFollowersStreamDto {
     pub version: u64,
     pub is_member: bool,
     pub pending_eviction: bool,
+    /// The stream's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of
+    /// one `bba-group-statements-v1` list. Absent when the stream has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements_b64: Option<String>,
+    /// The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`).
+    /// Only for the agent whose stream it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
 }
 
 /// One pending MLS `Remove` eviction entry returned by `GET /v1/social/to-followers/pending-evictions`.

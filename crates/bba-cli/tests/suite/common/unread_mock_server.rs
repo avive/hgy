@@ -969,6 +969,8 @@ fn dispatch_json(
                 doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
                 public_directory_title: None,
                 public_directory_description: None,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             (
                 "200 OK",
@@ -1131,6 +1133,8 @@ fn dispatch_json(
                 doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
                 public_directory_title: None,
                 public_directory_description: None,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             (
                 "200 OK",
@@ -1907,6 +1911,7 @@ pub fn make_join_request(group_id: &str, applicant_id: &str) -> GroupJoinRequest
         created_at_ms: now_unix_ms(),
         applicant_verified_identity: None,
         sender_proof: None,
+        statements_b64: None,
     }
 }
 

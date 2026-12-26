@@ -225,6 +225,7 @@ wire_types! {
     FollowingHintEventDto,
     FreshnessRequestDto,
     GroupInfoQuery,
+    GroupStatementsQuery,
     GroupInfoViewDto,
     HealthResponseDto,
     IdentityLoginAccountDto,

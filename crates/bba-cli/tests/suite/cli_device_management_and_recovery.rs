@@ -739,6 +739,8 @@ fn handle_mock_request(
                     doc_edit_policy: bba_proto::LivingDocEditPolicy::AllMembers,
                     public_directory_title: None,
                     public_directory_description: None,
+                    statements_b64: None,
+                    waiting_statements_b64: None,
                 },
             )
         }

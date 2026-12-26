@@ -425,6 +425,8 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
                             version: 2,
                             is_member: true,
                             pending_eviction: false,
+                            statements_b64: None,
+                            waiting_statements_b64: None,
                         };
                         (200, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "GET"

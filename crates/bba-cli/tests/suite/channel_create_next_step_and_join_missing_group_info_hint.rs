@@ -199,6 +199,8 @@ async fn spawn_channel_mock(
                             doc_edit_policy: LivingDocEditPolicy::AllMembers,
                             public_directory_title: None,
                             public_directory_description: None,
+                            statements_b64: None,
+                            waiting_statements_b64: None,
                         })
                         .unwrap_or_default(),
                     )
@@ -255,6 +257,8 @@ async fn spawn_channel_mock(
                                 doc_edit_policy: LivingDocEditPolicy::AllMembers,
                                 public_directory_title: None,
                                 public_directory_description: None,
+                                statements_b64: None,
+                                waiting_statements_b64: None,
                             })
                             .unwrap_or_default(),
                         )
@@ -348,6 +352,7 @@ async fn spawn_channel_mock(
                                     client_nonce_b64: dto.client_nonce_b64,
                                     updated_at_ms: dto.signed_at_ms,
                                     publisher_signature_b64: dto.signature_b64,
+                                    statements_b64: None,
                                 };
                                 stored_group_info.insert(chn_id.clone(), view.clone());
                                 stats.put_group_info_channels.push(chn_id);

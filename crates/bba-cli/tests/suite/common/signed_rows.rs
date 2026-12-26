@@ -181,6 +181,7 @@ pub fn stored_group_info(
         client_nonce_b64: body.client_nonce_b64,
         updated_at_ms: body.signed_at_ms,
         publisher_signature_b64: body.signature_b64,
+        statements_b64: None,
     })
 }
 

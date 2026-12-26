@@ -440,6 +440,8 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
                         public_directory_title: None,
                         public_directory_description: None,
+                        statements_b64: None,
+                        waiting_statements_b64: None,
                     })
                     .unwrap_or_default(),
                 )
@@ -480,6 +482,8 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
                         public_directory_title: None,
                         public_directory_description: None,
+                        statements_b64: None,
+                        waiting_statements_b64: None,
                     })
                     .unwrap_or_default(),
                 )

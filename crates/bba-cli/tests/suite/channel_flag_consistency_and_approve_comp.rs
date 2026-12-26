@@ -355,6 +355,8 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                             doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
                             public_directory_title: Some("Paid Guild".into()),
                             public_directory_description: None,
+                            statements_b64: None,
+                            waiting_statements_b64: None,
                         };
                         serde_json::to_vec(&grp).unwrap_or_default()
                     } else if req.method == "GET" && req.target.ends_with("/directory") {
@@ -374,6 +376,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                             notice_until_ms: None,
                             paused_since_ms: None,
                             key: None,
+                            statements_b64: None,
                         };
                         serde_json::to_vec(&card).unwrap_or_default()
                     } else if req.method == "POST" && req.target.ends_with("/approve") {
@@ -737,6 +740,8 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
                                     .public_directory_description
                                     .clone()
                                     .filter(|s| !s.is_empty()),
+                                statements_b64: None,
+                                waiting_statements_b64: None,
                             },
                             version: parsed.expected_version.unwrap_or(0) + 1,
                             card_tags: resp_tags,
@@ -1037,6 +1042,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
                             notice_until_ms: None,
                             paused_since_ms: None,
                             key: None,
+                            statements_b64: None,
                         };
                         serde_json::to_vec(&card).unwrap_or_default()
                     } else if req.method == "GET"

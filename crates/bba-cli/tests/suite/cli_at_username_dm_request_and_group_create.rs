@@ -231,6 +231,8 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
                         doc_edit_policy: req.doc_edit_policy,
                         public_directory_title: None,
                         public_directory_description: None,
+                        statements_b64: None,
+                        waiting_statements_b64: None,
                     };
                     (200u16, serde_json::to_vec(&dto).unwrap_or_default())
                 }

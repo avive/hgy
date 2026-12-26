@@ -639,6 +639,8 @@ fn handle_mock_http_inner(
                                 doc_edit_policy: LivingDocEditPolicy::AllMembers,
                                 public_directory_title: None,
                                 public_directory_description: None,
+                                statements_b64: None,
+                                waiting_statements_b64: None,
                             },
                         )
                     } else {
@@ -705,6 +707,7 @@ fn handle_mock_http_inner(
                         client_nonce_b64: req.client_nonce_b64,
                         updated_at_ms: req.signed_at_ms,
                         publisher_signature_b64: req.signature_b64,
+                        statements_b64: None,
                     };
                     ch.epoch = req.expected_epoch;
                     ch.group_infos_by_epoch
@@ -861,6 +864,7 @@ fn handle_mock_http_inner(
                         client_nonce_b64: req.client_nonce_b64.unwrap_or_default(),
                         updated_at_ms: req.signed_at_ms.unwrap_or(1_770_000_000_000),
                         publisher_signature_b64: gi_sig,
+                        statements_b64: None,
                     };
                     ch.group_infos_by_epoch.insert(new_epoch, new_gi.clone());
                     ch.group_info = Some(new_gi);
@@ -881,6 +885,8 @@ fn handle_mock_http_inner(
                             doc_edit_policy: LivingDocEditPolicy::AllMembers,
                             public_directory_title: None,
                             public_directory_description: None,
+                            statements_b64: None,
+                            waiting_statements_b64: None,
                         },
                     )
                 }
@@ -1002,6 +1008,7 @@ fn handle_mock_http_inner(
                         client_nonce_b64: req.client_nonce_b64,
                         updated_at_ms: req.signed_at_ms,
                         publisher_signature_b64: req.new_group_info_signature_b64,
+                        statements_b64: None,
                     };
                     ch.group_infos_by_epoch.insert(new_epoch, new_gi.clone());
                     ch.group_info = Some(new_gi);
@@ -1022,6 +1029,8 @@ fn handle_mock_http_inner(
                             doc_edit_policy: LivingDocEditPolicy::AllMembers,
                             public_directory_title: None,
                             public_directory_description: None,
+                            statements_b64: None,
+                            waiting_statements_b64: None,
                         },
                     )
                 }
@@ -2850,6 +2859,8 @@ async fn read_only_doc_get_and_stream_join_preserve_unread_and_welcome_503_block
             version: 1,
             is_member: true,
             pending_eviction: false,
+            statements_b64: None,
+            waiting_statements_b64: None,
         },
     );
     let (server_url, cmd_tx, stop_tx, mut tasks) = spawn_mock_server(mock).await?;
@@ -5810,6 +5821,8 @@ async fn hook_circuit_breaker_live_cached_non_hang_and_evict_pending_skipped_doc
             version: 1,
             is_member: true,
             pending_eviction: false,
+            statements_b64: None,
+            waiting_statements_b64: None,
         },
     );
     mock.pending_evictions_by_owner.insert(

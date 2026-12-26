@@ -3488,7 +3488,7 @@ pub const ROUTES: &[RouteDoc] = &[
         auth: Auth::BearerSigned,
         envelope_protocol_versions: &[2],
         request: Some("PayAccessRequestDto"),
-        query: None,
+        query: Some("GroupStatementsQuery"),
         response: Some("AccessPassDto"),
         errors: &[
             ErrorCode::AccountSuspended,
@@ -4073,7 +4073,7 @@ pub const ROUTES: &[RouteDoc] = &[
         auth: Auth::Bearer,
         envelope_protocol_versions: &[],
         request: None,
-        query: None,
+        query: Some("GroupStatementsQuery"),
         response: Some("GroupDto"),
         errors: &[
             ErrorCode::Forbidden,
@@ -4381,7 +4381,7 @@ pub const ROUTES: &[RouteDoc] = &[
         auth: Auth::BearerSigned,
         envelope_protocol_versions: &[2],
         request: Some("CreateGroupJoinRequestDto"),
-        query: None,
+        query: Some("GroupStatementsQuery"),
         response: Some("GroupJoinRequestViewDto"),
         errors: &[
             ErrorCode::AccountSuspended,
@@ -6103,7 +6103,7 @@ pub const ROUTES: &[RouteDoc] = &[
         auth: Auth::Bearer,
         envelope_protocol_versions: &[],
         request: None,
-        query: None,
+        query: Some("GroupStatementsQuery"),
         response: Some("ToFollowersStreamDto"),
         errors: &[
             ErrorCode::InvalidIdPrefix,

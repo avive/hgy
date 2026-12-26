@@ -1089,6 +1089,14 @@ pub struct GroupDto {
     pub doc_edit_policy: LivingDocEditPolicy,
     pub public_directory_title: Option<String>,
     pub public_directory_description: Option<String>,
+    /// The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of
+    /// one `bba-group-statements-v1` list. Absent when the group has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements_b64: Option<String>,
+    /// The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`).
+    /// Only for the group owner and the admins whose rights are not suspended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
 }
 
 /// Upper size cap (4 MiB) on a serialized RFC 9420 MLS group Commit message (member Commit or

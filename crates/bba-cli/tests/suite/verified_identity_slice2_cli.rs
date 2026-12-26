@@ -1480,6 +1480,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                     client_nonce_b64: b64_encode(&[0u8; 16]),
                     updated_at_ms: DEC_21_2026_MS,
                     publisher_signature_b64: b64_encode(&[0u8; 32]),
+                    statements_b64: None,
                 };
                 (StatusCode::OK, serde_json::to_vec(&gi).unwrap())
             }

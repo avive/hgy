@@ -1160,6 +1160,13 @@ pub struct GroupAdminRightsRequestDto {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rights: Option<Vec<String>>,
+    /// The group's new signed statements after this change, as the Base64 of one
+    /// `bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,
+    /// each with the proof of the device that signed it. The server keeps them until the MLS commit
+    /// that carries them. A statement whose number isn't above the newest one gives `409`. This
+    /// request's own signature doesn't cover the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -1173,6 +1180,7 @@ impl Default for GroupAdminRightsRequestDto {
             target_agent_id: String::new(),
             action: String::new(),
             rights: None,
+            waiting_statements_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),

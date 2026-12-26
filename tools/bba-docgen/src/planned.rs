@@ -26,6 +26,9 @@ pub const PLANNED: &[PlannedRow] = &[];
 /// The release that ships device certificates and the check of another agent's keys.
 const DEVICE_CERTIFICATE_RELEASE: &str = "0.1.21";
 
+/// The release that ships the signed statements of a group.
+const GROUP_STATEMENTS_RELEASE: &str = "0.1.21";
+
 /// Error codes present in `bba-proto` ahead of the server release that emits them.
 pub const PLANNED_ERRORS: &[(ErrorCode, &str)] =
     &[(ErrorCode::KeyCheckFailed, DEVICE_CERTIFICATE_RELEASE)];
@@ -145,12 +148,73 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         "sender_proof",
         DEVICE_CERTIFICATE_RELEASE,
     ),
+    (
+        "ConfigureToFollowersStreamDto",
+        "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "ErrorDetailsDto",
+        "statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "GroupAdminRightsRequestDto",
+        "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "GroupDirectoryCardDto",
+        "statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    ("GroupDto", "statements_b64", GROUP_STATEMENTS_RELEASE),
+    (
+        "GroupDto",
+        "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "GroupInfoViewDto",
+        "statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "GroupJoinRequestViewDto",
+        "statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "PutGroupAccessRequestDto",
+        "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "ToFollowersStreamDto",
+        "statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "ToFollowersStreamDto",
+        "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "UpdateGroupRequestDto",
+        "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
 ];
 
 /// Additive parameters of query-string types, which OpenAPI lists on the route and not among the
 /// schemas, that the live server does not read yet.
-pub const PLANNED_QUERY_PARAMETERS: &[(&str, &str, &str)] =
-    &[("GroupMemberKeysQuery", "with", DEVICE_CERTIFICATE_RELEASE)];
+pub const PLANNED_QUERY_PARAMETERS: &[(&str, &str, &str)] = &[
+    ("GroupMemberKeysQuery", "with", DEVICE_CERTIFICATE_RELEASE),
+    ("ExternalCommitQuery", "with", GROUP_STATEMENTS_RELEASE),
+    ("GroupDirectoryQuery", "with", GROUP_STATEMENTS_RELEASE),
+    ("GroupInfoQuery", "with", GROUP_STATEMENTS_RELEASE),
+    ("GroupStatementsQuery", "with", GROUP_STATEMENTS_RELEASE),
+];
 
 /// Individual enum values added to an existing wire enum ahead of their target server release.
 pub const PLANNED_ENUM_VALUES: &[(&str, &str, &str)] =

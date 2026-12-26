@@ -183,6 +183,8 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
                                 version: 1,
                                 is_member: false,
                                 pending_eviction: false,
+                                statements_b64: None,
+                                waiting_statements_b64: None,
                             };
                             (
                                 "HTTP/1.1 200 OK",

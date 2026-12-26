@@ -1198,6 +1198,8 @@ fn dispatch_burning_req(
                 doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
                 public_directory_title: None,
                 public_directory_description: None,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             (
                 "200 OK",

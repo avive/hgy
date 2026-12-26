@@ -214,6 +214,8 @@ fn handle_mock_request(
                 doc_edit_policy: LivingDocEditPolicy::AllMembers,
                 public_directory_title: None,
                 public_directory_description: None,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             (
                 StatusCode::CREATED,
@@ -234,6 +236,8 @@ fn handle_mock_request(
                 doc_edit_policy: LivingDocEditPolicy::AllMembers,
                 public_directory_title: None,
                 public_directory_description: None,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             (
                 StatusCode::OK,
@@ -319,6 +323,7 @@ fn handle_mock_request(
                 client_nonce_b64: req.client_nonce_b64,
                 updated_at_ms: now,
                 publisher_signature_b64: req.signature_b64,
+                statements_b64: None,
             };
             st.group_infos.insert(gid, view.clone());
             (
@@ -468,6 +473,8 @@ fn handle_mock_request(
                 doc_edit_policy: LivingDocEditPolicy::AllMembers,
                 public_directory_title: None,
                 public_directory_description: None,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             (
                 StatusCode::OK,
@@ -657,6 +664,7 @@ fn handle_mock_request(
                     signed_at_ms: now,
                     client_nonce_b64: String::new(),
                     signature_b64: String::new(),
+                    waiting_statements_b64: None,
                 });
             let next_ver = st.stream_dto.as_ref().map_or(1, |s| s.version + 1);
             let dto = ToFollowersStreamDto {
@@ -671,6 +679,8 @@ fn handle_mock_request(
                 version: next_ver,
                 is_member: true,
                 pending_eviction: true,
+                statements_b64: None,
+                waiting_statements_b64: None,
             };
             st.stream_dto = Some(dto.clone());
             (

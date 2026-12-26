@@ -479,6 +479,10 @@ pub struct GroupInfoViewDto {
     pub client_nonce_b64: String,
     pub updated_at_ms: u64,
     pub publisher_signature_b64: String,
+    /// The group's signed statements in force now, with `with=statements` (since `0.1.21`): the Base64 of
+    /// one `bba-group-statements-v1` list. Absent when the group has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements_b64: Option<String>,
 }
 
 /// `GET /v1/groups/{id}/mls/group-info`: optional historical `epoch` selector so offline
@@ -495,6 +499,10 @@ pub struct GroupInfoQuery {
     /// without it a former member gets `404`.
     #[serde(default)]
     pub intent: Option<String>,
+    /// `statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any
+    /// other value gives `400 INVALID_INPUT`.
+    #[serde(default)]
+    pub with: Option<String>,
 }
 
 /// Query parameters for `GET /v1/groups/{id}/mls/member-keys` (keyset pagination over the
@@ -679,6 +687,10 @@ pub struct GroupDirectoryCardDto {
     /// Optional community admission key when the group is attached to a community and public.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<GroupKeyViewDto>,
+    /// The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of
+    /// one `bba-group-statements-v1` list. Absent when the group has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements_b64: Option<String>,
 }
 
 /// `GET /v1/groups/{id}/directory`: safe-read projection mode query.
@@ -687,6 +699,22 @@ pub struct GroupDirectoryCardDto {
 pub struct GroupDirectoryQuery {
     #[serde(default)]
     pub mode: ReadMode,
+    /// `statements` adds the group's signed statements (since `0.1.21`). Any other value gives
+    /// `400 INVALID_INPUT`.
+    #[serde(default)]
+    pub with: Option<String>,
+}
+
+/// Query of the routes that add the group's signed statements to an answer: `GET /v1/groups/{id}`,
+/// `GET /v1/agents/{id}/to-followers`, `POST /v1/groups/{id}/join-requests` and the `402` of
+/// `POST /v1/groups/{id}/access/pay`.
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct GroupStatementsQuery {
+    /// `statements` adds the group's signed statements (since `0.1.21`). Any other value gives
+    /// `400 INVALID_INPUT`.
+    #[serde(default)]
+    pub with: Option<String>,
 }
 
 /// Specification for minting a named group invite link inside `PATCH /v1/groups/{id}`.
@@ -778,6 +806,13 @@ pub struct UpdateGroupRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "json-schema", schemars(skip))]
     pub pay_config: Option<crate::GroupPayConfigDto>,
+    /// The group's new signed statements after this change, as the Base64 of one
+    /// `bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,
+    /// each with the proof of the device that signed it. The server keeps them until the MLS commit
+    /// that carries them. A statement whose number isn't above the newest one gives `409`. This
+    /// request's own signature doesn't cover the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -802,6 +837,7 @@ impl Default for UpdateGroupRequestDto {
             card_tags: None,
             card_charter: None,
             pay_config: None,
+            waiting_statements_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
@@ -897,6 +933,13 @@ pub struct PutGroupAccessRequestDto {
     #[serde(default)]
     pub clear_key: bool,
     pub admins_only_send: bool,
+    /// The group's new signed statements after this change, as the Base64 of one
+    /// `bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,
+    /// each with the proof of the device that signed it. The server keeps them until the MLS commit
+    /// that carries them. A statement whose number isn't above the newest one gives `409`. This
+    /// request's own signature doesn't cover the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -911,6 +954,7 @@ impl Default for PutGroupAccessRequestDto {
             key: None,
             clear_key: false,
             admins_only_send: false,
+            waiting_statements_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
@@ -1209,6 +1253,11 @@ pub struct GroupJoinRequestViewDto {
     /// applicant sent none, as an older `hgy` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_proof: Option<crate::SenderProofDto>,
+    /// The group's signed statements in force, in the answer to
+    /// `POST /v1/groups/{id}/join-requests` with `with=statements` (since `0.1.21`): the Base64 of
+    /// one `bba-group-statements-v1` list. Absent when the group has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements_b64: Option<String>,
 }
 
 /// `GET /v1/groups/{id}/join-requests` response.

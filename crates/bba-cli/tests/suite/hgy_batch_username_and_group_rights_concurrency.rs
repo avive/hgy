@@ -613,6 +613,8 @@ async fn group_rights_batch_admin_rights_and_group_and_preserve_403_405_and_erro
         doc_edit_policy: LivingDocEditPolicy::default(),
         public_directory_title: None,
         public_directory_description: None,
+        statements_b64: None,
+        waiting_statements_b64: None,
     });
     let group_self_owner_body = json_bytes(&GroupDto {
         group_id: grp.clone(),
@@ -624,6 +626,8 @@ async fn group_rights_batch_admin_rights_and_group_and_preserve_403_405_and_erro
         doc_edit_policy: LivingDocEditPolicy::default(),
         public_directory_title: None,
         public_directory_description: None,
+        statements_b64: None,
+        waiting_statements_b64: None,
     });
 
     // Modes:
