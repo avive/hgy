@@ -1392,7 +1392,7 @@ async fn cmd_channel_update(
                 "Updated group {} (members={}, invite_links={}{}, invite_token={})",
                 confirmed_group_id,
                 resp.group.member_agent_ids.len(),
-                resp.invite_links.len(),
+                active_link_ids.len(),
                 ids_part,
                 safe_token
             );
@@ -1401,7 +1401,7 @@ async fn cmd_channel_update(
                 "Updated group {} (members={}, invite_links={}{})",
                 confirmed_group_id,
                 resp.group.member_agent_ids.len(),
-                resp.invite_links.len(),
+                active_link_ids.len(),
                 ids_part
             );
         }

@@ -251,6 +251,9 @@ pub(crate) async fn cmd_channel_join_request(
             .await
             .and_then(|res| res.decode_json())
             .map_err(|mut e| {
+                if invite_token.is_some() && e.body.code == ErrorCode::NotFound {
+                    return link_not_found(e, &canonical_channel);
+                }
                 e.body.message = format!(
                     "cannot encrypt --note without group directory admin lookup (`{channel}`): {}",
                     e.body.message
@@ -404,6 +407,9 @@ pub(crate) async fn cmd_channel_join_request(
         Err(err) => {
             if let Some(ref mut res) = reservation {
                 res.finish_failed(&err);
+            }
+            if req.invite_token.is_some() && err.body.code == ErrorCode::NotFound {
+                return Err(link_not_found(err, &canonical_channel));
             }
             return Err(err);
         }
@@ -703,6 +709,15 @@ pub(crate) async fn submit_stream_join_request(
         resp,
         key_check,
     )
+}
+
+/// The server doesn't say whether the group or only the link is unknown to it.
+fn link_not_found(mut err: CliError, group_id: &str) -> CliError {
+    err.body.message = format!(
+        "This invite link for `{}` is wrong or has ended.",
+        crate::text_fence::plain_typed_id(IdKind::Channel, group_id)
+    );
+    err.with_hint("Check the link, or ask for a new one. A link that lets you join directly works with `hgy group join`, not with a join request.")
 }
 
 /// `note_status` of a note whose sender isn't verified. `sender_check` says why.

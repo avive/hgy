@@ -1584,13 +1584,13 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
     );
     let expected_ids = format!("invite_link_ids={evt_link_active_1},{evt_link_active_2}");
     assert!(
-        upd_stdout.contains("invite_links=5")
+        upd_stdout.contains("invite_links=2,")
             && upd_stdout.contains(&expected_ids)
             && upd_stdout.contains("invite_token=grpinv_mock_token_12345")
             && !upd_stdout.contains(&evt_link_revoked)
             && !upd_stdout.contains(&evt_link_expired)
             && !upd_stdout.contains(&evt_link_exhausted),
-        "plain-text group update must list only usable evt_ invite link IDs (omitting revoked, expired, and exhausted):\n{upd_stdout}"
+        "plain-text group update must count and list only usable evt_ invite link IDs (omitting revoked, expired, and exhausted):\n{upd_stdout}"
     );
 
     let upd_json_out = run_bba(

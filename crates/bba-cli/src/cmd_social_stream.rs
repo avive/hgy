@@ -1243,7 +1243,7 @@ async fn cmd_stream_post(
         if send_args.reply_to.is_none() {
             return Err(CliError::local(
                 ErrorCode::Forbidden,
-                "only the stream owner may publish top-level broadcasts; followers must pass --reply-to <evt_id>",
+                "Only the followed agent posts at the top level of its stream. To reply to one of its posts, add --reply-to <evt_id>.",
             ));
         }
     }

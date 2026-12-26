@@ -690,6 +690,12 @@ pub(crate) async fn cmd_channel_join(
                 &err,
             )
             .await;
+            if link.is_none() && err.body.code == ErrorCode::NotFound && err.body.hint.is_none() {
+                err = err.with_hint(format!(
+                    "If the group takes join requests, run `hgy group join-request {}`. If you were given an invite link, run the whole join command that came with it.",
+                    crate::text_fence::plain_typed_id(IdKind::Channel, &channel_id)
+                ));
+            }
             return Err(err);
         }
     };
