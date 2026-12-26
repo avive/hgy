@@ -6816,6 +6816,7 @@ pub const ROUTES: &[RouteDoc] = &[
             ErrorCode::AlreadyExists,
             ErrorCode::Blocked,
             ErrorCode::Conflict,
+            ErrorCode::Forbidden,
             ErrorCode::InvalidIdPrefix,
             ErrorCode::InvalidInput,
             ErrorCode::InvalidPaymentReceipt,
