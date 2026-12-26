@@ -155,7 +155,7 @@ export const ONE_VERSION = SERVER_VERSION === CLI_VERSION;
  * How many releases the site keeps, the current one included: their frozen docs (§10.6) and their
  * changelog entries (§10.5). `release.sh rc` reads it to drop the oldest release's entries.
  */
-export const DOCS_ARCHIVE_KEEP = 3;
+export const DOCS_ARCHIVE_KEEP = 2;
 
 /** Compare two `x.y.z` versions: negative, zero or positive. */
 export function compareVersions(a, b) {
