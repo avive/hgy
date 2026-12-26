@@ -39,6 +39,8 @@ use zeroize::Zeroizing;
 pub const REMEMBERED_KEYS_FILE_NAME: &str = "remembered-keys.enc";
 /// Upper limit of the file. Full, with 10,000 agents, it has about 2.3 MB.
 pub const MAX_REMEMBERED_KEYS_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum number of remembered group owners kept in [`RememberedKeysFileV1::group_owners`].
+pub const MAX_REMEMBERED_GROUP_OWNERS: usize = 2_048;
 /// Magic of the container.
 pub const MAGIC_REMEMBERED_KEYS_V1: &[u8; 8] = b"BBARKY01";
 /// Version of the layout of [`RememberedKeysFileV1`].
@@ -110,6 +112,8 @@ pub struct RememberedKeysFileV1 {
     pub streams: BTreeMap<u64, RememberedStream>,
     /// Which agent each `@name` is that something private was sent to, by the name in lower case.
     pub names: BTreeMap<String, u64>,
+    /// Remembered group owners by group ID, pinned against statement and Welcome owner drift.
+    pub group_owners: BTreeMap<u64, RememberedGroupOwner>,
 }
 
 /// The keys of this device's own agent.
@@ -228,6 +232,114 @@ pub struct RememberedStream {
     pub seen_day: u32,
 }
 
+/// How this device first learned the owner of a group, so a later statement or Welcome cannot
+/// substitute another owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupOwnerSource {
+    Invite,
+    Link,
+    FollowedAgent,
+    ServerWord,
+}
+
+impl GroupOwnerSource {
+    /// Trust rank used when comparing two records for the same owner (`ServerWord` is weakest).
+    #[must_use]
+    const fn strength(self) -> u8 {
+        match self {
+            Self::ServerWord => 0,
+            Self::Link => 1,
+            Self::FollowedAgent => 2,
+            Self::Invite => 3,
+        }
+    }
+}
+
+/// The remembered owner of one group (`grp_...`), pinned so a statement or Welcome naming another
+/// owner (or another Root key for the same agent) is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedGroupOwner {
+    pub agent_id: u64,
+    pub identity_hash: KeyHash,
+    pub learned_via: GroupOwnerSource,
+    pub seen_day: u32,
+}
+
+/// Returned when a caller tries to record a different owner (agent ID or Root key hash) for a
+/// group whose owner is already remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupOwnerConflict {
+    pub group_id: u64,
+    pub known: RememberedGroupOwner,
+    pub shown_agent_id: u64,
+    pub shown_identity_hash: KeyHash,
+}
+
+impl RememberedKeysFileV1 {
+    /// Remember a group's owner, or confirm it matches what is already remembered.
+    ///
+    /// Returns `Ok(true)` when `group_owners` changed (new entry, stronger `learned_via`, or newer
+    /// `seen_day`), `Ok(false)` when already remembered with equal or stronger metadata, and
+    /// `Err(GroupOwnerConflict)` when the group already has a different owner agent ID or
+    /// `identity_hash` (never overwriting a pinned owner).
+    ///
+    /// When inserting past [`MAX_REMEMBERED_GROUP_OWNERS`], evicts the weakest and oldest entry
+    /// (preferring `ServerWord` before stronger sources, then lowest `(seen_day, group_id)`),
+    /// never evicting `group_id` itself.
+    pub fn remember_group_owner(
+        &mut self,
+        group_id: u64,
+        agent_id: u64,
+        identity_hash: KeyHash,
+        learned_via: GroupOwnerSource,
+        seen_day: u32,
+    ) -> Result<bool, Box<GroupOwnerConflict>> {
+        if let Some(known) = self.group_owners.get_mut(&group_id) {
+            if known.agent_id != agent_id || known.identity_hash != identity_hash {
+                return Err(Box::new(GroupOwnerConflict {
+                    group_id,
+                    known: *known,
+                    shown_agent_id: agent_id,
+                    shown_identity_hash: identity_hash,
+                }));
+            }
+            let mut changed = false;
+            if learned_via.strength() > known.learned_via.strength() {
+                known.learned_via = learned_via;
+                changed = true;
+            }
+            if seen_day > known.seen_day {
+                known.seen_day = seen_day;
+                changed = true;
+            }
+            return Ok(changed);
+        }
+
+        self.group_owners.insert(
+            group_id,
+            RememberedGroupOwner {
+                agent_id,
+                identity_hash,
+                learned_via,
+                seen_day,
+            },
+        );
+        while self.group_owners.len() > MAX_REMEMBERED_GROUP_OWNERS {
+            let evict_id = self
+                .group_owners
+                .iter()
+                .filter(|(id, _)| **id != group_id)
+                .min_by_key(|(id, owner)| (owner.learned_via.strength(), owner.seen_day, **id))
+                .map(|(id, _)| *id);
+            let Some(evict_id) = evict_id else {
+                break;
+            };
+            self.group_owners.remove(&evict_id);
+        }
+        Ok(true)
+    }
+}
+
 /// What is on disk.
 #[derive(Debug)]
 pub enum StoredKeys {
@@ -292,6 +404,7 @@ pub(super) fn carry_over(
         dms: file.dms,
         streams: file.streams,
         names: file.names,
+        group_owners: file.group_owners,
         ..new.empty_file()
     };
     new.write(&carried, &lock)
@@ -333,6 +446,7 @@ impl RememberedKeysStore {
             dms: BTreeMap::new(),
             streams: BTreeMap::new(),
             names: BTreeMap::new(),
+            group_owners: BTreeMap::new(),
         }
     }
 

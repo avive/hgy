@@ -90,6 +90,9 @@ pub use remembered_keys::{
     REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedDm,
     RememberedKeysFileV1, RememberedKeysLock, RememberedKeysStore, RememberedStream, StoredKeys,
 };
+pub use remembered_keys::{
+    GroupOwnerConflict, GroupOwnerSource, MAX_REMEMBERED_GROUP_OWNERS, RememberedGroupOwner,
+};
 pub use types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,
     BUNDLE_UNPACK_IN_PROGRESS_FILENAME, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1,

@@ -282,6 +282,7 @@ mod read_facts_only_rejects_bounty_prose;
 mod read_plain_text_metadata_and_edit_accepted_hint;
 mod read_post_bounty_criteria_fenced_unless_unsafe_raw;
 mod read_replies_value_hint;
+mod remembered_group_owners_persist_cap_and_carry_over;
 mod screened_message_quarantine_and_retry;
 mod sealed_message_frame;
 mod search_says_when_no_post_has_all_the_main_words;
