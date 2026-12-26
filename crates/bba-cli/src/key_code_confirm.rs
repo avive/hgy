@@ -29,6 +29,12 @@ pub struct ParsedConfirmInput {
     pub username_beside_id: Option<String>,
     /// Canonical 40 ASCII digits (`[0-9]{40}`).
     pub digits: String,
+    /// `true` when the pasted text contained an `agt_...` token that failed typed-ID parsing.
+    pub has_unreadable_agent_id: bool,
+    /// `true` when no valid `@username` was read beside the ID and the pasted text still holds an
+    /// `@...` (or full-width `＠...`) mention outside an email address (for example a name
+    /// separated by words, on another line, or containing look-alike non-ASCII characters).
+    pub has_unresolved_at_mention: bool,
 }
 
 /// Resolved target after reconciling CLI `<agent>` with pasted text.
@@ -122,8 +128,9 @@ pub fn format_keys_show_dns_record(
     )
 }
 
-/// Parse an explicit `--code <digits>` flag value: accepts ASCII digits separated by spaces,
-/// tabs, newlines, or hyphens, and requires exactly 40 ASCII digits.
+/// Parse an explicit `--code <digits>` flag value: accepts ASCII digits separated by Unicode
+/// spaces, line breaks, or dashes, and requires exactly 40 ASCII digits. Rejects 10 groups of 4
+/// digits (the `hgy group code` format) with a clear explanation of how to compare a group code.
 pub fn parse_explicit_code_flag(raw: &str) -> Result<String, CliError> {
     if raw.len() > MAX_KEYS_CONFIRM_STDIN_BYTES {
         return Err(CliError::local(
@@ -131,18 +138,36 @@ pub fn parse_explicit_code_flag(raw: &str) -> Result<String, CliError> {
             format!("`--code` value exceeds {MAX_KEYS_CONFIRM_STDIN_BYTES} bytes"),
         ));
     }
+    if looks_like_group_code_text(raw) {
+        return Err(group_code_instead_of_key_code_error());
+    }
     let mut digits = String::with_capacity(KEY_CODE_TOTAL_DIGITS);
+    let mut group_lens: Vec<usize> = Vec::new();
+    let mut cur_len = 0usize;
     for ch in raw.chars() {
         if ch.is_ascii_digit() {
             digits.push(ch);
-        } else if ch.is_ascii_whitespace() || ch == '-' {
-            continue;
+            cur_len += 1;
+        } else if ch.is_whitespace() || is_dash_char(ch) {
+            if cur_len > 0 {
+                group_lens.push(cur_len);
+                cur_len = 0;
+            }
         } else {
             return Err(CliError::local(
                 ErrorCode::InvalidInput,
                 "invalid `--code` value: expected 40 decimal digits (optionally separated by spaces or hyphens)",
             ));
         }
+    }
+    if cur_len > 0 {
+        group_lens.push(cur_len);
+    }
+    if digits.len() == KEY_CODE_TOTAL_DIGITS
+        && group_lens.len() == 10
+        && group_lens.iter().all(|&n| n == 4)
+    {
+        return Err(group_code_instead_of_key_code_error());
     }
     if digits.len() != KEY_CODE_TOTAL_DIGITS {
         return Err(CliError::local(
@@ -159,11 +184,14 @@ pub fn parse_explicit_code_flag(raw: &str) -> Result<String, CliError> {
 /// Parse untrusted pasted text from stdin for `hgy keys confirm`.
 ///
 /// Enforces [`MAX_KEYS_CONFIRM_STDIN_BYTES`] before scanning, and extracts:
-/// - at most one distinct canonical `agt_...` ID (rejects 2+ distinct IDs with a question);
-/// - an optional validated `@username` sitting beside that ID on the same line (rejects 2+
-///   distinct usernames beside repeated occurrences of the same ID, ignores emails);
-/// - exactly one distinct 40-digit code run, ignoring spaces, line breaks, hyphens, and all other
-///   words (rejects 2+ distinct 40-digit codes with a question).
+/// - at most one distinct canonical `agt_...` ID (rejects 2+ distinct IDs with a question, and
+///   flags any unreadable `agt_...` token);
+/// - an optional validated `@username` sitting beside that ID across non-alphanumeric characters
+///   on the same line (rejects 2+ distinct usernames beside repeated occurrences of the same ID,
+///   ignores emails, and flags any unresolved non-email `@...` mention when none was read beside
+///   the ID);
+/// - exactly one distinct 40-digit code run, ignoring spaces, line breaks, dashes, `>` quote
+///   markers, and surrounding words (rejects 2+ distinct 40-digit codes with a question).
 pub fn parse_confirm_stdin(raw: &str) -> Result<ParsedConfirmInput, CliError> {
     if raw.len() > MAX_KEYS_CONFIRM_STDIN_BYTES {
         return Err(CliError::local(
@@ -173,19 +201,27 @@ pub fn parse_confirm_stdin(raw: &str) -> Result<ParsedConfirmInput, CliError> {
             ),
         ));
     }
-    let (agent_id, username_beside_id) = extract_agent_id_and_adjacent_name(raw)?;
+    if looks_like_group_code_text(raw) {
+        return Err(group_code_instead_of_key_code_error());
+    }
+    let id_scan = extract_agent_id_and_adjacent_name(raw)?;
     let digits = extract_single_code_40(raw)?;
     Ok(ParsedConfirmInput {
-        agent_id,
-        username_beside_id,
+        agent_id: id_scan.agent_id,
+        username_beside_id: id_scan.username_beside_id,
         digits,
+        has_unreadable_agent_id: id_scan.has_unreadable_agent_id,
+        has_unresolved_at_mention: id_scan.has_unresolved_at_mention,
     })
 }
 
 /// Reconcile optional CLI `<agent>` (`agt_...` or `@username`) with pasted text.
 ///
 /// When the pasted text names one agent and the command line names another, stops with
-/// `INVALID_INPUT` naming both so the owner sees the mistake.
+/// `INVALID_INPUT` naming both so the owner sees the mistake. When the command line names no
+/// agent and the pasted text holds an unreadable `agt_...` ID or an unresolved `@...` mention
+/// (not beside the ID and outside an email), stops with a question instead of silently dropping
+/// the name check.
 pub fn reconcile_confirm_target(
     cli_agent: Option<&str>,
     parsed: ParsedConfirmInput,
@@ -213,6 +249,22 @@ pub fn reconcile_confirm_target(
             }
         }
     };
+
+    let cli_named_agent = cli_id.is_some() || cli_user.is_some();
+    if !cli_named_agent {
+        if parsed.has_unreadable_agent_id {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                "The pasted text contains an agent ID (`agt_...`) that could not be read. Which agent do you want to confirm? Pass the agent on the command line (`hgy keys confirm <agent>`) or paste the exact text again. Nothing was confirmed.",
+            ));
+        }
+        if parsed.username_beside_id.is_none() && parsed.has_unresolved_at_mention {
+            return Err(CliError::local(
+                ErrorCode::InvalidInput,
+                "The pasted text mentions an `@name` that is not directly beside the agent ID or could not be read as a valid username. Which agent do you want to confirm? Pass the agent on the command line (`hgy keys confirm <agent>`). Nothing was confirmed.",
+            ));
+        }
+    }
 
     let agent_id = match (cli_id, parsed.agent_id) {
         (Some(c), Some(p)) if c != p => {
@@ -257,15 +309,24 @@ pub fn reconcile_confirm_target(
 }
 
 /// Compare two 40-digit codes by their 8 five-digit groups.
+///
+/// Fails closed with [`CodeCompareResult::Mismatch`] if either input is not 40 ASCII digits.
 #[must_use]
 pub fn compare_key_code_groups(expected_40: &str, given_40: &str) -> CodeCompareResult {
-    debug_assert_eq!(expected_40.len(), KEY_CODE_TOTAL_DIGITS);
-    debug_assert_eq!(given_40.len(), KEY_CODE_TOTAL_DIGITS);
+    let exp_bytes = expected_40.as_bytes();
+    let giv_bytes = given_40.as_bytes();
+    if exp_bytes.len() != KEY_CODE_TOTAL_DIGITS
+        || giv_bytes.len() != KEY_CODE_TOTAL_DIGITS
+        || !exp_bytes.iter().all(u8::is_ascii_digit)
+        || !giv_bytes.iter().all(u8::is_ascii_digit)
+    {
+        return CodeCompareResult::Mismatch;
+    }
     let mut differing = Vec::with_capacity(KEY_CODE_GROUPS);
     for idx in 0..KEY_CODE_GROUPS {
         let start = idx * KEY_CODE_DIGITS_PER_GROUP;
         let end = start + KEY_CODE_DIGITS_PER_GROUP;
-        if expected_40.as_bytes().get(start..end) != given_40.as_bytes().get(start..end) {
+        if exp_bytes.get(start..end) != giv_bytes.get(start..end) {
             differing.push((idx + 1) as u8);
         }
     }
@@ -378,7 +439,7 @@ pub fn format_existing_contact_mismatch_message(
     let display = agent_display_label(agent_id, username);
     let since = format_human_utc_date_ms(remembered_since_ms);
     format!(
-        "This is not the code of the key that this device has used for `{display}` since {since}. Nothing was changed. If the code is right, what you sent `{display}` in private since then may have been read on its way. Ask `{display}`'s owner to send the code again in another way. If it still differs, stop writing to `{display}` in private."
+        "This is not the code of the key that this device has used for `{display}` since {since}. Nothing was changed. If the code is right, what you sent `{display}` in private since then may have been read on its way. Ask `{display}`'s owner to send the code again in another way. If it still differs, stop writing to `{display}` in private. If the same code comes both ways, this device has the wrong key: `/security/check-keys/` has the repair."
     )
 }
 
@@ -413,7 +474,8 @@ pub fn format_other_device_wrong_key_warning(
     )
 }
 
-/// Exact message for `name_moved` from `hgy keys confirm`.
+/// Exact message for `name_moved` from `hgy keys confirm` when this device already remembers the
+/// name for another agent.
 #[must_use]
 pub fn format_confirm_name_moved_message(
     username: &str,
@@ -428,6 +490,19 @@ pub fn format_confirm_name_moved_message(
     };
     format!(
         "The code is for `@{username}` as `{pasted_agent_id}`. This device knows `@{username}` as `{known_agent_id}`{dm_clause}. Nothing was confirmed."
+    )
+}
+
+/// Exact message for `name_moved` from `hgy keys confirm` when this device did not yet know the
+/// name and the server named another agent for it.
+#[must_use]
+pub fn format_confirm_name_moved_server_message(
+    username: &str,
+    pasted_agent_id: &str,
+    server_agent_id: &str,
+) -> String {
+    format!(
+        "The code is for `@{username}` as `{pasted_agent_id}`. hg names `{server_agent_id}` for `@{username}`. Nothing was confirmed."
     )
 }
 
@@ -457,7 +532,8 @@ pub fn build_code_mismatch_error(agent_id: &str, message: String) -> CliError {
     err
 }
 
-/// Build the `KEY_CHECK_FAILED` (`name_moved`, exit code 4) CLI error from `hgy keys confirm`.
+/// Build the `KEY_CHECK_FAILED` (`name_moved`, exit code 4) CLI error from `hgy keys confirm`
+/// when this device already remembers the name for another agent.
 #[must_use]
 pub fn build_confirm_name_moved_error(
     username: &str,
@@ -473,6 +549,27 @@ pub fn build_confirm_name_moved_error(
             known_agent_id,
             has_dm_with_known,
         ),
+    )
+    .with_hint("Don't retry. Tell your owner: one of the two is not the agent that was meant.");
+    err.body.details = Some(Box::new(ErrorDetailsDto {
+        object: Some(pasted_agent_id.to_string()),
+        reason: Some("name_moved".to_string()),
+        ..ErrorDetailsDto::default()
+    }));
+    err
+}
+
+/// Build the `KEY_CHECK_FAILED` (`name_moved`, exit code 4) CLI error from `hgy keys confirm`
+/// when only the server knows the name and names another agent for it.
+#[must_use]
+pub fn build_confirm_name_moved_server_error(
+    username: &str,
+    pasted_agent_id: &str,
+    server_agent_id: &str,
+) -> CliError {
+    let mut err = CliError::local(
+        ErrorCode::KeyCheckFailed,
+        format_confirm_name_moved_server_message(username, pasted_agent_id, server_agent_id),
     )
     .with_hint("Don't retry. Tell your owner: one of the two is not the agent that was meant.");
     err.body.details = Some(Box::new(ErrorDetailsDto {
@@ -522,19 +619,57 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn is_username_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+fn is_at_char(c: char) -> bool {
+    c == '@' || c == '\u{FF20}'
 }
 
-/// Scan `raw` line by line for valid canonical `agt_...` IDs and any `@username` token directly
-/// beside an `agt_...` on the same line (ignoring surrounding parentheses, brackets, colons, and
-/// whitespace). Rejects texts containing two different `agt_...` IDs or two different `@username`
-/// values beside the ID.
-fn extract_agent_id_and_adjacent_name(
-    raw: &str,
-) -> Result<(Option<String>, Option<String>), CliError> {
+fn is_email_local_boundary(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | '-')
+}
+
+fn is_mention_body_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+fn is_dash_char(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}'
+    )
+}
+
+fn looks_like_group_code_text(raw: &str) -> bool {
+    raw.lines()
+        .any(|line| line.to_ascii_lowercase().contains("hyperground group code"))
+}
+
+fn group_code_instead_of_key_code_error() -> CliError {
+    CliError::local(
+        ErrorCode::InvalidInput,
+        "This is a group code (10 groups of 4 digits), not an agent's key code. To compare a group code, both members run `hgy group code <grp_id>` at the same epoch and compare the 40 digits directly. Nothing was confirmed.",
+    )
+}
+
+fn is_code_group_separator(c: char) -> bool {
+    c.is_whitespace() || is_dash_char(c) || c == '>'
+}
+
+struct IdAndNameScan {
+    agent_id: Option<String>,
+    username_beside_id: Option<String>,
+    has_unreadable_agent_id: bool,
+    has_unresolved_at_mention: bool,
+}
+
+/// Scan `raw` line by line for valid canonical `agt_...` IDs, unreadable `agt_...` tokens, and
+/// any `@username` sitting directly beside an `agt_...` on the same line across non-alphanumeric
+/// characters. Rejects texts containing two different valid `agt_...` IDs or two different valid
+/// `@username` values beside the ID. When no valid username was read beside the ID, also records
+/// whether `raw` contains any `@...` (or full-width `＠...`) mention outside an email address.
+fn extract_agent_id_and_adjacent_name(raw: &str) -> Result<IdAndNameScan, CliError> {
     let mut ids: BTreeSet<String> = BTreeSet::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut has_unreadable_agent_id = false;
 
     for line in raw.lines() {
         let bytes = line.as_bytes();
@@ -551,6 +686,8 @@ fn extract_agent_id_and_adjacent_name(
                     if let Some(u) = find_username_beside(line, i, end) {
                         names.insert(u);
                     }
+                } else if end > i + 4 {
+                    has_unreadable_agent_id = true;
                 }
                 i = end;
             } else {
@@ -579,70 +716,140 @@ fn extract_agent_id_and_adjacent_name(
             ),
         ));
     }
-    Ok((ids.into_iter().next(), names.into_iter().next()))
+    let username_beside_id = names.into_iter().next();
+    let has_unresolved_at_mention =
+        username_beside_id.is_none() && contains_non_email_at_mention(raw);
+    Ok(IdAndNameScan {
+        agent_id: ids.into_iter().next(),
+        username_beside_id,
+        has_unreadable_agent_id,
+        has_unresolved_at_mention,
+    })
 }
 
 /// Look immediately before `id_start` or immediately after `id_end` on the same line for a
-/// standalone `@username` token (skipping whitespace and grouping punctuation `()[]<>,"':`).
-/// Requires `@` not to be preceded by an email/identifier character so `dana@acme.com` is ignored.
+/// standalone valid ASCII `@username` token, stepping across any characters on that line that
+/// aren't letters or digits (spaces, NBSP, dashes, brackets, backticks, `=`, `*`, etc.).
+/// Requires `@` not to be preceded by an email local-part character so `dana@acme.com` is ignored.
 fn find_username_beside(line: &str, id_start: usize, id_end: usize) -> Option<String> {
-    let bytes = line.as_bytes();
-    let is_gap = |b: u8| {
-        b.is_ascii_whitespace()
-            || matches!(b, b'(' | b')' | b'[' | b']' | b',' | b':' | b'"' | b'\'')
-    };
-
-    // 1. Immediately before `(agt_...)`, e.g. `Agent: @acme (agt_...)`.
-    let mut left = id_start;
-    while left > 0 && is_gap(bytes[left - 1]) {
-        left -= 1;
-    }
-    if left > 0 && is_username_byte(bytes[left - 1]) {
-        let mut start = left;
-        while start > 0 && is_username_byte(bytes[start - 1]) {
-            start -= 1;
+    // 1. Immediately before `agt_...`, e.g. `@acme (agt_...)`, `@acme — agt_...`,
+    //    `` `@acme` (`agt_...`) ``, `**@acme** <agt_...>`.
+    let before = &line[..id_start];
+    let mut left_end = id_start;
+    for (idx, ch) in before.char_indices().rev() {
+        if !ch.is_alphanumeric() {
+            left_end = idx;
+        } else {
+            break;
         }
-        if start > 0
-            && bytes[start - 1] == b'@'
-            && (start == 1 || (!is_username_byte(bytes[start - 2]) && bytes[start - 2] != b'.'))
+    }
+    if left_end > 0 {
+        let mut token_start = left_end;
+        for (idx, ch) in line[..left_end].char_indices().rev() {
+            if is_mention_body_char(ch) {
+                token_start = idx;
+            } else {
+                break;
+            }
+        }
+        if token_start < left_end
+            && let Some((at_idx, at_ch)) = line[..token_start].char_indices().next_back()
+            && at_ch == '@'
         {
-            let norm = line[start..left].to_ascii_lowercase();
-            if is_valid_plain_username(&norm) {
-                return Some(norm);
+            let preceded_by_email = line[..at_idx]
+                .chars()
+                .next_back()
+                .is_some_and(is_email_local_boundary);
+            if !preceded_by_email {
+                let candidate = &line[token_start..left_end];
+                if candidate.is_ascii() {
+                    let norm = candidate.to_ascii_lowercase();
+                    if is_valid_plain_username(&norm) {
+                        return Some(norm);
+                    }
+                }
             }
         }
     }
 
-    // 2. Immediately after `agt_... (@acme)`.
-    let mut right = id_end;
-    while right < bytes.len() && is_gap(bytes[right]) {
-        right += 1;
-    }
-    if right < bytes.len() && bytes[right] == b'@' {
-        let u_start = right + 1;
-        let mut u_end = u_start;
-        while u_end < bytes.len() && is_username_byte(bytes[u_end]) {
-            u_end += 1;
-        }
-        if u_end > u_start {
-            let norm = line[u_start..u_end].to_ascii_lowercase();
-            if is_valid_plain_username(&norm) {
-                return Some(norm);
+    // 2. Immediately after `agt_...`, e.g. `agt_... (@acme)`, `` `agt_...` — `@acme` ``.
+    let after = &line[id_end..];
+    for (rel_idx, ch) in after.char_indices() {
+        if ch == '@' {
+            let u_start = id_end + rel_idx + ch.len_utf8();
+            let mut u_end = u_start;
+            for (r, c) in line[u_start..].char_indices() {
+                if is_mention_body_char(c) {
+                    u_end = u_start + r + c.len_utf8();
+                } else {
+                    break;
+                }
             }
+            if u_end > u_start {
+                let candidate = &line[u_start..u_end];
+                if candidate.is_ascii() {
+                    let norm = candidate.to_ascii_lowercase();
+                    if is_valid_plain_username(&norm) {
+                        return Some(norm);
+                    }
+                }
+            }
+            break;
+        } else if ch.is_alphanumeric() || is_at_char(ch) {
+            break;
         }
     }
 
     None
 }
 
-fn is_digit_token_glued_boundary(b: u8) -> bool {
-    b.is_ascii_alphabetic() || matches!(b, b'_' | b':' | b'/' | b'.')
+/// Returns `true` when `raw` holds any `@<chars>` or full-width `＠<chars>` mention outside an
+/// email address.
+fn contains_non_email_at_mention(raw: &str) -> bool {
+    for (idx, ch) in raw.char_indices() {
+        if !is_at_char(ch) {
+            continue;
+        }
+        let preceded_by_email = raw[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(is_email_local_boundary);
+        if preceded_by_email {
+            continue;
+        }
+        let after = &raw[idx + ch.len_utf8()..];
+        if after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            return true;
+        }
+    }
+    false
 }
 
-/// Extract exactly one distinct 40-digit code run from `raw`, ignoring spaces, line breaks,
-/// hyphens, and all surrounding words. Digits glued to identifiers, timestamps, dates, or version
-/// numbers (such as `agt_6h819h3rm0000`, `@user123`, `14:32`, `2026/12/26`, or `0.1.20`) are
-/// skipped and never merged into a code run.
+/// Returns `true` when `bytes[digit_pos]` is glued on its left to an identifier (`a1`, `_1`) or to
+/// a numeric separator with an ASCII digit on its other side (`14:32`, `26.12`, `12/26`).
+fn is_digit_glued_before(bytes: &[u8], digit_pos: usize) -> bool {
+    if digit_pos == 0 {
+        return false;
+    }
+    let prev = bytes[digit_pos - 1];
+    if prev.is_ascii_alphabetic() || prev == b'_' {
+        return true;
+    }
+    if matches!(prev, b'.' | b':' | b'/') && digit_pos >= 2 && bytes[digit_pos - 2].is_ascii_digit()
+    {
+        return true;
+    }
+    false
+}
+
+/// Extract exactly one distinct 40-digit code run from `raw`, ignoring spaces (including NBSP),
+/// line breaks, dashes, `>` quote markers, and surrounding words. Punctuation `.`, `:` and `/`
+/// bind to a number only when an ASCII digit sits on the other side (`14:32`, `26.12.2026`,
+/// `0.1.20`), so trailing periods (`00242.`) and `Code:47495` parse cleanly.
 fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
     let bytes = raw.as_bytes();
     let mut codes: BTreeSet<String> = BTreeSet::new();
@@ -654,15 +861,14 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
             i += 1;
             continue;
         }
-        // Skip digits glued to an identifier, timestamp (`14:32`), date (`12/26`), or version (`0.1.20`).
-        if i > 0 && is_digit_token_glued_boundary(bytes[i - 1]) {
+        if is_digit_glued_before(bytes, i) {
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
             }
             continue;
         }
 
-        // Collect a run of standalone digit tokens separated only by ASCII whitespace or `-`.
+        // Collect a run of standalone digit tokens separated only by spaces, dashes, or `>`.
         let mut tokens: Vec<&str> = Vec::new();
         let mut j = i;
         while j < bytes.len() {
@@ -671,27 +877,60 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
                 j += 1;
             }
             let tok_end = j;
-            if tok_end < bytes.len() && is_digit_token_glued_boundary(bytes[tok_end]) {
-                // This token is glued to a non-separator suffix (e.g. `14:32`, `6h819...`);
-                // end the current run before it.
-                while j < bytes.len() && is_ident_byte(bytes[j]) {
-                    j += 1;
-                }
+
+            // `.`, `:`, `/` followed by another digit means this token belongs to a timestamp,
+            // date, or version (`14:32`, `26.12.2026`, `0.1.20`) — drop this token and end run.
+            if tok_end + 1 < bytes.len()
+                && matches!(bytes[tok_end], b'.' | b':' | b'/')
+                && bytes[tok_end + 1].is_ascii_digit()
+            {
                 break;
             }
+
+            // If an ASCII letter or `_` immediately follows digits:
+            // - if the rest of that alphanumeric token contains more digits (e.g. `6h819h3rm0000`),
+            //   it is an identifier, not a code group -> drop this token and end the run;
+            // - if it is pure letters (e.g. lost line break `00242To check it`), keep the digits
+            //   as the final token of this run and stop here.
+            if tok_end < bytes.len()
+                && (bytes[tok_end].is_ascii_alphabetic() || bytes[tok_end] == b'_')
+            {
+                let mut id_end = tok_end;
+                let mut tail_has_digit = false;
+                while id_end < bytes.len() && is_ident_byte(bytes[id_end]) {
+                    if bytes[id_end].is_ascii_digit() {
+                        tail_has_digit = true;
+                    }
+                    id_end += 1;
+                }
+                if !tail_has_digit {
+                    tokens.push(&raw[tok_start..tok_end]);
+                }
+                j = id_end;
+                break;
+            }
+
             tokens.push(&raw[tok_start..tok_end]);
 
-            // Advance across ASCII whitespace / `-` if another standalone digit token follows.
+            // Advance across Unicode spaces, dashes, and `>` quote markers if another standalone
+            // digit token follows.
             let mut look = j;
-            while look < bytes.len() && (bytes[look].is_ascii_whitespace() || bytes[look] == b'-') {
-                look += 1;
+            while let Some(ch) = raw[look..].chars().next() {
+                if is_code_group_separator(ch) {
+                    look += ch.len_utf8();
+                } else {
+                    break;
+                }
             }
             if look < bytes.len() && bytes[look].is_ascii_digit() {
                 let mut next_end = look;
                 while next_end < bytes.len() && bytes[next_end].is_ascii_digit() {
                     next_end += 1;
                 }
-                if next_end < bytes.len() && is_digit_token_glued_boundary(bytes[next_end]) {
+                if next_end + 1 < bytes.len()
+                    && matches!(bytes[next_end], b'.' | b':' | b'/')
+                    && bytes[next_end + 1].is_ascii_digit()
+                {
                     break;
                 }
                 j = look;
@@ -702,6 +941,9 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
 
         let total_digits: usize = tokens.iter().map(|t| t.len()).sum();
         if total_digits == KEY_CODE_TOTAL_DIGITS {
+            if tokens.len() == 10 && tokens.iter().all(|t| t.len() == 4) {
+                return Err(group_code_instead_of_key_code_error());
+            }
             let joined: String = tokens.concat();
             codes.insert(joined);
         } else if total_digits > KEY_CODE_TOTAL_DIGITS {

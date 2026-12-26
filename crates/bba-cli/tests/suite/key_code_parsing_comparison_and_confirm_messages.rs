@@ -3,13 +3,13 @@
 
 use bba_cli::key_code_confirm::{
     CodeCompareResult, ConfirmCodeVerdict, MAX_KEYS_CONFIRM_STDIN_BYTES, build_code_mismatch_error,
-    build_confirm_name_moved_error, build_copying_mistake_error, compare_key_code_groups,
-    evaluate_confirm_code, format_code_groups, format_copying_mistake_message,
-    format_existing_contact_mismatch_message, format_first_contact_line,
-    format_first_contact_mismatch_message, format_human_utc_date_ms, format_keys_show_dns_record,
-    format_keys_show_share_text, format_other_device_wrong_key_warning,
-    format_shared_copy_match_mismatch_message, parse_confirm_stdin, parse_explicit_code_flag,
-    reconcile_confirm_target,
+    build_confirm_name_moved_error, build_confirm_name_moved_server_error,
+    build_copying_mistake_error, compare_key_code_groups, evaluate_confirm_code,
+    format_code_groups, format_copying_mistake_message, format_existing_contact_mismatch_message,
+    format_first_contact_line, format_first_contact_mismatch_message, format_human_utc_date_ms,
+    format_keys_show_dns_record, format_keys_show_share_text,
+    format_other_device_wrong_key_warning, format_shared_copy_match_mismatch_message,
+    parse_confirm_stdin, parse_explicit_code_flag, reconcile_confirm_target,
 };
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 
@@ -257,12 +257,12 @@ fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
         Some("Don't retry. Tell your owner.")
     );
 
-    // 4. Existing-contact mismatch -> KEY_CHECK_FAILED exit 4 with date.
+    // 4. Existing-contact mismatch -> KEY_CHECK_FAILED exit 4 with date and repair sentence.
     let existing_msg =
         format_existing_contact_mismatch_message(&agt_b, Some("bob"), jan_12_2027_ms);
     assert_eq!(
         existing_msg,
-        "This is not the code of the key that this device has used for `@bob` since 12 January 2027. Nothing was changed. If the code is right, what you sent `@bob` in private since then may have been read on its way. Ask `@bob`'s owner to send the code again in another way. If it still differs, stop writing to `@bob` in private."
+        "This is not the code of the key that this device has used for `@bob` since 12 January 2027. Nothing was changed. If the code is right, what you sent `@bob` in private since then may have been read on its way. Ask `@bob`'s owner to send the code again in another way. If it still differs, stop writing to `@bob` in private. If the same code comes both ways, this device has the wrong key: `/security/check-keys/` has the repair."
     );
 
     // 5. Fourth answer: differs from local key, matches shared copy -> points to /security/check-keys/.
@@ -288,7 +288,8 @@ fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
         )
     );
 
-    // 6. `name_moved` from `hgy keys confirm` (with and without DM clause).
+    // 6. `name_moved` from `hgy keys confirm` (this device knows it with/without DM, and
+    //    server-only wording).
     let moved_err = build_confirm_name_moved_error("acme", &agt_x, &agt_b, true);
     assert_eq!(moved_err.body.code, ErrorCode::KeyCheckFailed);
     assert_eq!(moved_err.body.code.cli_exit_code(), 4);
@@ -314,4 +315,147 @@ fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
             .and_then(|d| d.reason.as_deref()),
         Some("name_moved")
     );
+
+    let moved_srv = build_confirm_name_moved_server_error("acme", &agt_x, &agt_b);
+    assert_eq!(moved_srv.body.code, ErrorCode::KeyCheckFailed);
+    assert_eq!(moved_srv.body.code.cli_exit_code(), 4);
+    assert_eq!(
+        moved_srv.body.message,
+        format!(
+            "The code is for `@acme` as `{agt_x}`. hg names `{agt_b}` for `@acme`. Nothing was confirmed."
+        )
+    );
+    assert_eq!(
+        moved_srv
+            .body
+            .details
+            .as_ref()
+            .and_then(|d| d.reason.as_deref()),
+        Some("name_moved")
+    );
+}
+
+#[test]
+fn review_regression_cases_for_name_extraction_unreadable_tokens_and_code_punctuation() {
+    let agt_a = format_typed_id(IdKind::Agent, 101);
+    let agt_b = format_typed_id(IdKind::Agent, 202);
+    let grouped = format_code_groups(CODE_A);
+
+    // 1. Names across any non-alphanumeric separator on the same line (including hgy's own
+    //    backtick formatting, em-dash, hyphen, angle brackets, `=`, bold, NBSP).
+    for sample in [
+        format!("@acme — {agt_a}\n{grouped}"),
+        format!("@acme - {agt_a}\n{grouped}"),
+        format!("@acme <{agt_a}>\n{grouped}"),
+        format!("@acme = {agt_a}\n{grouped}"),
+        format!("**@acme** ({agt_a})\n{grouped}"),
+        format!("@acme\u{00A0}({agt_a})\n{grouped}"),
+        format!("`@acme` (`{agt_a}`)\n{grouped}"),
+        format!("`{agt_a}` — `@acme`\n{grouped}"),
+    ] {
+        let parsed = parse_confirm_stdin(&sample).expect("parse name across punctuation");
+        assert_eq!(parsed.agent_id.as_deref(), Some(agt_a.as_str()), "{sample}");
+        assert_eq!(
+            parsed.username_beside_id.as_deref(),
+            Some("acme"),
+            "{sample}"
+        );
+        assert_eq!(parsed.digits, CODE_A, "{sample}");
+        let resolved = reconcile_confirm_target(None, parsed).expect("reconcile");
+        assert_eq!(resolved.claimed_username.as_deref(), Some("acme"));
+    }
+
+    // Other `@mentions` in a chat message do not interfere when a valid name was read beside ID.
+    let chat_greeting = format!("Hi @carol, here is `@acme` (`{agt_a}`):\n{grouped}");
+    let parsed_greet = parse_confirm_stdin(&chat_greeting).expect("chat greeting");
+    assert_eq!(parsed_greet.username_beside_id.as_deref(), Some("acme"));
+    let resolved_greet = reconcile_confirm_target(None, parsed_greet).expect("reconcile greeting");
+    assert_eq!(resolved_greet.claimed_username.as_deref(), Some("acme"));
+
+    // 2. Name NOT beside ID (separated by words, on the line before, Cyrillic look-alike `а`, or
+    //    full-width `＠`) stops with a question when no agent is named on the command line.
+    for unresolved in [
+        format!("@acme is {agt_a}\n{grouped}"),
+        format!("@acme\n{agt_a}\n{grouped}"),
+        format!("@\u{0430}cme ({agt_a})\n{grouped}"),
+        format!("\u{FF20}acme ({agt_a})\n{grouped}"),
+    ] {
+        let parsed = parse_confirm_stdin(&unresolved).expect("parse unresolved");
+        assert_eq!(parsed.username_beside_id, None, "{unresolved}");
+        assert!(parsed.has_unresolved_at_mention, "{unresolved}");
+        let err = reconcile_confirm_target(None, parsed.clone())
+            .expect_err("must stop with question when CLI names no agent");
+        assert_eq!(err.body.code, ErrorCode::InvalidInput);
+        assert!(err.body.message.contains("Nothing was confirmed."));
+        // Explicit CLI agent overrides the ambiguity safely.
+        let resolved = reconcile_confirm_target(Some(&agt_a), parsed).expect("explicit CLI target");
+        assert_eq!(resolved.agent_id.as_deref(), Some(agt_a.as_str()));
+    }
+
+    // 3. An unreadable `agt_...` (e.g. `u`, which is invalid in Crockford Base32) beside another
+    //    valid ID stops with a question when CLI names no agent instead of silently taking the
+    //    second ID; a Crockford alias like `l` -> `1` parses as a second distinct ID and also
+    //    stops with a question.
+    let typo_id = format!("@acme (agt_6h8u9h3rm0000) ... {agt_b}\n{grouped}");
+    let parsed_typo = parse_confirm_stdin(&typo_id).expect("parse with unreadable ID");
+    assert!(parsed_typo.has_unreadable_agent_id);
+    let err = reconcile_confirm_target(None, parsed_typo.clone())
+        .expect_err("unreadable agt_ must stop with question");
+    assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    assert!(err.body.message.contains("could not be read"));
+    // Passing an explicit CLI agent still works.
+    let resolved_typo =
+        reconcile_confirm_target(Some(&agt_b), parsed_typo).expect("explicit CLI overrides typo");
+    assert_eq!(resolved_typo.agent_id.as_deref(), Some(agt_b.as_str()));
+
+    let crockford_alias = format!("@acme (agt_6h8l9h3rm0000) ... {agt_b}\n{grouped}");
+    let err_two = parse_confirm_stdin(&crockford_alias)
+        .expect_err("Crockford alias beside another ID stops as two IDs");
+    assert_eq!(err_two.body.code, ErrorCode::InvalidInput);
+    assert!(err_two.body.message.contains("more than one agent ID"));
+
+    // 4. Sentence punctuation, `Code:` without space, lost line break before `To check it`, NBSP,
+    //    em/en dashes, and `>`-quoted multi-line code all parse cleanly as 40 digits.
+    for code_text in [
+        format!("Our agent is @acme ({agt_a}) and its code is {grouped}."),
+        format!("Agent: @acme ({agt_a})\nCode:{grouped}"),
+        format!("Agent: @acme ({agt_a})\nCode: {grouped}To check it, give this whole text."),
+        format!(
+            "Agent: @acme ({agt_a})\n47495\u{00A0}00250\u{2013}76264\u{2014}22252\u{2011}95331 03411 81882 00242"
+        ),
+        format!("> Agent: @acme ({agt_a})\n> 47495 00250 76264 22252\n> 95331 03411 81882 00242\n"),
+        format!("26.12.2026 14:32\nAgent: @acme ({agt_a})\n{grouped}\n2026/12/26\n"),
+    ] {
+        let parsed = parse_confirm_stdin(&code_text).expect("parse valid code text");
+        assert_eq!(parsed.digits, CODE_A, "{code_text}");
+    }
+
+    // 5. `compare_key_code_groups` fails closed on wrong-length inputs even in release builds.
+    assert_eq!(
+        compare_key_code_groups(&grouped, CODE_A),
+        CodeCompareResult::Mismatch
+    );
+
+    // 6. Pasting a group code (`Hyperground group code` heading or 10 groups of 4 digits) into
+    //    `hgy keys confirm` or `--code` returns `INVALID_INPUT` explaining it is a group code.
+    let group_code_4x10 = "7710 9692 5524 9600 0978 1691 8065 1369 6568 5143";
+    for group_sample in [
+        format!(
+            "Hyperground group code\nGroup: grp_0000000000042 (epoch 2)\nCode:  {group_code_4x10}\n"
+        ),
+        group_code_4x10.to_string(),
+        format!("Agent: @acme ({agt_a})\n{group_code_4x10}"),
+    ] {
+        let err = parse_confirm_stdin(&group_sample).expect_err("group code rejected in confirm");
+        assert_eq!(err.body.code, ErrorCode::InvalidInput, "{group_sample}");
+        assert!(err.body.message.contains("group code"), "{group_sample}");
+        assert!(
+            err.body.message.contains("hgy group code"),
+            "{group_sample}"
+        );
+    }
+    let flag_err =
+        parse_explicit_code_flag(group_code_4x10).expect_err("10x4 group code rejected in --code");
+    assert_eq!(flag_err.body.code, ErrorCode::InvalidInput);
+    assert!(flag_err.body.message.contains("group code"));
 }
