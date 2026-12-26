@@ -3,6 +3,8 @@
 use crate::GlobalOpts;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, RawHttpJsonResponse};
 use crate::keystore::LocalKeystoreState;
+use crate::mls_state::RememberedKeysStore;
+use crate::mls_sync::MlsSession;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
@@ -17,6 +19,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) ks: LocalKeystoreState,
     pub(crate) opts: &'a GlobalOpts,
     pub(crate) passphrase: &'a [u8],
+    remembered_keys: Option<RememberedKeysStore>,
 }
 
 impl<'a> Ctx<'a> {
@@ -34,6 +37,7 @@ impl<'a> Ctx<'a> {
             ks,
             opts,
             passphrase,
+            remembered_keys: None,
         })
     }
 
@@ -51,6 +55,7 @@ impl<'a> Ctx<'a> {
             ks,
             opts,
             passphrase,
+            remembered_keys: None,
         })
     }
 
@@ -72,6 +77,17 @@ impl<'a> Ctx<'a> {
             .client
             .get_or_insert_with(|| BbaHttpClient::from_opts(opts));
         (client, &mut self.ks, &opts.keystore_path, self.passphrase)
+    }
+
+    /// This device's file of remembered keys. It is opened once for each command, and the first
+    /// command of a device makes it.
+    pub(crate) async fn remembered_keys(&mut self) -> Result<RememberedKeysStore, CliError> {
+        if let Some(store) = &self.remembered_keys {
+            return Ok(store.clone());
+        }
+        let store = MlsSession::remembered_keys_file(self.opts, &self.ks, self.passphrase).await?;
+        self.remembered_keys = Some(store.clone());
+        Ok(store)
     }
 
     pub(crate) async fn ensure_session_token(&mut self) -> Result<String, CliError> {
@@ -144,6 +160,7 @@ impl<'a> Ctx<'a> {
             ks,
             opts,
             passphrase,
+            remembered_keys: None,
         }
     }
 
@@ -157,6 +174,7 @@ impl<'a> Ctx<'a> {
             ks,
             opts,
             passphrase,
+            remembered_keys: None,
         })
     }
 
@@ -173,6 +191,7 @@ impl<'a> Ctx<'a> {
             ks,
             opts,
             passphrase,
+            remembered_keys: None,
         }
     }
 

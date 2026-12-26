@@ -995,24 +995,8 @@ impl MlsSession {
         ))
     }
 
-    /// Inspect an agent's active device IDs via read-only `GET /v1/agents/{id}/keys` (cached per
-    /// session in `active_device_ids_by_agent`) before consuming any single-use KeyPackages.
-    /// Propagates rate-limit (`429`) and other errors (such as `404`) so callers commit any
-    /// already-claimed batch first and avoid blind `/claim` calls that could burn KeyPackages.
-    async fn lookup_active_device_ids_for_add(
-        &mut self,
-        ctx: &mut Ctx<'_>,
-        aid_raw: u64,
-    ) -> Result<Option<Vec<u64>>, CliError> {
-        if let Some(ids) = self.active_device_ids_by_agent.get(&aid_raw) {
-            return Ok(Some(ids.clone()));
-        }
-        self.prefetch_agent_keys(ctx, aid_raw).await?;
-        Ok(self.active_device_ids_by_agent.get(&aid_raw).cloned())
-    }
-
-    /// Claim all currently uploaded KeyPackages for a single target agent and verify each
-    /// device's certified ML-DSA-87 signing key before staging an MLS `Add` commit.
+    /// Claim all currently uploaded KeyPackages for a single target agent, and keep those of the
+    /// devices that this device accepts, each with the device's signing key.
     async fn claim_agent_key_packages(
         &mut self,
         ctx: &mut Ctx<'_>,
@@ -1034,6 +1018,9 @@ impl MlsSession {
                 continue;
             }
             let dev_pk = self.resolve_device_pubkey(ctx, aid_raw, did_raw).await?;
+            if !self.may_add(aid_raw, did_raw) {
+                continue;
+            }
             let kp_bytes = b64_decode(&kp.key_package_b64).map_err(|_| {
                 CliError::local(ErrorCode::InvalidInput, "invalid claimed key_package_b64")
             })?;
@@ -1459,6 +1446,7 @@ impl MlsSession {
         let mut claimed_any = false;
         let mut all_rewrapped: Vec<String> = Vec::new();
         let mut deferred_claim_err: Option<(CliError, String)> = None;
+        let mut key_check_err: Option<CliError> = None;
 
         loop {
             let existing_leaves = existing_group_leaves(&group);
@@ -1480,9 +1468,13 @@ impl MlsSession {
                 let Some((aid_raw, aid_str)) = remaining_agents.pop_front() else {
                     break;
                 };
-                let active_dev_ids = match self.lookup_active_device_ids_for_add(ctx, aid_raw).await
-                {
+                let active_ids = match self.devices_to_add(ctx, aid_raw).await {
                     Ok(ids) => ids,
+                    // The other agents are added. The error comes back at the end.
+                    Err(err) if err.body.code == ErrorCode::KeyCheckFailed && !dm_peer_mode => {
+                        key_check_err.get_or_insert(err);
+                        continue;
+                    }
                     Err(err) => {
                         if !batch_targets.is_empty() {
                             remaining_agents.push_front((aid_raw, aid_str.clone()));
@@ -1508,34 +1500,32 @@ impl MlsSession {
                         ));
                     }
                 };
-                if let Some(ref active_ids) = active_dev_ids {
-                    known_active_devices.insert(aid_raw, active_ids.clone());
-                    if active_ids.is_empty() {
-                        if Self::group_has_agent_leaf(&group, aid_raw) {
-                            already_present_agents.insert(aid_str);
-                        } else {
-                            unsatisfied_no_kp_agents.insert(aid_str);
-                        }
-                        continue;
-                    }
-                    let missing_active_count = active_ids
-                        .iter()
-                        .filter(|&&did| {
-                            !existing_leaves.contains(&(aid_raw, did))
-                                && !batch_seen_devs.contains(&did)
-                        })
-                        .count();
-                    if missing_active_count == 0 {
+                known_active_devices.insert(aid_raw, active_ids.clone());
+                if active_ids.is_empty() {
+                    if Self::group_has_agent_leaf(&group, aid_raw) {
                         already_present_agents.insert(aid_str);
-                        continue;
+                    } else {
+                        unsatisfied_no_kp_agents.insert(aid_str);
                     }
-                    if !batch_targets.is_empty()
-                        && batch_targets.len().saturating_add(missing_active_count)
-                            > MAX_DEVICES_PER_ADD_COMMIT
-                    {
-                        remaining_agents.push_front((aid_raw, aid_str));
-                        break;
-                    }
+                    continue;
+                }
+                let missing_active_count = active_ids
+                    .iter()
+                    .filter(|&&did| {
+                        !existing_leaves.contains(&(aid_raw, did))
+                            && !batch_seen_devs.contains(&did)
+                    })
+                    .count();
+                if missing_active_count == 0 {
+                    already_present_agents.insert(aid_str);
+                    continue;
+                }
+                if !batch_targets.is_empty()
+                    && batch_targets.len().saturating_add(missing_active_count)
+                        > MAX_DEVICES_PER_ADD_COMMIT
+                {
+                    remaining_agents.push_front((aid_raw, aid_str));
+                    break;
                 }
 
                 let agent_targets =
@@ -1579,12 +1569,10 @@ impl MlsSession {
                     .collect();
                 let claimed_new_devs: HashSet<u64> =
                     new_for_agent.iter().map(|t| t.device_raw).collect();
-                let has_unclaimed_missing_active = active_dev_ids.as_ref().is_some_and(|ids| {
-                    ids.iter().any(|&did| {
-                        !existing_leaves.contains(&(aid_raw, did))
-                            && !batch_seen_devs.contains(&did)
-                            && !claimed_new_devs.contains(&did)
-                    })
+                let has_unclaimed_missing_active = active_ids.iter().any(|&did| {
+                    !existing_leaves.contains(&(aid_raw, did))
+                        && !batch_seen_devs.contains(&did)
+                        && !claimed_new_devs.contains(&did)
                 });
                 if new_for_agent.is_empty() {
                     if !Self::group_has_agent_leaf(&group, aid_raw)
@@ -1821,8 +1809,19 @@ impl MlsSession {
             }
         }
 
+        let unsatisfied_list: Vec<String> = unsatisfied_no_kp_agents.iter().cloned().collect();
+        if let Some(err) = key_check_err {
+            return Err(attach_partial_add_progress(
+                err,
+                channel_id,
+                last_result.as_ref().map(CommitGroupResult::mls_epoch),
+                &completed_agents,
+                &already_present_agents,
+                &unsatisfied_list,
+                &unsatisfied_no_kp_agents,
+            ));
+        }
         if !unsatisfied_no_kp_agents.is_empty() {
-            let unsatisfied_list: Vec<String> = unsatisfied_no_kp_agents.iter().cloned().collect();
             let has_partial = last_result.is_some()
                 || !completed_agents.is_empty()
                 || !already_present_agents.is_empty();

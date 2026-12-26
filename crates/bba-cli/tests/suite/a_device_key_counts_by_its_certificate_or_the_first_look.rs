@@ -102,14 +102,16 @@ fn a_device_met_in_a_group_gets_its_sealing_key_from_the_first_full_list_only() 
     let hpke_of =
         |memory: &Memory, device: u64| memory.file.agents[&2].devices[&device].hpke_sha384;
     let mut memory = Memory::new();
-    memory
+    let met = memory
         .see(&bob.in_a_group(vec![phone.active(10), other.active(11)]))
         .expect("first contact");
     assert_eq!(hpke_of(&memory, 10), None);
+    assert!(met.seal_to.is_empty());
 
-    memory
+    let listed = memory
         .see(&bob.full_list(vec![phone.active(10)]))
         .expect("same Root key");
+    assert!(listed.seal_to.contains(&10));
     assert_eq!(
         hpke_of(&memory, 10),
         Some(KeyHash::of(&phone.keys.hpke_public_key))
@@ -118,6 +120,7 @@ fn a_device_met_in_a_group_gets_its_sealing_key_from_the_first_full_list_only() 
     let list = bob.full_list(vec![other.active(11)]);
     assert_eq!(memory.verdict(&list, 11), Accepted(Known));
     assert_eq!(hpke_of(&memory, 11), None);
+    assert!(memory.see(&list).expect("same").seal_to.is_empty());
 }
 
 #[test]

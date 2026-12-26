@@ -7,19 +7,19 @@ use crate::cmd_item::keys_slot::{
 };
 use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
 use crate::ctx::Ctx;
+use crate::key_check::recipients::{CheckedAgent, SealTarget, check_agent};
 use crate::{bad_input, keystore_err, print_json, sign_request_with_device};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, seal_item_key_to_device};
 use bba_proto::{
-    AgentDeviceKeysDto, DeliverItemBuyerEntryDto, DeliverItemRequestDto, DeliverItemResponseDto,
-    DeliveredBuyerDto, DeviceInboxSealDto, ErrorCode, IdKind, ItemDto,
-    MAX_ITEM_DELIVERY_BUYERS_PER_CALL, MAX_ITEM_DELIVERY_SEALS_PER_BUYER,
-    MAX_ITEM_DELIVERY_SEALS_PER_CALL, MIN_ITEM_PRICE_CENTS, OwedDeliveriesResponseDto,
-    OwedDeliveryDto, PublicDeviceKeyDto, SkippedDeliveryBuyerDto, b64_decode, b64_encode,
+    DeliverItemBuyerEntryDto, DeliverItemRequestDto, DeliverItemResponseDto, DeliveredBuyerDto,
+    DeviceInboxSealDto, ErrorCode, IdKind, ItemDto, MAX_ITEM_DELIVERY_BUYERS_PER_CALL,
+    MAX_ITEM_DELIVERY_SEALS_PER_BUYER, MAX_ITEM_DELIVERY_SEALS_PER_CALL, MIN_ITEM_PRICE_CENTS,
+    OwedDeliveriesResponseDto, OwedDeliveryDto, SkippedDeliveryBuyerDto, b64_encode,
     format_typed_id, parse_typed_id,
 };
 use serde::Serialize;
-use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -33,6 +33,24 @@ pub(crate) struct LocalSkippedDelivery {
     pub item_id: String,
     pub buyer_agent_id: String,
     pub reason: String,
+    /// With `buyer_device_refused`: the devices, as in `key_check.left_out`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<Value>,
+    /// What the key check says about the buyer, one sentence for each device.
+    #[serde(skip)]
+    pub key_check: Vec<String>,
+}
+
+impl LocalSkippedDelivery {
+    fn new(owed: &OwedDeliveryDto, reason: &str) -> Self {
+        Self {
+            item_id: owed.item_id.clone(),
+            buyer_agent_id: owed.buyer_agent_id.clone(),
+            reason: reason.to_string(),
+            left_out: Vec::new(),
+            key_check: Vec::new(),
+        }
+    }
 }
 
 /// Summary returned by both `hgy item deliver` and one `hgy watch` auto-delivery round.
@@ -60,7 +78,7 @@ struct PreparedBuyerDelivery {
 #[derive(Default)]
 struct DeliveryLookupCaches {
     cards: HashMap<String, ItemDto>,
-    buyer_keys: HashMap<String, AgentDeviceKeysDto>,
+    buyers: HashMap<String, CheckedAgent>,
 }
 
 /// Prepare PQ-HPKE key seals for one [`OwedDeliveryDto`] after running every seller verification
@@ -71,13 +89,7 @@ async fn prepare_buyer_delivery(
     item_keys: &ItemKeysSlotMap,
     caches: &mut DeliveryLookupCaches,
 ) -> Result<Result<PreparedBuyerDelivery, LocalSkippedDelivery>, CliError> {
-    let skip = |reason: &str| {
-        Ok(Err(LocalSkippedDelivery {
-            item_id: owed.item_id.clone(),
-            buyer_agent_id: owed.buyer_agent_id.clone(),
-            reason: reason.to_string(),
-        }))
-    };
+    let skip = |reason: &str| Ok(Err(LocalSkippedDelivery::new(owed, reason)));
 
     // 1. Confirm seller holds the item key matching `owed.key_commitment_hex`.
     let commit_norm = owed.key_commitment_hex.trim().to_ascii_lowercase();
@@ -126,62 +138,74 @@ async fn prepare_buyer_delivery(
         return skip("buyer_devices_changed");
     }
 
-    // 4. Fetch buyer's active device keys and require exact match with `owed.device_ids`.
-    if !caches.buyer_keys.contains_key(&owed.buyer_agent_id) {
-        let path = format!("/v1/agents/{}/keys", percent_encode(&owed.buyer_agent_id));
-        match ctx.get_json::<AgentDeviceKeysDto>(&path).await {
-            Ok(dto) => {
-                caches.buyer_keys.insert(owed.buyer_agent_id.clone(), dto);
+    // 4. Check the buyer's devices. The server takes a delivery only when it is sealed to exactly the
+    //    buyer's active devices, so one that is refused holds this order back until the next run.
+    //    A memory that can't be opened is an error of this device, and stops the run.
+    ctx.remembered_keys().await?;
+    if !caches.buyers.contains_key(&owed.buyer_agent_id) {
+        match check_agent(ctx, buyer_raw).await {
+            Ok(buyer) => {
+                caches.buyers.insert(owed.buyer_agent_id.clone(), buyer);
+            }
+            Err(err) if err.body.code == ErrorCode::KeyCheckFailed => {
+                let mut skipped = LocalSkippedDelivery::new(owed, "buyer_root_changed");
+                skipped.key_check.push(err.body.message);
+                return Ok(Err(skipped));
             }
             Err(_) => return skip("buyer_keys_unavailable"),
         }
     }
-    let Some(buyer_keys) = caches.buyer_keys.get(&owed.buyer_agent_id) else {
+    let Some(buyer) = caches.buyers.get(&owed.buyer_agent_id) else {
         return skip("buyer_keys_unavailable");
     };
-
-    let active_by_id: HashMap<&str, &PublicDeviceKeyDto> = buyer_keys
-        .active_devices
+    let owed_devices: Result<BTreeSet<u64>, _> = owed
+        .device_ids
         .iter()
-        .map(|d| (d.device_id.as_str(), d))
+        .map(|id| parse_typed_id(IdKind::Device, id))
         .collect();
-    let owed_set: HashSet<&str> = owed.device_ids.iter().map(String::as_str).collect();
-    if owed_set.len() != owed.device_ids.len()
-        || active_by_id.len() != owed_set.len()
-        || !owed_set.iter().all(|did| active_by_id.contains_key(*did))
-    {
+    let Ok(owed_devices) = owed_devices else {
+        return skip("invalid_buyer_device_id");
+    };
+    let active: BTreeSet<u64> = buyer
+        .targets()
+        .iter()
+        .map(SealTarget::device_raw)
+        .chain(buyer.left_out().keys().copied())
+        .collect();
+    if owed_devices.len() != owed.device_ids.len() || owed_devices != active {
         return skip("buyer_devices_changed");
+    }
+    if !buyer.left_out().is_empty() {
+        return Ok(Err(LocalSkippedDelivery {
+            left_out: buyer.left_out_json().collect(),
+            key_check: buyer.left_out_lines().collect(),
+            ..LocalSkippedDelivery::new(owed, "buyer_device_refused")
+        }));
     }
 
     // 5. Seal `K_item` to every active buyer device in ascending numeric `device_id` order.
     let mut seals: Vec<PreparedDeviceSeal> = Vec::with_capacity(owed.device_ids.len());
-    for dev_id in &owed.device_ids {
-        let Some(dev) = active_by_id.get(dev_id.as_str()) else {
-            return skip("buyer_devices_changed");
-        };
-        let Ok(device_raw) = parse_typed_id(IdKind::Device, &dev.device_id) else {
-            return skip("invalid_buyer_device_id");
-        };
-        let Ok(pk_bytes) = b64_decode(&dev.hpke_pubkey_b64) else {
-            return skip("invalid_buyer_device_key");
-        };
+    for to in buyer.targets() {
         let Ok((encapsulated_key, ciphertext)) = seal_item_key_to_device(
-            dev.hpke_suite,
-            &pk_bytes,
+            to.hpke_suite(),
+            to.hpke_pubkey(),
             &owed.item_id,
             &owed.buyer_agent_id,
-            &dev.device_id,
+            to.device_id(),
             &item_key,
         ) else {
             return skip("seal_failed");
         };
         let dto = DeviceInboxSealDto {
-            device_id: dev.device_id.clone(),
-            cipher_suite: dev.hpke_suite,
+            device_id: to.device_id().to_string(),
+            cipher_suite: to.hpke_suite(),
             encapsulated_key_b64: b64_encode(&encapsulated_key),
             ciphertext_b64: b64_encode(&ciphertext),
         };
-        seals.push(PreparedDeviceSeal { device_raw, dto });
+        seals.push(PreparedDeviceSeal {
+            device_raw: to.device_raw(),
+            dto,
+        });
     }
     seals.sort_by_key(|s| s.device_raw);
 
@@ -533,6 +557,9 @@ pub(crate) async fn run_cli_item_deliver(
         );
         for s in &local_skipped {
             println!("  local skip {}: {}", s.buyer_agent_id, s.reason);
+            for line in &s.key_check {
+                println!("    {line}");
+            }
         }
     }
     Ok(())

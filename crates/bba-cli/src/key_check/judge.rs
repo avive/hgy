@@ -26,7 +26,7 @@ use bba_crypto::{
     DeviceKeyHashes, canonical_device_revoke_bytes, verify_device_certificate, verify_ml_dsa_87,
 };
 use bba_proto::{CipherSuiteId, DeviceCertificateViewDto, RootRevokeDeviceRequestDto, b64_decode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most agents that are remembered.
 pub const MAX_REMEMBERED_AGENTS: usize = 10_000;
@@ -106,6 +106,9 @@ pub struct JudgedAgent {
     /// This device had never met the agent.
     pub first_contact: bool,
     pub devices: BTreeMap<u64, LeafVerdict>,
+    /// The accepted devices whose HPKE key in this answer is the remembered one. A device that was
+    /// met only in a group's member list isn't among them.
+    pub seal_to: BTreeSet<u64>,
 }
 
 /// The server shows another Root key than the one that this device remembers. Nothing of the
@@ -187,6 +190,19 @@ pub fn judge(
             .or_insert_with(|| look.active(device));
     }
 
+    let seal_to = others()
+        .filter(|device| {
+            let remembered = agent.devices.get(&device.device_id);
+            let shown = device.hpke.as_ref().map(|(_, key)| KeyHash::of(key));
+            matches!(
+                devices.get(&device.device_id),
+                Some(LeafVerdict::Accepted(_))
+            ) && shown.is_some()
+                && remembered.and_then(|entry| entry.hpke_sha384) == shown
+        })
+        .map(|device| device.device_id)
+        .collect();
+
     if answer.full_list {
         agent.look_finished = true;
         agent.list_read_at_ms = Some(now_ms);
@@ -203,6 +219,7 @@ pub fn judge(
     let judged = JudgedAgent {
         first_contact: first_contact && teaches,
         devices,
+        seal_to,
     };
     (Ok(judged), changed)
 }
@@ -553,7 +570,7 @@ fn limit_devices(agent: &mut RememberedAgent) {
 }
 
 /// Forget agents above the limit, the longest unseen first. A forgotten agent is a first contact
-/// again. The agent of a DM or a stream is never forgotten.
+/// again. The agent of a DM or a stream, or one with a remembered name, is never forgotten.
 fn limit_agents(memory: &mut RememberedKeysFileV1, own: OwnDevice, just_judged: u64) {
     while memory.agents.len() > MAX_REMEMBERED_AGENTS {
         let longest_unseen = memory
@@ -561,6 +578,7 @@ fn limit_agents(memory: &mut RememberedKeysFileV1, own: OwnDevice, just_judged: 
             .iter()
             .filter(|(id, _)| **id != own.agent_id && **id != just_judged)
             .filter(|(id, _)| !super::places::keeps(memory, **id))
+            .filter(|(id, _)| !super::names::keeps(memory, **id))
             .min_by_key(|(id, agent)| (agent.seen_day, **id))
             .map(|(id, _)| *id);
         let Some(longest_unseen) = longest_unseen else {

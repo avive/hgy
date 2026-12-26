@@ -21,11 +21,12 @@ use crate::cmd_market_relay::{
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::recipients::check_agent;
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, sign_request_with_device};
 use bba_crypto::{MarketRelayContext, canonical_milestone_commitment, random_bytes};
 use bba_proto::{
-    AgentDeviceKeysDto, BountySurface, BountyViewDto, ErrorCode, IdKind, MarketListingViewDto,
-    MarketRelayMessageDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    BountySurface, BountyViewDto, ErrorCode, IdKind, MarketListingViewDto, MarketRelayMessageDto,
+    b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
 use serde_json::{Value, json};
@@ -259,17 +260,9 @@ pub(crate) async fn cmd_market_relay_milestone(
         ));
     }
 
-    let poster_keys: AgentDeviceKeysDto = ctx
-        .get_json(&format!(
-            "/v1/agents/{}/keys",
-            percent_encode(&poster_agent_id)
-        ))
-        .await?;
-    let chosen_device = select_recipient_device(
-        &poster_keys.active_devices,
-        requested_device_id.as_deref(),
-        "bounty poster",
-    )?;
+    let poster = check_agent(&mut ctx, parse_typed_id(IdKind::Agent, &poster_agent_id)?).await?;
+    let chosen_device =
+        select_recipient_device(&poster, requested_device_id.as_deref(), "bounty poster")?;
 
     let (commit_sha384, disclosure_salt_b64) = match commit_input {
         CommitmentInput::ExplicitSha384(arr) => (arr, None),
@@ -300,7 +293,7 @@ pub(crate) async fn cmd_market_relay_milestone(
     )?;
 
     let mut req = MarketRelayMessageDto {
-        cipher_suite: chosen_device.hpke_suite,
+        cipher_suite: chosen_device.hpke_suite(),
         encapsulated_key_b64: b64_encode(&enc),
         ciphertext_b64: b64_encode(&ct),
         silent,
@@ -338,18 +331,20 @@ pub(crate) async fn cmd_market_relay_milestone(
         }
     };
 
+    poster.print_notes(None);
     if opts.json_output {
         let mut out = json!({
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
             "recipient_agent_id": poster_agent_id,
-            "recipient_device_id": chosen_device.device_id,
+            "recipient_device_id": chosen_device.device_id(),
             "direction": "to_seller",
             "milestone_submitted": true,
             "expected_share_cents": expected_share,
             "deliverable_commit_sha384_b64": commit_b64,
             "silent": silent,
             "bounty_locked": resp.bounty_locked,
+            "key_check": poster.json(&[]),
         });
         if let Some(ref salt) = disclosure_salt_b64
             && let Some(obj) = out.as_object_mut()

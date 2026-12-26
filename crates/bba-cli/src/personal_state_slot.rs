@@ -9,18 +9,19 @@
 //! disk, logged, or interpolated into errors.
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{CliError, percent_encode};
+use crate::client::CliError;
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::ctx::Ctx;
+use crate::key_check::recipients::{CheckedAgent, check_own_devices};
 use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
     HpkePrivateKey, PersonalStateContext, PersonalStateDeviceKey, PersonalStateError,
     open_multi_device_personal_state, seal_multi_device_personal_state,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, ErrorCode, IdKind, PersonalDmPrefsStateV1,
-    PersonalMutesStateV1, PersonalStateViewDto, PutEncryptedPersonalStateDto,
-    PutPersonalStateResponseDto, b64_decode, b64_encode, parse_typed_id,
+    ErrorCode, IdKind, PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto,
+    PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, b64_decode, b64_encode,
+    parse_typed_id,
 };
 use zeroize::Zeroizing;
 
@@ -80,14 +81,15 @@ pub(crate) fn decrypt_slot_plain(
     Ok((plain, view.version))
 }
 
-/// Seal `plaintext` for all currently active non-revoked devices of the authenticated agent and
-/// persist it via CAS-guarded `PUT /v1/state/<slot>` (`protocol_version = 2`).
+/// Seal `plaintext` for the active devices of the authenticated agent that this device accepts, and
+/// persist it via CAS-guarded `PUT /v1/state/<slot>` (`protocol_version = 2`). The checked devices come
+/// back with the answer.
 pub(crate) async fn put_slot_plain(
     ctx: &mut Ctx<'_>,
     slot: &str,
     expected_version: u64,
     plaintext: &[u8],
-) -> Result<PutPersonalStateResponseDto, CliError> {
+) -> Result<(PutPersonalStateResponseDto, CheckedAgent), CliError> {
     let agent_id =
         ctx.ks.agent_id.clone().ok_or_else(|| {
             CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
@@ -98,29 +100,14 @@ pub(crate) async fn put_slot_plain(
         })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
 
-    let keys_path = format!("/v1/agents/{}/keys", percent_encode(&agent_id));
-    let keys_dto: AgentDeviceKeysDto = ctx.get_json(&keys_path).await?;
-
-    let mut owned_keys: Vec<(String, CipherSuiteId, Vec<u8>)> =
-        Vec::with_capacity(keys_dto.active_devices.len());
-    for dev in &keys_dto.active_devices {
-        let pk = b64_decode(&dev.hpke_pubkey_b64).map_err(|e| {
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "invalid active device hpke_pubkey_b64 for {}: {e}",
-                    dev.device_id
-                ),
-            )
-        })?;
-        owned_keys.push((dev.device_id.clone(), dev.hpke_suite, pk));
-    }
-    let device_refs: Vec<PersonalStateDeviceKey<'_>> = owned_keys
+    let own = check_own_devices(ctx).await?;
+    let device_refs: Vec<PersonalStateDeviceKey<'_>> = own
+        .targets()
         .iter()
-        .map(|(did, suite, pk)| PersonalStateDeviceKey {
-            device_id: did.as_str(),
-            cipher_suite: *suite,
-            hpke_pubkey: pk.as_slice(),
+        .map(|to| PersonalStateDeviceKey {
+            device_id: to.device_id(),
+            cipher_suite: to.hpke_suite(),
+            hpke_pubkey: to.hpke_pubkey(),
         })
         .collect();
 
@@ -156,7 +143,9 @@ pub(crate) async fn put_slot_plain(
         },
     )?;
     let path = format!("/v1/state/{slot}");
-    ctx.put_json(&path, &req).await
+    let resp = ctx.put_json(&path, &req).await?;
+    own.print_notes(None);
+    Ok((resp, own))
 }
 
 /// Codec and optimistic-CAS conflict policy for one typed personal state slot.
@@ -237,7 +226,8 @@ pub(crate) async fn put_slot<S: PersonalStateSlot>(
     expected_version: u64,
 ) -> Result<PutPersonalStateResponseDto, CliError> {
     let plaintext = value.encode()?;
-    put_slot_plain(ctx, S::SLOT, expected_version, &plaintext).await
+    let (resp, _) = put_slot_plain(ctx, S::SLOT, expected_version, &plaintext).await?;
+    Ok(resp)
 }
 
 /// Result of one [`mutate_slot`] read-modify-write cycle.

@@ -10,18 +10,18 @@ use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
-use crate::key_check::judge::{LeafVerdict, OwnDevice};
+use crate::key_check::judge::{LeafVerdict, OwnDevice, RootChanged};
 use crate::key_check::memory;
 use crate::key_check::places::{DmPlace, dms_by_group};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
-    BundleClaimStateV1, ChannelGroupIndexFileV1, LoadedMlsState, LocalMlsStateV2, MlsGroupStore,
-    MlsStateError, MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1,
-    PendingLocalMlsCommit, RememberedKeysFileV1, RememberedKeysStore, acquire_mls_state_lock,
-    acquire_mls_state_lock_within, canonical_group_id, load_or_init_mls_state,
-    resolve_mls_state_path, save_mls_state_locked,
+    BundleClaimStateV1, ChannelGroupIndexFileV1, LeftOutReason, LoadedMlsState, LocalMlsStateV2,
+    MlsGroupStore, MlsStateError, MlsStateLock, PendingCommitReplayPayload,
+    PendingKeyPackagesUploadV1, PendingLocalMlsCommit, RememberedKeysFileV1, RememberedKeysStore,
+    acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
+    load_or_init_mls_state, open_remembered_keys, resolve_mls_state_path, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
@@ -690,6 +690,10 @@ pub(crate) struct MlsSession {
     pub(crate) answered_devices: HashSet<(u64, u64)>,
     pub(crate) fetched_agents: HashSet<u64>,
     pub(crate) active_device_ids_by_agent: HashMap<u64, Vec<u64>>,
+    /// The agents that an answer of this run showed with another Root key than the remembered one.
+    pub(crate) root_changed: HashMap<u64, RootChanged>,
+    /// The devices that this run didn't add to a group, by agent.
+    pub(crate) left_out_of_adds: BTreeMap<u64, BTreeMap<u64, LeftOutReason>>,
     /// The groups whose member keys this session asked for, with the server's error where it refused.
     pub(crate) asked_member_keys: HashMap<String, Option<CliError>>,
     /// Lazily populated in-memory map of active DM backing `grp_...` -> `dm_...` IDs from
@@ -1073,6 +1077,13 @@ impl MlsOpenParams {
     }
 }
 
+/// The server address that the state of this device must belong to.
+fn expected_origin(ks: &LocalKeystoreState, server_url: &str) -> String {
+    ks.trusted_origin_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| normalize_server_origin(server_url))
+}
+
 impl MlsSession {
     pub(crate) fn recorded_first_join_epoch(&self, channel_id: &str) -> Option<u64> {
         let canon = Self::canonical_channel_key(channel_id);
@@ -1180,10 +1191,7 @@ impl MlsSession {
             .ok_or_else(|| keystore_err("missing device_id in keystore; complete signup first"))?;
         let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
         let self_device_raw = parse_typed_id(IdKind::Device, &self_device_id)?;
-        let expected_origin = ks
-            .trusted_origin_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| normalize_server_origin(server_url));
+        let expected_origin = expected_origin(ks, server_url);
         let device_signer = ks.device_signer().map_err(keystore_err)?;
         let self_pk = device_signer.public_key_bytes().to_vec();
 
@@ -1252,6 +1260,8 @@ impl MlsSession {
             answered_devices: HashSet::new(),
             fetched_agents: HashSet::new(),
             active_device_ids_by_agent: HashMap::new(),
+            root_changed: HashMap::new(),
+            left_out_of_adds: BTreeMap::new(),
             asked_member_keys: HashMap::new(),
             dm_ids_by_channel: None,
             known_dm_ids: HashMap::new(),
@@ -1376,6 +1386,40 @@ impl MlsSession {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
         run_blocking("open mls state", move || {
             Self::open_if_exists_from_params(&params, max_wait)
+        })
+        .await
+    }
+
+    /// This device's file of remembered keys, for a command that needs no session. When there is no
+    /// file yet, a session is opened once, which makes it.
+    pub(crate) async fn remembered_keys_file(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+    ) -> Result<RememberedKeysStore, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("open remembered keys", move || {
+            let (Some(agent_id), Some(device_id)) = (&params.ks.agent_id, &params.ks.device_id)
+            else {
+                return Err(keystore_err(
+                    "missing agent_id or device_id in keystore; complete signup first",
+                ));
+            };
+            let existing = open_remembered_keys(
+                &resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path),
+                &params.passphrase,
+                agent_id,
+                device_id,
+                &expected_origin(&params.ks, &params.server_url),
+            )?;
+            if let Some(store) = existing {
+                return Ok(store);
+            }
+            let mut session = Self::open_from_params(&params, None)?;
+            if session.new_remembered_keys.is_some() {
+                session.save_core_only(&params.passphrase)?;
+            }
+            Ok(session.remembered_keys.clone())
         })
         .await
     }

@@ -1370,6 +1370,8 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
         let (srv2, stop2, mut tasks2) =
             start_mock_feeds_server(make_cfg(Some(slot_after), faults2, true)).await?;
         bind_ks(&srv2, &ks_path)?;
+        // The state of a device belongs to one server address, and this server has another one.
+        let mls_path = sub.join("mls-state-2.enc");
 
         // `hgy state sync feeds` retries `STALE_VERSION` (Doc 07 §1.6 & §3).
         let sync_out = run_hgy(

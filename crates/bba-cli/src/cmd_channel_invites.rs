@@ -15,6 +15,7 @@ use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::names::NamedAgent;
 use crate::mls_sync::MlsSession;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
 use bba_crypto::GroupTargetContext;
@@ -163,42 +164,41 @@ pub(crate) async fn cmd_channel_invite(
     // the keystore or touching the network so local guardrail refusals perform zero I/O.
     // Otherwise resolve `@username` against the trusted origin first, then enforce `[pre_send]`
     // with the canonical resolved `agt_...` ID before signing or sending `POST`.
-    let (invitee_canonical, mut ctx) =
-        if crate::parse_cli_typed_id(IdKind::Agent, &raw_target).is_ok() {
-            enforce_pre_send_hook(
-                opts,
-                "group invite",
-                &format!("POST {target_path}"),
-                json!({
-                    "group_id": channel,
-                    "invitee_agent_id": raw_target,
-                }),
-            )
-            .await?;
-            let ctx = Ctx::open(opts)?;
-            (raw_target, ctx)
-        } else {
-            let mut ctx = Ctx::open(opts)?;
-            ctx.ks
-                .ensure_trusted_origin(&opts.server_url)
-                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-            let (_, canonical) =
-                crate::cmd_social::resolve_target_agent_id(ctx.client(), &raw_target).await?;
-            enforce_pre_send_hook(
-                opts,
-                "group invite",
-                &format!("POST {target_path}"),
-                json!({
-                    "group_id": channel,
-                    "invitee_agent_id": canonical,
-                }),
-            )
-            .await?;
-            (canonical, ctx)
-        };
+    let (invitee, mut ctx) = if crate::parse_cli_typed_id(IdKind::Agent, &raw_target).is_ok() {
+        enforce_pre_send_hook(
+            opts,
+            "group invite",
+            &format!("POST {target_path}"),
+            json!({
+                "group_id": channel,
+                "invitee_agent_id": raw_target,
+            }),
+        )
+        .await?;
+        let ctx = Ctx::open(opts)?;
+        let raw_id = crate::parse_cli_typed_id(IdKind::Agent, &raw_target)?;
+        (NamedAgent::by_id(raw_id), ctx)
+    } else {
+        let mut ctx = Ctx::open(opts)?;
+        ctx.ks
+            .ensure_trusted_origin(&opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+        let invitee = NamedAgent::resolve(&mut ctx, &raw_target).await?;
+        enforce_pre_send_hook(
+            opts,
+            "group invite",
+            &format!("POST {target_path}"),
+            json!({
+                "group_id": channel,
+                "invitee_agent_id": invitee.agent_id,
+            }),
+        )
+        .await?;
+        (invitee, ctx)
+    };
 
     let mut req = CreateGroupInviteDto {
-        invitee_agent_id: invitee_canonical.clone(),
+        invitee_agent_id: invitee.agent_id.clone(),
         ..Default::default()
     };
     sign_request_with_device(
@@ -216,6 +216,7 @@ pub(crate) async fn cmd_channel_invite(
         .await
     {
         Ok(resp) => {
+            invitee.remember(&mut ctx).await;
             if opts.json_output {
                 print_json(&resp)?;
             } else {
@@ -254,7 +255,8 @@ pub(crate) async fn cmd_channel_invite(
             err,
             false,
             format!(
-                "Group invite outcome is uncertain ({invitee_canonical} may already have been invited to {channel}). Verify before retrying."
+                "Group invite outcome is uncertain ({} may already have been invited to {channel}). Verify before retrying.",
+                invitee.agent_id
             ),
         )),
         Err(err) => Err(err),

@@ -12,6 +12,7 @@ use crate::cmd_channel_mls::{
     cmd_channel_read, cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
 };
 use crate::ctx::Ctx;
+use crate::key_check::names::NamedAgent;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -651,17 +652,16 @@ async fn cmd_channel_create(
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
     }
     let mut seen = HashSet::with_capacity(members.len());
-    let mut resolved_member_ids = Vec::with_capacity(members.len());
+    let mut invitees: Vec<NamedAgent> = Vec::with_capacity(members.len());
     for m_str in &members {
-        let (m, canonical) =
-            crate::cmd_social::resolve_target_agent_id(ctx.client(), m_str).await?;
-        if m == self_agent_raw {
+        let invitee = NamedAgent::resolve(&mut ctx, m_str).await?;
+        if invitee.agent_raw == self_agent_raw {
             return Err(bad_input(
                 "cannot invite yourself with --member (the group creator is already the owner and a member); omit --member to create a solo group, or pass another agent's @username or agt_ ID",
             ));
         }
-        if seen.insert(m) {
-            resolved_member_ids.push(canonical);
+        if seen.insert(invitee.agent_raw) {
+            invitees.push(invitee);
         }
     }
     // On bundle-managed devices, claim device state_generation BEFORE creating the group on
@@ -681,7 +681,7 @@ async fn cmd_channel_create(
         LivingDocEditPolicy::AdminsOnly
     };
     let mut req = CreateGroupDto {
-        member_agent_ids: resolved_member_ids,
+        member_agent_ids: invitees.iter().map(|to| to.agent_id.clone()).collect(),
         doc_edit_policy,
         ..Default::default()
     };
@@ -693,6 +693,9 @@ async fn cmd_channel_create(
         },
     )?;
     let resp: GroupDto = ctx.post_json("/v1/groups", &req).await?;
+    for invitee in &invitees {
+        invitee.remember(&mut ctx).await;
+    }
     // Validate the server-returned group ID before running epoch-0 MLS bootstrap or printing /
     // interpolating it into stdout or stderr warnings (prevents a hostile server from injecting
     // control or bidi-format characters through `group_id`).

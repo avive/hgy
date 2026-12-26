@@ -223,6 +223,9 @@ impl TwoDeviceFixture {
         let mut dev_b_ks = LocalKeystoreState::generate("bob-dev-b")?;
         dev_b_ks.agent_id = Some(bob_aid_s.clone());
         dev_b_ks.device_id = Some(dev_b_id.clone());
+        // Both devices belong to one agent, so they have one Root key. Its seed is on the first.
+        dev_b_ks.root_seed = None;
+        dev_b_ks.set_root_pubkey(Some(bob_root.public_key_bytes()));
         let dev_b_signer = dev_b_ks.device_signer()?;
 
         // Build real 3-member PQ-MLS group: Alice + Bob Device A + Bob Device B.

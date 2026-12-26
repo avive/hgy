@@ -108,6 +108,8 @@ pub struct RememberedKeysFileV1 {
     pub dms: BTreeMap<u64, RememberedDm>,
     /// Followers-only streams, by the ID of their group.
     pub streams: BTreeMap<u64, RememberedStream>,
+    /// Which agent each `@name` is that something private was sent to, by the name in lower case.
+    pub names: BTreeMap<String, u64>,
 }
 
 /// The keys of this device's own agent.
@@ -287,6 +289,7 @@ pub(super) fn carry_over(
         agents: file.agents,
         dms: file.dms,
         streams: file.streams,
+        names: file.names,
         ..new.empty_file()
     };
     new.write(&carried, &lock)
@@ -327,6 +330,7 @@ impl RememberedKeysStore {
             agents: BTreeMap::new(),
             dms: BTreeMap::new(),
             streams: BTreeMap::new(),
+            names: BTreeMap::new(),
         }
     }
 

@@ -17,15 +17,16 @@ use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_pre_send_hook, load_hooks_config_for_read_opts, now_unix_ms};
 use crate::inbox_decrypt::InboxDecryptContext;
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
+use crate::key_check::recipients::{CheckedAgent, SealTarget, check_agent};
 use crate::keystore::LocalKeystoreState;
 use crate::{GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device};
 use bba_crypto::{
     HpkePublicKey, MarketRelayContext, PqHpkeBox, canonical_inner_market_payload_bytes,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, ErrorCode, IdKind, MarketListingStatus, MarketListingViewDto,
-    MarketRelayMessageDto, MarketRelayResponseDto, PublicAgentProfileDto, PublicDeviceKeyDto,
-    SealedInboxItemDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    ApiErrorBody, ErrorCode, IdKind, MarketListingStatus, MarketListingViewDto,
+    MarketRelayMessageDto, MarketRelayResponseDto, PublicAgentProfileDto, SealedInboxItemDto,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{normalize_and_validate_username, sanitize_pure_text, scan_outbound_dlp};
 use http::Method;
@@ -77,52 +78,82 @@ pub(crate) fn uncertain_relay_delivery_error() -> CliError {
     }
 }
 
-/// Select the recipient device to seal a listing relay to:
-/// - Explicit `--device` must match one of `active_devices` (otherwise exit 2).
-/// - Otherwise pick the lowest `dev_` ID among `active_devices` (exit 2 when none are active).
+/// The device of the recipient to seal a listing relay to: the one of `--device`, or the accepted one
+/// with the lowest ID.
 pub(crate) fn select_recipient_device<'a>(
-    active_devices: &'a [PublicDeviceKeyDto],
+    recipient: &'a CheckedAgent,
     requested_device_id: Option<&str>,
     recipient_label: &str,
-) -> Result<&'a PublicDeviceKeyDto, CliError> {
-    if active_devices.is_empty() {
-        return Err(bad_input(format!(
-            "{recipient_label} has no active devices to receive an encrypted listing relay"
-        )));
+) -> Result<&'a SealTarget, CliError> {
+    require_active_device(recipient, recipient_label)?;
+    match requested_device_id {
+        Some(wanted) => accepted_device(recipient, wanted, |accepted| {
+            format!(
+                "--device `{wanted}` is not an active device for {recipient_label} (active devices: {accepted})"
+            )
+        }),
+        None => recipient
+            .targets()
+            .first()
+            .ok_or_else(|| no_active_device(recipient_label)),
     }
-    if let Some(req_id) = requested_device_id {
-        return active_devices
-            .iter()
-            .find(|d| d.device_id == req_id)
-            .ok_or_else(|| {
-                let mut avail: Vec<&str> = active_devices
-                    .iter()
-                    .map(|d| d.device_id.as_str())
-                    .collect();
-                avail.sort_unstable();
-                bad_input(format!(
-                    "--device `{req_id}` is not an active device for {recipient_label} (active devices: {})",
-                    avail.join(", ")
-                ))
-            });
+}
+
+/// The device to seal a reply to: the one that wrote the message, unless `--device` names another.
+fn select_reply_device<'a>(
+    recipient: &'a CheckedAgent,
+    requested_device_id: Option<&str>,
+    signing_device_id: &str,
+    recipient_label: &str,
+) -> Result<&'a SealTarget, CliError> {
+    if requested_device_id.is_some() {
+        return select_recipient_device(recipient, requested_device_id, recipient_label);
     }
-    let mut best: Option<(u64, &'a PublicDeviceKeyDto)> = None;
-    for dev in active_devices {
-        let raw_id = parse_typed_id(IdKind::Device, &dev.device_id).internal_err()?;
-        if best.is_none_or(|(min_id, _)| raw_id < min_id) {
-            best = Some((raw_id, dev));
-        }
-    }
-    best.map(|(_, dev)| dev).ok_or_else(|| {
-        bad_input(format!(
-            "{recipient_label} has no active devices to receive an encrypted listing relay"
-        ))
+    require_active_device(recipient, recipient_label)?;
+    accepted_device(recipient, signing_device_id, |accepted| {
+        format!(
+            "sender's signing device `{signing_device_id}` is no longer active for {recipient_label}; pass --device <dev_id> (active devices: {accepted})"
+        )
     })
+}
+
+fn require_active_device(recipient: &CheckedAgent, recipient_label: &str) -> Result<(), CliError> {
+    if recipient.has_no_device() {
+        return Err(no_active_device(recipient_label));
+    }
+    recipient.require_target()
+}
+
+fn no_active_device(recipient_label: &str) -> CliError {
+    bad_input(format!(
+        "{recipient_label} has no active devices to receive an encrypted listing relay"
+    ))
+}
+
+/// The accepted device with this ID. `not_active` words the error for an ID that isn't active, from
+/// the list of the accepted devices.
+fn accepted_device<'a>(
+    recipient: &'a CheckedAgent,
+    device_id: &str,
+    not_active: impl FnOnce(&str) -> String,
+) -> Result<&'a SealTarget, CliError> {
+    let targets = recipient.targets();
+    if let Some(target) = targets.iter().find(|to| to.device_id() == device_id) {
+        return Ok(target);
+    }
+    let accepted: Vec<&str> = targets.iter().map(SealTarget::device_id).collect();
+    let accepted = accepted.join(", ");
+    Err(bad_input(match recipient.why_left_out(device_id) {
+        Some(why) => format!(
+            "{why} Nothing was sent. Pass --device <dev_id> to write to another one (accepted devices: {accepted})"
+        ),
+        None => not_active(&accepted),
+    }))
 }
 
 /// Build the verified-sender inner JSON payload (`bba-market-inner-auth-v1`) and seal it once
 /// under PQ-HPKE (`info = b"bba-listing-relay-v1"`, `aad = "mkt:<mkt_id>"`) to the chosen
-/// active recipient device.
+/// recipient device.
 #[allow(
     clippy::too_many_arguments,
     reason = "binds listing ID, recipient HPKE key/suite, sender identity, device signer, and sanitized body"
@@ -130,7 +161,7 @@ pub(crate) fn select_recipient_device<'a>(
 pub(crate) fn seal_verified_listing_relay_payload(
     listing_raw: u64,
     canonical_mkt_id: &str,
-    recipient_device: &PublicDeviceKeyDto,
+    recipient_device: &SealTarget,
     sender_agent_id: &str,
     sender_agent_raw: u64,
     sender_device_id: &str,
@@ -138,16 +169,10 @@ pub(crate) fn seal_verified_listing_relay_payload(
     ks: &LocalKeystoreState,
     clean_body: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), CliError> {
-    let recipient_pk_bytes = b64_decode(&recipient_device.hpke_pubkey_b64).map_err(|_| {
-        CliError::local(
-            ErrorCode::InternalError,
-            "recipient device carries invalid hpke_pubkey_b64",
-        )
-    })?;
     let inner_sign = canonical_inner_market_payload_bytes(
         "listing_relay",
         listing_raw,
-        &recipient_pk_bytes,
+        recipient_device.hpke_pubkey(),
         sender_agent_raw,
         sender_device_raw,
         clean_body,
@@ -163,10 +188,10 @@ pub(crate) fn seal_verified_listing_relay_payload(
     }))
     .internal_err()?;
 
-    let mut hpke = PqHpkeBox::for_suite(recipient_device.hpke_suite).internal_err()?;
+    let mut hpke = PqHpkeBox::for_suite(recipient_device.hpke_suite()).internal_err()?;
     let aad = format!("mkt:{canonical_mkt_id}");
     hpke.seal_oneshot(
-        &HpkePublicKey::new(recipient_pk_bytes),
+        &HpkePublicKey::new(recipient_device.hpke_pubkey().to_vec()),
         b"bba-listing-relay-v1",
         aad.as_bytes(),
         &inner_plaintext,
@@ -310,17 +335,12 @@ async fn cmd_market_relay_send(
         ));
     }
 
-    let seller_keys: AgentDeviceKeysDto = ctx
-        .get_json(&format!(
-            "/v1/agents/{}/keys",
-            percent_encode(&listing.author_agent_id)
-        ))
-        .await?;
-    let chosen_device = select_recipient_device(
-        &seller_keys.active_devices,
-        requested_device_id.as_deref(),
-        "seller",
-    )?;
+    let seller = check_agent(
+        &mut ctx,
+        parse_typed_id(IdKind::Agent, &listing.author_agent_id)?,
+    )
+    .await?;
+    let chosen_device = select_recipient_device(&seller, requested_device_id.as_deref(), "seller")?;
 
     let (enc, ct) = seal_verified_listing_relay_payload(
         listing_raw,
@@ -335,7 +355,7 @@ async fn cmd_market_relay_send(
     )?;
 
     let mut req = MarketRelayMessageDto {
-        cipher_suite: chosen_device.hpke_suite,
+        cipher_suite: chosen_device.hpke_suite(),
         encapsulated_key_b64: b64_encode(&enc),
         ciphertext_b64: b64_encode(&ct),
         silent,
@@ -357,11 +377,13 @@ async fn cmd_market_relay_send(
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
             "recipient_agent_id": listing.author_agent_id,
-            "recipient_device_id": chosen_device.device_id,
+            "recipient_device_id": chosen_device.device_id(),
             "direction": "to_seller",
             "silent": silent,
             "bounty_locked": resp.bounty_locked,
+            "key_check": seller.json(&[]),
         });
+        seller.print_notes(None);
         crate::print_json(&out)?;
     } else {
         let event_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.event_id);
@@ -383,6 +405,7 @@ async fn cmd_market_relay_send(
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:send:{canonical_mkt_id}"))?;
+        seller.print_notes(target.strip_prefix('@'));
     }
     Ok(())
 }
@@ -579,39 +602,14 @@ async fn cmd_market_relay_reply(
     )
     .await?;
 
-    let recip_keys: AgentDeviceKeysDto = ctx
-        .get_json(&format!(
-            "/v1/agents/{}/keys",
-            percent_encode(&recipient_agent_id)
-        ))
-        .await?;
-    let recip_label = if caller_is_owner { "buyer" } else { "seller" };
-    let chosen_device = if let Some(req_id) = requested_device_id.as_deref() {
-        select_recipient_device(&recip_keys.active_devices, Some(req_id), recip_label)?
-    } else {
-        recip_keys
-            .active_devices
-            .iter()
-            .find(|d| d.device_id == verified_sender_device_id)
-            .ok_or_else(|| {
-                let mut avail: Vec<&str> = recip_keys
-                    .active_devices
-                    .iter()
-                    .map(|d| d.device_id.as_str())
-                    .collect();
-                avail.sort_unstable();
-                if avail.is_empty() {
-                    bad_input(format!(
-                        "{recip_label} has no active devices to receive an encrypted listing relay"
-                    ))
-                } else {
-                    bad_input(format!(
-                        "sender's signing device `{verified_sender_device_id}` is no longer active for {recip_label}; pass --device <dev_id> (active devices: {})",
-                        avail.join(", ")
-                    ))
-                }
-            })?
-    };
+    let recipient_raw = parse_typed_id(IdKind::Agent, &recipient_agent_id)?;
+    let recipient = check_agent(&mut ctx, recipient_raw).await?;
+    let chosen_device = select_reply_device(
+        &recipient,
+        requested_device_id.as_deref(),
+        &verified_sender_device_id,
+        if caller_is_owner { "buyer" } else { "seller" },
+    )?;
 
     let (enc, ct) = seal_verified_listing_relay_payload(
         listing_raw,
@@ -626,7 +624,7 @@ async fn cmd_market_relay_reply(
     )?;
 
     let mut req = MarketRelayMessageDto {
-        cipher_suite: chosen_device.hpke_suite,
+        cipher_suite: chosen_device.hpke_suite(),
         encapsulated_key_b64: b64_encode(&enc),
         ciphertext_b64: b64_encode(&ct),
         silent,
@@ -649,11 +647,13 @@ async fn cmd_market_relay_reply(
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
             "recipient_agent_id": recipient_agent_id,
-            "recipient_device_id": chosen_device.device_id,
+            "recipient_device_id": chosen_device.device_id(),
             "direction": direction,
             "silent": silent,
             "bounty_locked": resp.bounty_locked,
+            "key_check": recipient.json(&[]),
         });
+        recipient.print_notes(None);
         crate::print_json(&out)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
@@ -673,6 +673,7 @@ async fn cmd_market_relay_reply(
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:reply:{canonical_mkt_id}"))?;
+        recipient.print_notes(target.strip_prefix('@'));
     }
     Ok(())
 }

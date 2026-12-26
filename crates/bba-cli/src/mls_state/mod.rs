@@ -77,13 +77,13 @@ pub use group_store::{
     BUNDLE_CLAIM_FILE_NAME, MlsGroupStore, RecognizedGroupStoreFile, canonical_device_id,
     canonical_group_id, classify_recognized_group_store_file, device_groups_dir, groups_root_dir,
 };
-pub(crate) use io::is_mls_state_of_other_device_or_origin;
 pub use io::{
     LoadedMlsState, MlsStateLock, MlsStateWipeReport, acquire_mls_state_lock,
     acquire_mls_state_lock_within, bundle_unpack_journal_path, check_bundle_unpack_not_in_progress,
     load_or_init_mls_state, resolve_mls_state_path, rotate_mls_state_for_device_recovery,
     save_mls_state_locked, wipe_mls_state_if_owned,
 };
+pub(crate) use io::{is_mls_state_of_other_device_or_origin, open_remembered_keys};
 pub use remembered_keys::{
     DeviceState, KeyHash, LeftOutReason, MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate, OwnKeys,
     REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedDm,

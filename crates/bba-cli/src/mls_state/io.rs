@@ -4,6 +4,7 @@
 use super::group_store::{
     MlsGroupStore, canonical_device_id, groups_root_dir, remove_owned_device_groups_dir,
 };
+use super::remembered_keys::{RememberedKeysStore, StoredKeys};
 use super::types::{
     BUNDLE_UNPACK_IN_PROGRESS_FILENAME, ChannelGroupIndexFileV1, LocalFileWipeOutcome,
     LocalMlsStateV2, MAX_MLS_STATE_FILE_BYTES, MAX_PENDING_REJOIN_CHANNELS, MLS_STATE_LOCK_TIMEOUT,
@@ -618,8 +619,14 @@ pub fn load_or_init_mls_state(
     now_ms: u64,
     lock: &MlsStateLock,
 ) -> Result<LoadedMlsState, MlsStateError> {
-    check_bundle_unpack_not_in_progress(path)?;
-    let Some(raw_bytes) = read_regular_mls_state_bytes(path)? else {
+    let existing = open_existing_state(
+        path,
+        passphrase,
+        expected_agent_id,
+        expected_device_id,
+        expected_origin,
+    )?;
+    let Some(mut state) = existing else {
         let (mut state, client) = LocalMlsStateV2::init_fresh(
             expected_agent_id,
             expected_device_id,
@@ -637,32 +644,6 @@ pub fn load_or_init_mls_state(
             existed: false,
         });
     };
-    let sealed: SealedKeystore = serde_json::from_slice(&raw_bytes).map_err(|e| {
-        MlsStateError::new(
-            ErrorCode::InvalidInput,
-            format!("parse mls-state envelope {}: {e}", path.display()),
-        )
-    })?;
-    let plain = Zeroizing::new(open_mls_state(passphrase, &sealed).map_err(|e| {
-        MlsStateError::new(
-            ErrorCode::Unauthorized,
-            format!(
-                "decrypt mls-state {} failed (wrong passphrase, corrupted file, or keystore/mls-state AAD mismatch): {e}",
-                path.display()
-            ),
-        )
-    })?);
-    let mut state = decode_mls_state_plain(path, &plain)?;
-    if state.agent_id != expected_agent_id
-        || state.device_id != expected_device_id
-        || state.trusted_origin != expected_origin
-    {
-        return Err(MlsStateError::new(
-            ErrorCode::InvalidInput,
-            "CONFLICT: mls-state.enc belongs to a different device or origin; never share live MLS state across machines (after rotating a device with `hgy device recover`, move or remove the old mls-state.enc — or pass --mls-state <new-path> — then run `hgy group sync-mls <grp_id>` for each prior group or `hgy group sync-mls` to upload KeyPackages and process new Welcomes)",
-        )
-        .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT));
-    }
     let group_store = MlsGroupStore::from_state(path, &state)?;
     // Feed pins and DM commitment pins live beside the state, never in it: load them before any
     // core-transaction recovery, which carries them across the state it restores, so neither its
@@ -709,6 +690,75 @@ pub fn load_or_init_mls_state(
         client,
         existed: true,
     })
+}
+
+/// The state at `path`, when there is one. It must belong to this device and this server address.
+fn open_existing_state(
+    path: &Path,
+    passphrase: &[u8],
+    expected_agent_id: &str,
+    expected_device_id: &str,
+    expected_origin: &str,
+) -> Result<Option<LocalMlsStateV2>, MlsStateError> {
+    check_bundle_unpack_not_in_progress(path)?;
+    let Some(raw_bytes) = read_regular_mls_state_bytes(path)? else {
+        return Ok(None);
+    };
+    let sealed: SealedKeystore = serde_json::from_slice(&raw_bytes).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!("parse mls-state envelope {}: {e}", path.display()),
+        )
+    })?;
+    let plain = Zeroizing::new(open_mls_state(passphrase, &sealed).map_err(|e| {
+        MlsStateError::new(
+            ErrorCode::Unauthorized,
+            format!(
+                "decrypt mls-state {} failed (wrong passphrase, corrupted file, or keystore/mls-state AAD mismatch): {e}",
+                path.display()
+            ),
+        )
+    })?);
+    let state = decode_mls_state_plain(path, &plain)?;
+    if state.agent_id != expected_agent_id
+        || state.device_id != expected_device_id
+        || state.trusted_origin != expected_origin
+    {
+        return Err(MlsStateError::new(
+            ErrorCode::InvalidInput,
+            "CONFLICT: mls-state.enc belongs to a different device or origin; never share live MLS state across machines (after rotating a device with `hgy device recover`, move or remove the old mls-state.enc — or pass --mls-state <new-path> — then run `hgy group sync-mls <grp_id>` for each prior group or `hgy group sync-mls` to upload KeyPackages and process new Welcomes)",
+        )
+        .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT));
+    }
+    Ok(Some(state))
+}
+
+/// This device's file of remembered keys, for a command without an MLS session. `None` while there is
+/// no state or no such file yet: opening a session makes both.
+///
+/// The key of the file is in `mls-state.enc`. It is read without the lock of the state, which a
+/// long read of a group can hold for minutes: the file is replaced by a rename, and its key never
+/// changes.
+pub(crate) fn open_remembered_keys(
+    path: &Path,
+    passphrase: &[u8],
+    expected_agent_id: &str,
+    expected_device_id: &str,
+    expected_origin: &str,
+) -> Result<Option<RememberedKeysStore>, MlsStateError> {
+    let state = open_existing_state(
+        path,
+        passphrase,
+        expected_agent_id,
+        expected_device_id,
+        expected_origin,
+    )?;
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let store = MlsGroupStore::from_state(path, &state)?.remembered_keys();
+    let is_there = matches!(store.read()?, StoredKeys::Ours(_));
+    Ok(is_there.then_some(store))
 }
 
 /// Pre-seal disposable cache trimming shared between `core-tx.enc` staging and

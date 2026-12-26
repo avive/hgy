@@ -2228,7 +2228,7 @@ async fn foreground_reads_strict_eligibility_topic_since_pipe_partial_dm_and_bun
         self_agent.clone(),
         AgentDeviceKeysDto {
             agent_id: self_agent,
-            root_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+            root_pubkey_b64: b64_encode(&ks.root_pubkey().unwrap_or_default()),
             active_devices: vec![PublicDeviceKeyDto {
                 device_id: self_dev.clone(),
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
@@ -3077,7 +3077,7 @@ async fn local_filtered_and_hook_deferred_barriers_block_unread_ack_and_foregrou
         self_agent.clone(),
         AgentDeviceKeysDto {
             agent_id: self_agent.clone(),
-            root_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+            root_pubkey_b64: b64_encode(&ks.root_pubkey().unwrap_or_default()),
             active_devices: vec![PublicDeviceKeyDto {
                 device_id: self_dev.clone(),
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
@@ -4765,7 +4765,7 @@ async fn closed_pipe_local_feed_drain_preserves_inverse_skew_kept_silent_message
         self_agent.clone(),
         AgentDeviceKeysDto {
             agent_id: self_agent,
-            root_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+            root_pubkey_b64: b64_encode(&ks.root_pubkey().unwrap_or_default()),
             active_devices: vec![PublicDeviceKeyDto {
                 device_id: self_dev,
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
@@ -5567,7 +5567,7 @@ async fn v0113_unclamped_dar0_kept_row_expires_in_local_feed_drain() -> TestResu
         self_agent.clone(),
         AgentDeviceKeysDto {
             agent_id: self_agent,
-            root_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
+            root_pubkey_b64: b64_encode(&ks.root_pubkey().unwrap_or_default()),
             active_devices: vec![PublicDeviceKeyDto {
                 device_id: self_dev,
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),

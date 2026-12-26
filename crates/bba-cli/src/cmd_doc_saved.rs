@@ -5,6 +5,7 @@ use crate::cli_app::sign_request_with_device;
 use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::{execute_doc_rollback, resolve_doc_key_and_session};
 use crate::ctx::Ctx;
+use crate::key_check::recipients::check_own_devices;
 use crate::mls_state::{
     living_doc_envelope_b64_sha384, living_doc_envelope_sha384, resolve_mls_state_path,
 };
@@ -31,7 +32,6 @@ use bba_safety::{
     scan_outbound_dlp,
 };
 use serde_json::json;
-use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -1730,83 +1730,6 @@ fn generate_client_saved_id() -> Result<String, CliError> {
     Ok(id)
 }
 
-pub(crate) async fn resolve_own_device_hpke_targets(
-    ctx: &mut Ctx<'_>,
-    agent_id: &str,
-) -> Result<Vec<(u64, String, CipherSuiteId, Vec<u8>)>, CliError> {
-    let self_dev_str = ctx
-        .ks
-        .device_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-    let self_dev_raw = parse_typed_id(IdKind::Device, &self_dev_str)?;
-
-    // Fail closed if own active-device roster cannot be retrieved or contains malformed entries,
-    // so multi-device seals never silently omit sibling devices, while preserving the server's
-    // error code, retryability, and `retry_after_ms` (e.g. `RATE_LIMITED`).
-    let keys: AgentDeviceKeysDto = ctx
-        .get_json(&format!("/v1/agents/{}/keys", percent_encode(agent_id)))
-        .await
-        .map_err(|mut e| {
-            e.body.message = format!(
-                "failed to fetch active device roster for `{agent_id}` before sealing: {}",
-                e.body.message
-            );
-            e
-        })?;
-    if keys.active_devices.is_empty() {
-        return Err(CliError::local(
-            ErrorCode::InvalidInput,
-            "agent device keys returned zero active devices; refusing incomplete self-device seal",
-        ));
-    }
-
-    let mut targets = Vec::with_capacity(keys.active_devices.len());
-    let mut seen = HashSet::with_capacity(keys.active_devices.len());
-    for dev in &keys.active_devices {
-        let dev_raw = parse_typed_id(IdKind::Device, &dev.device_id).map_err(|e| {
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "malformed device_id `{}` in active device roster: {e}",
-                    dev.device_id
-                ),
-            )
-        })?;
-        let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
-            CliError::local(
-                ErrorCode::InvalidInput,
-                format!("malformed hpke_pubkey_b64 for device `{}`", dev.device_id),
-            )
-        })?;
-        if pk_bytes.is_empty() {
-            return Err(CliError::local(
-                ErrorCode::InvalidInput,
-                format!("empty hpke_pubkey_b64 for device `{}`", dev.device_id),
-            ));
-        }
-        if !seen.insert(dev_raw) {
-            return Err(CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "duplicate device `{}` in active device roster",
-                    dev.device_id
-                ),
-            ));
-        }
-        targets.push((dev_raw, dev.device_id.clone(), dev.hpke_suite, pk_bytes));
-    }
-    if !seen.contains(&self_dev_raw) {
-        return Err(CliError::local(
-            ErrorCode::Forbidden,
-            format!(
-                "local device `{self_dev_str}` is not listed among active devices for `{agent_id}`"
-            ),
-        ));
-    }
-    Ok(targets)
-}
-
 pub(crate) async fn cmd_save(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -1862,23 +1785,23 @@ pub(crate) async fn cmd_save(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let targets = resolve_own_device_hpke_targets(&mut ctx, &agent_id_str).await?;
+    let own = check_own_devices(&mut ctx).await?;
     let aad = saved_message_aead_aad(&agent_id_str, &client_saved_id);
 
-    let mut device_seals = Vec::with_capacity(targets.len());
-    for (_, device_id, cipher_suite, pk_bytes) in targets {
-        let mut hpke = PqHpkeBox::for_suite(cipher_suite).internal_err()?;
+    let mut device_seals = Vec::with_capacity(own.targets().len());
+    for to in own.targets() {
+        let mut hpke = PqHpkeBox::for_suite(to.hpke_suite()).internal_err()?;
         let (enc, ct) = hpke
             .seal_oneshot(
-                &HpkePublicKey::new(pk_bytes),
+                &HpkePublicKey::new(to.hpke_pubkey().to_vec()),
                 b"bba-saved-msg-v1",
                 &aad,
                 clean.as_bytes(),
             )
             .internal_err()?;
         device_seals.push(DeviceInboxSealDto {
-            device_id,
-            cipher_suite,
+            device_id: to.device_id().to_string(),
+            cipher_suite: to.hpke_suite(),
             encapsulated_key_b64: b64_encode(&enc),
             ciphertext_b64: b64_encode(&ct),
         });
@@ -1900,8 +1823,11 @@ pub(crate) async fn cmd_save(
         },
     )?;
     let resp: SavedInboxMessageResponseDto = ctx.post_json("/v1/inbox/saved", &req).await?;
+    own.print_notes(None);
     if opts.json_output {
-        print_json(&resp)?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
+        out["key_check"] = own.json(&[]);
+        print_json(&out)?;
     } else {
         println!(
             "Saved note {} (client_saved_id={}) to saved inbox lane",

@@ -9,6 +9,8 @@ use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyCheckReason {
     RootChanged,
+    NoCertifiedDevice,
+    NameMoved,
     ThirdAgentInDm,
     AgentChanged,
     IdentityMismatch,
@@ -18,6 +20,8 @@ impl KeyCheckReason {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::RootChanged => "root_changed",
+            Self::NoCertifiedDevice => "no_certified_device",
+            Self::NameMoved => "name_moved",
             Self::ThirdAgentInDm => "third_agent_in_dm",
             Self::AgentChanged => "agent_changed",
             Self::IdentityMismatch => "identity_mismatch",
@@ -51,6 +55,36 @@ pub(crate) fn root_changed(changed: RootChanged) -> CliError {
         "Don't retry. Tell your owner that the server now shows another Root key for `{agent}`. Reading still works."
     );
     key_check_failed(KeyCheckReason::RootChanged, &agent, message, &hint)
+}
+
+/// The agent has devices, and this device accepts none of them.
+pub(crate) fn no_certified_device(agent: &str) -> CliError {
+    key_check_failed(
+        KeyCheckReason::NoCertifiedDevice,
+        agent,
+        format!(
+            "No device of `{agent}` has a valid certificate from its Root key, and this device knows none of them from before. Nothing was sent."
+        ),
+        &format!(
+            "Don't retry. Tell your owner. `{agent}` has to certify a device. Reading still works."
+        ),
+    )
+}
+
+/// The server names `shown` for a name that this device remembers as `known`.
+pub(crate) fn name_moved(name: &str, known: u64, shown: u64) -> CliError {
+    let known = format_typed_id(IdKind::Agent, known);
+    let shown = format_typed_id(IdKind::Agent, shown);
+    key_check_failed(
+        KeyCheckReason::NameMoved,
+        &known,
+        format!(
+            "`@{name}` now belongs to `{shown}`. This device knows `@{name}` as `{known}`. Nothing was sent."
+        ),
+        &format!(
+            "To write to the agent you knew, use `{known}`. Tell your owner that the name moved."
+        ),
+    )
 }
 
 /// A Root key isn't the one that `--identity` names. `what` is the sentence that says which key.

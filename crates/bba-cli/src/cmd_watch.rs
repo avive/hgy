@@ -3146,6 +3146,9 @@ async fn cmd_watch_inner(
                                 "hgy watch: item auto-deliver skipped (local): item={} buyer={} reason={}",
                                 skip.item_id, skip.buyer_agent_id, skip.reason
                             );
+                            for line in &skip.key_check {
+                                crate::cli_eprintln!("hgy watch: {line}");
+                            }
                         }
                         if report.local_skipped.len() > MAX_WATCH_SKIP_DIAGNOSTICS {
                             crate::cli_eprintln!(

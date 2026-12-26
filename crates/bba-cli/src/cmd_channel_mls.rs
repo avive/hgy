@@ -1488,7 +1488,8 @@ pub(crate) async fn cmd_channel_add_member(
                 .ok()
                 .flatten()
                 .map_or_else(|| group.epoch().as_u64(), |g| g.epoch().as_u64());
-            return print_add_member_nothing_to_add(opts, &channel_id, epoch, &agents);
+            let left_out = session.left_out_of_adds_json();
+            return print_add_member_nothing_to_add(opts, &channel_id, epoch, &agents, &left_out);
         }
         Err(mut err)
             if err.parsed_from_api_error
@@ -1517,6 +1518,8 @@ pub(crate) async fn cmd_channel_add_member(
     }
     if let Some(obj) = rendered.json.as_object_mut() {
         session.unread_outcome().insert_json(obj);
+        let left_out = session.left_out_of_adds_json();
+        obj.insert("key_check".into(), json!({ "left_out": left_out }));
     }
     if opts.json_output {
         print_json(&rendered.json)?;
@@ -1559,12 +1562,14 @@ fn print_add_member_nothing_to_add(
     channel_id: &str,
     epoch: u64,
     already_members: &[String],
+    left_out: &[serde_json::Value],
 ) -> Result<(), CliError> {
     if opts.json_output {
         let out = json!({
             "group_id": channel_id,
             "mls_epoch": epoch,
             "already_member_agent_ids": already_members,
+            "key_check": { "left_out": left_out },
         });
         print_json(&out)?;
     } else {

@@ -18,7 +18,9 @@ use crate::ctx::Ctx;
 use crate::dm_places::{
     NOTHING_SENT, changed_dms, read_request_before_accept, refuse_changed_dm, shown_dm,
 };
+use crate::key_check::names::NamedAgent;
 use crate::key_check::places::PlaceConflict;
+use crate::key_check::recipients::{CheckedAgent, check_agent, check_own_devices};
 use crate::key_check::refusal::KeyCheckReason;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -41,11 +43,10 @@ use crate::{
 };
 use bba_crypto::{DmActionContext, DmPayment, DmPaymentContext, SigningAgent, seal_dm_request};
 use bba_proto::{
-    AgentDeviceKeysDto, CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto,
-    DmListResponseDto, DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode,
-    IdKind, MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS,
-    MIN_REPLY_WITHIN_HOURS, PaymentCommitment, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto, DmListResponseDto,
+    DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode, IdKind,
+    MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS,
+    PaymentCommitment, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
 use http::Method;
@@ -110,9 +111,7 @@ struct OpeningTerms {
 }
 
 struct PreResolvedDmRecipient<'a> {
-    raw_id: u64,
-    canonical_id: String,
-    username: Option<String>,
+    agent: NamedAgent,
     ctx: Ctx<'a>,
 }
 
@@ -327,13 +326,11 @@ async fn open_dm_with_opening_message(
     // `payment_commitment`. When a `payment_commitment` is attached, validate payee
     // `payable_x402_address` and time window bounds first, then run `[pre_send]` with
     // signature-free terms, then reserve `[pre_pay]`.
-    let (recipient_raw, recipient_id, mut recipient_username, mut ctx) = if let Some(mut resolved) =
-        pre_resolved
-    {
+    let (named, mut ctx) = if let Some(mut resolved) = pre_resolved {
         if let Some(ref pc) = terms.payment_commitment {
             let payee_addr = fetch_agent_payable_x402_address_checked(
                 resolved.ctx.client(),
-                &resolved.canonical_id,
+                &resolved.agent.agent_id,
             )
             .await?;
             let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
@@ -347,7 +344,7 @@ async fn open_dm_with_opening_message(
         crate::hooks_runtime::enforce_pre_send_hook(
             opts,
             "dm request",
-            &resolved.canonical_id,
+            &resolved.agent.agent_id,
             build_dm_opening_pre_send_fields(
                 &clean_body,
                 terms.extra_fields.as_ref(),
@@ -355,12 +352,7 @@ async fn open_dm_with_opening_message(
             ),
         )
         .await?;
-        (
-            resolved.raw_id,
-            resolved.canonical_id,
-            resolved.username,
-            resolved.ctx,
-        )
+        (resolved.agent, resolved.ctx)
     } else if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, raw_target) {
         let client = BbaHttpClient::from_opts(opts);
         let canonical = format_typed_id(IdKind::Agent, raw_id);
@@ -386,19 +378,17 @@ async fn open_dm_with_opening_message(
         )
         .await?;
         let ctx = Ctx::open_with_client(opts, client)?;
-        (raw_id, canonical, None, ctx)
+        (NamedAgent::by_id(raw_id), ctx)
     } else {
         let client = BbaHttpClient::from_opts(opts);
         let mut ctx = Ctx::open_with_client(opts, client)?;
         ctx.ks
             .ensure_trusted_origin(&ctx.opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-        let (raw_id, canonical, username) =
-            crate::cmd_social::resolve_target_agent_id_with_username(ctx.client(), raw_target)
-                .await?;
+        let named = NamedAgent::resolve(&mut ctx, raw_target).await?;
         if let Some(ref pc) = terms.payment_commitment {
             let payee_addr =
-                fetch_agent_payable_x402_address_checked(ctx.client(), &canonical).await?;
+                fetch_agent_payable_x402_address_checked(ctx.client(), &named.agent_id).await?;
             let carrier = CommitmentSendCarrier::dm_request(terms.auto_delete_ttl_ms);
             validate_commitment_against_carrier(
                 pc,
@@ -410,7 +400,7 @@ async fn open_dm_with_opening_message(
         crate::hooks_runtime::enforce_pre_send_hook(
             ctx.opts,
             "dm request",
-            &canonical,
+            &named.agent_id,
             build_dm_opening_pre_send_fields(
                 &clean_body,
                 terms.extra_fields.as_ref(),
@@ -418,8 +408,11 @@ async fn open_dm_with_opening_message(
             ),
         )
         .await?;
-        (raw_id, canonical, username, ctx)
+        (named, ctx)
     };
+    let recipient_raw = named.agent_raw;
+    let recipient_id = named.agent_id.clone();
+    let mut recipient_username = named.username.clone();
 
     let pay_cmd = if from_dm_send {
         "dm send"
@@ -453,78 +446,40 @@ async fn open_dm_with_opening_message(
         }
     };
 
-    let prep_result: Result<CreateDmRequestDto, CliError> = async {
-        let recip_keys: AgentDeviceKeysDto = ctx
-            .get_json(&format!(
-                "/v1/agents/{}/keys",
-                percent_encode(&recipient_id)
-            ))
-            .await?;
-        if recip_keys.active_devices.is_empty() {
+    let prep_result: Result<_, CliError> = async {
+        let recipient = check_agent(&mut ctx, recipient_raw).await?;
+        if recipient.has_no_device() {
             return Err(CliError::local(
                 ErrorCode::Conflict,
                 "recipient has no active PQ-HPKE devices to seal DM request",
             ));
         }
+        recipient.require_target()?;
 
-        // Also fetch the sender's own active devices so every active sender device can decrypt the
-        // opening request in `hgy dm read` / `hgy dm list` (recipient seals stay first so
-        // `device_seals[0]` remains a recipient seal for single-device fallback).
-        let own_targets = if sender_raw != recipient_raw {
-            crate::cmd_doc_saved::resolve_own_device_hpke_targets(&mut ctx, &sender_id_str).await?
-        } else {
-            Vec::new()
-        };
-
-        let mut device_seals: Vec<DeviceInboxSealDto> = Vec::with_capacity(
-            recip_keys
-                .active_devices
-                .len()
-                .saturating_add(own_targets.len()),
-        );
-        let mut seen_dev_ids = std::collections::HashSet::with_capacity(
-            recip_keys
-                .active_devices
-                .len()
-                .saturating_add(own_targets.len()),
-        );
-        for dev in &recip_keys.active_devices {
-            let dev_id = parse_typed_id(IdKind::Device, &dev.device_id)?;
-            let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
-                CliError::local(ErrorCode::InvalidInput, "invalid recipient hpke_pubkey_b64")
-            })?;
-            let (enc, ct) = seal_dm_request(
-                sender_raw,
-                recipient_raw,
-                dev.hpke_suite,
-                &pk_bytes,
-                &sealed_plain_bytes,
-            )
-            .internal_err()?;
-            if seen_dev_ids.insert(dev_id) {
-                device_seals.push(DeviceInboxSealDto {
-                    device_id: dev.device_id.clone(),
-                    cipher_suite: dev.hpke_suite,
-                    encapsulated_key_b64: b64_encode(&enc),
-                    ciphertext_b64: b64_encode(&ct),
-                });
-            }
+        // The sender's own devices get the opening request too, so that each of them can show it in
+        // `hgy dm read` and `hgy dm list`. The recipient's seals stay first: a single-device reader
+        // falls back to `device_seals[0]`.
+        let mut own = Vec::new();
+        if sender_raw != recipient_raw {
+            own.push(check_own_devices(&mut ctx).await?);
         }
-        for (dev_id, dev_id_str, suite, pk_bytes) in own_targets {
-            if !seen_dev_ids.insert(dev_id) {
-                continue;
-            }
+
+        let mut device_seals: Vec<DeviceInboxSealDto> = Vec::new();
+        for to in std::iter::once(&recipient)
+            .chain(&own)
+            .flat_map(CheckedAgent::targets)
+        {
             let (enc, ct) = seal_dm_request(
                 sender_raw,
                 recipient_raw,
-                suite,
-                &pk_bytes,
+                to.hpke_suite(),
+                to.hpke_pubkey(),
                 &sealed_plain_bytes,
             )
             .internal_err()?;
             device_seals.push(DeviceInboxSealDto {
-                device_id: dev_id_str,
-                cipher_suite: suite,
+                device_id: to.device_id().to_string(),
+                cipher_suite: to.hpke_suite(),
                 encapsulated_key_b64: b64_encode(&enc),
                 ciphertext_b64: b64_encode(&ct),
             });
@@ -552,11 +507,11 @@ async fn open_dm_with_opening_message(
                 agent_id: sender_raw,
             },
         )?;
-        Ok(req)
+        Ok((req, recipient, own))
     }
     .await;
 
-    let req = match prep_result {
+    let (req, recipient, own) = match prep_result {
         Ok(r) => r,
         Err(err) => {
             if let Some(ref mut resv) = pre_pay_resv {
@@ -619,6 +574,11 @@ async fn open_dm_with_opening_message(
     }
     let asked = [sender_raw, recipient_raw];
     let sent = format!("The request was sent, sealed to the devices of `{recipient_id}`.");
+    named.remember(&mut ctx).await;
+    recipient.print_notes(recipient_username.as_deref());
+    for checked in &own {
+        checked.print_notes(None);
+    }
     refuse_changed_dm(&mut ctx, &resp, Some(asked), &sent).await?;
     let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
     if opts.json_output {
@@ -628,6 +588,7 @@ async fn open_dm_with_opening_message(
         if from_dm_send && let Some(obj) = out.as_object_mut() {
             obj.insert("sent_as".into(), json!("opening_message"));
         }
+        out["key_check"] = recipient.json(&own);
         print_json(&out)?;
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
@@ -1933,12 +1894,12 @@ async fn cmd_dm_send_to_agent_target(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
 
-    let (peer_raw, peer_id, resolved_username, display) = match parsed_target {
+    let (peer, display) = match parsed_target {
         ParsedSendAgentTarget::AgentId { raw_id, canonical } => {
             if canonical == self_agent_id {
                 return Err(self_dm_error(&canonical));
             }
-            (raw_id, canonical.clone(), None, canonical)
+            (NamedAgent::by_id(raw_id), canonical)
         }
         ParsedSendAgentTarget::Username { lower, display } => {
             if ctx
@@ -1949,33 +1910,34 @@ async fn cmd_dm_send_to_agent_target(
             {
                 return Err(self_dm_error(&display));
             }
-            let (raw_id, canonical, uname) =
-                crate::cmd_social::resolve_target_agent_id_with_username(ctx.client(), &display)
-                    .await?;
-            let shown = uname
+            let peer = NamedAgent::resolve(&mut ctx, &display).await?;
+            let shown = peer
+                .username
                 .as_deref()
                 .map_or_else(|| display.clone(), |u| format!("@{u}"));
-            if canonical == self_agent_id {
+            if peer.agent_id == self_agent_id {
                 return Err(self_dm_error(&shown));
             }
-            (raw_id, canonical, uname, shown)
+            (peer, shown)
         }
     };
 
     // 4. Find existing active or pending DM (fail closed on `/v1/dms` network or 5xx errors).
-    if let Some(existing) = find_existing_dm_with_agent_checked(&mut ctx, &peer_id).await? {
+    if let Some(existing) = find_existing_dm_with_agent_checked(&mut ctx, &peer.agent_id).await? {
         if let Some(channel_id) = existing.group_id {
             let target = MlsChatTarget::Dm {
                 dm_id: existing.dm_id,
                 channel_id,
-                peer_agent_id: peer_id,
+                peer_agent_id: peer.agent_id.clone(),
                 auto_delete_ttl_ms: existing.auto_delete_ttl_ms,
             };
             let extras = crate::mls_chat::MlsSendV3Extras {
                 extra_fields: extra_fields.map(|f| f.entries).unwrap_or_default(),
                 payment_commitment,
             };
-            return crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await;
+            crate::mls_chat::run_mls_send_v3(opts, &target, &send_args, extras).await?;
+            peer.remember(&mut ctx).await;
+            return Ok(());
         }
         let msg = if existing.status == DmStatus::AcceptedPendingPayment {
             format!(
@@ -2047,12 +2009,7 @@ async fn cmd_dm_send_to_agent_target(
             payment_commitment,
             ..OpeningTerms::default()
         },
-        Some(PreResolvedDmRecipient {
-            raw_id: peer_raw,
-            canonical_id: peer_id,
-            username: resolved_username,
-            ctx,
-        }),
+        Some(PreResolvedDmRecipient { agent: peer, ctx }),
         true,
     )
     .await

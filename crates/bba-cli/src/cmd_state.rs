@@ -13,10 +13,11 @@
 //! `hgy mute ls`).
 
 use crate::CmdArgRef::*;
-use crate::client::CliError;
+use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::recipients::CheckedAgent;
 use crate::personal_state_slot::{decrypt_slot_plain, put_slot_plain};
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, parse_arg_err};
 use bba_crypto::MAX_PERSONAL_STATE_CIPHERTEXT_BYTES;
@@ -436,9 +437,11 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await
     {
-        Ok(resp) => {
+        Ok((resp, own)) => {
             if opts.json_output {
-                crate::print_json(&resp)?;
+                let mut out = serde_json::to_value(&resp).internal_err()?;
+                out["key_check"] = own.json(&[]);
+                crate::print_json(&out)?;
             } else {
                 println!(
                     "Stored encrypted personal state slot `{}` (version={})",
@@ -502,8 +505,8 @@ async fn cmd_state_sync(
         let (plain, cur_version) =
             decrypt_slot_plain(&agent_id, &device_id, &slot, &ctx.ks, &view)?;
         match put_slot_plain(&mut ctx, &slot, cur_version, &plain).await {
-            Ok(resp) => {
-                emit_sync_output(opts, &resp)?;
+            Ok((resp, own)) => {
+                emit_sync_output(opts, &resp, &own)?;
                 return Ok(());
             }
             Err(e)
@@ -530,16 +533,26 @@ async fn cmd_state_sync(
     ))
 }
 
-fn emit_sync_output(opts: &GlobalOpts, resp: &PutPersonalStateResponseDto) -> Result<(), CliError> {
+fn emit_sync_output(
+    opts: &GlobalOpts,
+    resp: &PutPersonalStateResponseDto,
+    own: &CheckedAgent,
+) -> Result<(), CliError> {
     if opts.json_output {
         crate::print_json(&json!({
             "synced": true,
             "slot": resp.slot,
             "version": resp.version,
+            "key_check": own.json(&[]),
         }))?;
     } else {
+        let devices = if own.left_out().is_empty() {
+            "all active devices"
+        } else {
+            "your active devices, except the ones left out,"
+        };
         println!(
-            "Synced encrypted personal state slot `{}` to all active devices (version={})",
+            "Synced encrypted personal state slot `{}` to {devices} (version={})",
             resp.slot, resp.version
         );
     }

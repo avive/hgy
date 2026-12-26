@@ -7,6 +7,7 @@
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::key_check::judge::{AcceptedAs, KeysAnswer, LeafVerdict, OwnDevice};
+use crate::key_check::recipients::{left_out_entry, print_left_out};
 use crate::key_check::{
     answer_of_agent, answer_of_device, answers_of_members, judge_and_remember, refusal,
 };
@@ -17,6 +18,7 @@ use bba_proto::{
     AgentDeviceKeysDto, ErrorCode, GroupMemberKeysPageDto, IdKind, PublicAgentDeviceKeyDto,
     b64_decode, format_typed_id, parse_typed_id,
 };
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// Maximum pages scanned from `GET /v1/groups/{id}/mls/member-keys?limit=200`
@@ -53,6 +55,9 @@ impl MlsSession {
         let judged = judge_and_remember(&self.remembered_keys, own, answers).await?;
         let mut any_new = false;
         for (answer, judged) in judged {
+            if let Err(changed) = &judged {
+                self.root_changed.insert(answer.agent_id, *changed);
+            }
             for device in answer.devices {
                 let leaf = (answer.agent_id, device.device_id);
                 let verdict = match &judged {
@@ -308,6 +313,76 @@ impl MlsSession {
         }
     }
 
+    /// An error when an answer of this run showed another Root key for the agent than the remembered
+    /// one. The verdicts on its devices don't tell: a device that was accepted before stays accepted,
+    /// so that its group goes on.
+    fn require_same_root(&self, agent_raw: u64) -> Result<(), CliError> {
+        match self.root_changed.get(&agent_raw) {
+            Some(changed) => Err(refusal::root_changed(*changed)),
+            None => Ok(()),
+        }
+    }
+
+    /// The active devices of an agent that may be added to a group, read before any single-use
+    /// KeyPackage is claimed. Each one that is left out is reported once. When the agent has devices
+    /// and none is accepted, or its Root key changed, that is an error.
+    pub(crate) async fn devices_to_add(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        agent_raw: u64,
+    ) -> Result<Vec<u64>, CliError> {
+        self.prefetch_agent_keys(ctx, agent_raw).await?;
+        self.require_same_root(agent_raw)?;
+        let active = self
+            .active_device_ids_by_agent
+            .get(&agent_raw)
+            .cloned()
+            .unwrap_or_default();
+        let has_devices = !active.is_empty();
+        let accepted: Vec<u64> = active
+            .into_iter()
+            .filter(|device| self.may_add(agent_raw, *device))
+            .collect();
+        if has_devices && accepted.is_empty() {
+            let agent_id = format_typed_id(IdKind::Agent, agent_raw);
+            return Err(refusal::no_certified_device(&agent_id));
+        }
+        Ok(accepted)
+    }
+
+    /// Whether this device accepts the device, whose key an answer of this run or the memory has. If
+    /// not, one line says so, once.
+    pub(crate) fn may_add(&mut self, agent_raw: u64, device_raw: u64) -> bool {
+        let reason = match self.leaf_verdicts.get(&(agent_raw, device_raw)) {
+            Some(LeafVerdict::Accepted(_)) => return true,
+            Some(LeafVerdict::Refused(reason)) => *reason,
+            Some(LeafVerdict::Revoked { .. }) => LeftOutReason::Revoked,
+            Some(LeafVerdict::RootChanged(_)) | None => LeftOutReason::NoCertificate,
+        };
+        let left_out = self.left_out_of_adds.entry(agent_raw).or_default();
+        if left_out.insert(device_raw, reason).is_none() {
+            print_left_out(
+                &format_typed_id(IdKind::Agent, agent_raw),
+                device_raw,
+                reason,
+            );
+        }
+        false
+    }
+
+    /// The devices that this run left out of an add, as in `key_check.left_out`.
+    pub(crate) fn left_out_of_adds_json(&self) -> Vec<Value> {
+        self.left_out_of_adds
+            .iter()
+            .flat_map(|(agent, devices)| {
+                let agent_id = format_typed_id(IdKind::Agent, *agent);
+                devices
+                    .iter()
+                    .map(move |(device, reason)| left_out_entry(&agent_id, *device, *reason))
+            })
+            .collect()
+    }
+
     /// The verdict on each leaf of a DM of these two agents, before a send into it. It rests on an
     /// answer from this run, so a device that has got its certificate meanwhile is accepted. Another
     /// Root key than the remembered one is an error.
@@ -320,21 +395,17 @@ impl MlsSession {
     ) -> Result<HashMap<(u64, u64), LeafVerdict>, CliError> {
         for agent in agents {
             self.prefetch_agent_keys_unless_limited(ctx, agent).await?;
+            self.require_same_root(agent)?;
         }
         let own = (self.self_agent_raw, self.self_device_raw);
         let mut verdicts = HashMap::with_capacity(leaves.len());
         for leaf in leaves {
             if *leaf != own && !self.answered_devices.contains(leaf) {
                 self.fetch_device(ctx, leaf.0, leaf.1).await?;
+                self.require_same_root(leaf.0)?;
             }
-            match self.leaf_verdicts.get(leaf) {
-                Some(LeafVerdict::RootChanged(changed)) => {
-                    return Err(refusal::root_changed(*changed));
-                }
-                Some(verdict) => {
-                    verdicts.insert(*leaf, *verdict);
-                }
-                None => {}
+            if let Some(verdict) = self.leaf_verdicts.get(leaf) {
+                verdicts.insert(*leaf, *verdict);
             }
         }
         Ok(verdicts)
