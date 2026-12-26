@@ -46,10 +46,7 @@ impl HgyRun {
     }
 
     /// Run a specific `hgy` binary (such as `released_hgy("0.1.20")`) instead of `CARGO_BIN_EXE_hgy`.
-    #[expect(
-        dead_code,
-        reason = "for hgy suites that run a released hgy binary"
-    )]
+    #[expect(dead_code, reason = "for hgy suites that run a released hgy binary")]
     pub fn running(mut self, binary: PathBuf) -> Self {
         self.binary = Some(binary);
         self
