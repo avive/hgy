@@ -419,6 +419,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
 
     let mut bob_ks = LocalKeystoreState::generate("bob-mls-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
@@ -3044,6 +3045,7 @@ async fn inbox_json_decrypts_burned_zero_delay_dm_and_recovers_after_hook_failur
     let mut bob_ks =
         LocalKeystoreState::generate("bob-burned-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
@@ -3525,6 +3527,7 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
 
     let mut bob_ks = LocalKeystoreState::generate("bob-h123-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
@@ -5170,6 +5173,7 @@ async fn inbox_and_dm_read_plain_text_mls_reply_excerpt_and_quoted_text_have_exp
 
     let mut bob_ks = LocalKeystoreState::generate("bob-rq-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();

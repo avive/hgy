@@ -63,6 +63,7 @@ fn make_enrolled_keystore(
 ) -> Result<(PathBuf, LocalKeystoreState), Box<dyn std::error::Error>> {
     let mut ks = LocalKeystoreState::generate("seller-dev")?;
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.to_string());
     ks.username = Some("seller_test".to_string());
     ks.bind_trusted_origin(server_url, true)?;

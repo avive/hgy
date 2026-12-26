@@ -57,6 +57,7 @@ async fn group_list_withholds_cached_name_when_hooks_config_fails_to_load() -> T
     let mls_path = dir.join("mls-state.enc");
     let mut ks = LocalKeystoreState::generate("glist-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;

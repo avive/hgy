@@ -747,6 +747,7 @@ async fn named_feeds_crud_folder_import_cas_merge_guards_and_mark_read() -> Test
     let dev_id = format_typed_id(IdKind::Device, 502);
     let mut base_ks = LocalKeystoreState::generate("feeds-dev").map_err(std::io::Error::other)?;
     base_ks.agent_id = Some(agt_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut base_ks)?;
     base_ks.device_id = Some(dev_id.clone());
 
     let cmy_id = format_typed_id(IdKind::Community, 1_001);

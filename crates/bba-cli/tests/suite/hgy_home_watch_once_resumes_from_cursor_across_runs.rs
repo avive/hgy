@@ -214,6 +214,7 @@ async fn hgy_home_watch_once_no_hooks_resumes_stored_sse_cursor_only() -> TestRe
     let agent_id = format_typed_id(IdKind::Agent, 38_101);
     let device_id = format_typed_id(IdKind::Device, 38_102);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("hgy_38a".to_string());
     ks.bind_trusted_origin(&server_url, true)?;
@@ -384,6 +385,7 @@ async fn watch_finds_its_cursor_when_the_server_address_names_the_default_port()
     let agent_id = format_typed_id(IdKind::Agent, 38_301);
     let device_id = format_typed_id(IdKind::Device, 38_302);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("hgy_38c".to_string());
     ks.bind_trusted_origin("https://127.0.0.1", true)?;
@@ -457,11 +459,13 @@ async fn hgy_home_watch_once_explicit_hooks_resumes_inbox_following_and_group_cu
 
     let mut alice_ks = LocalKeystoreState::generate("alice-38b")?;
     alice_ks.agent_id = Some(alice_aid.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did.clone());
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-38b")?;
     bob_ks.agent_id = Some(bob_aid.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did.clone());
     bob_ks.username = Some("bob_38b".to_string());
     let bob_signer = bob_ks.device_signer()?;

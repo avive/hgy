@@ -272,6 +272,7 @@ async fn hgy_inbox_renders_on_bounty_listing_removed_and_scrubs_untrusted_ids() 
     let _ = update_keystore(&keystore, passphrase, |k| {
         k.bind_trusted_origin(&server_url, true)?;
         k.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(k).map_err(|e| e.to_string())?;
         k.device_id = Some(device_id.clone());
         k.set_session(&server_url, "sess_mock_token".to_string(), future_exp);
         Ok(())

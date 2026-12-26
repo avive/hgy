@@ -478,6 +478,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     // Prepare Bob's keystore & real 2-party PQ-MLS group so `hgy dm read` runs cleanly offline.
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
@@ -1000,6 +1001,7 @@ async fn unsynced_plain_text_mls_inspection_retains_recovery_until_synced_retry_
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();

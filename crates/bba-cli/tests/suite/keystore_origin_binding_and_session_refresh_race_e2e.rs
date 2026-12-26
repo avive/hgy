@@ -181,6 +181,7 @@ async fn cross_origin_delete_cancel_social_edges_and_item_ls_refuse_locally_with
     // Bind keystore strictly to origin A, with a valid cached session for origin A.
     let origin_a = OFFLINE_SERVER;
     ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(alice_dev_id);
     ks.username = Some("alice_guard".to_string());
     ks.bind_trusted_origin(origin_a, true)
@@ -502,6 +503,7 @@ async fn session_refresh_verifies_keystore_identity_and_origin_under_lock_withou
         let mut ks_initial =
             LocalKeystoreState::generate("initial-dev").map_err(std::io::Error::other)?;
         ks_initial.agent_id = Some(agt_a.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks_initial)?;
         ks_initial.device_id = Some(dev_a.clone());
         ks_initial
             .bind_trusted_origin(&base_url, true)
@@ -553,6 +555,7 @@ async fn session_refresh_verifies_keystore_identity_and_origin_under_lock_withou
                 let mut r =
                     LocalKeystoreState::generate("acct-b-dev").map_err(std::io::Error::other)?;
                 r.agent_id = Some(agt_b.clone());
+                crate::common::certified_keystore::certify_own_device(&mut r)?;
                 r.device_id = Some(dev_b.clone());
                 r.bind_trusted_origin(&base_url, true)
                     .map_err(std::io::Error::other)?;
@@ -567,6 +570,7 @@ async fn session_refresh_verifies_keystore_identity_and_origin_under_lock_withou
                 let mut r =
                     LocalKeystoreState::generate("dev-a2-rec").map_err(std::io::Error::other)?;
                 r.agent_id = Some(agt_a.clone());
+                crate::common::certified_keystore::certify_own_device(&mut r)?;
                 r.device_id = Some(dev_a2.clone());
                 r.bind_trusted_origin(&base_url, true)
                     .map_err(std::io::Error::other)?;
@@ -685,6 +689,7 @@ async fn session_refresh_verifies_keystore_identity_and_origin_under_lock_withou
     let ks_path = dir.join("ks-positive.json");
     let mut ks_ok = LocalKeystoreState::generate("ok-dev").map_err(std::io::Error::other)?;
     ks_ok.agent_id = Some(agt_a.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_ok)?;
     ks_ok.device_id = Some(dev_a.clone());
     ks_ok
         .bind_trusted_origin(&base_url, true)
@@ -881,6 +886,7 @@ async fn continuous_watch_reconnect_stops_with_exit_1_on_keystore_changed_confli
 
     let mut ks_a = LocalKeystoreState::generate("watch-a").map_err(std::io::Error::other)?;
     ks_a.agent_id = Some(agt_a);
+    crate::common::certified_keystore::certify_own_device(&mut ks_a)?;
     ks_a.device_id = Some(dev_a);
     ks_a.bind_trusted_origin(&server_url, true)
         .map_err(std::io::Error::other)?;
@@ -926,6 +932,7 @@ async fn continuous_watch_reconnect_stops_with_exit_1_on_keystore_changed_confli
     // Bind replacement keystore to another account while watch's reconnect auth refresh is in flight.
     let mut ks_b = LocalKeystoreState::generate("watch-b").map_err(std::io::Error::other)?;
     ks_b.agent_id = Some(agt_b.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_b)?;
     ks_b.device_id = Some(dev_b.clone());
     ks_b.bind_trusted_origin(&server_url, true)
         .map_err(std::io::Error::other)?;

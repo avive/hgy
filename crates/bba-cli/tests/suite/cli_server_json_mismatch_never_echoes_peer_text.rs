@@ -88,6 +88,7 @@ async fn server_json_mismatch_never_echoes_peer_text() -> TestResult {
     );
     let mut state = load_keystore(&ks, b"server-json-passphrase")?;
     state.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut state)?;
     state.device_id = Some(device_id);
     state.bind_trusted_origin(&server, true)?;
     state.set_session(&server, "test-bearer-token".to_string(), u64::MAX / 2);

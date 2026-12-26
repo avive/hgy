@@ -52,6 +52,7 @@ async fn wipe_local_rejects_unbound_keystore_including_session_origin_only()
 
     let mut unbound_ks = LocalKeystoreState::generate("legacy-dev").map_err(|e| e.to_string())?;
     unbound_ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut unbound_ks)?;
     unbound_ks.device_id = Some(device_id.clone());
     unbound_ks.username = Some("legacy_alice".to_string());
     assert_eq!(unbound_ks.effective_trusted_origin(), None);
@@ -249,6 +250,7 @@ async fn wipe_local_force_unverified_rejects_unbound_keystore_including_session_
 
     let mut unbound_ks = LocalKeystoreState::generate("legacy-force").map_err(|e| e.to_string())?;
     unbound_ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut unbound_ks)?;
     unbound_ks.device_id = Some(device_id.clone());
     unbound_ks.username = Some("legacy_bob".to_string());
     assert_eq!(unbound_ks.effective_trusted_origin(), None);
@@ -416,6 +418,7 @@ async fn wipe_local_preserves_static_and_concurrent_foreign_watch_cursor()
 
     let mut ks_a = LocalKeystoreState::generate("dev-a").map_err(|e| e.to_string())?;
     ks_a.agent_id = Some(agent_a.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_a)?;
     ks_a.device_id = Some(device_a.clone());
     ks_a.username = Some("cursor_alice".to_string());
     let root_pk = ks_a
@@ -779,6 +782,8 @@ async fn wipe_keystore_and_keychain_serializes_with_concurrent_init_and_keychain
     let make_owned_ks = || -> Result<LocalKeystoreState, String> {
         let mut ks = LocalKeystoreState::generate("lock-old")?;
         ks.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.bind_trusted_origin(origin, false)?;
         Ok(ks)

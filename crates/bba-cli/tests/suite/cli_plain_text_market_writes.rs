@@ -85,6 +85,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
     let mut alice_ks =
         LocalKeystoreState::generate("alice-row3c-dev").map_err(std::io::Error::other)?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id);
 
     let bob_ks = LocalKeystoreState::generate("bob-row3c-dev").map_err(std::io::Error::other)?;

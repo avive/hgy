@@ -2386,6 +2386,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
         )?;
         let mut unbound_ks = LocalKeystoreState::from_device_and_optional_root(None, unbound_dev);
         unbound_ks.agent_id = Some(agent_str.clone());
+        crate::common::certified_keystore::certify_device_with_root(&mut unbound_ks, &root_id)?;
         unbound_ks
             .bind_trusted_origin(&server_url, true)
             .map_err(|e| format!("bind unbound origin: {e}"))?;
@@ -2666,6 +2667,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             ks_post_self_rev_rec.device.clone(),
         );
         staged_lost.agent_id = Some(agent_str.clone());
+        crate::common::certified_keystore::certify_device_with_root(&mut staged_lost, &root_id)?;
         staged_lost
             .bind_trusted_origin(&server_url, true)
             .map_err(|e| format!("bind staged origin: {e}"))?;
@@ -2891,6 +2893,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             ks1_loaded.device.clone(),
         );
         legacy_ks.agent_id = Some(agent_str.clone());
+        crate::common::certified_keystore::certify_device_with_root(&mut legacy_ks, &root_id)?;
         legacy_ks.device_id = Some(dev1_str.clone());
         let legacy_ks_path = dir.join("ks-legacy-unbound.json");
         save_keystore(&legacy_ks_path, pass_str.as_bytes(), &legacy_ks)?;
@@ -3168,6 +3171,7 @@ async fn device_recover_rotates_standalone_owned_burned_spool_and_preserves_fore
     .await?;
 
     ks.agent_id = Some(agent_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev1_str.clone());
     ks.username = Some("spool_recover_alice".into());
     ks.set_session(&server_url, "tok_spool_recover_init".into(), u64::MAX / 2);

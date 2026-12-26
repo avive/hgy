@@ -1000,6 +1000,7 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
     let url_uw = srv_uw.http_url();
     let (_, _, mut ks_uw) = seed_enrolled_agent(&dir_uw, &url_uw, "b2-wo-pass", "b2_uw")?;
     ks_uw.agent_id = Some(self_agent.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_uw)?;
     ks_uw.device_id = Some(self_device.clone());
     let (u_ks, u_pass) = repin_and_save_keystore(&dir_uw, &mut ks_uw, &url_uw, "b2-wo-pass")?;
 
@@ -1092,6 +1093,7 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
     let url_lk = srv_lk.http_url();
     let (_, _, mut ks_lk) = seed_enrolled_agent(&dir_lk, &url_lk, "b2-wo-pass", "b2_lk")?;
     ks_lk.agent_id = Some(self_agent.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_lk)?;
     ks_lk.device_id = Some(self_device.clone());
     let (lk_ks, lk_pass) = repin_and_save_keystore(&dir_lk, &mut ks_lk, &url_lk, "b2-wo-pass")?;
 

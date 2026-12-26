@@ -87,6 +87,7 @@ async fn init_enrolled_keystore(
     );
     let mut ks = load_keystore(&ks_path, b"batch-b2-passphrase")?;
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.to_string());
     ks.bind_trusted_origin(server_url, true)?;
     ks.set_session(server_url, "test-bearer-token-b2".to_string(), u64::MAX / 2);

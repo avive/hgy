@@ -546,6 +546,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
 
     // Configure Bob's local keystore + MLS state bound to our mock server.
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     bob_ks.username = Some("bob_cg".to_string());
     bob_ks

@@ -273,6 +273,7 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
     let ks_path = dir.join("ks.enc");
     let mut ks = LocalKeystoreState::generate("limit-test")?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 811));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 812));
     ks.bind_trusted_origin(&srv, true)?;
     let now_ms = now_unix_ms();

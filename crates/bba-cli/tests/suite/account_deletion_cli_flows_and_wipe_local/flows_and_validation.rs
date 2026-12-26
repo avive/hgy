@@ -39,6 +39,7 @@ async fn account_delete_flag_refusals_status_cancel_and_verified_wipe_local()
     .await?;
 
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("alice_k18".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -350,6 +351,7 @@ async fn account_delete_two_step_202_503_retry_notice_and_force_unverified_wipe(
             .await?;
 
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("bob_k18".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -637,6 +639,7 @@ async fn account_delete_email_validation_matches_server_signup_rules()
     let device_id = format_typed_id(IdKind::Device, 78_202u64);
     let mut ks = LocalKeystoreState::generate("email-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("email_alice".to_string());
     let root_pk = ks
@@ -763,6 +766,7 @@ async fn retry_notice_rejects_ineligible_state_and_stale_generation_before_hook_
     let device_id = format_typed_id(IdKind::Device, 78_302u64);
     let mut ks = LocalKeystoreState::generate("retry-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("retry_alice".to_string());
     let root_pk = ks

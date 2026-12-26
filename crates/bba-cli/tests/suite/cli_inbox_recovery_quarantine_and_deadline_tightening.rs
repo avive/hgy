@@ -260,6 +260,7 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     // direct `hgy dm read` both run cleanly offline against an empty server.
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
@@ -759,6 +760,7 @@ async fn inspection_persists_shorter_duplicate_expiry_and_flag_without_resurrect
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     let make_opaque_mls =
@@ -1185,6 +1187,7 @@ async fn watch_dlq_callback_failure_clamps_disappearing_and_prunes_on_start_and_
     let bob_dev = format_typed_id(IdKind::Device, 6302);
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     let evt_burned = format_typed_id(IdKind::Event, 94_001);
@@ -1490,6 +1493,7 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
     let bob_dev = format_typed_id(IdKind::Device, 6402);
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     // Bind listener & save keystore BEFORE starting short 1.5 s timers!
@@ -1992,6 +1996,7 @@ async fn default_unmuted_reads_and_opaque_plain_text_summary_preserve_recovery_i
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();

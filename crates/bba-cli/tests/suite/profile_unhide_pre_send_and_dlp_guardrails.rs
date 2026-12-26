@@ -306,6 +306,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
 
     let ks_path = dir.join("agent.keystore.enc");
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("alice_guard".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

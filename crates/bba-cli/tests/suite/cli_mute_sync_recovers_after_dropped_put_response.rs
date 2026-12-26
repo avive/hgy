@@ -285,9 +285,11 @@ async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_
     // Build keystores with temporary placeholder origin, then re-pin to the mock server address.
     let mut ks1 = LocalKeystoreState::generate("dev1")?;
     ks1.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks1)?;
     ks1.device_id = Some(dev1_id.clone());
     let mut ks2 = LocalKeystoreState::generate("dev2")?;
     ks2.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks2)?;
     ks2.device_id = Some(dev2_id.clone());
 
     let mut initial_mutes = PersonalMutesStateV1::default();
@@ -467,6 +469,7 @@ async fn mute_keyword_skips_redundant_put_when_dropped_write_already_committed()
 
     let mut ks1 = LocalKeystoreState::generate("dev1-kw")?;
     ks1.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks1)?;
     ks1.device_id = Some(dev1_id.clone());
     let root_pk_b64 = b64_encode(ks1.root_identity()?.public_key_bytes());
     let active_devices = vec![public_device_dto(&dev1_id, &ks1)?];
@@ -548,6 +551,7 @@ async fn malformed_encrypted_mutes_slot_error_never_echoes_private_text() -> Tes
 
     let mut ks1 = LocalKeystoreState::generate("dev1-redact")?;
     ks1.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks1)?;
     ks1.device_id = Some(dev1_id.clone());
     let root_pk_b64 = b64_encode(ks1.root_identity()?.public_key_bytes());
     let active_devices = vec![public_device_dto(&dev1_id, &ks1)?];

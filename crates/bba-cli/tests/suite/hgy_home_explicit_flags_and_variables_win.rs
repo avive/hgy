@@ -189,6 +189,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
 
     let mut ks = LocalKeystoreState::generate("mls-prec-dev")?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("hgy_36_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

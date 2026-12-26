@@ -189,6 +189,7 @@ async fn watch_following_delivers_to_default_route_and_stdout_without_specific_h
 
     let mut ks = LocalKeystoreState::generate("watch-default-dev")?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 91_101));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 91_102));
     ks.username = Some("watch_default_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;
@@ -498,6 +499,7 @@ async fn watch_invalid_since_cursor_leads_with_cursor_error_not_stream_connect_e
     let now_ms = now_unix_ms();
     let mut ks = LocalKeystoreState::generate("watch-bad-since-dev")?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 91_201));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 91_202));
     ks.username = Some("watch_bad_since".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

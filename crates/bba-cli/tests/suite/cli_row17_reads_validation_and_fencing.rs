@@ -106,6 +106,7 @@ fn seed_authed_home(dir: &Path, base_url: &str) -> Result<PathBuf, Box<dyn std::
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("row17-reads-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 71_001));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 71_002));
     ks.username = Some("reader".to_string());
     let _ = ks.bind_trusted_origin(base_url, true);

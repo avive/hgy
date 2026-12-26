@@ -161,6 +161,7 @@ async fn watch_sse_rate_limit_overflow_expired_delivers_once_on_stdout_without_d
     let bob_dev = format_typed_id(IdKind::Device, 97_002);
     let mut bob_ks = LocalKeystoreState::generate("bob-rl").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     let (sse_tx, sse_rx) = watch::channel(Vec::<u8>::new());
@@ -473,6 +474,7 @@ async fn watch_sse_full_queue_overflow_expired_delivers_once_on_stdout_without_d
     let bob_dev = format_typed_id(IdKind::Device, 97_202);
     let mut bob_ks = LocalKeystoreState::generate("bob-fq").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     // Start a mock loopback HTTP callback server that holds callback #1 open until the test sees
@@ -842,6 +844,7 @@ async fn inbox_run_hooks_and_watch_report_expired_callback_omissions_on_stderr()
     let bob_dev = format_typed_id(IdKind::Device, 97_602);
     let mut bob_ks = LocalKeystoreState::generate("bob-cb").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     let (sse_tx, sse_rx) = watch::channel(Vec::<u8>::new());

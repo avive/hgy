@@ -500,6 +500,8 @@ fn seed_enrolled_home(
 ) -> LocalKeystoreState {
     let mut ks = LocalKeystoreState::generate("bundle-test-dev").expect("generate keystore");
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)
+        .expect("a certificate for the test keystore");
     ks.device_id = Some(device_id.to_string());
     ks.bind_trusted_origin(origin, true)
         .expect("bind trusted origin");

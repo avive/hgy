@@ -81,6 +81,7 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
     let mut bob_ks =
         LocalKeystoreState::generate("bob-dlq-legacy-guard").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;

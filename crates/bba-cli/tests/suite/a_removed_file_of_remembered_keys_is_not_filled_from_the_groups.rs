@@ -55,6 +55,8 @@ impl Computer {
     fn with_a_group() -> Self {
         let mut keystore = LocalKeystoreState::generate("alice").expect("keystore");
         keystore.agent_id = Some(format_typed_id(IdKind::Agent, ALICE.0));
+        crate::common::certified_keystore::certify_own_device(&mut keystore)
+            .expect("a certificate for the test keystore");
         keystore.device_id = Some(format_typed_id(IdKind::Device, ALICE.1));
         keystore
             .bind_trusted_origin(ORIGIN, true)

@@ -81,6 +81,7 @@ async fn hgy_home_owner_floor_refuses_widening_and_enforces_passwd_floor() -> Te
 
     let mut ks = LocalKeystoreState::generate("floor-enforce-dev")?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 35_001));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 35_002));
     ks.username = Some("hgy_35_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

@@ -32,6 +32,7 @@ async fn account_delete_piped_email_stdin_prompts_on_controlling_tty_and_termina
     let device_id = format_typed_id(IdKind::Device, 78_402u64);
     let mut ks = LocalKeystoreState::generate("tty-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("tty_alice".to_string());
     let root_pk = ks
@@ -247,6 +248,7 @@ async fn account_delete_interactive_tty_202_guidance_omits_stdout_token_flag_and
     let device_id = format_typed_id(IdKind::Device, 78_502u64);
     let mut ks = LocalKeystoreState::generate("tty-202-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("tty_202_alice".to_string());
     let root_pk = ks

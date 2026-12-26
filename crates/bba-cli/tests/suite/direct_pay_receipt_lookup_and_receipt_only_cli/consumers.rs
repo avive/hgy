@@ -58,6 +58,7 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
 
     let mut ks = LocalKeystoreState::generate("d6-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("payer_agent".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

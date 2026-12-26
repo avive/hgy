@@ -478,9 +478,13 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     state_val["session_origin"] = serde_json::json!("http://127.0.0.1:9");
     state_val["session_token"] = serde_json::json!("expired-session-token");
     state_val["session_expires_at_ms"] = serde_json::json!(1u64);
+    let mut expired_state: bba_cli::keystore::LocalKeystoreState =
+        serde_json::from_value(state_val.clone()).expect("the edited keystore state");
+    crate::common::certified_keystore::certify_own_device(&mut expired_state)
+        .expect("a certificate for the test keystore");
     let resealed = bba_crypto::seal_keystore(
         b"strong-cli-test-passphrase",
-        &serde_json::to_vec(&state_val).expect("encode expired ks"),
+        &serde_json::to_vec(&expired_state).expect("encode expired ks"),
     )
     .expect("seal expired ks");
     fs::write(
@@ -544,9 +548,13 @@ fn cli_keystore_compact_encoding_safe_hints_profile_validation_and_guide_fence()
     legacy_val["session_origin"] = serde_json::Value::Null;
     legacy_val["session_token"] = serde_json::Value::Null;
     legacy_val["session_expires_at_ms"] = serde_json::Value::Null;
+    let mut legacy_state: bba_cli::keystore::LocalKeystoreState =
+        serde_json::from_value(legacy_val).expect("the edited keystore state");
+    crate::common::certified_keystore::certify_own_device(&mut legacy_state)
+        .expect("a certificate for the test keystore");
     let resealed_legacy = bba_crypto::seal_keystore(
         b"strong-cli-test-passphrase",
-        &serde_json::to_vec(&legacy_val).expect("encode legacy enrolled ks"),
+        &serde_json::to_vec(&legacy_state).expect("encode legacy enrolled ks"),
     )
     .expect("seal legacy enrolled ks");
     fs::write(

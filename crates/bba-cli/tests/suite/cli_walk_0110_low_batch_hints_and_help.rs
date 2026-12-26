@@ -713,6 +713,7 @@ async fn me_aliases_whoami_across_dispatch_help_and_docs() -> TestResult {
     });
 
     ks.agent_id = Some(agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("maple_agent".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -1376,6 +1377,7 @@ async fn paid_ask_dm_policy_without_wallet_and_doc_put_admins_only_emit_actionab
 
     let mut ks = LocalKeystoreState::generate("laptop").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("alice".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

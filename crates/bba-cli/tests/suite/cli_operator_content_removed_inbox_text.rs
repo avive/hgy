@@ -212,6 +212,7 @@ async fn hgy_inbox_renders_on_content_removed_across_all_slice2b_kinds_plain_and
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(
             &base_url,

@@ -194,6 +194,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 97_002);
     let group_id = bba_proto::format_typed_id(bba_proto::IdKind::Channel, 11);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("doc_editor".to_string());
 

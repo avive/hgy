@@ -674,6 +674,7 @@ async fn run_welcome_fallback_case(
     let _ = update_keystore(&ks_path, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(bob_agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(bob_dev_id.clone());
         ks.set_session(
             &server_url,

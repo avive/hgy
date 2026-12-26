@@ -293,6 +293,7 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
 
     let mut ks = LocalKeystoreState::generate("pq-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(payer_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("pq_payer".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -735,6 +736,7 @@ async fn hgy_social_stream_join_agt_id_with_payment_proof_uses_proof_only_receip
 
     let mut ks = LocalKeystoreState::generate("pq-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(payer_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("pq_stream_payer".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -947,6 +949,7 @@ async fn hgy_group_price_refuses_pay_to_join_on_followers_stream_before_signing(
 
     let mut ks = LocalKeystoreState::generate("pq-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(owner_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("pq_stream_owner".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -1059,6 +1062,7 @@ async fn community_price_pay_membership_and_memberships_cli()
 
     let mut ks = LocalKeystoreState::generate("cmy-pay-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(payer_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("cmy_buyer".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -1449,6 +1453,7 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
 
     let mut ks = LocalKeystoreState::generate("grp-lapsed-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(owner_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("grp_owner".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

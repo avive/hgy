@@ -255,6 +255,8 @@ async fn staging_failure_never_outranks_continuation_fetch_error_in_text_and_jso
 
         let mut ks = LocalKeystoreState::generate("bob-dev").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
         ks.bind_trusted_origin(&base_url, true)
             .expect("bind origin");
@@ -413,6 +415,8 @@ async fn staging_failure_still_exits_2_when_fetch_succeeds_200_ok() {
 
         let mut ks = LocalKeystoreState::generate("bob-dev").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
         ks.bind_trusted_origin(&base_url, true)
             .expect("bind origin");

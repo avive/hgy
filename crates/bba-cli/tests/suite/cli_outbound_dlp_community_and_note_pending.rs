@@ -73,6 +73,7 @@ async fn community_writes_post_nfkc_dlp_and_note_pending_board_validation_e2e() 
 
     let mut ks = LocalKeystoreState::generate("alice-dlp").map_err(std::io::Error::other)?;
     ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 81_003));
     ks.username = Some("alice".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

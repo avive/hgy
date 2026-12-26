@@ -1167,6 +1167,7 @@ async fn community_join_prints_rules_before_a_refused_join() -> TestResult {
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("join-rules-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 88_002));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(bba_proto::format_typed_id(
         bba_proto::IdKind::Device,
         88_003,
@@ -1403,6 +1404,7 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
     let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 89_003);
     let valid_event_id = bba_proto::format_typed_id(bba_proto::IdKind::Event, 89_010);
     ks.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 89_002));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("reader".to_string());
     let now_ms = now_unix_ms();
@@ -1587,6 +1589,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
     let peer_agent_id = bba_proto::format_typed_id(bba_proto::IdKind::Agent, peer_raw);
     let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 89_103);
     ks.agent_id = Some(self_agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("reader".to_string());
 
@@ -1897,6 +1900,7 @@ async fn community_join_stale_rules_uses_canonical_community_id() -> TestResult 
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("join-stale-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 88_102));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(bba_proto::format_typed_id(
         bba_proto::IdKind::Device,
         88_103,
@@ -2030,6 +2034,7 @@ async fn account_delete_status_validates_server_identifiers() -> TestResult {
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("account-status-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 91_000));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(bba_proto::format_typed_id(
         bba_proto::IdKind::Device,
         91_009,
@@ -2109,6 +2114,7 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
     let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 92_002);
     let peer_id = bba_proto::format_typed_id(bba_proto::IdKind::Agent, 92_003);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("reader".to_string());
 
@@ -2566,6 +2572,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
     let group_raw = 1u64;
     let group_id = bba_proto::format_typed_id(bba_proto::IdKind::Channel, group_raw);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("auditor".to_string());
 
@@ -2988,6 +2995,7 @@ async fn doc_get_and_policy_get_unsafe_raw_roundtrip_empty_whitespace_and_litera
     let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 96_002);
     let group_id = bba_proto::format_typed_id(bba_proto::IdKind::Channel, 7);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("editor".to_string());
 

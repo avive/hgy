@@ -395,6 +395,7 @@ async fn version_skew_caches_headers_warns_once_refuses_after_recheck_and_exempt
     let ks_path = dir.join("ks.json");
     let mut ks = LocalKeystoreState::generate("version-skew-dev")?;
     ks.agent_id = Some("agt_0000000000001".to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some("dev_0000000000001".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
     ks.set_session(&server_url, "tok_version_skew".to_string(), u64::MAX / 2);

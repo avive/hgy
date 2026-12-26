@@ -834,6 +834,7 @@ async fn header_ident_at_column_zero_rejects_l4_breaking_tokens() -> TestResult 
     let ks_path = dir.path().join("keystore.json");
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("ident-col0-dev")?;
     ks.agent_id = Some(agt_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_id);
     let _ = ks.bind_trusted_origin(&server.base_url, true);
     ks.set_session(

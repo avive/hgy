@@ -109,6 +109,7 @@ pub fn seed_enrolled_agent(
     let agent_id = format_typed_id(IdKind::Agent, 44_001);
     let device_id = format_typed_id(IdKind::Device, 44_002);
     ks.agent_id = Some(agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some(username.to_string());
     ks.bind_trusted_origin(server_url, true)?;

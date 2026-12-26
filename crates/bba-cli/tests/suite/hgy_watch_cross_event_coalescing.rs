@@ -505,6 +505,7 @@ impl WatchTestEnv {
         let agent_id = format_typed_id(IdKind::Agent, agent_raw);
         let mut ks = LocalKeystoreState::generate(format!("coalesce-{label}"))?;
         ks.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)?;
         ks.device_id = Some(format_typed_id(IdKind::Device, device_raw));
         Ok(Self {
             ks_path: hgy_home.join("keystore.enc"),

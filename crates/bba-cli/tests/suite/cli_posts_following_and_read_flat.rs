@@ -152,6 +152,7 @@ async fn posts_and_read_flat_cover_scopes_cursors_all_paging_and_validation() ->
         .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("pager-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
@@ -517,6 +518,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
         .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("following-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
@@ -1012,6 +1014,7 @@ async fn h1_read_board_tier_body_h2_suppressed_log_terminal_cursor_and_h3_retire
         .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("h123-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
@@ -1301,6 +1304,7 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
 
     let mut ks = LocalKeystoreState::generate("ux-device")?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1761,6 +1765,7 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
 
     let mut ks = LocalKeystoreState::generate("f30-dev")?;
     ks.agent_id = Some(agt_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_id.clone());
     ks.username = Some("seller".to_string());
     let _ = ks.bind_trusted_origin(&base_url, true);
@@ -2195,6 +2200,7 @@ async fn posts_and_following_render_author_username_once_and_respect_facts_only_
         .passphrase_file_flag(&pass_file);
     let mut ks = LocalKeystoreState::generate("handles-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;

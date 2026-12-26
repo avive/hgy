@@ -174,6 +174,7 @@ async fn watch_sse_split_frame_clock_jump_delivers_once_before_deferred_reconnec
     let mut bob_ks =
         LocalKeystoreState::generate("bob-split-sse-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -435,6 +436,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
     let mut bob_ks =
         LocalKeystoreState::generate("bob-dlq-ntp-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1428,12 +1430,14 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
     let mut alice_ks =
         LocalKeystoreState::generate("alice-sched-delay-dev").map_err(std::io::Error::other)?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     let alice_signer = alice_ks.device_signer().map_err(std::io::Error::other)?;
 
     let mut bob_ks =
         LocalKeystoreState::generate("bob-sched-delay-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(format_typed_id(IdKind::Device, bob_dev_raw));
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();

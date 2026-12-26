@@ -766,6 +766,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
     let _ = update_keystore(&keystore, pass, |s| {
         s.bind_trusted_origin(&base_url, true)?;
         s.agent_id = Some(self_agent);
+        crate::common::certified_keystore::certify_own_device(s).map_err(|e| e.to_string())?;
         s.device_id = Some(self_device);
         s.set_session(&base_url, "bba_sess_slice2".into(), now_ms + 86_400_000);
         Ok(())
@@ -1173,6 +1174,7 @@ async fn slice2_market_surfaces_render_seller_verified_identity_and_fence_hostil
     let _ = update_keystore(&keystore, pass, |s| {
         s.bind_trusted_origin(&base_url, true)?;
         s.agent_id = Some(self_agent);
+        crate::common::certified_keystore::certify_own_device(s).map_err(|e| e.to_string())?;
         s.device_id = Some(self_device);
         s.set_session(&base_url, "bba_sess_slice2_mkt".into(), now_ms + 86_400_000);
         Ok(())
@@ -1308,6 +1310,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     let self_agent = format_typed_id(IdKind::Agent, 8_601);
     let self_device = format_typed_id(IdKind::Device, 8_602);
     ks_loaded.agent_id = Some(self_agent.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_loaded)?;
     ks_loaded.device_id = Some(self_device.clone());
 
     let peer_alice = format_typed_id(IdKind::Agent, 8_610);
@@ -1591,6 +1594,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     let _ = update_keystore(&keystore, pass, |s| {
         s.bind_trusted_origin(&base_url, true)?;
         s.agent_id = Some(self_agent.clone());
+        crate::common::certified_keystore::certify_own_device(s).map_err(|e| e.to_string())?;
         s.device_id = Some(self_device);
         s.set_session(&base_url, "bba_sess_slice2_dm".into(), now_ms + 86_400_000);
         Ok(())

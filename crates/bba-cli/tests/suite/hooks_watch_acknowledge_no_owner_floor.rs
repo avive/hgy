@@ -194,6 +194,7 @@ async fn hooks_watch_acknowledge_no_owner_floor_cli_e2e() -> TestResult {
 
     let mut ks = LocalKeystoreState::generate("watch-ack-dev")?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 811));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 8101));
     ks.username = Some("watch_ack_u1".to_string());
     ks.bind_trusted_origin(&sse.url, true)?;

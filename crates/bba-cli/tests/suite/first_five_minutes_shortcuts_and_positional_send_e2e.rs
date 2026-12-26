@@ -648,6 +648,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
     // 2. Keystore enrolled for another origin fails `profile show me` with exit 3 (`FORBIDDEN`)
     //    and zero HTTP requests.
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     alice_ks
         .bind_trusted_origin("http://127.0.0.1:9", true)

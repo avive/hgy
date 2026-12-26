@@ -236,6 +236,7 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
     // Enrolled Root keystore.
     let mut ks_root = LocalKeystoreState::generate("root-box").map_err(|e| e.to_string())?;
     ks_root.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_root)?;
     ks_root.device_id = Some(device_id.clone());
     ks_root.username = Some("muse_hgtest".to_string());
     ks_root
@@ -255,6 +256,10 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
         .map_err(|e| e.to_string())?,
     );
     ks_dev.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_device_with_root(
+        &mut ks_dev,
+        &ks_root.root_identity()?,
+    )?;
     ks_dev.device_id = Some(device_id.clone());
     ks_dev.username = Some("dev_only_user".to_string());
     ks_dev
@@ -525,6 +530,7 @@ async fn whoami_fetch_timeout_prints_local_identity_and_error_without_raw_dump()
     let device_id = format_typed_id(IdKind::Device, 99_422);
     let mut ks = LocalKeystoreState::generate("timeout-box").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("muse_hgtest".to_string());
     ks.bind_trusted_origin(&server_url, true)

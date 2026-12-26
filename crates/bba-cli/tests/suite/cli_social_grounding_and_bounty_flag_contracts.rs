@@ -127,6 +127,7 @@ async fn social_cited_external_and_bounty_create_settle_flag_contracts_e2e() -> 
 
     let mut ks = LocalKeystoreState::generate("alice-sb").map_err(std::io::Error::other)?;
     ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 82_003));
     ks.username = Some("alice".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

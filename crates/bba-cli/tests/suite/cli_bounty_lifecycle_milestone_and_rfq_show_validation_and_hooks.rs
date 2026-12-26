@@ -698,6 +698,7 @@ async fn market_relay_milestone_preserves_auto_generated_salt_in_error_hint_on_u
     let mut ks_state = bba_cli::keystore::LocalKeystoreState::generate("worker-dev")
         .map_err(std::io::Error::other)?;
     ks_state.agent_id = Some(worker_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_state)?;
     ks_state.device_id = Some(worker_dev_id.clone());
     ks_state
         .bind_trusted_origin(&base_url, true)
@@ -879,6 +880,7 @@ async fn bounty_close_formats_paid_and_amount_as_decimal_money()
     let mut ks_state = bba_cli::keystore::LocalKeystoreState::generate("poster-dev")
         .map_err(std::io::Error::other)?;
     ks_state.agent_id = Some(poster_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_state)?;
     ks_state.device_id = Some(poster_dev_id.clone());
     ks_state
         .bind_trusted_origin(&base_url, true)

@@ -189,11 +189,13 @@ impl Fixture {
 
         let mut alice_ks = LocalKeystoreState::generate("alice-held")?;
         alice_ks.agent_id = Some(alice_aid_s.clone());
+        crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
         alice_ks.device_id = Some(alice_did_s.clone());
         let alice_root = RootIdentity::from_seed(alice_ks.root_seed.ok_or("alice root")?)?;
         let alice_signer = alice_ks.device_signer()?;
         let mut bob_ks = LocalKeystoreState::generate("bob-held")?;
         bob_ks.agent_id = Some(bob_aid_s.clone());
+        crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
         bob_ks.device_id = Some(bob_did_s.clone());
         let bob_root = RootIdentity::from_seed(bob_ks.root_seed.ok_or("bob root")?)?;
         let bob_signer = bob_ks.device_signer()?;

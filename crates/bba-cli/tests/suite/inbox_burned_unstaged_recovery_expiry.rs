@@ -139,6 +139,8 @@ async fn unstaged_burned_recovery_row_honors_the_burned_clamp_at_read_time() {
     let now = now_unix_ms();
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").expect("generate keystore");
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)
+        .expect("a certificate for the test keystore");
     bob_ks.device_id = Some(bob_dev.clone());
     bob_ks
         .bind_trusted_origin(&base_url, true)

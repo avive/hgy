@@ -518,12 +518,14 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
 
     let mut alice_ks = LocalKeystoreState::generate("alice")?;
     alice_ks.agent_id = Some(alice_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did_str.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root seed"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob")?;
     bob_ks.agent_id = Some(bob_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did_str.clone());
     let bob_signer = bob_ks.device_signer()?;
 

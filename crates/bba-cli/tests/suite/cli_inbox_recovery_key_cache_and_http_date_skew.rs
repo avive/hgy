@@ -799,6 +799,7 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
 
     let mut bob_ks = LocalKeystoreState::generate("bob-skew-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1159,6 +1160,7 @@ async fn cli_dm_read_skewed_http_date_preserves_cached_and_recovered_mls_message
     let mut bob_ks =
         LocalKeystoreState::generate("bob-dm-skew-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
@@ -1623,6 +1625,7 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
 
     let mut bob_ks = LocalKeystoreState::generate("bob-ntp-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
 
@@ -1941,6 +1944,7 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
     let mut bob_ks =
         LocalKeystoreState::generate("bob-delay-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;

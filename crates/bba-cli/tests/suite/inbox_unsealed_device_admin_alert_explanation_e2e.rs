@@ -88,10 +88,12 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
 
     let mut ks_dev1 = LocalKeystoreState::generate("laptop-1").map_err(std::io::Error::other)?;
     ks_dev1.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_dev1)?;
     ks_dev1.device_id = Some(dev1_id.clone());
 
     let mut ks_dev2 = LocalKeystoreState::generate("worker-2").map_err(std::io::Error::other)?;
     ks_dev2.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_dev2)?;
     ks_dev2.device_id = Some(dev2_id.clone());
 
     // Build sealed inbox fixtures.

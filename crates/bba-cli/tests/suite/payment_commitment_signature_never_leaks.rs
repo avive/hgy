@@ -206,6 +206,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     bob_ks.username = Some("bob".to_string());
     let bob_signer = bob_ks.device_signer().map_err(|e| e.to_string())?;

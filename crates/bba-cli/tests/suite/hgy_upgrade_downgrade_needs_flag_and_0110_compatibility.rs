@@ -319,6 +319,7 @@ async fn hgy_upgrade_0110_binary_production_state_roundtrip() -> TestResult {
     let mut loaded_ks = bba_cli::keystore::load_keystore(&ks_0110, pass)?;
     loaded_ks.bind_trusted_origin("https://hyperground.net", true)?;
     loaded_ks.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 77_001));
+    crate::common::certified_keystore::certify_own_device(&mut loaded_ks)?;
     loaded_ks.device_id = Some(bba_proto::format_typed_id(
         bba_proto::IdKind::Device,
         88_002,

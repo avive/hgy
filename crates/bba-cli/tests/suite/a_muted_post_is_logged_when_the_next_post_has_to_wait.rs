@@ -39,6 +39,7 @@ async fn a_muted_post_is_logged_when_the_next_post_has_to_wait() -> TestResult {
     let now_ms = now_unix_ms();
     let mut ks = LocalKeystoreState::generate("muted-before-waiting")?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.bind_trusted_origin(&server_url, true)?;
     ks.set_session(

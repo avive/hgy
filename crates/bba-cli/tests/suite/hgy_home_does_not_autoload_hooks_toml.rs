@@ -78,6 +78,7 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
     let agent_id = format_typed_id(IdKind::Agent, 32_001);
     let device_id = format_typed_id(IdKind::Device, 32_002);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     ks.username = Some("hgy_32_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

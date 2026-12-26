@@ -265,6 +265,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     });
 
     sender_ks.agent_id = Some(self_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut sender_ks)?;
     sender_ks.device_id = Some(self_dev_id.clone());
     // Deliberately bind keystore to a DIFFERENT origin first so untrusted-origin checks fire
     // before any accountless `GET /v1/agents/@alice` lookup.

@@ -962,6 +962,7 @@ async fn hgy_cli_preserves_at_prefixed_username_opaque_cursors_and_lenient_non_c
     // Deliberately store a legacy short agent_id (`agt_1`) in the keystore to prove non-CLI
     // persisted identity data stays on lenient decoding.
     ks.agent_id = Some("agt_1".to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_canon);
     let _ = ks.bind_trusted_origin(&server_url, true);
     ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);

@@ -61,6 +61,7 @@ impl Machine {
     fn sign_up(&self) -> Result<LocalKeystoreState, String> {
         update_keystore(&self.keystore, PASSPHRASE.as_bytes(), |ks| {
             ks.agent_id = Some(format_typed_id(IdKind::Agent, 77_001));
+            crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
             ks.device_id = Some(format_typed_id(IdKind::Device, 77_002));
             ks.username = Some("first_agent".to_string());
             Ok(())

@@ -267,6 +267,7 @@ fn write_keystore(home: &Path, self_agent: &str, origin: &str) -> TestResult {
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("min-rep-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(self_agent.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(bba_proto::format_typed_id(
         bba_proto::IdKind::Device,
         77_001,

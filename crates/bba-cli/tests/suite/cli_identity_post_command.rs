@@ -168,6 +168,7 @@ async fn hgy_identity_post_help_and_local_validation_fail_closed_before_http() -
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 6_101));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 6_102));
         state.set_session(&base_url, "bba_sess_post_guards".into(), future_exp);
         Ok(())
@@ -589,6 +590,7 @@ async fn hgy_identity_post_website_json_includes_meta_tag_url_and_placement() ->
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 6_351));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 6_352));
         state.set_session(&base_url, "bba_sess_web_json".into(), now + 900_000);
         Ok(())
@@ -1057,6 +1059,7 @@ async fn hgy_identity_post_start_and_check_verify_sigs_results_fences_and_errors
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_post_flow".into(), now + 900_000);
         Ok(())
@@ -1780,6 +1783,7 @@ async fn hgy_identity_post_check_waits_past_default_fifteen_second_timeout() -> 
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 6_301));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 6_302));
         state.set_session(&base_url, "bba_sess_post_slow".into(), now + 900_000);
         Ok(())
@@ -2018,6 +2022,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     let _ = update_keystore(&abs_ks, pass_secret.as_bytes(), |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 6_401));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 6_402));
         state.set_session(&base_url, "bba_sess_globals".into(), now + 900_000);
         Ok(())
@@ -2385,6 +2390,7 @@ async fn hgy_identity_post_repeats_global_flags_and_keeps_short_command_without_
     let _ = update_keystore(&default_ks, b"default-origin-pass", |state| {
         state.bind_trusted_origin("https://hyperground.net", true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 6_405));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 6_406));
         state.set_session(
             "https://hyperground.net",

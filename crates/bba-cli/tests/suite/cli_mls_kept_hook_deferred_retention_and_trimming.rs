@@ -29,6 +29,7 @@ fn fresh_state(
     let agent = format_typed_id(IdKind::Agent, 7101);
     let device = format_typed_id(IdKind::Device, 7102);
     ks.agent_id = Some(agent.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device.clone());
     let signer = ks.device_signer()?;
     let path = dir.join("mls-state.enc");

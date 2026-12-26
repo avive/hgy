@@ -1008,6 +1008,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
     let _ = update_keystore(&ks_path, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(self_agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &server_url,
@@ -1816,6 +1817,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
     let _ = update_keystore(&ks_path, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(&srv_a, true)?;
         ks.agent_id = Some(self_agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &srv_a,
@@ -1976,6 +1978,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
     let _ = update_keystore(&ks_path_b, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(&srv_b, true)?;
         ks.agent_id = Some(self_agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &srv_b,
@@ -2086,12 +2089,14 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
 
     let mut alice_ks = LocalKeystoreState::generate("alice-timer-dev")?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root seed"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-timer-dev")?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_signer = bob_ks.device_signer()?;
 

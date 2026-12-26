@@ -330,6 +330,7 @@ async fn hgy_identity_domain_list_remove_find_and_help_cover_slice1() -> TestRes
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_identity_mock".into(), future_exp);
         Ok(())
@@ -875,6 +876,7 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_alerts_mock".into(), future_exp);
         Ok(())
@@ -1046,6 +1048,7 @@ async fn hgy_identity_domain_wait_single_deadline_and_in_flight_uncertainty() ->
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_wait_deadline".into(), future_exp);
         Ok(())

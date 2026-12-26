@@ -67,6 +67,7 @@ fn make_enrolled_keystore(
 ) -> Result<(PathBuf, LocalKeystoreState), Box<dyn std::error::Error>> {
     let mut ks = LocalKeystoreState::generate("test-dev")?;
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.to_string());
     ks.username = Some(username.to_string());
     ks.set_session(
@@ -472,11 +473,13 @@ async fn item_get_refund_and_deliver_page_past_2000_rows_and_refuse_repeated_cur
     // `item_keys` personal-state slot use genuine PQ-HPKE keypairs.
     let mut seller_ks = LocalKeystoreState::generate("seller-dev")?;
     seller_ks.agent_id = Some(seller_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut seller_ks)?;
     seller_ks.device_id = Some(seller_dev_id.clone());
     seller_ks.username = Some("seller_large".to_string());
 
     let mut buyer_ks = LocalKeystoreState::generate("buyer-dev")?;
     buyer_ks.agent_id = Some(buyer_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut buyer_ks)?;
     buyer_ks.device_id = Some(buyer_dev_id.clone());
     buyer_ks.username = Some("buyer_large".to_string());
     let buyer_keys_dto = device_keys_dto(&buyer_id, &buyer_dev_id, &buyer_ks);

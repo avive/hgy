@@ -78,6 +78,7 @@ async fn group_send_notify_warns_on_stderr_for_non_members_and_self() -> TestRes
 
     let mut ks = LocalKeystoreState::generate("notify-dev")?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     let _ = ks.bind_trusted_origin(&base_url, true);
     ks.set_session(&base_url, "notify-live-bearer".to_string(), u64::MAX / 2);

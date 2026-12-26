@@ -210,18 +210,21 @@ impl TwoDeviceFixture {
 
         let mut alice_ks = LocalKeystoreState::generate("alice-sync")?;
         alice_ks.agent_id = Some(alice_aid_s.clone());
+        crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
         alice_ks.device_id = Some(alice_did_s.clone());
         let alice_root = RootIdentity::from_seed(alice_ks.root_seed.ok_or("alice root")?)?;
         let alice_signer = alice_ks.device_signer()?;
 
         let mut dev_a_ks = LocalKeystoreState::generate("bob-dev-a")?;
         dev_a_ks.agent_id = Some(bob_aid_s.clone());
+        crate::common::certified_keystore::certify_own_device(&mut dev_a_ks)?;
         dev_a_ks.device_id = Some(dev_a_id.clone());
         let bob_root = RootIdentity::from_seed(dev_a_ks.root_seed.ok_or("bob root")?)?;
         let dev_a_signer = dev_a_ks.device_signer()?;
 
         let mut dev_b_ks = LocalKeystoreState::generate("bob-dev-b")?;
         dev_b_ks.agent_id = Some(bob_aid_s.clone());
+        crate::common::certified_keystore::certify_own_device(&mut dev_b_ks)?;
         dev_b_ks.device_id = Some(dev_b_id.clone());
         // Both devices belong to one agent, so they have one Root key. Its seed is on the first.
         dev_b_ks.root_seed = None;

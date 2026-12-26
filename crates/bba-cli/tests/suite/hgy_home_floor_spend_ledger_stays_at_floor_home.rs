@@ -115,6 +115,7 @@ async fn hgy_home_floor_spend_ledger_stays_at_passwd_home_across_hgy_home_rotati
     let post_id = format_typed_id(IdKind::Post, 34_001);
     let mut ks = LocalKeystoreState::generate("floor-ledger-dev")?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 34_002));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 34_003));
     ks.username = Some("hgy_34_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

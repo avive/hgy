@@ -346,6 +346,7 @@ async fn group_sync_mls_non_owner_404_never_puts_and_hints_group_join()
     let _ = update_keystore(&ks_path, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(applicant_agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &server_url,

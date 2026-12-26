@@ -361,6 +361,7 @@ async fn account_floor_override_narrowing_and_pre_delete_hook_verdicts_and_priva
     let agent_id = bba_proto::format_typed_id(bba_proto::IdKind::Agent, 777);
     let device_id = bba_proto::format_typed_id(bba_proto::IdKind::Device, 888);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("alice_del".to_string());
 

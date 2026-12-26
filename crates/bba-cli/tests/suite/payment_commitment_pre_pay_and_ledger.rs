@@ -204,6 +204,7 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
 
     let mut alice_ks = LocalKeystoreState::generate("alice-dev").map_err(|e| e.to_string())?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     alice_ks.username = Some("alice".to_string());
     let alice_signer = alice_ks.device_signer().map_err(|e| e.to_string())?;
@@ -811,12 +812,14 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
 
     let mut alice_ks = LocalKeystoreState::generate("alice-dev").map_err(|e| e.to_string())?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     alice_ks.username = Some("alice".to_string());
     let alice_signer = alice_ks.device_signer().map_err(|e| e.to_string())?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(format_typed_id(IdKind::Device, bob_dev_raw));
     let bob_signer = bob_ks.device_signer().map_err(|e| e.to_string())?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();

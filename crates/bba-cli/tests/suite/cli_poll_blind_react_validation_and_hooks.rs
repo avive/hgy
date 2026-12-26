@@ -921,6 +921,7 @@ async fn poll_vote_text_choice_resolution_and_poll_show_title_fallback()
     let pass = "strong-passphrase-poll-choice-test";
     let mut ks = LocalKeystoreState::generate("poll-choice-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, 99_001));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 99_002));
     ks.bind_trusted_origin(&server_url, false)
         .map_err(|e| e.to_string())?;

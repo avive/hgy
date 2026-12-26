@@ -217,6 +217,7 @@ async fn init_bound_keystore(
     update_keystore(keystore, passphrase, |ks| {
         ks.bind_trusted_origin(server_url, true)?;
         ks.agent_id = Some(agent_id.to_string());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.to_string());
         ks.username = Some("walker_d8".to_string());
         ks.set_session(

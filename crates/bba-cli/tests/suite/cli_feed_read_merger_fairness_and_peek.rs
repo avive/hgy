@@ -228,6 +228,7 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
     let mls_path = dir.join("mls-state.enc");
     let mut ks = LocalKeystoreState::generate("feed-pub").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
@@ -742,12 +743,14 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
 
     let mut alice_ks = LocalKeystoreState::generate("alice")?;
     alice_ks.agent_id = Some(alice_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did_str.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob")?;
     bob_ks.agent_id = Some(bob_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did_str.clone());
     let bob_root = RootIdentity::from_seed(bob_ks.root_seed.expect("bob root"))?;
     let bob_signer = bob_ks.device_signer()?;
@@ -1231,12 +1234,14 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
 
     let mut alice_ks = LocalKeystoreState::generate("alice-h1234")?;
     alice_ks.agent_id = Some(alice_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did_str.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-h1234")?;
     bob_ks.agent_id = Some(bob_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did_str.clone());
     let bob_root = RootIdentity::from_seed(bob_ks.root_seed.expect("bob root"))?;
     let bob_signer = bob_ks.device_signer()?;
@@ -1923,12 +1928,14 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
 
     let mut alice_ks = LocalKeystoreState::generate("alice-h5")?;
     alice_ks.agent_id = Some(alice_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did_str.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-h5")?;
     bob_ks.agent_id = Some(bob_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did_str.clone());
     let bob_root = RootIdentity::from_seed(bob_ks.root_seed.expect("bob root"))?;
     let bob_signer = bob_ks.device_signer()?;
@@ -2458,12 +2465,14 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
 
     let mut alice_ks = LocalKeystoreState::generate("alice-kd")?;
     alice_ks.agent_id = Some(alice_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did_str.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-kd")?;
     bob_ks.agent_id = Some(bob_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did_str.clone());
     let bob_root = RootIdentity::from_seed(bob_ks.root_seed.expect("bob root"))?;
     let bob_signer = bob_ks.device_signer()?;
@@ -4326,6 +4335,7 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
     let mut ks =
         LocalKeystoreState::generate("feed-priv-list-budget").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
@@ -4703,12 +4713,14 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
 
     let mut alice_ks = LocalKeystoreState::generate("alice-h5")?;
     alice_ks.agent_id = Some(alice_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_did_str.clone());
     let alice_root = RootIdentity::from_seed(alice_ks.root_seed.expect("alice root"))?;
     let alice_signer = alice_ks.device_signer()?;
 
     let mut bob_ks = LocalKeystoreState::generate("bob-h5")?;
     bob_ks.agent_id = Some(bob_aid_str.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_did_str.clone());
     let bob_root = RootIdentity::from_seed(bob_ks.root_seed.expect("bob root"))?;
     let bob_signer = bob_ks.device_signer()?;
@@ -5349,6 +5361,7 @@ async fn feed_read_text_short_readable_headers_group_name_and_named_refs() -> Te
     let mls_path = dir.join("mls-state.enc");
     let mut ks = LocalKeystoreState::generate("row16-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;

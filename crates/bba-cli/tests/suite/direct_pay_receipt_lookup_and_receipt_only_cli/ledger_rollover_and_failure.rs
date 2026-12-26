@@ -54,6 +54,7 @@ async fn headerless_dm_refund_and_settle_choose_command_specific_tx_hash_fallbac
 
     let mut ks = LocalKeystoreState::generate("l3-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("l3_agent".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -293,6 +294,7 @@ async fn post_200_spend_ledger_write_failure_preserves_receipt_evidence_for_dm_a
 
     let mut ks = LocalKeystoreState::generate("m2-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("m2_payer".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -699,6 +701,7 @@ async fn spend_ledger_reconciles_across_utc_month_rollover_without_double_chargi
 
     let mut ks = LocalKeystoreState::generate("m3-e2e-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("m3_payer".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

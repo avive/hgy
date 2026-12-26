@@ -109,6 +109,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
     let mut alice_ks =
         LocalKeystoreState::generate("alice-row3a-dev").map_err(std::io::Error::other)?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     let alice_signer = alice_ks.device_signer().map_err(std::io::Error::other)?;
 

@@ -53,6 +53,7 @@ async fn receipt_lookup_requires_parsed_api_404_not_found_before_fresh_payment()
 
     let mut ks = LocalKeystoreState::generate("m5-dev").map_err(|e| e.to_string())?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("m5_payer".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -383,6 +384,7 @@ async fn receipt_lookup_and_stream_resolve_ignore_auth_ceremony_404_not_found()
     let write_ks = |with_session: bool| -> Result<(), Box<dyn std::error::Error>> {
         let mut ks = LocalKeystoreState::generate("m1-dev").map_err(|e| e.to_string())?;
         ks.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)?;
         ks.device_id = Some(device_id.clone());
         ks.username = Some("m1_payer".to_string());
         let _ = ks.bind_trusted_origin(&server_url, true);

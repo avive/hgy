@@ -169,6 +169,7 @@ async fn rfq_watch_add_and_saved_search_add_report_already_open_matches() -> Tes
         .as_millis() as u64;
     let mut ks = LocalKeystoreState::generate("m2-test")?;
     ks.agent_id = Some(self_agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_id);
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;
@@ -1005,6 +1006,7 @@ async fn rfq_watch_and_saved_search_add_text_reminders_preserve_caller_global_fl
         .as_millis() as u64;
     let mut ks = LocalKeystoreState::generate("m2-globals")?;
     ks.agent_id = Some(self_agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_id);
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;

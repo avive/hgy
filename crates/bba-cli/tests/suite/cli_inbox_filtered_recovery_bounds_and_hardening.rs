@@ -1315,6 +1315,8 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         let mut sub_ks =
             bba_cli::keystore::LocalKeystoreState::generate("watch-replay-dev").expect("gen ks");
         sub_ks.agent_id = Some(agent.to_string());
+        crate::common::certified_keystore::certify_own_device(&mut sub_ks)
+            .expect("a certificate for the test keystore");
         sub_ks.device_id = Some(device.to_string());
         sub_ks
             .bind_trusted_origin("http://127.0.0.1:9", true)
@@ -1565,6 +1567,7 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("full256-dev")
         .map_err(std::io::Error::other)?;
     ks.agent_id = Some(agent.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device.clone());
     ks.bind_trusted_origin(&base_url, true)
         .map_err(std::io::Error::other)?;

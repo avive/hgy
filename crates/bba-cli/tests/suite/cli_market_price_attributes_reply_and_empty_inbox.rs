@@ -173,6 +173,7 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
     let ks_path = dir.join("seller-ks.enc");
     let mut seller_ks = LocalKeystoreState::generate("seller-dev")?;
     seller_ks.agent_id = Some(seller_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut seller_ks)?;
     seller_ks.device_id = Some(seller_dev_id.clone());
     seller_ks.bind_trusted_origin(&base_url, true)?;
     seller_ks.set_session(
@@ -1603,6 +1604,7 @@ async fn rfq_post_remote_default_place_and_bare_flag() -> TestResult {
 
     let mut ks = LocalKeystoreState::generate("rfq-remote-test")?;
     ks.agent_id = Some(buyer_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_id);
     ks.username = Some("buyer".to_string());
     ks.bind_trusted_origin(&base_url, true)?;

@@ -375,6 +375,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     let bob_dev_id = format_typed_id(IdKind::Device, 99_202);
     let mut bob_ks = LocalKeystoreState::generate("bob-r40-e2e").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;

@@ -242,6 +242,7 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
 
     let mut alice_ks = LocalKeystoreState::generate("alice-3d").map_err(std::io::Error::other)?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     alice_ks.username = Some("alice".to_string());
     let _ = alice_ks.bind_trusted_origin(&base_url, true);
@@ -1479,6 +1480,7 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
     let make_enrolled_ks = |path: &Path| -> Result<(), Box<dyn std::error::Error>> {
         let mut ks = LocalKeystoreState::generate("alice-dev").map_err(std::io::Error::other)?;
         ks.agent_id = Some(alice_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)?;
         ks.device_id = Some(alice_dev_id.clone());
         ks.username = Some("alice".to_string());
         let _ = ks.bind_trusted_origin(&base_url, true);

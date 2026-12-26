@@ -577,6 +577,8 @@ fn group_link_local_derivation_rule_check_and_join_proof_verification() {
     assert_eq!(unenrolled_err.body.code, ErrorCode::Unauthorized);
 
     ks.agent_id = Some(format_typed_id(IdKind::Agent, joiner_agent_id));
+    crate::common::certified_keystore::certify_own_device(&mut ks)
+        .expect("a certificate for the test keystore");
     ks.device_id = Some(format_typed_id(IdKind::Device, joiner_device_id));
     let joiner_identity = AgentIdentity::of(
         joiner_agent_id,

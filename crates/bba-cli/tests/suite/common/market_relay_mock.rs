@@ -162,6 +162,7 @@ pub async fn create_enrolled_device_fixture(
     let uname_clone = username.to_string();
     update_keystore(&keystore_path, TEST_PASSPHRASE.as_bytes(), |ks| {
         ks.agent_id = Some(agt_clone);
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(dev_clone);
         ks.username = Some(uname_clone);
         Ok(())

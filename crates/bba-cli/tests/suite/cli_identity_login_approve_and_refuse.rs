@@ -154,6 +154,8 @@ impl WaitHarness {
         let _ = update_keystore(&keystore, passphrase, |state| {
             state.bind_trusted_origin(&base_url, true)?;
             state.agent_id = Some(format_typed_id(IdKind::Agent, 7_401));
+            crate::common::certified_keystore::certify_own_device(state)
+                .map_err(|e| e.to_string())?;
             state.device_id = Some(format_typed_id(IdKind::Device, 7_402));
             state.set_session(&base_url, "bba_sess_cli1".into(), future_exp);
             Ok(())
@@ -601,6 +603,7 @@ async fn hgy_identity_login_strips_at_once_validates_inputs_and_handles_approve_
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_login_mock".into(), future_exp);
         Ok(())
@@ -997,6 +1000,7 @@ async fn hgy_identity_login_wait_streams_link_to_stderr_and_recovers_after_trans
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_login_wait".into(), future_exp);
         Ok(())
@@ -1146,6 +1150,7 @@ async fn hgy_identity_login_approve_and_refuse_fail_closed_when_provider_unconfi
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(device_id.clone());
         state.set_session(&base_url, "bba_sess_login_off".into(), future_exp);
         Ok(())
@@ -1703,6 +1708,7 @@ async fn hgy_identity_login_wait_honors_server_date_expiry_and_bounded_keystore_
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 7_501));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 7_502));
         state.set_session(&base_url, "bba_sess_clock".into(), now + 900_000);
         Ok(())
@@ -2382,6 +2388,7 @@ async fn hgy_identity_answer_recovers_uncertain_refuse_stale_re_sign_and_expired
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 7_601));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 7_602));
         state.set_session(&base_url, "bba_sess_rec".into(), now + 900_000);
         Ok(())
@@ -2875,6 +2882,7 @@ async fn hgy_identity_login_reports_renewal_vs_replacement_and_guards_account_in
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 7_701));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 7_702));
         state.set_session(&base_url, "bba_sess_ux".into(), now + 900_000);
         Ok(())
@@ -3175,6 +3183,7 @@ async fn hgy_identity_refuse_timeout_and_waiting_never_advise_approve() -> TestR
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 7_801));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 7_802));
         state.set_session(&base_url, "bba_sess_ref_hints".into(), now + 900_000);
         Ok(())
@@ -3464,6 +3473,7 @@ async fn hgy_identity_login_enforces_aggregate_deadline_and_flushes_link_before_
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 7_811));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 7_812));
         state.set_session(&base_url, "bba_sess_dl".into(), now + 900_000);
         Ok(())
@@ -4346,6 +4356,7 @@ async fn hgy_identity_answer_backs_off_on_repeated_classifier_unavailable_and_re
     let _ = update_keystore(&keystore, passphrase, |state| {
         state.bind_trusted_origin(&base_url, true)?;
         state.agent_id = Some(format_typed_id(IdKind::Agent, 7_821));
+        crate::common::certified_keystore::certify_own_device(state).map_err(|e| e.to_string())?;
         state.device_id = Some(format_typed_id(IdKind::Device, 7_822));
         state.set_session(&base_url, "bba_sess_gate503".into(), now + 900_000);
         Ok(())

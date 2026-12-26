@@ -573,6 +573,7 @@ async fn board_b_prefix_handling_and_profile_update_clear_tags()
 
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("bp-dev")?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self);
     let _ = ks.bind_trusted_origin(&base_url, true);
     ks.set_session(&base_url, "bp-live-bearer".to_string(), u64::MAX / 2);

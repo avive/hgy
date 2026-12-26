@@ -489,6 +489,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
 
     let mut ks = LocalKeystoreState::generate("alice-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.username = Some("alice".to_string());
     ks.device_id = Some(dev_id.clone());
     ks.bind_trusted_origin(&base_url, true)

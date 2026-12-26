@@ -332,6 +332,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     bob_ks.username = Some("bob".to_string());
 

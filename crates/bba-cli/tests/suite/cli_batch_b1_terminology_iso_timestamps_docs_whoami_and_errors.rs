@@ -296,6 +296,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
     // auth commands hit the target read endpoints directly.
     let mut ks_root = load_keystore(&ks_root_path, b"batch-b1-pass")?;
     ks_root.agent_id = Some(agt_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks_root)?;
     ks_root.device_id = Some(dev_id.clone());
     ks_root.set_session(
         &server_url,

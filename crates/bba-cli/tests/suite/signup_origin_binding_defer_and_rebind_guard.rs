@@ -756,6 +756,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let _ = update_keystore(&ks_c, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(bound_other, true)?;
         ks.agent_id = Some(agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(dev_id.clone());
         Ok(())
     })
@@ -844,6 +845,7 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
     let _ = update_keystore(&ks_race, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(bound_other, true)?;
         ks.agent_id = Some(race_agent.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(race_dev.clone());
         Ok(())
     })

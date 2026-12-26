@@ -56,6 +56,7 @@ fn seed_enrolled_keystore(
 ) -> TestResult {
     let mut ks = LocalKeystoreState::generate("terms-dev").map_err(std::io::Error::other)?;
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.to_string());
     ks.username = Some("alice".to_string());
     ks.bind_trusted_origin(server_url, true)

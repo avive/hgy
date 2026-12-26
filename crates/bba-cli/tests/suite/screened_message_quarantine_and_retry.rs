@@ -215,6 +215,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     bob_ks.username = Some("bob".to_string());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;

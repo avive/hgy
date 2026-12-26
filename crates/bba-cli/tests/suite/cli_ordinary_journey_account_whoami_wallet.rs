@@ -161,6 +161,7 @@ async fn whoami_and_profile_wallet_clear_and_account_delete_help()
     });
 
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("juniper_dev".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);
@@ -379,6 +380,7 @@ async fn account_delete_step1_prints_exact_next_command_and_step2_requires_email
     });
 
     ks.agent_id = Some(agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("juniper_del".to_string());
     let _ = ks.bind_trusted_origin(&server_url, true);

@@ -1309,6 +1309,7 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
     );
     let mut ks = bba_cli::keystore::load_keystore(&ks0_path, PASS.as_bytes())?;
     ks.agent_id = Some(format_typed_id(IdKind::Agent, alice_raw));
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, alice_dev_raw));
     let (ks0_path, pass_path) = repin_and_save_keystore(&home0, &mut ks, &url, PASS)?;
 

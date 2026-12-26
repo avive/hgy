@@ -235,6 +235,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     let mut ks = LocalKeystoreState::generate("laptop").map_err(|e| e.to_string())?;
     let self_agent = format_typed_id(IdKind::Agent, 100);
     ks.agent_id = Some(self_agent.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 200));
 
     let at_ms = 1_797_868_800_000u64; // 21 Dec 2026
@@ -658,6 +659,7 @@ async fn profile_show_displays_verified_identities_dedups_domain_links_and_rejec
     .await?;
     let mut ks_st = LocalKeystoreState::generate("laptop-st").map_err(|e| e.to_string())?;
     ks_st.agent_id = Some(format_typed_id(IdKind::Agent, 100));
+    crate::common::certified_keystore::certify_own_device(&mut ks_st)?;
     ks_st.device_id = Some(format_typed_id(IdKind::Device, 200));
     ks_st
         .bind_trusted_origin(&st_server.base_url, true)
@@ -708,6 +710,7 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
     let recipient_id = format_typed_id(IdKind::Agent, recipient_raw);
     let recipient_dev_id = format_typed_id(IdKind::Device, 600);
     recipient_ks.agent_id = Some(recipient_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut recipient_ks)?;
     recipient_ks.device_id = Some(recipient_dev_id.clone());
 
     let stranger_verified_raw = 501u64;

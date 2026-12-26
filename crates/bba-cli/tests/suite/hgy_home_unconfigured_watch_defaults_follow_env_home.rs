@@ -285,6 +285,7 @@ async fn hgy_watch_and_no_create_upgrade_with_non_watch_floor_preserve_env_home_
     let agent_id = format_typed_id(IdKind::Agent, 41_101);
     let device_id = format_typed_id(IdKind::Device, 41_102);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("hgy_41_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

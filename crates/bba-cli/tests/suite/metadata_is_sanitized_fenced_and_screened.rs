@@ -263,6 +263,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
 
     let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(std::io::Error::other)?;
     bob_ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut bob_ks)?;
     bob_ks.device_id = Some(bob_dev_id.clone());
     bob_ks.username = Some("bob".to_string());
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;

@@ -449,6 +449,8 @@ async fn more_than_32_burned_from_one_dm_without_mls_state_survives_per_source_c
 
         let mut ks = LocalKeystoreState::generate("bob-over32").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
         ks.bind_trusted_origin(&base_url, true)
             .expect("bind origin");
@@ -614,6 +616,8 @@ async fn global_256_burned_recovery_overflow_pauses_pagination_honest_hint_and_b
 
         let mut ks = LocalKeystoreState::generate("bob-global256").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
         ks.bind_trusted_origin(&base_url, true)
             .expect("bind origin");
@@ -825,6 +829,8 @@ async fn global_256_burned_recovery_overflow_pauses_pagination_honest_hint_and_b
 
         let mut ks = LocalKeystoreState::generate("bob-pipe").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
         ks.bind_trusted_origin(&base_url, true)
             .expect("bind origin");
@@ -912,6 +918,8 @@ async fn plain_text_kept_set_full_surfaces_per_item_error_and_exits_nonzero() {
 
     let mut ks = LocalKeystoreState::generate("bob-kept-full").expect("generate keystore");
     ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)
+        .expect("a certificate for the test keystore");
     ks.device_id = Some(bob_dev_id.clone());
     let alice_signer = RootIdentity::generate().expect("alice signer");
     let bob_signer = ks.device_signer().expect("bob device signer");
@@ -1172,6 +1180,8 @@ async fn muted_dm_burned_flood_exits_zero_and_upgrades_reason_same_ms() {
 
     let mut ks = LocalKeystoreState::generate("bob-muted-flood").expect("generate keystore");
     ks.agent_id = Some(bob_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)
+        .expect("a certificate for the test keystore");
     ks.device_id = Some(bob_dev.clone());
 
     let mut dm_prefs = PersonalDmPrefsStateV1::default();
@@ -1322,6 +1332,8 @@ async fn muted_items_never_evict_unmuted_unstaged_burned_per_source_or_globally(
 
         let mut ks = LocalKeystoreState::generate("bob-prio-src").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
 
         let mut mutes = PersonalMutesStateV1::default();
@@ -1472,6 +1484,8 @@ async fn muted_items_never_evict_unmuted_unstaged_burned_per_source_or_globally(
 
         let mut ks = LocalKeystoreState::generate("bob-prio-global").expect("generate keystore");
         ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut ks)
+            .expect("a certificate for the test keystore");
         ks.device_id = Some(bob_dev.clone());
 
         let mut mutes = PersonalMutesStateV1::default();
@@ -1636,6 +1650,8 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
         let base_url = format!("http://{}", listener.local_addr().expect("addr"));
         let mut bob_ks = LocalKeystoreState::generate("bob-low4").expect("generate keystore");
         bob_ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut bob_ks)
+            .expect("a certificate for the test keystore");
         bob_ks.device_id = Some(bob_dev.clone());
         bob_ks
             .bind_trusted_origin(&base_url, true)
@@ -1750,6 +1766,8 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
         let base_url = format!("http://{}", listener.local_addr().expect("addr"));
         let mut bob_ks = LocalKeystoreState::generate("bob-low3").expect("generate keystore");
         bob_ks.agent_id = Some(bob_id.clone());
+        crate::common::certified_keystore::certify_own_device(&mut bob_ks)
+            .expect("a certificate for the test keystore");
         bob_ks.device_id = Some(bob_dev.clone());
         bob_ks
             .bind_trusted_origin(&base_url, true)

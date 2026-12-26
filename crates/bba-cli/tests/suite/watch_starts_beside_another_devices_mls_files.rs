@@ -130,6 +130,7 @@ async fn watch_skips_another_devices_spool_and_state_and_refuses_the_spool_alone
     let agent_id = format_typed_id(IdKind::Agent, 39_101);
     let mut ks = LocalKeystoreState::generate("watch-this-device")?;
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(format_typed_id(IdKind::Device, 39_102));
     ks.username = Some("hgy_watch_39".to_string());
     ks.bind_trusted_origin(&server_url, true)?;

@@ -223,6 +223,7 @@ async fn seed_registered_keystore_at(
     );
     let mut ks = bba_cli::keystore::load_keystore(ks_path, pass.as_bytes())?;
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.to_string());
     ks.username = Some(username.to_string());
     let _ = ks.bind_trusted_origin(server, true)?;

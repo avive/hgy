@@ -81,6 +81,7 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
     let mut alice_ks =
         LocalKeystoreState::generate("alice-row3b-dev").map_err(std::io::Error::other)?;
     alice_ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id);
     let root_pk = alice_ks
         .root_identity()

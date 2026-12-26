@@ -4500,6 +4500,7 @@ async fn r2_unauthenticated_http_client_guard_and_origin_canonicalization_e2e()
     );
     bba_cli::keystore::update_keystore(&ks_bound_path, b"r2-test-passphrase", |ks| {
         ks.agent_id = Some("agt_0000000000001".to_string());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some("dev_0000000000001".to_string());
         Ok(())
     })?;
@@ -5304,6 +5305,7 @@ async fn server_origin_rejects_paths_dlp_hosts_guards_trust_origin_and_canonical
     );
     bba_cli::keystore::update_keystore(&ks_path, b"origin-test-pass", |ks| {
         ks.agent_id = Some("agt_0000000000001".to_string());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some("dev_0000000000001".to_string());
         Ok(())
     })?;

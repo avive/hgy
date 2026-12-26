@@ -260,6 +260,8 @@ fn setup_enrolled_dir(
 ) -> (LocalKeystoreState, RootIdentity) {
     let mut ks = LocalKeystoreState::generate("test-dev").expect("generate keystore");
     ks.agent_id = Some(agent_id.to_string());
+    crate::common::certified_keystore::certify_own_device(&mut ks)
+        .expect("a certificate for the test keystore");
     ks.device_id = Some(device_id.to_string());
     ks.username = Some("alice".to_string());
     let _ = ks.bind_trusted_origin(ORIGIN, true);

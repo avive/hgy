@@ -315,6 +315,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     let (ks_after, ()) = update_keystore(&ks_path, b"test-pass-12345", |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(sysop_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &server_url,
@@ -543,6 +544,7 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
     let (ks_after, ()) = update_keystore(&ks_path, b"test-pass-12345", |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(sysop_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &server_url,
@@ -897,6 +899,7 @@ async fn group_remove_member_refuses_self_removal_before_mls_build()
 
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("self-rm-dev")?;
     ks.agent_id = Some(agt_self.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_self);
     let _ = ks.bind_trusted_origin("http://127.0.0.1:9", true);
     ks.set_session(
@@ -994,6 +997,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     let (ks_after, ()) = update_keystore(&ks_path, pass.as_bytes(), |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(applicant_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &server_url,

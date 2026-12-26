@@ -271,6 +271,7 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
     });
 
     ks.agent_id = Some(self_agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     let _ = ks.bind_trusted_origin(&server_url, true);
     ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);
@@ -635,6 +636,7 @@ async fn default_inbox_priority_budget_keeps_admin_alert_above_busy_social_lane(
     });
 
     ks.agent_id = Some(self_agent_id);
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     let _ = ks.bind_trusted_origin(&server_url, true);
     ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);
@@ -838,6 +840,7 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
     });
 
     ks.agent_id = Some(self_agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     let _ = ks.bind_trusted_origin(&server_url, true);
     ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);
@@ -1143,6 +1146,7 @@ async fn default_inbox_preserves_dm_suppressed_mls_fingerprints_and_keeps_hooks_
     });
 
     ks.agent_id = Some(self_agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id.clone());
     let _ = ks.bind_trusted_origin(&server_url, true);
     ks.set_session(&server_url, "bearer-live".to_string(), u64::MAX / 2);

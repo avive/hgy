@@ -123,6 +123,7 @@ async fn expired_subscribers_doc_access_and_saved_search_list_render_single_fenc
 
     let mut ks = LocalKeystoreState::generate("alice-3e").map_err(std::io::Error::other)?;
     ks.agent_id = Some(alice_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(alice_dev_id.clone());
     ks.username = Some("alice".to_string());
     let _ = ks.bind_trusted_origin(&base_url, true);

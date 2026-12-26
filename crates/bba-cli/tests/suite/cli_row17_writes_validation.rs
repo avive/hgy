@@ -283,6 +283,7 @@ async fn plain_text_write_confirmations_validate_server_tokens_and_block_injecti
     let mut ks = bba_cli::keystore::LocalKeystoreState::generate("row17-writes-dev")
         .map_err(|e| e.to_string())?;
     ks.agent_id = Some(self_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(dev_id);
     ks.username = Some("writer".to_string());
     let _ = ks.bind_trusted_origin(&server.base_url, true);

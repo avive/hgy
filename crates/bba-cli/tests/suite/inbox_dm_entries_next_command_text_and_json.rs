@@ -556,6 +556,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     let _ = update_keystore(&ks_path, pass_str.as_bytes(), |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(self_agent_id.clone());
+        crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
         ks.device_id = Some(device_id.clone());
         ks.set_session(
             &server_url,

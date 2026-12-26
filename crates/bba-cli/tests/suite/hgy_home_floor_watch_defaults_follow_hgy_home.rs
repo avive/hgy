@@ -120,6 +120,7 @@ async fn hgy_home_floor_watch_defaults_follow_hgy_home_and_refuse_widening() -> 
     let agent_id = format_typed_id(IdKind::Agent, 33_001);
     let device_id = format_typed_id(IdKind::Device, 33_002);
     ks.agent_id = Some(agent_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some("hgy_33_agent".to_string());
     ks.bind_trusted_origin(&server_url, true)?;
