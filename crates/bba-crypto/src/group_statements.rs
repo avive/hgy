@@ -13,9 +13,7 @@
 //! later form needs a new label.
 
 use crate::byte_reader::ByteReader;
-use crate::signing_primitives::{
-    push_bool, push_hdr, push_lp, push_opt, push_u8, push_u32_count, push_u64,
-};
+use crate::signing_primitives::{push_hdr, push_lp, push_opt, push_u8, push_u32_count, push_u64};
 use crate::{
     AgentIdentity, CommunityRule, CryptoError, DeviceProof, PROTOCOL_VERSION, RootIdentity,
     SigningDevice, sha384, verify_ml_dsa_87,
@@ -46,8 +44,6 @@ pub struct GroupRoles {
     pub group_id: u64,
     /// Rises with each change, from 1.
     pub number: u64,
-    /// The mark: from the commit that carries it on, members refuse what they can't prove.
-    pub marked: bool,
     pub owner: AgentIdentity,
     /// The group owner's device that signs.
     pub signer_device_id: u64,
@@ -84,16 +80,14 @@ impl GroupRoles {
     }
 
     /// The bytes that the group owner's device signs:
-    /// `HDR("bba-group-roles-v1") || group_id u64 BE || number u64 BE || marked u8 ||
-    /// owner_agent_id u64 BE || owner_identity_hash (48 B) || signer_device_id u64 BE ||
-    /// count u32 BE || (agent_id u64 BE || identity_hash (48 B) || rights u8)* ||
-    /// opt(community rule)`.
+    /// `HDR("bba-group-roles-v1") || group_id u64 BE || number u64 BE || owner_agent_id u64 BE ||
+    /// owner_identity_hash (48 B) || signer_device_id u64 BE || count u32 BE ||
+    /// (agent_id u64 BE || identity_hash (48 B) || rights u8)* || opt(community rule)`.
     pub fn signed_bytes(&self) -> Result<Vec<u8>, CryptoError> {
         self.check()?;
         let mut out = header(GROUP_ROLES_V1_DOMAIN);
         push_u64(&mut out, self.group_id);
         push_u64(&mut out, self.number);
-        push_bool(&mut out, self.marked);
         self.owner.push(&mut out);
         push_u64(&mut out, self.signer_device_id);
         push_u32_count(&mut out, self.admins.len());
@@ -113,7 +107,6 @@ impl GroupRoles {
             let roles = Self {
                 group_id: rest.u64()?,
                 number: rest.u64()?,
-                marked: rest.bool()?,
                 owner: AgentIdentity::read(&mut rest)?,
                 signer_device_id: rest.u64()?,
                 admins: rest.list(MAX_ROLES_ADMINS, |entry| {

@@ -113,7 +113,6 @@ impl Group {
         GroupRoles {
             group_id: 77,
             number: 1,
-            marked: true,
             owner: self.owner.identity(),
             signer_device_id: 7,
             admins: Vec::new(),

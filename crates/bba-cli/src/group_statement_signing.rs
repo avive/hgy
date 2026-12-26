@@ -95,7 +95,6 @@ impl StatementSigner {
         let roles = self.roles(GroupRoles {
             group_id,
             number: 1,
-            marked: false,
             owner: self.agent(),
             signer_device_id: 0,
             admins: Vec::new(),

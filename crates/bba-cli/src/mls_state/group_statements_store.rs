@@ -7,7 +7,7 @@
 //! - Fails closed (`group_statements_corrupt` / `group_statements_newer_version`) on any
 //!   corruption, truncation, wrong key fingerprint, AEAD tampering, identity/group mismatch,
 //!   oversized file, symlink, or newer schema version. Never silently treats a damaged file as
-//!   missing (which would drop `roles_in_force` or a group's mark).
+//!   missing (which would drop `roles_in_force`).
 //! - Only a missing file (`ENOENT`) returns `Ok(None)`.
 
 use super::group_store::{

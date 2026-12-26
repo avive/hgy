@@ -165,7 +165,6 @@ impl CertifiedSigner {
         group_id: u64,
         roles_number: u64,
         join_rule_number: u64,
-        marked: bool,
         admin: Option<AgentIdentity>,
     ) -> GroupStatementsInForce {
         let admins = admin
@@ -179,7 +178,6 @@ impl CertifiedSigner {
         let roles = GroupRoles {
             group_id,
             number: roles_number,
-            marked,
             owner: self.identity,
             signer_device_id: self.device_id,
             admins,
@@ -316,7 +314,7 @@ async fn group_statements_survive_bundle_pack_and_unpack_and_reject_tamper() {
 
     let owner = CertifiedSigner::new(1001, 2001);
     let admin = CertifiedSigner::new(1002, 2002);
-    let in_force = owner.build_verified_statements(3001, 3, 4, true, Some(admin.identity));
+    let in_force = owner.build_verified_statements(3001, 3, 4, Some(admin.identity));
     let encoded_bytes = in_force.encode_for_storage().expect("encode statements");
     store_a
         .group_statements()
@@ -443,7 +441,6 @@ async fn group_statements_survive_bundle_pack_and_unpack_and_reject_tamper() {
         read_b.last_accepted_join_rule_number,
     )
     .expect("verified statements after unpack");
-    assert!(verified_b.is_marked());
     assert_eq!(verified_b.roles.as_ref().unwrap().parsed.number, 3);
     assert_eq!(verified_b.highest_join_rule_number(), 4);
     assert_eq!(
@@ -501,7 +498,7 @@ fn group_statements_removed_on_forget_group_and_orphan_tmp_swept() {
         create_real_groups_in_store(&mls_path, pass, &agent_id, &device_id, &signer, &[&grp_id]);
 
     let owner = CertifiedSigner::new(1101, 2101);
-    let in_force = owner.build_verified_statements(3101, 1, 1, false, None);
+    let in_force = owner.build_verified_statements(3101, 1, 1, None);
     let encoded = in_force.encode_for_storage().expect("encode statements");
     store
         .group_statements()
@@ -586,7 +583,7 @@ fn group_statements_removed_on_wipe_local_while_preserving_foreign_and_unquarant
 
     // 1. Owned v1 statements file for grp_1.
     let owner = CertifiedSigner::new(1201, 2201);
-    let in_force = owner.build_verified_statements(3201, 1, 1, true, None);
+    let in_force = owner.build_verified_statements(3201, 1, 1, None);
     let encoded = in_force.encode_for_storage().expect("encode statements");
     store
         .group_statements()
@@ -719,7 +716,7 @@ async fn group_statements_carried_over_on_in_place_device_recovery() {
 
     let owner = CertifiedSigner::new(1301, 2301);
     let admin = CertifiedSigner::new(1302, 2302);
-    let in_force = owner.build_verified_statements(3301, 5, 7, true, Some(admin.identity));
+    let in_force = owner.build_verified_statements(3301, 5, 7, Some(admin.identity));
     let expected_bytes = in_force.encode_for_storage().expect("encode statements");
     old_store
         .group_statements()
@@ -815,7 +812,6 @@ async fn group_statements_carried_over_on_in_place_device_recovery() {
         carried.last_accepted_join_rule_number,
     )
     .expect("decode carried-over statements");
-    assert!(verified.is_marked());
     assert_eq!(verified.roles.as_ref().unwrap().parsed.number, 5);
     assert_eq!(verified.highest_join_rule_number(), 7);
     assert_eq!(

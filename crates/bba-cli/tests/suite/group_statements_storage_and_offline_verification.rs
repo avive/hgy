@@ -79,13 +79,11 @@ impl CertifiedAgent {
         &self,
         group_id: u64,
         number: u64,
-        marked: bool,
         admins: Vec<GroupAdminRole>,
     ) -> bba_crypto::SignedGroupStatement {
         GroupRoles {
             group_id,
             number,
-            marked,
             owner: self.identity,
             signer_device_id: self.device_id,
             admins,
@@ -205,7 +203,7 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     // Build verified statements and round-trip through disk.
     let owner = CertifiedAgent::new(100, 200);
     let parts = MlsParts(vec![
-        MlsPart::Roles(owner.sign_roles(grp_a_raw, 1, false, Vec::new())),
+        MlsPart::Roles(owner.sign_roles(grp_a_raw, 1, Vec::new())),
         MlsPart::JoinRule(owner.sign_join_rule(grp_a_raw, 1, JoinSetting::InviteOnly)),
         MlsPart::DeviceProof(owner.proof.clone()),
     ]);
@@ -416,7 +414,7 @@ fn assert_persists_and_reloads_identically(
 }
 
 #[test]
-fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence() {
+fn apply_group_statements_verifies_offline_enforces_owner_pin_and_sequence() {
     let tmp = unique_test_dir("group-statements-roundtrip");
     let grp = 777u64;
     let grp_typed = format_typed_id(IdKind::Channel, grp);
@@ -436,7 +434,7 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
     // 1. Valid roles statement by another certified agent naming itself as owner is refused
     //    against remembered `known_owner` even before any statement is in force.
     let mallory_roles = MlsParts(vec![
-        MlsPart::Roles(mallory.sign_roles(grp, 1, false, Vec::new())),
+        MlsPart::Roles(mallory.sign_roles(grp, 1, Vec::new())),
         MlsPart::DeviceProof(mallory.proof.clone()),
     ]);
     let out = apply_group_statements(
@@ -455,7 +453,7 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
 
     // 2. Same agent ID under a different Root key is also refused.
     let spoof_roles = MlsParts(vec![
-        MlsPart::Roles(spoofed_same_id_owner.sign_roles(grp, 1, false, Vec::new())),
+        MlsPart::Roles(spoofed_same_id_owner.sign_roles(grp, 1, Vec::new())),
         MlsPart::DeviceProof(spoofed_same_id_owner.proof.clone()),
     ]);
     let out = apply_group_statements(
@@ -471,7 +469,7 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
 
     // 3. Real owner signs roles #1 + join_rule #1 (`InviteOnly`).
     let init_parts = MlsParts(vec![
-        MlsPart::Roles(owner.sign_roles(grp, 1, false, Vec::new())),
+        MlsPart::Roles(owner.sign_roles(grp, 1, Vec::new())),
         MlsPart::JoinRule(owner.sign_join_rule(grp, 1, JoinSetting::InviteOnly)),
         MlsPart::DeviceProof(owner.proof.clone()),
     ]);
@@ -490,7 +488,6 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         Some(&owner.identity),
         &out.in_force,
     );
-    assert!(!state1.is_marked());
     assert_eq!(
         state1.effective_join_rule().map(|r| r.setting),
         Some(JoinSetting::InviteOnly)
@@ -517,7 +514,7 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
 
     // 5. Another certified agent naming itself owner is still refused after statements are in force.
     let mallory_takeover = MlsParts(vec![
-        MlsPart::Roles(mallory.sign_roles(grp, 99, false, Vec::new())),
+        MlsPart::Roles(mallory.sign_roles(grp, 99, Vec::new())),
         MlsPart::DeviceProof(mallory.proof.clone()),
     ]);
     let out = apply_group_statements(grp, &state1, Some(&owner.identity), &mallory_takeover);
@@ -527,43 +524,12 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
     ));
     assert_eq!(out.in_force, state1);
 
-    // 6. Setting the mark (`roles #2, marked = true`) succeeds; a later unmarked `roles #3` is
-    //    refused and the group stays marked.
-    let mark_parts = MlsParts(vec![
-        MlsPart::Roles(owner.sign_roles(grp, 2, true, Vec::new())),
-        MlsPart::DeviceProof(owner.proof.clone()),
-    ]);
-    let marked_out = apply_group_statements(grp, &state1, Some(&owner.identity), &mark_parts);
-    assert!(marked_out.roles_updated);
-    let state2 = assert_persists_and_reloads_identically(
-        &store,
-        &grp_typed,
-        grp,
-        Some(&owner.identity),
-        &marked_out.in_force,
-    );
-    assert!(state2.is_marked());
-
-    let unmark_attempt = MlsParts(vec![
-        MlsPart::Roles(owner.sign_roles(grp, 3, false, Vec::new())),
-        MlsPart::DeviceProof(owner.proof.clone()),
-    ]);
-    let unmark_out = apply_group_statements(grp, &state2, Some(&owner.identity), &unmark_attempt);
-    assert!(!unmark_out.roles_updated);
-    assert_eq!(
-        unmark_out.roles_rejected,
-        Some(StatementRejection::UnmarkedInMarkedGroup)
-    );
-    assert!(unmark_out.in_force.is_marked());
-    assert_eq!(unmark_out.in_force.roles.as_ref().unwrap().parsed.number, 2);
-
-    // 7. Roles evaluated before join_rule in the same commit: granting `bob` manage_spaces in
+    // 6. Roles evaluated before join_rule in the same commit: granting `bob` manage_spaces in
     //    roles #3 lets `bob`'s join_rule #2 (`Open`) take effect in the same commit.
     let grant_and_open = MlsParts(vec![
         MlsPart::Roles(owner.sign_roles(
             grp,
             3,
-            true,
             vec![GroupAdminRole {
                 agent: bob.identity,
                 rights: WIRE_RIGHT_MANAGE_SPACES,
@@ -573,7 +539,7 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         MlsPart::JoinRule(bob.sign_join_rule(grp, 2, JoinSetting::Open)),
         MlsPart::DeviceProof(bob.proof.clone()),
     ]);
-    let out = apply_group_statements(grp, &state2, Some(&owner.identity), &grant_and_open);
+    let out = apply_group_statements(grp, &state1, Some(&owner.identity), &grant_and_open);
     assert!(out.roles_updated && out.join_rule_updated);
     let state3 = assert_persists_and_reloads_identically(
         &store,
@@ -587,11 +553,11 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         Some(JoinSetting::Open)
     );
 
-    // 8. Removing `bob` in roles #4 without a replacement join_rule drops the inactive join_rule
+    // 7. Removing `bob` in roles #4 without a replacement join_rule drops the inactive join_rule
     //    (falling back to invite-only) while preserving `last_accepted_join_rule_number == 2`,
-    //    and survives save -> read -> decode with roles #4 and the mark intact.
+    //    and survives save -> read -> decode with roles #4 intact.
     let revoke_bob = MlsParts(vec![
-        MlsPart::Roles(owner.sign_roles(grp, 4, true, Vec::new())),
+        MlsPart::Roles(owner.sign_roles(grp, 4, Vec::new())),
         MlsPart::DeviceProof(owner.proof.clone()),
         MlsPart::JoinRule(bob.sign_join_rule(grp, 3, JoinSetting::Open)),
         MlsPart::DeviceProof(bob.proof.clone()),
@@ -610,7 +576,6 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         Some(&owner.identity),
         &out.in_force,
     );
-    assert!(reloaded_fallback.is_marked());
     assert_eq!(reloaded_fallback.roles.as_ref().unwrap().parsed.number, 4);
     assert!(reloaded_fallback.join_rule.is_none());
     assert!(reloaded_fallback.effective_join_rule().is_none());
@@ -663,11 +628,11 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         Some(JoinSetting::Open)
     );
 
-    // 9. Same-commit replacement: starting from state3 (bob signed join_rule #2), owner removes
+    // 8. Same-commit replacement: starting from state3 (bob signed join_rule #2), owner removes
     //    bob in roles #4 AND re-signs join_rule #3 (`Open`) in the same commit -> both accepted
     //    and round-trip cleanly.
     let same_commit_replace = MlsParts(vec![
-        MlsPart::Roles(owner.sign_roles(grp, 4, true, Vec::new())),
+        MlsPart::Roles(owner.sign_roles(grp, 4, Vec::new())),
         MlsPart::JoinRule(owner.sign_join_rule(grp, 3, JoinSetting::Open)),
         MlsPart::DeviceProof(owner.proof.clone()),
     ]);
@@ -696,13 +661,8 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         owner.agent_id
     );
 
-    // 10. Missing DeviceProof is refused cleanly.
-    let no_proof = MlsParts(vec![MlsPart::Roles(owner.sign_roles(
-        grp,
-        5,
-        true,
-        Vec::new(),
-    ))]);
+    // 9. Missing DeviceProof is refused cleanly.
+    let no_proof = MlsParts(vec![MlsPart::Roles(owner.sign_roles(grp, 5, Vec::new()))]);
     let no_proof_out =
         apply_group_statements(grp, &reloaded_fallback, Some(&owner.identity), &no_proof);
     assert_eq!(
@@ -756,7 +716,6 @@ fn single_member_commit_staging_attaches_committer_device_proof_and_statements()
     let roles1 = GroupRoles {
         group_id: grp_raw,
         number: 1,
-        marked: false,
         owner: owner_identity,
         signer_device_id: 501,
         admins: Vec::new(),

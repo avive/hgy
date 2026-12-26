@@ -268,7 +268,6 @@ fn the_largest_statements_fit_both_limits() -> TestResult {
     let roles = GroupRoles {
         group_id: 77,
         number: 1,
-        marked: true,
         owner: signer,
         signer_device_id: 7,
         admins: agents(100..132)

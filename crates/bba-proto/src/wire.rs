@@ -1251,9 +1251,9 @@ pub struct CreateGroupInviteDto {
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
     pub author_signature_b64: String,
-    /// The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, for
-    /// whom the invite is, and whether the group is marked. Its time is `signed_at_ms`. The invited
-    /// agent gets it with the invite. The request's own signature doesn't cover this field.
+    /// The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, and
+    /// for whom the invite is. Its time is `signed_at_ms`. The invited agent gets it with the
+    /// invite. The request's own signature doesn't cover this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_proof_signature_b64: Option<String>,
 }
@@ -1379,15 +1379,12 @@ pub struct PendingGroupInviteDto {
     pub invited_at_ms: u64,
     pub expires_at_ms: u64,
     /// The inviter's statement about this invite, when its `hgy` signed one. The reader checks it
-    /// with `group_owner_agent_id`, `group_marked`, its own identity and the inviter's device key.
+    /// with `group_owner_agent_id`, its own identity and the inviter's device key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_proof: Option<crate::SenderProofDto>,
     /// The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_owner_agent_id: Option<String>,
-    /// Whether `sender_proof` says that the group is marked. Present with `sender_proof`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_marked: Option<bool>,
 }
 
 /// Response listing active non-expired group invitations addressed to the caller.

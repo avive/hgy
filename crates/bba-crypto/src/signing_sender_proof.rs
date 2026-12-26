@@ -12,9 +12,7 @@
 //! The bytes are final once a release has them: stored statements must stay checkable. A later
 //! form needs a new label.
 
-use crate::signing_primitives::{
-    push_bool, push_hdr, push_lp, push_u8, push_u16, push_u32_count, push_u64,
-};
+use crate::signing_primitives::{push_hdr, push_lp, push_u8, push_u16, push_u32_count, push_u64};
 use crate::{
     AgentIdentity, CryptoError, PROTOCOL_VERSION, SavedDeviceSealSignItem, SigningDevice, sha384,
     verify_ml_dsa_87,
@@ -46,13 +44,11 @@ pub enum SenderProofSubject<'a> {
         hpke_suite: CipherSuiteId,
         hpke_pubkey: &'a [u8],
     },
-    /// An invite to a group: whose group it is, for whom the invite is, and whether the group is
-    /// marked.
+    /// An invite to a group: whose group it is, and for whom the invite is.
     GroupInvite {
         group_id: u64,
         owner: AgentIdentity,
         invited: AgentIdentity,
-        marked: bool,
     },
 }
 
@@ -78,12 +74,10 @@ impl SenderProofSubject<'_> {
                 group_id,
                 owner,
                 invited,
-                marked,
             } => {
-                let mut input = Vec::with_capacity(113);
+                let mut input = Vec::with_capacity(112);
                 owner.push(&mut input);
                 invited.push(&mut input);
-                push_bool(&mut input, marked);
                 (4, group_id, sha384(&input))
             }
         })

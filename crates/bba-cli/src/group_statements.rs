@@ -48,12 +48,6 @@ pub struct GroupStatementsInForce {
 }
 
 impl GroupStatementsInForce {
-    /// Whether this group is marked (`roles_in_force.marked == true`).
-    #[must_use]
-    pub fn is_marked(&self) -> bool {
-        self.roles.as_ref().is_some_and(|r| r.parsed.marked)
-    }
-
     /// The join rule that currently takes effect when judged against `roles` in force.
     ///
     /// When the join rule's signer no longer holds the group owner role or `manage_spaces` in
@@ -170,7 +164,6 @@ pub enum StatementRejection {
         current: u64,
         received: u64,
     },
-    UnmarkedInMarkedGroup,
     NoRolesInForceForJoinRule,
     UnauthorizedJoinRuleSigner,
 }
@@ -194,10 +187,8 @@ pub struct ApplyStatementsOutcome {
 /// 2. `verify_roles` alone accepts whatever owner a statement names; this function compares
 ///    `roles.owner` (agent ID and identity hash) against both `current.roles.owner` (when in
 ///    force) and `known_owner` (when known), refusing any mismatch.
-/// 3. In a marked group (`current.is_marked()`), a `roles` statement with `marked == false` does
-///    not count.
-/// 4. Statement numbers must rise strictly (`received > current`).
-/// 5. Any rejected statement leaves its slot in `in_force` unchanged and reports the reason.
+/// 3. Statement numbers must rise strictly (`received > current`).
+/// 4. Any rejected statement leaves its slot in `in_force` unchanged and reports the reason.
 #[must_use]
 pub fn apply_group_statements(
     group_id: u64,
@@ -292,16 +283,13 @@ fn evaluate_roles(
         });
     }
 
-    if let Some(cur) = &current.roles {
-        if parsed.number <= cur.parsed.number {
-            return Err(StatementRejection::NumberNotHigher {
-                current: cur.parsed.number,
-                received: parsed.number,
-            });
-        }
-        if cur.parsed.marked && !parsed.marked {
-            return Err(StatementRejection::UnmarkedInMarkedGroup);
-        }
+    if let Some(cur) = &current.roles
+        && parsed.number <= cur.parsed.number
+    {
+        return Err(StatementRejection::NumberNotHigher {
+            current: cur.parsed.number,
+            received: parsed.number,
+        });
     }
 
     Ok(VerifiedGroupRoles {

@@ -26,8 +26,8 @@ const TEXT_DIGEST_HEX: &str = "19b18f42dcafa0390dbd212b2483e92907d728ede4da9bbbb
 /// The digest over the HPKE suite and the one-time key of a request for quotes.
 const RFQ_KEY_DIGEST_HEX: &str = "a9e8b82002b178e312ed937cb22db189d8da68c227648e50ed9bae1afad52cf383f30b1d89dd9ac97b7fe14e6ac5a21d";
 
-/// The digest over the group owner, the invited agent and the mark of [`INVITE`].
-const INVITE_DIGEST_HEX: &str = "665bef18c92d545a0f478f1aa4c2406d17e2eb01857c092dee400186375c0a5271817e4ec43c7767bafb09504d053291";
+/// The digest over the group owner and the invited agent of [`INVITE`].
+const INVITE_DIGEST_HEX: &str = "ebdb1565f2b2767e46ffb8bfcccd1c965e984ba04bffa5f1bfe6099711095dcee9577e9f0c9bc9e079e0a8dcd662db89";
 
 const SUITE: CipherSuiteId = CipherSuiteId::MlDsa87;
 const SENDER: SigningDevice = SigningDevice {
@@ -68,7 +68,7 @@ const RFQ_KEY: SenderProofSubject<'static> = SenderProofSubject::RfqKey {
     hpke_pubkey: &[10, 20, 30],
 };
 
-/// An invite of agent 99 to the marked group 77 of agent 42.
+/// An invite of agent 99 to group 77 of agent 42.
 const INVITE: SenderProofSubject<'static> = SenderProofSubject::GroupInvite {
     group_id: 77,
     owner: AgentIdentity {
@@ -79,7 +79,6 @@ const INVITE: SenderProofSubject<'static> = SenderProofSubject::GroupInvite {
         agent_id: 99,
         identity_hash: [0xd1; 48],
     },
-    marked: true,
 };
 
 fn signed_bytes(subject: &SenderProofSubject<'_>) -> Result<Vec<u8>, CryptoError> {
@@ -171,7 +170,7 @@ fn a_statement_counts_only_for_what_it_was_made_for() -> TestResult {
 }
 
 #[test]
-fn an_invite_counts_only_for_its_group_owner_invited_agent_and_mark() -> TestResult {
+fn an_invite_counts_only_for_its_group_its_owner_and_the_invited_agent() -> TestResult {
     let device = device()?;
     let signature = device.sign_bytes(&signed_bytes(&INVITE)?)?;
     let verify = |subject: &SenderProofSubject<'_>| {
@@ -198,18 +197,16 @@ fn an_invite_counts_only_for_its_group_owner_invited_agent_and_mark() -> TestRes
         identity_hash: [0xee; 48],
         ..agent
     };
-    for (group_id, owner, invited, marked) in [
-        (78, owner, invited, true),
-        (77, another_root(owner), invited, true),
-        (77, owner, another_root(invited), true),
-        (77, owner, invited, false),
+    for (group_id, owner, invited) in [
+        (78, owner, invited),
+        (77, another_root(owner), invited),
+        (77, owner, another_root(invited)),
     ] {
         assert!(matches!(
             verify(&SenderProofSubject::GroupInvite {
                 group_id,
                 owner,
                 invited,
-                marked,
             }),
             Err(CryptoError::MlDsaVerify)
         ));

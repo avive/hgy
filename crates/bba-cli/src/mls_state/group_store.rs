@@ -151,7 +151,7 @@ pub(super) enum ContainerOpenOutcome<T> {
 // deliberately excluded from wrong-key quarantine so a damaged or mismatched `bundle-claim.enc`
 // or `<grp_id>.statements.enc` fails closed (`bundle_claim_corrupt` / `group_statements_corrupt`)
 // instead of silently being quarantined away and disabling bundle-mode send guards or dropping
-// `roles_in_force` and `marked`.
+// `roles_in_force`.
 fn is_known_group_store_magic(prefix: &[u8]) -> bool {
     prefix.len() >= 8
         && matches!(

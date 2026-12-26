@@ -19,7 +19,6 @@ const ROLES_HEX: &str = "\
     6262612d67726f75702d726f6c65732d76310000010101\
     000000000000004d\
     0000000000000005\
-    01\
     000000000000002aa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\
     0000000000000007\
     00000002\
@@ -66,7 +65,6 @@ fn documented_roles() -> GroupRoles {
     GroupRoles {
         group_id: GROUP,
         number: 5,
-        marked: true,
         owner: agent(42, 0xa1),
         signer_device_id: 7,
         admins: vec![
@@ -291,12 +289,9 @@ fn roles_count_only_from_a_certified_device_of_the_group_owner_that_they_name() 
         ..proof.clone()
     };
     assert!(signed.verify_roles(GROUP, &another_device).is_err());
-    let unmarked = GroupRoles {
-        marked: false,
-        ..roles
-    };
+    let next = GroupRoles { number: 6, ..roles };
     let changed = SignedGroupStatement {
-        signed_bytes: unmarked.signed_bytes()?,
+        signed_bytes: next.signed_bytes()?,
         ..signed
     };
     assert!(matches!(
@@ -389,10 +384,10 @@ fn a_statement_in_another_form_is_neither_signed_nor_read() -> TestResult {
 
     // The same faults in bytes that the group owner's device signed all the same.
     let bytes = good.signed_bytes()?;
-    let mark_at = 23 + 8 + 8;
-    let admins_at = mark_at + 1 + 56 + 8 + 4;
-    let mut mark_two = bytes.clone();
-    mark_two[mark_at] = 2;
+    let cut_off = bytes[..bytes.len() - 1].to_vec();
+    let admins_at = 23 + 8 + 8 + 56 + 8 + 4;
+    let mut rule_flag_two = cut_off.clone();
+    rule_flag_two.push(2);
     let mut admins_swapped = bytes.clone();
     admins_swapped[admins_at..admins_at + 2 * 57].rotate_left(57);
     let mut unknown_right = bytes.clone();
@@ -401,9 +396,8 @@ fn a_statement_in_another_form_is_neither_signed_nor_read() -> TestResult {
     more_after_the_end.push(0);
     let mut another_version = bytes.clone();
     another_version[20] = 2;
-    let cut_off = bytes[..bytes.len() - 1].to_vec();
     for other_form in [
-        mark_two,
+        rule_flag_two,
         admins_swapped,
         unknown_right,
         more_after_the_end,
