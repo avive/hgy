@@ -1805,3 +1805,61 @@ fn add_member_username_hint(mut err: CliError, raw: &str, channel_id: &str) -> C
     ));
     err
 }
+/// Print the 40-digit group code (10 groups of 4 digits) derived from this device's local MLS
+/// epoch authenticator for `grp_id` so two members can compare their group state out of band.
+pub(crate) async fn cmd_channel_code(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<(), CliError> {
+    let mut channel_id: Option<String> = None;
+
+    while let Some(arg) = next_cmd_arg(opts, parser)? {
+        match arg.as_arg() {
+            Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
+            Value(v) => set_channel_arg(&mut channel_id, v.to_string_lossy().into_owned())?,
+            other => return Err(crate::unexpected_arg_err("group code", other)),
+        }
+    }
+
+    let raw_channel_id = channel_id.ok_or_else(|| bad_input("usage: hgy group code <grp_id>"))?;
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_channel_id)?;
+    let channel_id = format_typed_id(IdKind::Channel, channel_raw);
+
+    let passphrase = require_passphrase(opts)?;
+    let ks = load_keystore(&opts.keystore_path, passphrase).map_err(keystore_err)?;
+    let mut groups = std::collections::BTreeSet::new();
+    groups.insert(channel_id.clone());
+    let snapshot = crate::mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
+        opts, &ks, passphrase, groups, None,
+    )
+    .await?;
+    let group = match snapshot {
+        Some(ref snap) => snap.load_channel_group(&channel_id)?,
+        None => None,
+    }
+    .ok_or_else(|| {
+        CliError::local(
+            ErrorCode::NotFound,
+            format!("this device has no local MLS state for group `{channel_id}`"),
+        )
+        .with_hint(format!(
+            "join or sync the group first with `hgy group join {channel_id}` or `hgy group sync-mls {channel_id}`"
+        ))
+    })?;
+
+    let mls_epoch = group.epoch().as_u64();
+    let code = bba_crypto::group_code_for_mls_group(&group);
+
+    if opts.json_output {
+        print_json(&json!({
+            "group_id": channel_id,
+            "mls_epoch": mls_epoch,
+            "code": code,
+        }))?;
+    } else {
+        println!(
+            "Hyperground group code\nGroup: {channel_id}\nEpoch: {mls_epoch}\nCode:  {code}\nCompare this code with another member at the same epoch. It changes with every commit."
+        );
+    }
+    Ok(())
+}

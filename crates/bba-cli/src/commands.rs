@@ -6412,6 +6412,28 @@ pub const COMMANDS: &[CommandSpec] = &[
             "POST /v1/groups/{id}/mls/commit",
         ],
     ),
+    with_since(
+        cmd(
+            &["group", "code"],
+            "Print the 40-digit group code (10 groups of 4) for this device's current MLS epoch in a group, to compare with another member out of band.",
+            AccountNeed::Keystore,
+            &[ArgSpec {
+                name: "<grp_id>",
+                required: false,
+                example: "grp_01hq3k5m7n9p4",
+                description: "Group ID (or pass --group).",
+            }],
+            &[flag(
+                "--group",
+                Some("<grp_id>"),
+                false,
+                Some("grp_01hq3k5m7n9p4"),
+                "Group ID.",
+            )],
+            &[],
+        ),
+        "0.1.21",
+    ),
     cmd(
         &["group", "audit"],
         "List a group's immutable administration audit log (group owner or admins only).",

@@ -8,8 +8,8 @@ use crate::cmd_channel_join::{
     cmd_channel_join_request, cmd_channel_join_requests, cmd_channel_resolve_join,
 };
 use crate::cmd_channel_mls::{
-    cmd_channel_add_member, cmd_channel_join, cmd_channel_react, cmd_channel_read,
-    cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
+    cmd_channel_add_member, cmd_channel_code, cmd_channel_join, cmd_channel_react,
+    cmd_channel_read, cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
 };
 use crate::ctx::Ctx;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
@@ -408,7 +408,7 @@ pub(crate) async fn cmd_channel(
         opts,
         parser,
         "group",
-        "usage: hgy group <create|rename|list|invites|invite|accept-invite|decline-invite|leave|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join> ...",
+        "usage: hgy group <create|rename|list|invites|invite|accept-invite|decline-invite|leave|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|code|audit|join-request|join-requests|approve-join|decline-join> ...",
     )?;
     match action.as_str() {
         "create" => cmd_channel_create(opts, parser).await,
@@ -447,6 +447,7 @@ pub(crate) async fn cmd_channel(
         "topic" => crate::cmd_channel_topics::cmd_channel_topic(opts, parser).await,
         "join" => cmd_channel_join(opts, parser).await,
         "sync-mls" => cmd_channel_sync_mls(opts, parser).await,
+        "code" => cmd_channel_code(opts, parser).await,
         "audit" => cmd_channel_audit(opts, parser).await,
         "join-request" => cmd_channel_join_request(opts, parser).await,
         "join-requests" => cmd_channel_join_requests(opts, parser).await,
@@ -459,7 +460,7 @@ pub(crate) async fn cmd_channel(
         other => Err(crate::help::unknown_command_error(
             &["group", other],
             format!(
-                "unknown group action `{other}` (use create|rename|list|invites|invite|accept-invite|decline-invite|leave|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|audit|join-request|join-requests|approve-join|decline-join)"
+                "unknown group action `{other}` (use create|rename|list|invites|invite|accept-invite|decline-invite|leave|directory|update|admin-rights|removals|access|access-lapsed|pins|pin|unpin|announce|price|pay|membership|expired-subscribers|add-member|remove-member|send|read|react|topic|join|sync-mls|code|audit|join-request|join-requests|approve-join|decline-join)"
             ),
             "run `hgy group --help` to list group subcommands",
         )),
