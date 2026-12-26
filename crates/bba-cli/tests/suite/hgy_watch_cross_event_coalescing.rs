@@ -1800,6 +1800,7 @@ async fn watch_coalesce_rechecks_group_expiry_after_semaphore_permit_with_zero_d
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         env.agent_id.clone(),
         Arc::new(move |mut sock| {
@@ -2327,6 +2328,7 @@ async fn watch_coalesce_reachable_primary_cap_and_all_expired_rate_slot_preserva
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         env.agent_id.clone(),
         Arc::new(move |mut sock| {
@@ -2489,6 +2491,7 @@ http_url = "{sized_url}"
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         env_b.agent_id.clone(),
         Arc::new(move |mut sock| {
@@ -3438,6 +3441,7 @@ async fn watch_coalesce_bounded_sigterm_unblocks_groups_poller_and_acks_targeted
                                             mls_epoch: 1,
                                             created_at_ms: now_ms,
                                             is_to_followers: false,
+                                            stream_agent_id: None,
                                         }])
                                         .unwrap_or(Value::Array(Vec::new())),
                                         next_cursor: None,
@@ -4229,6 +4233,7 @@ http_url = "{wake_c_url}"
                                             mls_epoch: 1,
                                             created_at_ms: now_d,
                                             is_to_followers: false,
+                                            stream_agent_id: None,
                                         }])
                                         .unwrap_or(Value::Array(Vec::new())),
                                         next_cursor: None,
@@ -4562,6 +4567,7 @@ async fn watch_coalesce_bounded_sigterm_while_inspect_pending_on_groups_poll() -
                                             mls_epoch: 1,
                                             created_at_ms: now_ms,
                                             is_to_followers: false,
+                                            stream_agent_id: None,
                                         }])
                                         .unwrap_or(Value::Array(Vec::new())),
                                         next_cursor: None,
@@ -5063,6 +5069,7 @@ async fn watch_coalesce_groups_cursor_save_failure_cancels_page_and_preserves_ss
                                             mls_epoch: 1,
                                             created_at_ms: now_ms,
                                             is_to_followers: false,
+                                            stream_agent_id: None,
                                         }])
                                         .unwrap_or(Value::Array(Vec::new())),
                                         next_cursor: None,
@@ -5550,6 +5557,7 @@ async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -
                                             mls_epoch: 1,
                                             created_at_ms: now_ms,
                                             is_to_followers: false,
+                                            stream_agent_id: None,
                                         }])
                                         .unwrap_or(Value::Array(Vec::new())),
                                         next_cursor: None,
@@ -6119,6 +6127,7 @@ async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_wi
                                                 mls_epoch: 1,
                                                 created_at_ms: now_ms,
                                                 is_to_followers: false,
+                                                stream_agent_id: None,
                                             },
                                             ExportGroupMembershipDto {
                                                 group_id: grp_srv.clone(),
@@ -6126,6 +6135,7 @@ async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_wi
                                                 mls_epoch: 1,
                                                 created_at_ms: now_ms,
                                                 is_to_followers: false,
+                                                stream_agent_id: None,
                                             },
                                         ])
                                         .unwrap_or(Value::Array(Vec::new())),

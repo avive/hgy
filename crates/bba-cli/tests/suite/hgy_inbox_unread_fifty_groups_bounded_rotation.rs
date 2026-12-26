@@ -55,6 +55,7 @@ async fn inbox_unread_fifty_groups_bounded_budget_rotation_and_priority() -> Tes
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         });
     }
     // Group #49 has a fresh `mls_group` inbox copy in `lane=dm` so it MUST be promoted into the
@@ -197,6 +198,7 @@ async fn inbox_unread_fifty_groups_bounded_budget_rotation_and_priority() -> Tes
                 mls_epoch: 1,
                 created_at_ms: now_unix_ms(),
                 is_to_followers: false,
+                stream_agent_id: None,
             },
             ExportGroupMembershipDto {
                 group_id: grp_b.clone(),
@@ -204,6 +206,7 @@ async fn inbox_unread_fifty_groups_bounded_budget_rotation_and_priority() -> Tes
                 mls_epoch: 1,
                 created_at_ms: now_unix_ms(),
                 is_to_followers: false,
+                stream_agent_id: None,
             },
         ],
         // Join request already resolved (0 live pending requests).
@@ -354,6 +357,7 @@ async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_boun
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         following_items,
         mutes_slot_json: Some(mutes_slot),
@@ -477,6 +481,7 @@ async fn full_page_of_self_silent_or_muted_items_continues_and_reports_page_boun
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -561,6 +566,7 @@ async fn deferred_group_last_reported_is_cleared_before_standalone_ack_all() -> 
                 mls_epoch: 1,
                 created_at_ms: now_unix_ms(),
                 is_to_followers: false,
+                stream_agent_id: None,
             },
             ExportGroupMembershipDto {
                 group_id: grp_b.clone(),
@@ -568,6 +574,7 @@ async fn deferred_group_last_reported_is_cleared_before_standalone_ack_all() -> 
                 mls_epoch: 1,
                 created_at_ms: now_unix_ms(),
                 is_to_followers: false,
+                stream_agent_id: None,
             },
         ],
         ..UnreadMockConfig::default()
@@ -699,6 +706,7 @@ async fn group_export_pagination_sends_after_query_with_opaque_next_cursor() -> 
         mls_epoch: 1,
         created_at_ms: now_unix_ms(),
         is_to_followers: false,
+        stream_agent_id: None,
     };
     let membership_p2 = ExportGroupMembershipDto {
         group_id: grp_p2.clone(),
@@ -706,6 +714,7 @@ async fn group_export_pagination_sends_after_query_with_opaque_next_cursor() -> 
         mls_epoch: 1,
         created_at_ms: now_unix_ms(),
         is_to_followers: false,
+        stream_agent_id: None,
     };
     let meta_p1 = make_group_meta_item(&evt_p1, &grp_p1, &peer_agent, false, false);
     let meta_p2 = make_group_meta_item(&evt_p2, &grp_p2, &peer_agent, false, false);

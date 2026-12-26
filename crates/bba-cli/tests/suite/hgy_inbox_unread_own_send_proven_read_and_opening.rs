@@ -83,6 +83,7 @@ async fn own_send_advances_only_proven_read_watermark_and_local_dm_opening() -> 
             mls_epoch: 1,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         next_posted_msg_raw: Some(93_500),
         ..UnreadMockConfig::default()

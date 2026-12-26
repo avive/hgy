@@ -203,6 +203,7 @@ async fn inbox_unread_batches_waves_at_bound_four_and_multiplexes_h2() -> TestRe
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         });
         let jr_evt = format_typed_id(IdKind::Event, 94_100 + idx);
         let mut alert = make_sealed_alert_item(
@@ -1214,6 +1215,7 @@ async fn inbox_ack_single_mls_open_retires_silent_kept_and_recovery_entries() ->
                 mls_epoch: 1,
                 created_at_ms: now,
                 is_to_followers: false,
+                stream_agent_id: None,
             },
             ExportGroupMembershipDto {
                 group_id: grp_2.clone(),
@@ -1221,6 +1223,7 @@ async fn inbox_ack_single_mls_open_retires_silent_kept_and_recovery_entries() ->
                 mls_epoch: 1,
                 created_at_ms: now,
                 is_to_followers: false,
+                stream_agent_id: None,
             },
         ],
         ..UnreadMockConfig::default()

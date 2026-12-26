@@ -74,6 +74,7 @@ async fn inbox_unread_preserves_silent_dms_groups_and_respects_encrypted_mutes()
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         following_items: vec![
             make_following_item(
@@ -313,6 +314,7 @@ async fn mixed_silent_or_muted_followed_by_visible_ack_preserves_earlier_hidden_
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         following_items: vec![
             make_following_item(
@@ -606,6 +608,7 @@ async fn standalone_ack_all_and_through_on_mixed_hidden_visible_preserve_gaps() 
                     mls_epoch: 1,
                     created_at_ms: now_unix_ms(),
                     is_to_followers: false,
+                    stream_agent_id: None,
                 }],
                 following_items: vec![
                     make_following_item(
@@ -1057,6 +1060,7 @@ async fn silent_item_does_not_pin_default_scan_and_emits_truncation_hint() -> Te
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };

@@ -56,6 +56,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -126,6 +127,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -212,6 +214,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -270,6 +273,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -360,6 +364,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -400,6 +405,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -443,6 +449,7 @@ async fn older_server_without_mls_epoch_keeps_counting_and_mixed_epochs_filter_c
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -556,6 +563,7 @@ async fn group_join_epochs_safety_guards_corrupt_recovery_and_foreign_preservati
             mls_epoch: 1,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };
@@ -975,6 +983,7 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
             mls_epoch: 5,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };

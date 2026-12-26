@@ -74,6 +74,7 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         following_items: vec![make_following_item(
             &following_evt,

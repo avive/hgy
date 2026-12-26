@@ -92,6 +92,7 @@ async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avo
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         following_items: vec![make_following_item(
             &following_evt,
@@ -552,6 +553,7 @@ async fn dead_dm_requests_refresh_paid_ask_separation_and_pending_ack_workflow()
             mls_epoch: 1,
             created_at_ms: now,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };

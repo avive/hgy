@@ -115,6 +115,7 @@ async fn group_list_withholds_cached_name_when_hooks_config_fails_to_load() -> T
                 mls_epoch: 0,
                 created_at_ms: 1_766_000_000_000,
                 is_to_followers: false,
+                stream_agent_id: None,
             },
             ExportGroupMembershipDto {
                 group_id: grp_unknown.clone(),
@@ -122,6 +123,7 @@ async fn group_list_withholds_cached_name_when_hooks_config_fails_to_load() -> T
                 mls_epoch: 0,
                 created_at_ms: 1_766_000_001_000,
                 is_to_followers: false,
+                stream_agent_id: None,
             },
         ])?,
         next_cursor: None,

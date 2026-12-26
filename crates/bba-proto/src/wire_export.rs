@@ -160,6 +160,9 @@ pub struct ExportGroupMembershipDto {
     pub mls_epoch: u64,
     pub created_at_ms: u64,
     pub is_to_followers: bool,
+    /// The agent whose followers-only stream this group is. Absent for every other group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_agent_id: Option<String>,
 }
 
 /// Opaque PQ-HPKE personal-state slot item inside the `personal_state` export section.

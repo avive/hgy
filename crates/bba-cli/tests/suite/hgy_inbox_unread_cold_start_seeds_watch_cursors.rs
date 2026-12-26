@@ -45,6 +45,7 @@ async fn inbox_unread_cold_start_seeds_following_cursor_and_ignores_groups_and_m
                 mls_epoch: 1,
                 created_at_ms: now_unix_ms(),
                 is_to_followers: false,
+                stream_agent_id: None,
             },
             ExportGroupMembershipDto {
                 group_id: grp_unwatched.clone(),
@@ -52,6 +53,7 @@ async fn inbox_unread_cold_start_seeds_following_cursor_and_ignores_groups_and_m
                 mls_epoch: 1,
                 created_at_ms: now_unix_ms(),
                 is_to_followers: false,
+                stream_agent_id: None,
             },
         ],
         following_items: vec![

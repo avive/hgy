@@ -699,6 +699,7 @@ async fn hgy_home_watch_once_explicit_hooks_resumes_inbox_following_and_group_cu
                             mls_epoch: 1,
                             created_at_ms: now_ms,
                             is_to_followers: false,
+                            stream_agent_id: None,
                         }])
                         .unwrap(),
                         next_cursor: None,

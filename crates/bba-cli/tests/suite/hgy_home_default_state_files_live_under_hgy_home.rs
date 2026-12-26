@@ -713,6 +713,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             mls_epoch: 1,
                             created_at_ms: now_ms,
                             is_to_followers: false,
+                            stream_agent_id: None,
                         }])
                         .unwrap(),
                         next_cursor: None,

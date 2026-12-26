@@ -520,6 +520,7 @@ async fn inbox_unread_next_commands_use_pre_ack_since_cursor_never_unread_flag()
             mls_epoch: 1,
             created_at_ms: 1_700_000_000_000,
             is_to_followers: false,
+            stream_agent_id: None,
         }],
         ..UnreadMockConfig::default()
     };

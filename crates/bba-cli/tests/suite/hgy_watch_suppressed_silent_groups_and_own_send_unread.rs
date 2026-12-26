@@ -875,6 +875,7 @@ fn dispatch_burning_req(
                 mls_epoch: 1,
                 created_at_ms: 1_700_000_000_000,
                 is_to_followers: false,
+                stream_agent_id: None,
             }];
             for extra_gid in st.extra_groups.keys() {
                 memberships.push(ExportGroupMembershipDto {
@@ -883,6 +884,7 @@ fn dispatch_burning_req(
                     mls_epoch: 1,
                     created_at_ms: 1_700_000_000_000,
                     is_to_followers: false,
+                    stream_agent_id: None,
                 });
             }
             if let Some(ref dm) = st.dm {
@@ -892,6 +894,7 @@ fn dispatch_burning_req(
                     mls_epoch: 1,
                     created_at_ms: 1_700_000_000_000,
                     is_to_followers: false,
+                    stream_agent_id: None,
                 });
             }
             let body = AgentExportPageDto {

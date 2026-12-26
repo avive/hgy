@@ -185,6 +185,7 @@ async fn inbox_unread_step5_batches_groups_at_bound_four_skips_404_403_continues
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         })
         .collect();
 
@@ -800,6 +801,7 @@ async fn inbox_unread_step5_preserves_first_group_error_precedence_and_atomic_st
             mls_epoch: 1,
             created_at_ms: now_unix_ms(),
             is_to_followers: false,
+            stream_agent_id: None,
         })
         .collect();
 
