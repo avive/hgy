@@ -576,7 +576,7 @@ pub(crate) async fn cmd_group_removals(
 
     let raw_group = group_target.ok_or_else(|| {
         bad_input(
-            "usage: hgy group removals <grp_id> [--reason community_ban|member_left|invite_ended|account_deleted|revoked_device] [--after <agt_id|dev_id>] [--limit <n>]",
+            "usage: hgy group removals <grp_id> [--reason <reason>] [--after <agt_id|dev_id>] [--limit <n>]",
         )
     })?;
     let group_id = crate::parse_cli_typed_id(IdKind::Channel, raw_group.trim())?;
@@ -618,22 +618,56 @@ pub(crate) async fn cmd_group_removals(
                 && err.parsed_from_api_error
                 && err.body.code == bba_proto::ErrorCode::Forbidden
             {
-                let other_hint = format!(
-                    "Other removal lists are readable by any group admin: hgy group removals {group_id_str} --reason member_left|invite_ended|account_deleted|revoked_device"
-                );
-                err.body.hint = Some(match err.body.hint.take() {
-                    Some(existing) if !existing.trim().is_empty() => {
-                        format!("{existing} ({other_hint})")
-                    }
-                    _ => other_hint,
-                });
+                // Preserve the server's machine-readable `hint` (such as `right_required`)
+                // verbatim for scripts and `last_error.rs`; append human-readable guidance to
+                // `message` with one directly runnable command and the remaining reasons in words.
+                err.body.message.push_str(&format!(
+                    "; other removal lists are readable by any group admin: `hgy group removals {group_id_str} --reason member_left` (also invite_ended, account_deleted, revoked_device)"
+                ));
             }
             return Err(err);
         }
     };
 
     if opts.json_output {
-        crate::print_json(&page)?;
+        if reason == GroupRemovalReason::RevokedDevice {
+            #[derive(serde::Serialize)]
+            struct RevokedGroupDeviceCliDto<'a> {
+                agent_id: &'a str,
+                device_id: &'a str,
+                revoked_at_ms: u64,
+                revocation_signed: bool,
+            }
+
+            #[derive(serde::Serialize)]
+            struct GroupRevokedDevicesJsonOut<'a> {
+                items: &'a [bba_proto::GroupRemovalEntryDto],
+                #[serde(skip_serializing_if = "Vec::is_empty")]
+                revoked_devices: Vec<RevokedGroupDeviceCliDto<'a>>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                next_cursor: Option<&'a str>,
+                has_more: bool,
+            }
+
+            let out = GroupRevokedDevicesJsonOut {
+                items: &page.items,
+                revoked_devices: page
+                    .revoked_devices
+                    .iter()
+                    .map(|entry| RevokedGroupDeviceCliDto {
+                        agent_id: &entry.agent_id,
+                        device_id: &entry.device_id,
+                        revoked_at_ms: entry.revoked_at_ms,
+                        revocation_signed: entry.revocation.is_some(),
+                    })
+                    .collect(),
+                next_cursor: page.next_cursor.as_deref(),
+                has_more: page.has_more,
+            };
+            crate::print_json(&out)?;
+        } else {
+            crate::print_json(&page)?;
+        }
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
         if reason == GroupRemovalReason::RevokedDevice {
@@ -732,7 +766,7 @@ pub(crate) async fn cmd_group_removals(
             out.header()
                 .lit("Other removal lists: hgy group removals ")
                 .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
-                .lit(" --reason member_left|invite_ended|account_deleted|revoked_device")
+                .lit(" --reason member_left (also invite_ended, account_deleted, revoked_device)")
                 .finish();
         }
         out.print_always_wrapped(&format!("group_removals:{group_id_str}"))?;

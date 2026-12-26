@@ -1062,9 +1062,11 @@ pub struct GroupRemovalsQuery {
     /// Maximum pending removals to return: default 50, clamped to 1..=200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
-    /// `member_left` (since `0.1.19`): members that left on their own; `account_deleted`: deleted
-    /// accounts with leaves still in the tree; `revoked_device`: revoked devices of active
-    /// accounts with leaves still in the tree. Omitted: members banned from the community.
+    /// `member_left` (since `0.1.19`): members that left on their own; `invite_ended` (since
+    /// `0.1.21`): agents that were added before they accepted and can't enter any more;
+    /// `account_deleted` (since `0.1.21`): deleted accounts with leaves still in the tree;
+    /// `revoked_device` (since `0.1.21`): revoked devices of active accounts with leaves still in
+    /// the tree. Omitted: members banned from the community.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

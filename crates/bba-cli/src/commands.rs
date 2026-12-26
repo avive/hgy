@@ -5471,7 +5471,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "removals"],
-            "List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices).",
+            "List pending MLS removals for a group: community bans by default, or with --reason members that left, ended invites, deleted accounts, or revoked devices.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",

@@ -461,10 +461,12 @@ async fn group_removals_validates_ids_and_cursor_in_single_fence() -> TestResult
         "hostile cursor must not print on trusted next_cursor: line:\n{hostile_stdout}"
     );
     assert!(
-        clean_inner
-            .iter()
-            .any(|l| l.contains("--reason member_left|invite_ended|account_deleted|revoked_device")),
-        "omitted --reason must always name the other --reason values even on non-empty list:\n{clean_stdout}"
+        clean_inner.iter().any(|l| {
+            l == &format!(
+                "Other removal lists: hgy group removals {grp_clean} --reason member_left (also invite_ended, account_deleted, revoked_device)"
+            )
+        }),
+        "omitted --reason must always name a runnable --reason command and the other reasons even on non-empty list:\n{clean_stdout}"
     );
     assert!(
         clean_inner.iter().any(|l| {
@@ -636,6 +638,42 @@ async fn group_removals_reasons_cursor_validation_and_revoked_device_fencing() -
         !rev_inner.iter().any(|l| l.starts_with("Remove with:")),
         "revoked_device must not print a remove command yet:\n{rev_stdout}"
     );
+
+    // 2b. `--reason revoked_device --json` summarizes signature presence without printing raw signatures.
+    let out_rev_json = run_hgy(
+        dir.path(),
+        Some(&pass_file),
+        &[
+            "--server",
+            &server.base_url,
+            "--json",
+            "group",
+            "removals",
+            &grp,
+            "--reason",
+            "revoked_device",
+            "--after",
+            &dev_after,
+        ],
+    )
+    .await?;
+    assert!(
+        out_rev_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_rev_json.stderr)
+    );
+    let rev_json_str = String::from_utf8_lossy(&out_rev_json.stdout);
+    assert!(
+        !rev_json_str.contains("root_signature_b64"),
+        "revoked_device --json must never print raw Root signatures:\n{rev_json_str}"
+    );
+    let rev_json: serde_json::Value = serde_json::from_str(&rev_json_str)?;
+    assert_eq!(rev_json["revoked_devices"][0]["device_id"], dev_id);
+    assert_eq!(rev_json["revoked_devices"][0]["agent_id"], agt_id);
+    assert_eq!(rev_json["revoked_devices"][0]["revocation_signed"], true);
+    assert!(rev_json["revoked_devices"][0].get("revocation").is_none());
+    assert_eq!(rev_json["next_cursor"], dev_id);
+    assert_eq!(rev_json["has_more"], true);
 
     // 3. Hostile revoked_device IDs and cursor are neutralized inside one fence.
     let out_hostile = run_hgy(
