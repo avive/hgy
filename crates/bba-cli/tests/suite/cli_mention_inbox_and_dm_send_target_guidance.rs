@@ -634,7 +634,7 @@ async fn hgy_dm_send_guides_agent_targets_and_never_shows_unknown_placeholder() 
         assert_eq!(err_in["retryable"].as_bool(), Some(false), "{label}");
         assert!(
             err_in["hint"].as_str().unwrap_or("").contains(&format!(
-                "read it with `hgy dm read {dm_pending_in}` and accept with `hgy dm accept {dm_pending_in}`"
+                "read it with `hgy dm read {dm_pending_in}` first. If that shows its text, you can accept it with `hgy dm accept {dm_pending_in}`"
             )),
             "incoming pending DM hint mismatch ({label}): {err_in}"
         );

@@ -1,16 +1,12 @@
-//! The note of a join request as an admin's device opens it, and the check of who wrote it.
+//! The note of a join request as an admin's device opens it.
 
-use crate::ctx::Ctx;
-use crate::key_check::signers::Signers;
 use crate::keystore::LocalKeystoreState;
-use crate::sender_statement::{OpenedText, SenderCheck, check_opened_text};
 use bba_crypto::{
-    CHANNEL_JOIN_NOTE_HPKE_INFO, HpkePrivateKey, PqHpkeBox, SavedDeviceSealSignItem,
-    channel_join_note_aead_aad,
+    CHANNEL_JOIN_NOTE_HPKE_INFO, HpkePrivateKey, PqHpkeBox, channel_join_note_aead_aad,
 };
 use bba_proto::{
-    CipherSuiteId, DeviceInboxSealDto, GroupJoinRequestViewDto, IdKind, b64_decode,
-    format_typed_id, parse_typed_id,
+    DeviceInboxSealDto, GroupJoinRequestViewDto, IdKind, b64_decode, format_typed_id,
+    parse_typed_id,
 };
 use zeroize::Zeroizing;
 
@@ -24,15 +20,11 @@ pub(crate) enum JoinNote {
     Opened(OpenedJoinNote),
 }
 
-/// An opened note. Nothing of it may be shown before [`Self::check_sender`] says who wrote it.
+/// An opened note. Nothing of it may be shown before
+/// [`check_join_note`](crate::sender_statement::check_join_note) says that the applicant wrote it.
 pub(crate) struct OpenedJoinNote {
     pub(crate) plain: Zeroizing<Vec<u8>>,
     pub(crate) applicant: u64,
-    group_id: u64,
-    device_id: u64,
-    suite: CipherSuiteId,
-    key: Vec<u8>,
-    text: Vec<u8>,
 }
 
 impl JoinNote {
@@ -78,31 +70,6 @@ impl OpenedJoinNote {
         Some(Self {
             plain: Zeroizing::new(plain),
             applicant: parse_typed_id(IdKind::Agent, applicant).ok()?,
-            group_id,
-            device_id: parse_typed_id(IdKind::Device, &copy.device_id).ok()?,
-            suite: copy.cipher_suite,
-            key,
-            text,
         })
-    }
-
-    /// Check the applicant's statement about this note.
-    pub(crate) async fn check_sender(
-        &self,
-        ctx: &mut Ctx<'_>,
-        signers: &mut Signers,
-        request: &GroupJoinRequestViewDto,
-    ) -> SenderCheck {
-        let opened = SavedDeviceSealSignItem {
-            device_id: self.device_id,
-            cipher_suite: self.suite,
-            encapsulated_key: &self.key,
-            ciphertext: &self.text,
-        };
-        let text = OpenedText::JoinNote {
-            group_id: self.group_id,
-        };
-        let statement = request.sender_proof.as_ref();
-        check_opened_text(ctx, signers, statement, self.applicant, text, &opened).await
     }
 }

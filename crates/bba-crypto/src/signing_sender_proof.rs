@@ -120,7 +120,8 @@ pub fn sealed_copies_sha384(copies: &[SavedDeviceSealSignItem<'_>]) -> Vec<[u8; 
 /// target_id u64 BE || signed_at_ms u64 BE || digest (48 B)`.
 ///
 /// The target is the recipient of a DM request, the group of a join note or an invite, and 0 for a
-/// request for quotes. Refuses a list of copies that is empty or longer than [`MAX_SENDER_PROOF_COPIES`].
+/// request for quotes. Refuses a list of copies that is empty or longer than
+/// [`MAX_SENDER_PROOF_COPIES`], and a protocol version or a signature suite it doesn't know.
 pub fn canonical_sender_proof_v1_bytes(
     protocol_version: u16,
     suite: CipherSuiteId,
@@ -128,6 +129,12 @@ pub fn canonical_sender_proof_v1_bytes(
     signed_at_ms: u64,
     subject: &SenderProofSubject<'_>,
 ) -> Result<Vec<u8>, CryptoError> {
+    if protocol_version != PROTOCOL_VERSION {
+        return Err(CryptoError::UnsupportedProtocolVersion(protocol_version));
+    }
+    if suite != CipherSuiteId::MlDsa87 {
+        return Err(CryptoError::UnsupportedSuite(suite));
+    }
     let (kind, target_id, digest) = subject.signed_fields()?;
     let mut out = push_hdr(SENDER_PROOF_V1_DOMAIN, protocol_version, suite);
     push_u8(&mut out, kind);
@@ -153,12 +160,6 @@ pub fn verify_sender_proof(
     subject: &SenderProofSubject<'_>,
     signature: &[u8],
 ) -> Result<(), CryptoError> {
-    if protocol_version != PROTOCOL_VERSION {
-        return Err(CryptoError::UnsupportedProtocolVersion(protocol_version));
-    }
-    if signature_suite != CipherSuiteId::MlDsa87 {
-        return Err(CryptoError::UnsupportedSuite(signature_suite));
-    }
     let signed = canonical_sender_proof_v1_bytes(
         protocol_version,
         signature_suite,

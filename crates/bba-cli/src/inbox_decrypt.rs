@@ -20,7 +20,7 @@ use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::screened_message::{
     ScreenedBodyTarget, ScreenedMessage, ScreenedOutcome, screen_mls_message,
 };
-use crate::sender_statement::{OpenedText, SenderCheck, check_opened_text};
+use crate::sender_statement::{SenderCheck, check_dm_request};
 use crate::stream_places::{NO_POST, is_no_post};
 use bba_crypto::{
     CryptoError, HpkePrivateKey, MlsGroup, PqHpkeBox, SCHEDULED_DM_EXPORTER_MAGIC_V2,
@@ -1018,15 +1018,14 @@ impl InboxDecryptContext {
         &mut self,
         ctx: &mut Ctx<'_>,
         item: &SealedInboxItemDto,
-        (sender, recipient_agent_id): (u64, u64),
+        agents: (u64, u64),
         opened: &SavedDeviceSealSignItem<'_>,
     ) -> SenderCheck {
         if !self.cache_sender_keys {
             self.signers = Signers::default();
         }
-        let text = OpenedText::DmRequest { recipient_agent_id };
         let statement = item.sender_proof.as_ref();
-        check_opened_text(ctx, &mut self.signers, statement, sender, text, opened).await
+        check_dm_request(ctx, &mut self.signers, statement, agents, opened).await
     }
 
     /// Best-effort cached username resolution for a cryptographically verified `rfq_quote` sender

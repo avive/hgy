@@ -22,7 +22,7 @@ use crate::payment_commitment_cli::{
     validate_commitment_against_carrier,
 };
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
-use crate::sender_statement::{self, SenderCheck, push_held_back_line};
+use crate::sender_statement::{self, SenderCheck, check_join_note, push_held_back_line};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json};
 use bba_crypto::{
@@ -709,7 +709,7 @@ pub(crate) async fn cmd_channel_join_requests(
         let check = match &note {
             JoinNote::Opened(note) => {
                 needs_self_wallet |= note.plain.starts_with(SEALED_MESSAGE_V3_PREFIX);
-                Some(note.check_sender(&mut ctx, &mut signers, r).await)
+                Some(check_join_note(&mut ctx, &mut signers, channel_raw, note.applicant, r).await)
             }
             JoinNote::None | JoinNote::NotForThisDevice | JoinNote::Unreadable => None,
         };
@@ -1042,10 +1042,11 @@ pub(crate) async fn cmd_channel_resolve_join(
 }
 
 /// Before an approval, read the pending request. A note that the applicant didn't sign stops the
-/// approval, because the server could have written the request itself.
+/// approval, because the server could have written the request itself. That holds also for a note
+/// that this device can't read.
 ///
-/// An admin who isn't the group owner also gets a warning on stderr when the request carries a
-/// `payment_commitment_summary`, or a note that this device can't read. That blocks nothing.
+/// A note that this device can't read gives a warning on stderr. So does a payment commitment, for
+/// an admin who isn't the group owner. Neither stops the approval.
 async fn check_note_before_approve(
     ctx: &mut Ctx<'_>,
     group_id: u64,
@@ -1069,54 +1070,51 @@ async fn check_note_before_approve(
         return Ok(());
     };
     let note = JoinNote::open(&ctx.ks, group_id, &request);
-    if let JoinNote::Opened(note) = &note {
-        let check = note
-            .check_sender(ctx, &mut Signers::default(), &request)
-            .await;
-        match check {
-            SenderCheck::Verified => {}
-            SenderCheck::NotChecked(unanswered) => return Err(unanswered),
-            SenderCheck::NoStatement | SenderCheck::WrongStatement | SenderCheck::DeviceRefused => {
-                return Err(refusal::join_note_not_signed(applicant, group_id));
-            }
+    if matches!(note, JoinNote::None) {
+        return Ok(());
+    }
+    let signers = &mut Signers::default();
+    match check_join_note(ctx, signers, group_id, applicant, &request).await {
+        SenderCheck::Verified => {}
+        SenderCheck::NotChecked(unanswered) => return Err(unanswered),
+        SenderCheck::NoStatement | SenderCheck::WrongStatement | SenderCheck::DeviceRefused => {
+            return Err(refusal::join_note_not_signed(applicant, group_id));
         }
     }
-    if !matches!(note, JoinNote::None) {
-        warn_admin_before_approve(ctx, &group, &applicant_id, &note).await;
-    }
-    Ok(())
+    warn_before_approve(ctx, &group, &applicant_id, &note).await
 }
 
-async fn warn_admin_before_approve(
+async fn warn_before_approve(
     ctx: &mut Ctx<'_>,
     group_id: &str,
     canonical_applicant: &str,
     note: &JoinNote,
-) {
-    let Ok(group) = ctx
-        .get_json::<GroupDto>(&format!("/v1/groups/{}", percent_encode(group_id)))
-        .await
-    else {
-        return;
-    };
+) -> Result<(), CliError> {
+    let path = format!("/v1/groups/{}", percent_encode(group_id));
+    let group: GroupDto = ctx.get_json(&path).await?;
     if Some(&group.owner_agent_id) == ctx.ks.agent_id.as_ref() {
-        return;
+        if matches!(note, JoinNote::NotForThisDevice | JoinNote::Unreadable) {
+            crate::cli_eprintln!(
+                "warning: this device can't read the note of the join request from {canonical_applicant}; `hgy group join-requests {group_id}` on another of your devices may show it, with any payment commitment in it"
+            );
+        }
+        return Ok(());
     }
     let note = match note {
-        JoinNote::None => return,
+        JoinNote::None => return Ok(()),
         JoinNote::NotForThisDevice => {
             crate::cli_eprintln!(
                 "warning: pending join request from {canonical_applicant} carries an encrypted note not sealed to this device; only the group owner `{}` can verify and clear any attached payment commitment before approving",
                 group.owner_agent_id
             );
-            return;
+            return Ok(());
         }
         JoinNote::Unreadable => {
             crate::cli_eprintln!(
                 "warning: pending join request from {canonical_applicant} has a note this device cannot decrypt; only the group owner `{}` can inspect or clear an attached payment commitment",
                 group.owner_agent_id
             );
-            return;
+            return Ok(());
         }
         JoinNote::Opened(note) => note,
     };
@@ -1148,4 +1146,5 @@ async fn warn_admin_before_approve(
             );
         }
     }
+    Ok(())
 }

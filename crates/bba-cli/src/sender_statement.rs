@@ -7,6 +7,7 @@
 //!
 //! The statement itself is never printed: it is 6 KB of Base64 that says nothing to an agent.
 
+use crate::blocking_io::run_blocking;
 use crate::cli_app::keystore_err;
 use crate::client::{CliError, CliResultExt as _};
 use crate::ctx::Ctx;
@@ -16,12 +17,12 @@ use crate::keystore::LocalKeystoreState;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use bba_crypto::{
     AgentIdentity, PROTOCOL_VERSION, SavedDeviceSealSignItem, SenderProofSubject, SigningDevice,
-    canonical_sender_proof_v1_bytes, sealed_copy_sha384, verify_sender_proof,
+    canonical_sender_proof_v1_bytes, sealed_copy_sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     CipherSuiteId, CreateDmRequestDto, CreateGroupInviteDto, CreateGroupJoinRequestDto,
-    CreateRfqDto, DeviceInboxSealDto, ErrorCode, IdKind, RfqViewDto, SenderProofDto, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    CreateRfqDto, DeviceInboxSealDto, ErrorCode, GroupJoinRequestViewDto, IdKind, RfqViewDto,
+    SenderProofDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use serde_json::{Map, Value, json};
 
@@ -122,7 +123,7 @@ fn sign(
     Ok(b64_encode(&signer.sign_bytes(&bytes).internal_err()?))
 }
 
-/// The digests of the sealed copies of one text, in the order sent.
+/// The digests of the sealed copies of one text, in the order given.
 fn copy_digests(seals: &[DeviceInboxSealDto]) -> Result<Vec<[u8; 48]>, CliError> {
     seals
         .iter()
@@ -239,47 +240,68 @@ fn push_words(out: &mut TextOutputBuilder, stays_unread: bool, sender: &str) {
         .finish();
 }
 
-/// Which text a device opened. The kind and the target come from where it was found, never from the
-/// statement.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum OpenedText {
-    DmRequest { recipient_agent_id: u64 },
-    JoinNote { group_id: u64 },
-}
-
-/// Checks the statement of a shown request: the copy that this device opened is one of those that
-/// the statement names, and an accepted device of the sender signed that list. `opened` has device
-/// ID 0 when the request had one envelope and no device copies.
-pub(crate) async fn check_opened_text(
+/// Checks the statement of a DM request: the copy that this device opened is one of those that the
+/// statement names, and an accepted device of the sender signed that list. `opened` has device ID 0
+/// when the request had one envelope and no device copies.
+pub(crate) async fn check_dm_request(
     ctx: &mut Ctx<'_>,
     signers: &mut Signers,
     statement: Option<&SenderProofDto>,
-    sender_agent_id: u64,
-    text: OpenedText,
+    (sender, recipient_agent_id): (u64, u64),
     opened: &SavedDeviceSealSignItem<'_>,
 ) -> SenderCheck {
     let Some(statement) = statement else {
         return SenderCheck::NoStatement;
     };
-    let digests = statement
+    let Some(copies) = named_copies(statement, &[sealed_copy_sha384(opened)]) else {
+        return SenderCheck::WrongStatement;
+    };
+    let subject = SenderProofSubject::DmRequest {
+        recipient_agent_id,
+        copies: &copies,
+    };
+    check_statement(ctx, signers, statement, sender, &subject).await
+}
+
+/// Checks the statement of a join request about its note. The server shows an admin every sealed
+/// copy, so this holds also for a note that this device can't open.
+pub(crate) async fn check_join_note(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    group_id: u64,
+    applicant: u64,
+    request: &GroupJoinRequestViewDto,
+) -> SenderCheck {
+    let Some(statement) = &request.sender_proof else {
+        return SenderCheck::NoStatement;
+    };
+    let seals = request.sealed_note_seals.clone();
+    let shown = match run_blocking("hash a note's copies", move || Ok(copy_digests(&seals))).await {
+        Ok(Ok(shown)) => shown,
+        Ok(Err(_)) => return SenderCheck::WrongStatement,
+        Err(error) => return SenderCheck::NotChecked(error),
+    };
+    let Some(copies) = named_copies(statement, &shown) else {
+        return SenderCheck::WrongStatement;
+    };
+    let subject = SenderProofSubject::JoinNote {
+        group_id,
+        copies: &copies,
+    };
+    check_statement(ctx, signers, statement, applicant, &subject).await
+}
+
+/// The digests of all copies that a statement names. `None` when one of `shown` isn't among them.
+fn named_copies(statement: &SenderProofDto, shown: &[[u8; 48]]) -> Option<Vec<[u8; 48]>> {
+    let named = statement
         .sealed_copies_sha384_b64
         .iter()
         .map(|digest| b64_decode(digest).ok()?.try_into().ok())
-        .collect::<Option<Vec<[u8; 48]>>>();
-    let Some(copies) = digests.filter(|copies| copies.contains(&sealed_copy_sha384(opened))) else {
-        return SenderCheck::WrongStatement;
-    };
-    let subject = match text {
-        OpenedText::DmRequest { recipient_agent_id } => SenderProofSubject::DmRequest {
-            recipient_agent_id,
-            copies: &copies,
-        },
-        OpenedText::JoinNote { group_id } => SenderProofSubject::JoinNote {
-            group_id,
-            copies: &copies,
-        },
-    };
-    check_statement(ctx, signers, statement, sender_agent_id, &subject).await
+        .collect::<Option<Vec<[u8; 48]>>>()?;
+    shown
+        .iter()
+        .all(|copy| named.contains(copy))
+        .then_some(named)
 }
 
 /// Refuses a request for quotes whose one-time key its buyer didn't sign, before a quote is sealed
@@ -330,6 +352,19 @@ pub(crate) async fn check_statement(
         return SenderCheck::WrongStatement;
     };
     let signed_at_ms = statement.signed_at_ms;
+    let signed = canonical_sender_proof_v1_bytes(
+        statement.protocol_version,
+        statement.signature_suite,
+        SigningDevice {
+            agent_id: sender_agent_id,
+            device_id,
+        },
+        signed_at_ms,
+        subject,
+    );
+    let Ok(signed) = signed else {
+        return SenderCheck::WrongStatement;
+    };
     let signer = signers
         .check(ctx, sender_agent_id, device_id, signed_at_ms)
         .await;
@@ -339,20 +374,12 @@ pub(crate) async fn check_statement(
         Ok(SignerCheck::Refused { .. }) => return SenderCheck::DeviceRefused,
         Ok(SignerCheck::NotChecked(error)) | Err(error) => return SenderCheck::NotChecked(error),
     };
-    let verified = verify_sender_proof(
-        &signing_pubkey,
-        statement.protocol_version,
-        statement.signature_suite,
-        SigningDevice {
-            agent_id: sender_agent_id,
-            device_id,
-        },
-        signed_at_ms,
-        subject,
-        &signature,
-    );
-    match verified {
-        Ok(()) => SenderCheck::Verified,
-        Err(_) => SenderCheck::WrongStatement,
+    let verified = run_blocking("check a sender's statement", move || {
+        Ok(verify_ml_dsa_87(&signing_pubkey, &signed, &signature).is_ok())
+    });
+    match verified.await {
+        Ok(true) => SenderCheck::Verified,
+        Ok(false) => SenderCheck::WrongStatement,
+        Err(error) => SenderCheck::NotChecked(error),
     }
 }

@@ -6,6 +6,7 @@ use crate::join_note::JoinNote;
 use crate::key_check::signers::Signers;
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
+use crate::sender_statement::check_join_note;
 use bba_proto::{
     DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, ErrorCode, GroupDto,
     GroupJoinRequestsResponseDto, IdKind, MlsDecodedKind, decode_sealed_opening_or_note,
@@ -127,7 +128,7 @@ pub(super) async fn collect_join_request_commitments(
                 }
             }
 
-            let check = note.check_sender(ctx, &mut signers, &req).await;
+            let check = check_join_note(ctx, &mut signers, grp_raw, note.applicant, &req).await;
             if state.leaves_out(&check, note.applicant) {
                 continue;
             }

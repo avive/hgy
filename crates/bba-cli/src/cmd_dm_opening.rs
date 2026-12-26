@@ -14,7 +14,7 @@ use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_openi
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
 use crate::sender_statement::{
-    OpenedText, SenderCheck, check_opened_text, json_stays_unread, push_held_back_line,
+    SenderCheck, check_dm_request, json_stays_unread, push_held_back_line,
 };
 use crate::text_fence::{PeerFieldLabel, SanitizedPeerText, TextOutputBuilder};
 use crate::{GlobalOpts, keystore_err};
@@ -243,7 +243,7 @@ impl OwnDmCopy {
         ctx: &mut Ctx<'_>,
         signers: &mut Signers,
         dm: &DmViewDto,
-        (initiator, recipient_agent_id): (u64, u64),
+        agents: (u64, u64),
     ) -> SenderCheck {
         let opened = SavedDeviceSealSignItem {
             device_id: self.device_id,
@@ -251,9 +251,7 @@ impl OwnDmCopy {
             encapsulated_key: &self.key,
             ciphertext: &self.text,
         };
-        let text = OpenedText::DmRequest { recipient_agent_id };
-        let statement = dm.sender_proof.as_ref();
-        check_opened_text(ctx, signers, statement, initiator, text, &opened).await
+        check_dm_request(ctx, signers, dm.sender_proof.as_ref(), agents, &opened).await
     }
 }
 
@@ -615,10 +613,9 @@ pub(crate) async fn render_pending_dm_read(
             ),
         );
         let hint = match dm.status {
-            DmStatus::PendingApproval | DmStatus::OfferedPaidAsk => format!(
-                "accept the request with `hgy dm accept {}`, or omit `--since` to read the opening request",
-                dm.dm_id
-            ),
+            DmStatus::PendingApproval | DmStatus::OfferedPaidAsk => {
+                "omit `--since` to read the opening request".to_string()
+            }
             DmStatus::AcceptedPendingPayment => format!(
                 "settle the accepted offer with `hgy dm settle {}` (or waive with `hgy dm waive {}`), or omit `--since` to read the opening request",
                 dm.dm_id, dm.dm_id
@@ -909,7 +906,7 @@ pub(crate) fn existing_dm_next_step_hint_for_commitment(
         }
     } else if existing.recipient_agent_id == self_agent_id {
         format!(
-            "read it with `hgy dm read {dm_id}` and accept with `hgy dm accept {dm_id}`, then use `hgy dm send {dm_id} --body <text>`"
+            "read it with `hgy dm read {dm_id}` first. If that shows its text, you can accept it with `hgy dm accept {dm_id}`"
         )
     } else {
         format!(
