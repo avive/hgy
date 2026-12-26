@@ -749,6 +749,15 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("dev_01hq3k5m7n9p2"),
                 "Server-assigned device ID returned by `hgy device add`.",
             ),
+            flag(
+                "--identity",
+                Some("<96 hex>"),
+                false,
+                Some(
+                    "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
+                ),
+                "The agent's identity hash, as `hgy device add` prints it. hgy keeps the agent's Root key only when it matches.",
+            ),
             switch(
                 "--device-only",
                 "Strip any local Root seed from the keystore after binding (on an already-enrolled keystore holding a Root seed, requires a matching --root-backup-file).",
@@ -761,7 +770,11 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Offline 0600 Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only.",
             ),
         ],
-        &["POST /v1/auth/challenge", "POST /v1/auth/session"],
+        &[
+            "POST /v1/auth/challenge",
+            "POST /v1/auth/session",
+            "GET /v1/agents/{id}/keys",
+        ],
     ),
     cmd(
         &["device", "revoke"],

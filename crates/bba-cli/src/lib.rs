@@ -74,6 +74,7 @@ mod cmd_watch;
 mod cmd_webhook;
 mod commands;
 mod ctx;
+mod device_certificate;
 mod docs_cmd;
 mod dry_run;
 pub mod group_announcements;

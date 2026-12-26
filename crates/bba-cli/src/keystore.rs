@@ -13,10 +13,10 @@ use crate::secret_file::{
     read_regular_secret_bytes_with_policy,
 };
 use bba_crypto::{
-    CryptoError, DeviceKeyMaterial, ML_DSA_87_SEED_BYTES, PqHpkeBox, RootIdentity, SealedKeystore,
-    open_keystore, seal_keystore, serde_b64_or_bytes, sha384,
+    CryptoError, DeviceKeyMaterial, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SEED_BYTES, PqHpkeBox,
+    RootIdentity, SealedKeystore, open_keystore, seal_keystore, serde_b64_or_bytes, sha384,
 };
-use bba_proto::{CipherSuiteId, IdKind, b64_encode, format_typed_id, parse_typed_id};
+use bba_proto::{CipherSuiteId, IdKind, b64_decode, b64_encode, format_typed_id, parse_typed_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -192,6 +192,11 @@ pub struct LocalKeystoreState {
     /// seed strictly offline.
     #[serde(default)]
     pub root_seed: Option<[u8; ML_DSA_87_SEED_BYTES]>,
+    /// The ML-DSA-87 Root public key, Base64, of the agent that this keystore names, or of the
+    /// keystore's own unused Root while it names none. It comes only from the Root's seed or from a
+    /// key that matched the agent's identity hash, never from the server's word alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_pubkey_b64: Option<String>,
     pub device: DeviceKeyMaterial,
     #[serde(default)]
     pub agent_id: Option<String>,
@@ -251,6 +256,7 @@ impl std::fmt::Debug for LocalKeystoreState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalKeystoreState")
             .field("has_root_seed", &self.root_seed.is_some())
+            .field("has_root_pubkey", &self.root_pubkey_b64.is_some())
             .field("device", &self.device)
             .field("agent_id", &self.agent_id)
             .field("device_id", &self.device_id)
@@ -280,10 +286,9 @@ impl LocalKeystoreState {
         let device =
             DeviceKeyMaterial::generate(device_label, CipherSuiteId::HpkeXwingChaCha20Poly1305)
                 .map_err(|e| e.to_string())?;
-        Ok(Self::from_device_and_optional_root(
-            Some(*root.seed()),
-            device,
-        ))
+        let mut state = Self::from_device_and_optional_root(Some(*root.seed()), device);
+        state.set_root_pubkey(Some(root.public_key_bytes()));
+        Ok(state)
     }
 
     /// Construct a fresh keystore from an existing device key bundle and optional offline Root seed.
@@ -293,6 +298,7 @@ impl LocalKeystoreState {
     ) -> Self {
         Self {
             root_seed,
+            root_pubkey_b64: None,
             device,
             agent_id: None,
             device_id: None,
@@ -306,6 +312,20 @@ impl LocalKeystoreState {
             pending_signup: None,
             pending_signup_override: None,
         }
+    }
+
+    /// The Root public key that this keystore keeps. See the field for where it may come from.
+    #[must_use]
+    pub fn root_pubkey(&self) -> Option<Vec<u8>> {
+        self.root_pubkey_b64
+            .as_deref()
+            .and_then(|b64| b64_decode(b64).ok())
+            .filter(|key| key.len() == ML_DSA_87_PUBLIC_KEY_BYTES)
+    }
+
+    /// Keep `root_pubkey` as the agent's Root public key, or forget the one that is here.
+    pub fn set_root_pubkey(&mut self, root_pubkey: Option<&[u8]>) {
+        self.root_pubkey_b64 = root_pubkey.map(b64_encode);
     }
 
     /// Zeroize and clear any stored pending signup entry.

@@ -10,6 +10,9 @@
 
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
+use crate::device_certificate::{
+    bind_command_for_new_device, parse_identity_hash, root_pubkey_for_bind,
+};
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
 use crate::keystore::{
@@ -476,6 +479,7 @@ async fn cmd_device_add(
         new_ks.agent_id = Some(agent_id_str.clone());
         new_ks.device_id = Some(resp.device_id.clone());
         new_ks.username = ctx.ks.username.clone();
+        new_ks.set_root_pubkey(Some(root.public_key_bytes()));
         new_ks
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
@@ -495,8 +499,16 @@ async fn cmd_device_add(
         }
     }
 
+    // A keystore that `hgy` made already names the agent. Keys made on the new computer still have
+    // to be bound there.
+    let bind_command = out_keystore.is_none().then(|| {
+        bind_command_for_new_device(opts, agent_raw, &resp.device_id, root.public_key_bytes())
+    });
     if !opts.json_output {
         print_added_device_text(opts, &resp, &sig_fp, &hpke_fp, out_keystore.is_some())?;
+        if let Some(command) = bind_command {
+            println!("On the new device, run:\n  {command}");
+        }
         return Ok(());
     }
     let framed = frame_device_summary(resp, opts.unsafe_raw)?;
@@ -514,6 +526,7 @@ async fn cmd_device_add(
         if let Some(obj) = out_val.as_object_mut() {
             obj.insert("device_signing_pubkey_sha384".into(), json!(sig_fp));
             obj.insert("device_hpke_pubkey_sha384".into(), json!(hpke_fp));
+            obj.insert("bind_command".into(), json!(bind_command));
         }
         print_json(&out_val)?;
     }
@@ -526,6 +539,7 @@ async fn cmd_device_bind(
 ) -> Result<(), CliError> {
     let mut agent_id: Option<String> = None;
     let mut device_id: Option<String> = None;
+    let mut identity: Option<[u8; 48]> = None;
     let mut device_only = false;
     let mut root_backup_file: Option<PathBuf> = None;
 
@@ -533,6 +547,7 @@ async fn cmd_device_bind(
         match arg.as_arg() {
             Long("agent") => agent_id = Some(next_str(parser)?),
             Long("device") => device_id = Some(next_str(parser)?),
+            Long("identity") => identity = Some(parse_identity_hash(&next_str(parser)?)?),
             Long("device-only") => device_only = true,
             Long("root-backup-file") => {
                 root_backup_file = Some(crate::expand_user_path(
@@ -630,6 +645,14 @@ async fn cmd_device_bind(
     let sess: AuthSessionResponseDto = client
         .post_json("/v1/auth/session", &sess_req, None)
         .await?;
+    let root_pubkey = root_pubkey_for_bind(
+        &client,
+        &sess.session_token,
+        &ks,
+        agent_raw,
+        identity.as_ref(),
+    )
+    .await?;
 
     let server_url = opts.server_url.clone();
     let save_agent = canonical_agent.clone();
@@ -649,6 +672,7 @@ async fn cmd_device_bind(
             }
             latest.root_seed = None;
         }
+        latest.set_root_pubkey(root_pubkey.as_deref());
         latest.agent_id = Some(save_agent);
         latest.device_id = Some(save_device);
         latest.set_session(&server_url, token, expires_at_ms);
@@ -1379,6 +1403,7 @@ async fn cmd_device_recover(
         if keep_root_seed {
             staged_out.root_seed = Some(*root.seed());
         }
+        staged_out.set_root_pubkey(Some(root.public_key_bytes()));
         staged_out.device = target_device;
         if let Some(ref prev) = existing_ks
             && prev.agent_id.as_deref() == Some(canonical_agent.as_str())
@@ -1392,6 +1417,7 @@ async fn cmd_device_recover(
     } else if rotated_device_key && writing_new_target {
         let mut staged =
             LocalKeystoreState::from_device_and_optional_root(target_root_seed, target_device);
+        staged.set_root_pubkey(Some(root.public_key_bytes()));
         staged.agent_id = Some(canonical_agent.clone());
         staged.username = existing_ks.as_ref().and_then(|ks| ks.username.clone());
         if let Some(ref prev) = existing_ks
@@ -1416,6 +1442,7 @@ async fn cmd_device_recover(
         let staging_path = recovery_staging_keystore_path(&target_keystore_path)?;
         let mut staged =
             LocalKeystoreState::from_device_and_optional_root(target_root_seed, target_device);
+        staged.set_root_pubkey(Some(root.public_key_bytes()));
         staged.agent_id = Some(canonical_agent.clone());
         staged.username = existing_ks.as_ref().and_then(|ks| ks.username.clone());
         if let Some(ref prev) = existing_ks
@@ -1643,6 +1670,7 @@ async fn cmd_device_recover(
                     latest.clear_rfq_ephemeral_keys();
                 }
                 latest.root_seed = new_root_seed;
+                latest.set_root_pubkey(Some(root.public_key_bytes()));
                 latest.device = new_device;
                 latest.agent_id = Some(new_agent);
                 latest.device_id = Some(new_device_id);
@@ -1677,6 +1705,7 @@ async fn cmd_device_recover(
                     latest.clear_rfq_ephemeral_keys();
                 }
                 latest.root_seed = new_root_seed;
+                latest.set_root_pubkey(Some(root.public_key_bytes()));
                 latest.device = new_device;
                 latest.agent_id = Some(new_agent);
                 latest.device_id = Some(new_device_id);

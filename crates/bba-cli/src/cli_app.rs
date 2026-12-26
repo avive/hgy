@@ -3807,6 +3807,16 @@ fn format_explicit_path_flag(
     }
 }
 
+/// The `--server` flag that a printed command needs to reach this run's server, when the server was
+/// named explicitly or isn't the default one.
+pub(crate) fn server_flag_if_needed(opts: &GlobalOpts) -> Option<String> {
+    let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
+    (opts.explicit_server_arg
+        || bound_origin
+            != crate::keystore::normalize_server_origin(crate::commands::DEFAULT_SERVER_URL))
+    .then(|| format!("--server {}", posix_shell_quote_if_needed(&bound_origin)))
+}
+
 /// Format the leading global flags that `hgy signup`'s `next_command` and follow-up commands
 /// (such as `hgy identity post`) must repeat so the caller reaches the same server and identity:
 /// non-default or explicit `--server`, and any explicit `--keystore`, `--mls-state`,
@@ -3815,16 +3825,7 @@ fn format_explicit_path_flag(
 pub(crate) fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
     let mut parts: Vec<String> = Vec::new();
     let mut omitted: Vec<&'static str> = Vec::new();
-    let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
-    if opts.explicit_server_arg
-        || bound_origin
-            != crate::keystore::normalize_server_origin(crate::commands::DEFAULT_SERVER_URL)
-    {
-        parts.push(format!(
-            "--server {}",
-            posix_shell_quote_if_needed(&bound_origin)
-        ));
-    }
+    parts.extend(server_flag_if_needed(opts));
     if let Some(explicit) = opts.explicit_keystore_arg.as_deref() {
         match format_explicit_path_flag("--keystore", explicit) {
             Ok(flag) => parts.push(flag),
@@ -4214,6 +4215,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         latest
             .bind_initial_signup_origin(&signup_origin)
             .inspect_err(|_| origin_refused = true)?;
+        latest.set_root_pubkey(Some(root.public_key_bytes()));
         latest.clear_all_pending_signups();
         latest.pending_signup = Some(PendingSignup {
             token: validated_token.to_string(),
