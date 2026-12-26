@@ -1041,6 +1041,9 @@ pub struct CreateGroupDto {
     pub protocol_version: u16,
     #[serde(default = "default_sig_suite")]
     pub signature_suite: CipherSuiteId,
+    /// Optional wire-compatibility field; must be omitted or empty (`[]`).
+    /// Invite members after creation with `POST /v1/groups/{id}/invites`.
+    #[serde(default)]
     pub member_agent_ids: Vec<String>,
     #[serde(default)]
     pub doc_edit_policy: LivingDocEditPolicy,
