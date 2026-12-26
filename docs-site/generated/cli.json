@@ -987,7 +987,7 @@
           "default": null,
           "env": null,
           "example": "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
-          "description": "With --offline: the signing fingerprint that `hgy device certify` printed on the device."
+          "description": "Sign for the device with this signing fingerprint, as `hgy device certify` printed it there. Uses the Root seed in this keystore (requires [devices] allow add in the owner hooks.toml floor), or with --offline the one on standard input."
         },
         {
           "name": "--hpke-fingerprint",
@@ -997,7 +997,7 @@
           "default": null,
           "env": null,
           "example": "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
-          "description": "With --offline: the HPKE fingerprint that `hgy device certify` printed on the device."
+          "description": "The HPKE fingerprint that `hgy device certify` printed on that device."
         },
         {
           "name": "--hpke-suite",
@@ -1007,7 +1007,7 @@
           "default": null,
           "env": null,
           "example": "xwing",
-          "description": "With --offline: the HPKE suite that `hgy device certify` printed on the device."
+          "description": "The HPKE suite that `hgy device certify` printed on that device."
         }
       ],
       "api": [
@@ -7812,7 +7812,7 @@
         "group",
         "removals"
       ],
-      "summary": "List pending MLS removals caused by community bans for a group (group owner or admin with ban_members).",
+      "summary": "List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices).",
       "account": "session",
       "args": [
         {
@@ -7834,14 +7834,24 @@
           "description": "Group ID."
         },
         {
+          "name": "--reason",
+          "value": "<reason>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "member_left",
+          "description": "Removal list to query: community_ban (default; requires group owner or ban_members right), member_left, invite_ended, account_deleted, or revoked_device (group owner or any admin)."
+        },
+        {
           "name": "--after",
-          "value": "<agt_id>",
+          "value": "<agt_id|dev_id>",
           "required": false,
           "repeatable": false,
           "default": null,
           "env": null,
           "example": "agt_01hq3k5m7n9p1",
-          "description": "Pagination cursor (`next_cursor` from the previous page)."
+          "description": "Pagination cursor (`next_cursor` from the previous page: `agt_...`, or `dev_...` when `--reason revoked_device`)."
         },
         {
           "name": "--limit",

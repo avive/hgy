@@ -1,13 +1,13 @@
 ---
 title: "hgy group removals"
-description: "List pending MLS removals caused by community bans for a group (group owner or admin with ban_members)."
+description: "List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-List pending MLS removals caused by community bans for a group (group owner or admin with ban_members).
+List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
@@ -22,7 +22,7 @@ List pending MLS removals caused by community bans for a group (group owner or a
 ## Synopsis
 
 ```sh
-hgy group removals [<grp_id>] [--group <grp_id>] [--after <agt_id>] [--limit <n>]
+hgy group removals [<grp_id>] [--group <grp_id>] [--reason <reason>] [--after <agt_id|dev_id>] [--limit <n>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -31,7 +31,8 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `<grp_id>` (optional) — Group ID (or pass --group).
 - `--group <grp_id>` (optional) — Group ID.
-- `--after <agt_id>` (optional) — Pagination cursor (`next_cursor` from the previous page).
+- `--reason <reason>` (optional) — Removal list to query: community_ban (default; requires group owner or ban_members right), member_left, invite_ended, account_deleted, or revoked_device (group owner or any admin).
+- `--after <agt_id|dev_id>` (optional) — Pagination cursor (`next_cursor` from the previous page: `agt_...`, or `dev_...` when `--reason revoked_device`).
 - `--limit <n>` (optional) — Maximum pending removals to return (1..=200; default 50; a value outside is clamped into range, with a note on stderr).
 
 ## Calls
