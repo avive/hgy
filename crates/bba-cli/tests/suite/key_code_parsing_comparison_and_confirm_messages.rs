@@ -459,3 +459,77 @@ fn review_regression_cases_for_name_extraction_unreadable_tokens_and_code_punctu
     assert_eq!(flag_err.body.code, ErrorCode::InvalidInput);
     assert!(flag_err.body.message.contains("group code"));
 }
+
+#[test]
+fn trailing_underscore_punctuation_before_at_and_invisible_chars_are_never_dropped() {
+    let agt_a = format_typed_id(IdKind::Agent, 101);
+    let grouped = format_code_groups(CODE_A);
+
+    // 1. A username ending in `_` (`@acme_`) must preserve the trailing underscore, not truncate
+    //    to `@acme` (which would cause a false `name_moved` or CLI conflict).
+    for sample in [
+        format!("Hyperground key code\nAgent: @acme_ ({agt_a})\nCode:  {grouped}\n"),
+        format!("`@acme_` (`{agt_a}`)\n{grouped}"),
+        format!("@acme_ — {agt_a}\n{grouped}"),
+        format!("{agt_a} (@acme_)\n{grouped}"),
+    ] {
+        let parsed = parse_confirm_stdin(&sample).expect("parse trailing-underscore username");
+        assert_eq!(
+            parsed.username_beside_id.as_deref(),
+            Some("acme_"),
+            "trailing underscore must be preserved in: {sample}"
+        );
+        let resolved =
+            reconcile_confirm_target(Some("@acme_"), parsed).expect("CLI @acme_ must match");
+        assert_eq!(resolved.claimed_username.as_deref(), Some("acme_"));
+    }
+
+    // 2. Punctuation directly before `@` (`-@acme`, `.@acme`, `_@acme`) and invisible characters
+    //    after `@` (`@\u{200B}acme`, `@\u{FEFF}acme`) must NOT be treated as emails or dropped.
+    for beside_sample in [
+        format!("-@acme ({agt_a})\n{grouped}"),
+        format!(".@acme ({agt_a})\n{grouped}"),
+        format!("_@acme ({agt_a})\n{grouped}"),
+        format!("@\u{200B}acme ({agt_a})\n{grouped}"),
+        format!("@\u{FEFF}acme ({agt_a})\n{grouped}"),
+        format!("@\u{2060}acme_ ({agt_a})\n{grouped}"),
+    ] {
+        let parsed = parse_confirm_stdin(&beside_sample).expect("parse punctuated/invisible @name");
+        let expected = if beside_sample.contains("acme_") {
+            "acme_"
+        } else {
+            "acme"
+        };
+        assert_eq!(
+            parsed.username_beside_id.as_deref(),
+            Some(expected),
+            "must extract @{expected} from: {beside_sample:?}"
+        );
+    }
+
+    // When NOT beside the ID, `-@acme`, `.@acme`, `_@acme`, and `@\u{200B}acme` must still flag an
+    // unresolved mention and stop with a question when CLI names no agent.
+    for separate_sample in [
+        format!("-@acme\n{agt_a}\n{grouped}"),
+        format!(".@acme\n{agt_a}\n{grouped}"),
+        format!("_@acme\n{agt_a}\n{grouped}"),
+        format!("@\u{200B}acme\n{agt_a}\n{grouped}"),
+    ] {
+        let parsed = parse_confirm_stdin(&separate_sample).expect("parse separate mention");
+        assert_eq!(parsed.username_beside_id, None);
+        assert!(
+            parsed.has_unresolved_at_mention,
+            "must flag unresolved mention in: {separate_sample:?}"
+        );
+        let err = reconcile_confirm_target(None, parsed)
+            .expect_err("must stop with question when CLI names no agent");
+        assert_eq!(err.body.code, ErrorCode::InvalidInput);
+    }
+
+    // Invisible chars inside `--code` or pasted code groups do not break parsing.
+    assert_eq!(
+        parse_explicit_code_flag("\u{FEFF}47495 00250\u{200B} 76264 22252 95331 03411 81882 00242")
+            .expect("explicit code with invisible chars"),
+        CODE_A
+    );
+}

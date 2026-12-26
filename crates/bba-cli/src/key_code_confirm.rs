@@ -128,9 +128,10 @@ pub fn format_keys_show_dns_record(
     )
 }
 
-/// Parse an explicit `--code <digits>` flag value: accepts ASCII digits separated by Unicode
-/// spaces, line breaks, or dashes, and requires exactly 40 ASCII digits. Rejects 10 groups of 4
-/// digits (the `hgy group code` format) with a clear explanation of how to compare a group code.
+/// Parse an explicit `--code <digits>` flag value: strips invisible control characters, accepts
+/// ASCII digits separated by Unicode spaces, line breaks, or dashes, and requires exactly 40 ASCII
+/// digits. Rejects 10 groups of 4 digits (the `hgy group code` format) with a clear explanation of
+/// how to compare a group code.
 pub fn parse_explicit_code_flag(raw: &str) -> Result<String, CliError> {
     if raw.len() > MAX_KEYS_CONFIRM_STDIN_BYTES {
         return Err(CliError::local(
@@ -138,13 +139,14 @@ pub fn parse_explicit_code_flag(raw: &str) -> Result<String, CliError> {
             format!("`--code` value exceeds {MAX_KEYS_CONFIRM_STDIN_BYTES} bytes"),
         ));
     }
-    if looks_like_group_code_text(raw) {
+    let cleaned = strip_invisible_paste_chars(raw);
+    if looks_like_group_code_text(&cleaned) {
         return Err(group_code_instead_of_key_code_error());
     }
     let mut digits = String::with_capacity(KEY_CODE_TOTAL_DIGITS);
     let mut group_lens: Vec<usize> = Vec::new();
     let mut cur_len = 0usize;
-    for ch in raw.chars() {
+    for ch in cleaned.chars() {
         if ch.is_ascii_digit() {
             digits.push(ch);
             cur_len += 1;
@@ -201,11 +203,12 @@ pub fn parse_confirm_stdin(raw: &str) -> Result<ParsedConfirmInput, CliError> {
             ),
         ));
     }
-    if looks_like_group_code_text(raw) {
+    let cleaned = strip_invisible_paste_chars(raw);
+    if looks_like_group_code_text(&cleaned) {
         return Err(group_code_instead_of_key_code_error());
     }
-    let id_scan = extract_agent_id_and_adjacent_name(raw)?;
-    let digits = extract_single_code_40(raw)?;
+    let id_scan = extract_agent_id_and_adjacent_name(&cleaned)?;
+    let digits = extract_single_code_40(&cleaned)?;
     Ok(ParsedConfirmInput {
         agent_id: id_scan.agent_id,
         username_beside_id: id_scan.username_beside_id,
@@ -615,6 +618,38 @@ pub fn format_human_utc_date_ms(unix_ms: u64) -> String {
     format!("{day} {month_name} {year:04}")
 }
 
+fn is_invisible_paste_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\0'
+        // Zero-width space / joiners / BOM / soft hyphen / combining grapheme joiner / invisible separators
+        | '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
+        // Bidirectional override / isolate controls
+        | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        // Interlinear annotation controls
+        | '\u{FFF9}'..='\u{FFFB}'
+        // Variation selectors
+        | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+        // Invisible Hangul filler code points
+        | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}'
+        // Unicode Tag block
+        | '\u{E0000}'..='\u{E007F}'
+        // Non-whitespace C0/C1 controls (keep \t, \n, \r)
+        | '\u{0001}'..='\u{0008}' | '\u{000B}' | '\u{000E}'..='\u{001F}' | '\u{007F}'..='\u{009F}'
+    )
+}
+
+fn strip_invisible_paste_chars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if !is_invisible_paste_char(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
@@ -623,8 +658,10 @@ fn is_at_char(c: char) -> bool {
     c == '@' || c == '\u{FF20}'
 }
 
+/// An `@` counts as part of an email address only when immediately preceded by a letter or digit
+/// (never after `-`, `.`, `_`, or `+`).
 fn is_email_local_boundary(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | '-')
+    c.is_alphanumeric()
 }
 
 fn is_mention_body_char(c: char) -> bool {
@@ -737,7 +774,7 @@ fn find_username_beside(line: &str, id_start: usize, id_end: usize) -> Option<St
     let before = &line[..id_start];
     let mut left_end = id_start;
     for (idx, ch) in before.char_indices().rev() {
-        if !ch.is_alphanumeric() {
+        if !ch.is_alphanumeric() && ch != '_' {
             left_end = idx;
         } else {
             break;
