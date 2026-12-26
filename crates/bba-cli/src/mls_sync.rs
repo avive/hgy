@@ -489,6 +489,9 @@ fn members_are_removed(payload: &PendingCommitReplayPayload, commits: &[MlsCommi
 }
 
 /// Suggested CLI command to re-apply a staged removal that was not committed.
+///
+/// A removal of agents that can't enter any more keeps `--expired-only`. Without it the same command
+/// needs the right to ban, and it bans an agent that has come back in the meantime.
 pub(crate) fn format_removal_rerun_command(
     channel_id: &str,
     payload: Option<&PendingCommitReplayPayload>,
@@ -502,7 +505,12 @@ pub(crate) fn format_removal_rerun_command(
             .map(|id| format!("--agent {id}"))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("hgy group remove-member --group {channel_id} {agent_flags}")
+        let expired_only = if p.remove_if_expired_only {
+            " --expired-only"
+        } else {
+            ""
+        };
+        format!("hgy group remove-member --group {channel_id} {agent_flags}{expired_only}")
     } else if payload.is_some_and(|p| p.remove_device_id.is_some()) {
         format!("hgy group sync-mls {channel_id}")
     } else {
