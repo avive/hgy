@@ -3729,7 +3729,7 @@ fn validate_server_signup_token(raw: &str) -> Result<&str, CliError> {
 /// never trigger zsh globbing) as well as `=` and `~` (so zsh `EQUALS` and tilde expansion cannot
 /// rewrite a path such as `=agents/a.json` or `~agent/a.json`).
 #[must_use]
-fn posix_shell_quote_if_needed(s: &str) -> String {
+pub(crate) fn posix_shell_quote_if_needed(s: &str) -> String {
     if !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()

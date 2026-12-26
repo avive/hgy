@@ -11,6 +11,7 @@ use super::types::{
     MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
     canonical_channel_cache_id,
 };
+use crate::cli_app::posix_shell_quote_if_needed;
 use crate::private_file::{rename_into_place, sync_dir, wait_for_lock};
 use bba_crypto::{
     EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup, PersistedMlsClientSnapshot, RootIdentity,
@@ -692,6 +693,15 @@ pub fn load_or_init_mls_state(
     })
 }
 
+/// What an agent does whose state path has the file of another agent.
+fn own_state_file_advice(path: &Path, agent_id: &str) -> String {
+    let own = path.with_file_name(format!("mls-state-{agent_id}.enc"));
+    let own = posix_shell_quote_if_needed(&own.to_string_lossy());
+    format!(
+        "Each agent needs a state file of its own. Run the same command again and add `--mls-state {own}`. Pass it in every command of this agent, or set `HGY_MLS_STATE` to that path. Nothing is lost: this agent's keystore and the other agent's state stay as they are"
+    )
+}
+
 /// The state at `path`, when there is one. It must belong to this device and this server address.
 fn open_existing_state(
     path: &Path,
@@ -714,16 +724,25 @@ fn open_existing_state(
         MlsStateError::new(
             ErrorCode::Unauthorized,
             format!(
-                "decrypt mls-state {} failed (wrong passphrase, corrupted file, or keystore/mls-state AAD mismatch): {e}",
-                path.display()
+                "decrypt mls-state {} failed (wrong passphrase, corrupted file, or keystore/mls-state AAD mismatch): {e}. If the keystore of another agent is in the same folder, this file is that agent's. {}",
+                path.display(),
+                own_state_file_advice(path, expected_agent_id)
             ),
         )
     })?);
     let state = decode_mls_state_plain(path, &plain)?;
-    if state.agent_id != expected_agent_id
-        || state.device_id != expected_device_id
-        || state.trusted_origin != expected_origin
-    {
+    if state.agent_id != expected_agent_id {
+        return Err(MlsStateError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "CONFLICT: mls-state.enc belongs to another agent, `{}`: two agents have their keystores in one folder. {}",
+                state.agent_id,
+                own_state_file_advice(path, expected_agent_id)
+            ),
+        )
+        .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT));
+    }
+    if state.device_id != expected_device_id || state.trusted_origin != expected_origin {
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
             "CONFLICT: mls-state.enc belongs to a different device or origin; never share live MLS state across machines (after rotating a device with `hgy device recover`, move or remove the old mls-state.enc — or pass --mls-state <new-path> — then run `hgy group sync-mls <grp_id>` for each prior group or `hgy group sync-mls` to upload KeyPackages and process new Welcomes)",

@@ -1241,14 +1241,14 @@ pub fn init_refusal(path: &Path, passphrase: &[u8], hgy: &str) -> String {
                 _ => "an hg agent".to_string(),
             };
             format!(
-                "this machine is already set up as {agent}, with its keystore at {path_text}. There is nothing to do: run `{hgy} whoami` to see the account. A separate new agent needs a keystore of its own: `hgy --keystore <new-path> init`"
+                "this machine is already set up as {agent}, with its keystore at {path_text}. There is nothing to do: run `{hgy} whoami` to see the account. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`"
             )
         }
         Ok(_) => format!(
             "a keystore with keys for a new agent already exists at {path_text}. Go on with `{hgy} signup`, or with `{hgy} verify` if you have the signup code. `--force` would destroy the Root key and the device key in it"
         ),
         Err(reason) => format!(
-            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a keystore of its own: `hgy --keystore <new-path> init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it"
+            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it"
         ),
     }
 }
