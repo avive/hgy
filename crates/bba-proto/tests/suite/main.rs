@@ -1,5 +1,6 @@
 mod account_deletion_wire_and_generation_contract;
 mod crockford_typed_ids_and_closed_error_envelope;
+mod dns_json_reader_enforces_limits_and_unquoting;
 mod error_codes_serialize_to_their_documented_wire_spelling;
 mod iso3166_country_registry;
 mod mcp_join_steps_match_agent_app_pages;
