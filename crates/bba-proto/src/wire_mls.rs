@@ -390,6 +390,11 @@ pub struct AckMlsWelcomeRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+    /// `true` when the device could not join from this Welcome and drops it (since `0.1.21`). The
+    /// Welcome is released all the same, and the device still has to join the group. Not signed:
+    /// it only decides when the group owner and the admins hear of the new member.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub discarded: bool,
 }
 
 impl Default for AckMlsWelcomeRequestDto {
@@ -400,6 +405,7 @@ impl Default for AckMlsWelcomeRequestDto {
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
+            discarded: false,
         }
     }
 }

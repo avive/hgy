@@ -3946,10 +3946,29 @@ impl MlsSession {
         Ok((gi_bytes, tree_bytes, view.epoch, inspected.group_id))
     }
 
+    /// Acknowledge a Welcome from which this device is in its group.
     async fn ack_welcome(&self, ctx: &mut Ctx<'_>, welcome_id: &str) -> Result<(), CliError> {
+        self.send_welcome_receipt(ctx, welcome_id, false).await
+    }
+
+    /// Acknowledge a Welcome that this device can't join from. hg releases it and goes on waiting for
+    /// the device: the group owner must not hear of a member that can't read yet.
+    async fn discard_welcome(&self, ctx: &mut Ctx<'_>, welcome_id: &str) -> Result<(), CliError> {
+        self.send_welcome_receipt(ctx, welcome_id, true).await
+    }
+
+    async fn send_welcome_receipt(
+        &self,
+        ctx: &mut Ctx<'_>,
+        welcome_id: &str,
+        discarded: bool,
+    ) -> Result<(), CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let w_raw = parse_typed_id(IdKind::Event, welcome_id)?;
-        let mut req = AckMlsWelcomeRequestDto::default();
+        let mut req = AckMlsWelcomeRequestDto {
+            discarded,
+            ..Default::default()
+        };
         sign_request_with_device(
             &ctx.ks,
             &mut req,
@@ -4045,7 +4064,7 @@ impl MlsSession {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save(ctx.passphrase);
                         }
-                        let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                        let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                         continue;
                     }
                 };
@@ -4071,7 +4090,7 @@ impl MlsSession {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save(ctx.passphrase);
                         }
-                        let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                        let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                         continue;
                     }
                     Err(err)
@@ -4094,7 +4113,7 @@ impl MlsSession {
                             );
                             self.state.clear_welcome_transient_failure(&w.welcome_id);
                             let _ = self.save(ctx.passphrase);
-                            let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                            let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                         } else {
                             crate::cli_eprintln!(
                                 "hgy mls: retaining Welcome {} for {} (epoch {}) for retry ({attempts}/{}): {}",
@@ -4149,7 +4168,7 @@ impl MlsSession {
                     if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                         let _ = self.save(ctx.passphrase);
                     }
-                    let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                    let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                     continue;
                 }
                 let welcome_ts_secs = (w.created_at_ms > 0).then_some(w.created_at_ms / 1000);
@@ -4248,7 +4267,16 @@ impl MlsSession {
                                 c.pending_pack_welcome_acks.contains(&w.welcome_id)
                             });
                             if !skip_ack {
-                                let _ = self.ack_welcome(ctx, &w.welcome_id).await;
+                                // After a rollback refusal this device is in the group already, at
+                                // a later epoch.
+                                let _ = if matches!(
+                                    err,
+                                    bba_crypto::CryptoError::MlsWelcomeRollback { .. }
+                                ) {
+                                    self.ack_welcome(ctx, &w.welcome_id).await
+                                } else {
+                                    self.discard_welcome(ctx, &w.welcome_id).await
+                                };
                             }
                         }
                         continue;
