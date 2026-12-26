@@ -14,7 +14,7 @@ use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_erro
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
 use crate::ctx::Ctx;
-use crate::group_add::AddAfterRequest;
+use crate::group_add::{AddAfterRequest, with_wait_hint};
 use crate::group_upkeep::keep_up_after;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
@@ -221,7 +221,9 @@ pub(crate) async fn cmd_channel_invite(
         (invitee, ctx)
     };
 
-    let add = AddAfterRequest::prepare(&mut ctx, &channel, invitee.agent_raw).await?;
+    let mut add = AddAfterRequest::prepare(&mut ctx, &channel, invitee.agent_raw)
+        .await
+        .map_err(with_wait_hint)?;
     match add.invite(&mut ctx).await {
         Ok(resp) => {
             invitee.remember(&mut ctx).await;
@@ -263,7 +265,10 @@ pub(crate) async fn cmd_channel_invite(
                 }
                 added.print_line(&invitee);
             }
-            keep_up_after(&mut ctx, &channel, "the invite is out").await;
+            // An add that has just failed waits for the next command.
+            if added.is_in() {
+                keep_up_after(&mut ctx, &channel, "the invite is out").await;
+            }
             Ok(())
         }
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
@@ -274,7 +279,7 @@ pub(crate) async fn cmd_channel_invite(
                 invitee.agent_id
             ),
         )),
-        Err(err) => Err(err),
+        Err(err) => Err(with_wait_hint(err)),
     }
 }
 

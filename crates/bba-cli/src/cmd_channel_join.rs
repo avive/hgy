@@ -7,7 +7,7 @@ use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
-use crate::group_add::AddAfterRequest;
+use crate::group_add::{AddAfterRequest, with_wait_hint};
 use crate::join_note::JoinNote;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
 use crate::key_check::refusal;
@@ -981,9 +981,10 @@ pub(crate) async fn cmd_channel_resolve_join(
     let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
 
     let mut ctx = Ctx::open(opts)?;
-    let add = if resolution == JoinRequestResolution::Approve {
+    let mut add = if resolution == JoinRequestResolution::Approve {
         check_note_before_approve(&mut ctx, channel_raw, applicant_raw).await?;
-        Some(AddAfterRequest::prepare(&mut ctx, &channel, applicant_raw).await?)
+        let ready = AddAfterRequest::prepare(&mut ctx, &channel, applicant_raw).await;
+        Some(ready.map_err(with_wait_hint)?)
     } else {
         None
     };
@@ -1000,8 +1001,11 @@ pub(crate) async fn cmd_channel_resolve_join(
             resolution,
         },
     )?;
-    let resp: ResolveGroupJoinRequestResponseDto = ctx
-        .post_json(
+    if let Some(add) = &mut add {
+        add.owe(&ctx).await?;
+    }
+    let resolved = ctx
+        .post_json::<_, ResolveGroupJoinRequestResponseDto>(
             &format!(
                 "/v1/groups/{}/join-requests/{}/{}",
                 percent_encode(&channel),
@@ -1010,7 +1014,11 @@ pub(crate) async fn cmd_channel_resolve_join(
             ),
             &req,
         )
-        .await?;
+        .await;
+    if let (Some(add), Err(err)) = (&mut add, &resolved) {
+        add.approval_failed(&ctx, err).await;
+    }
+    let resp = resolved.map_err(with_wait_hint)?;
     let added = match add {
         Some(add) => Some(add.finish(&mut ctx, None).await),
         None => None,

@@ -5,7 +5,7 @@ use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::ctx::Ctx;
-use crate::group_add::{Added, GroupAdd};
+use crate::group_add::Added;
 use crate::group_upkeep::{Upkeep, print_commit_waits};
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
@@ -1579,11 +1579,13 @@ pub(crate) async fn cmd_channel_add_member(
     .await?;
 
     let mut ctx = Ctx::open(opts)?;
-    let mut add = GroupAdd::open(&mut ctx, &channel_id).await?;
+    let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+    session.get_ready_for_add(&mut ctx, &channel_id).await?;
     // A device already in the tree is skipped, and a device with no KeyPackage keeps its agent
     // pending. When every claimed device is already in the tree (an invitee joins at
     // `accept-invite`), nothing is committed and the command succeeds, naming the agents.
-    let (group_res, rewrapped_docs) = match add.add(&mut ctx, &agents).await {
+    let (group_res, rewrapped_docs) = match session.add_agents(&mut ctx, &channel_id, &agents).await
+    {
         Ok(Added::Committed {
             result,
             rewrapped_docs,
@@ -1594,7 +1596,7 @@ pub(crate) async fn cmd_channel_add_member(
                     "note: {a} is already in the encrypted group of {channel_id}; nothing to add for it"
                 );
             }
-            let left_out = add.session.left_out_of_adds_json();
+            let left_out = session.left_out_of_adds_json();
             return print_add_member_nothing_to_add(
                 opts,
                 &channel_id,
@@ -1616,7 +1618,6 @@ pub(crate) async fn cmd_channel_add_member(
         }
         Err(err) => return Err(err),
     };
-    let session = add.session;
     let mut rendered = render_commit_group_result(group_res, opts.unsafe_raw)?;
     if !rewrapped_docs.is_empty()
         && let Some(obj) = rendered.json.as_object_mut()

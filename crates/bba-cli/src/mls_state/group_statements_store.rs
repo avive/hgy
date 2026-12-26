@@ -478,6 +478,7 @@ impl GroupStatementsStore {
             pending_local_roles_number: record.pending_local_roles_number,
             pending_local_join_rule_number: record.pending_local_join_rule_number,
             next_check_at_ms: record.next_check_at_ms,
+            unfinished_adds: record.unfinished_adds.clone(),
         };
         self.seal_and_write(&canon, &file)
     }

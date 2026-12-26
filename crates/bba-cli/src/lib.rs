@@ -143,6 +143,7 @@ mod sender_statement;
 pub(crate) mod stderr_out;
 mod stream_places;
 mod text_fence;
+mod unfinished_adds;
 mod untrusted_fields;
 pub(crate) mod version_skew;
 mod waiting_welcomes;

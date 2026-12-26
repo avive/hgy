@@ -6,6 +6,7 @@
 //! device can't make.
 
 use crate::client::CliError;
+use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::cmd_channel_invites::post_invite;
 use crate::ctx::Ctx;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
@@ -13,37 +14,56 @@ use crate::mls_keep_unread::UnreadOutcome;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::mls_sync_commits::{CommitGroupResult, existing_group_leaves};
 use bba_crypto::{AgentIdentity, MlsGroup};
-use bba_proto::{ErrorCode, GroupInviteResponseDto, IdKind, format_typed_id};
+use bba_proto::{ErrorCode, GroupInviteResponseDto, IdKind, format_typed_id, parse_typed_id};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 /// The hint of a write that must wait until the state bundle holds this device's last commit.
 const PACK_BUNDLE_FIRST_HINT: &str = "bundle_pack_before_send_new_epoch";
 
-/// A group at its newest epoch, to which this device can commit an add.
-pub(crate) struct GroupAdd {
-    pub(crate) session: MlsSession,
-    channel_id: String,
-    group: MlsGroup,
-}
-
-/// A group that is ready for the request of an invite or an approval, and for the add after it.
+/// This device's group state, for the request of an invite or an approval and for the add after it.
 pub(crate) struct ReadyForRequest {
-    /// The error is that of a device whose state bundle must be packed before its next commit: the
-    /// request goes out, and the add waits.
-    pub(crate) add: Result<GroupAdd, CliError>,
+    session: MlsSession,
+    channel_id: String,
+    /// Why the add has to wait: the state bundle must be packed before this device's next commit. The
+    /// request goes out all the same.
+    add_waits: Option<CliError>,
     /// The group owner, as the roles statement in force on this device names it.
     group_owner: Option<AgentIdentity>,
 }
 
 impl ReadyForRequest {
+    /// Bring the group to its newest epoch and save its unread messages. An error means that the
+    /// request must not be sent.
+    pub(crate) async fn open(ctx: &mut Ctx<'_>, channel_id: &str) -> Result<Self, CliError> {
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+        let add_waits = match session.get_ready_for_add(ctx, channel_id).await {
+            Ok(mut group) => {
+                let epoch = group.epoch().as_u64();
+                session
+                    .keep_unread_before_commit(ctx, channel_id, &mut group, epoch)
+                    .await?;
+                None
+            }
+            Err(err) if err.body.hint.as_deref() == Some(PACK_BUNDLE_FIRST_HINT) => Some(err),
+            Err(err) => return Err(err),
+        };
+        let roles = session.statements_in_force(channel_id).await?.roles;
+        Ok(Self {
+            session,
+            channel_id: channel_id.to_string(),
+            add_waits,
+            group_owner: roles.map(|roles| roles.parsed.owner),
+        })
+    }
+
     /// Sign and send the invite of one agent, whose keys have just been checked.
     pub(crate) async fn invite(
-        &self,
+        &mut self,
         ctx: &mut Ctx<'_>,
-        group_id: &str,
         agent: &CheckedAgent,
     ) -> Result<GroupInviteResponseDto, CliError> {
+        let group_id = &self.channel_id;
         let group_owner = self.group_owner.ok_or_else(|| {
             CliError::local(
                 ErrorCode::Conflict,
@@ -51,7 +71,45 @@ impl ReadyForRequest {
             )
             .with_hint(format!("run `hgy group sync-mls {group_id}`, then invite again"))
         })?;
-        post_invite(ctx, group_id, group_owner, agent.identity()?).await
+        let invited = agent.identity()?;
+        self.owe_add(ctx, invited.agent_id).await?;
+        let sent = post_invite(ctx, &self.channel_id, group_owner, invited).await;
+        if let Err(err) = &sent {
+            self.request_failed(ctx, invited.agent_id, err).await;
+        }
+        sent
+    }
+
+    /// Keep the add of an agent on disk until it is made. Its request goes out right after this.
+    async fn owe_add(&mut self, ctx: &Ctx<'_>, agent: u64) -> Result<(), CliError> {
+        self.session
+            .owe_add(ctx.passphrase, &self.channel_id, agent)
+            .await
+    }
+
+    /// The request came back with an error. When the server refused it, nobody waits for the add. A
+    /// lost answer keeps the add.
+    async fn request_failed(&mut self, ctx: &Ctx<'_>, agent: u64, err: &CliError) {
+        if is_ambiguous_write_error(err) {
+            return;
+        }
+        // Without this the next command for the group finds that the agent isn't let in.
+        let _ = self
+            .session
+            .settle_adds(ctx.passphrase, &self.channel_id, [agent].into())
+            .await;
+    }
+
+    /// Commit the add of the agents whose request went out.
+    pub(crate) async fn add(&mut self, ctx: &mut Ctx<'_>, agents: &[String]) -> AddOutcome {
+        match self.add_waits.take() {
+            Some(why) => AddOutcome::not_tried(&self.channel_id, why),
+            None => {
+                self.session
+                    .add_after_request(ctx, &self.channel_id, agents)
+                    .await
+            }
+        }
     }
 }
 
@@ -65,10 +123,13 @@ pub(crate) enum Added {
     AlreadyThere { mls_epoch: u64 },
 }
 
-impl GroupAdd {
-    /// Open this device's group state and bring the group to its newest epoch.
-    pub(crate) async fn open(ctx: &mut Ctx<'_>, channel_id: &str) -> Result<Self, CliError> {
-        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+impl MlsSession {
+    /// Bring a group to its newest epoch, where this device can commit an add.
+    pub(crate) async fn get_ready_for_add(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<MlsGroup, CliError> {
         let next_read_cmd = format!("hgy group read {channel_id} --unread");
         let preflight = BundleWritePreflight {
             next_read_cmd: next_read_cmd.clone(),
@@ -80,62 +141,24 @@ impl GroupAdd {
             pause_after_new_epoch_bootstrap: true,
             non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
         };
-        let (group, bundle_managed) = session
+        let (group, bundle_managed) = self
             .prepare_channel_group_for_write(ctx, channel_id, &preflight, None)
             .await?;
         if bundle_managed {
-            session.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
+            self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
         }
-        Ok(Self {
-            session,
-            channel_id: channel_id.to_string(),
-            group,
-        })
-    }
-
-    /// [`Self::open`] for an add that follows a request, with the unread messages of the group saved.
-    /// An error means that the request must not be sent.
-    pub(crate) async fn open_before_request(
-        ctx: &mut Ctx<'_>,
-        channel_id: &str,
-    ) -> Result<ReadyForRequest, CliError> {
-        let add = match Self::open(ctx, channel_id).await {
-            Ok(mut add) => {
-                let epoch = add.group.epoch().as_u64();
-                add.session
-                    .keep_unread_before_commit(ctx, channel_id, &mut add.group, epoch)
-                    .await?;
-                Ok(add)
-            }
-            Err(err) if err.body.hint.as_deref() == Some(PACK_BUNDLE_FIRST_HINT) => Err(err),
-            Err(err) => return Err(err),
-        };
-        let statements = match &add {
-            Ok(add) => add.session.statements_in_force(channel_id).await?,
-            Err(_) => {
-                MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?
-                    .statements_in_force(channel_id)
-                    .await?
-            }
-        };
-        Ok(ReadyForRequest {
-            add,
-            group_owner: statements.roles.map(|roles| roles.parsed.owner),
-        })
+        Ok(group)
     }
 
     /// Commit the add of every device of `agents` that this device accepts and that isn't in the
     /// group yet.
-    pub(crate) async fn add(
+    pub(crate) async fn add_agents(
         &mut self,
         ctx: &mut Ctx<'_>,
+        channel_id: &str,
         agents: &[String],
     ) -> Result<Added, CliError> {
-        match self
-            .session
-            .commit_add_agents(ctx, &self.channel_id, agents, false)
-            .await
-        {
+        match self.commit_add_agents(ctx, channel_id, agents, false).await {
             Ok((result, rewrapped_docs)) => Ok(Added::Committed {
                 result,
                 rewrapped_docs,
@@ -143,17 +166,15 @@ impl GroupAdd {
             // Only the local "every claimed device is already present" outcome; a server
             // ALREADY_EXISTS on the commit itself is a real error.
             Err(err) if err.body.code == ErrorCode::AlreadyExists && !err.parsed_from_api_error => {
-                // Reload: the attempt may have applied pending commits and moved the epoch.
-                let reloaded = self.session.load_channel_group(&self.channel_id).ok();
-                let group = reloaded.flatten();
-                Ok(Added::AlreadyThere {
-                    mls_epoch: group.as_ref().unwrap_or(&self.group).epoch().as_u64(),
-                })
+                // The attempt may have applied pending commits and moved the epoch.
+                self.local_group_epoch(channel_id)
+                    .map(|mls_epoch| Added::AlreadyThere { mls_epoch })
+                    .ok_or(err)
             }
             Err(mut err) if err.body.code == ErrorCode::GroupCapacityExceeded => {
                 err.body = err.body.with_hint(format!(
                     "the group is full; `hgy group sync-mls {}` removes the keys of members that left, which can free places",
-                    self.channel_id
+                    channel_id
                 ));
                 Err(err)
             }
@@ -161,18 +182,35 @@ impl GroupAdd {
         }
     }
 
-    /// [`Self::add`], for agents whose invite or approval went out. An add that stops halfway can have
+    /// [`Self::add_agents`], for agents whose invite or approval went out. An add that stops halfway can have
     /// let an agent in already: it commits the devices that it can, and encrypts the group's documents
     /// again after the commit. So who is in comes from the group itself.
     pub(crate) async fn add_after_request(
         &mut self,
         ctx: &mut Ctx<'_>,
+        channel_id: &str,
         agents: &[String],
     ) -> AddOutcome {
-        let stopped = match self.add(ctx, agents).await {
+        let outcome = self.add_and_look(ctx, channel_id, agents).await;
+        let added = agents.iter().filter(|id| outcome.is_in(id));
+        let added = added.filter_map(|id| parse_typed_id(IdKind::Agent, id).ok());
+        // Without this the next command for the group finds the agents in it.
+        let _ = self
+            .settle_adds(ctx.passphrase, channel_id, added.collect())
+            .await;
+        outcome
+    }
+
+    async fn add_and_look(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        agents: &[String],
+    ) -> AddOutcome {
+        let stopped = match self.add_agents(ctx, channel_id, agents).await {
             Ok(Added::Committed { result, .. }) => {
                 return AddOutcome {
-                    channel_id: self.channel_id.clone(),
+                    channel_id: channel_id.to_string(),
                     in_group: agents.iter().cloned().collect(),
                     group: Some((result.mls_epoch(), result.active_device_leaves())),
                     stopped: None,
@@ -181,10 +219,9 @@ impl GroupAdd {
             Ok(Added::AlreadyThere { .. }) => None,
             Err(err) => Some(err),
         };
-        let reloaded = self.session.load_channel_group(&self.channel_id).ok();
-        let group = reloaded.flatten();
-        let group = group.as_ref().unwrap_or(&self.group);
-        let leaves = existing_group_leaves(group);
+        let group = self.load_channel_group(channel_id).ok().flatten();
+        let leaves = group.as_ref().map(existing_group_leaves);
+        let leaves = leaves.unwrap_or_default();
         let mut in_group: BTreeSet<String> = leaves
             .iter()
             .map(|(agent, _)| format_typed_id(IdKind::Agent, *agent))
@@ -197,12 +234,12 @@ impl GroupAdd {
             in_group.extend(progress.completed_agent_ids.iter().cloned());
         }
         AddOutcome {
-            channel_id: self.channel_id.clone(),
+            channel_id: channel_id.to_string(),
             in_group,
-            group: Some((
-                group.epoch().as_u64(),
-                u32::try_from(leaves.len()).unwrap_or(u32::MAX),
-            )),
+            group: group.map(|group| {
+                let devices = u32::try_from(leaves.len()).unwrap_or(u32::MAX);
+                (group.epoch().as_u64(), devices)
+            }),
             stopped,
         }
     }
@@ -215,7 +252,7 @@ pub(crate) struct AddOutcome {
     in_group: BTreeSet<String>,
     /// The group's epoch and its number of devices. `None` when the add wasn't tried.
     pub(crate) group: Option<(u64, u32)>,
-    stopped: Option<CliError>,
+    pub(crate) stopped: Option<CliError>,
 }
 
 /// What an add left undone.
@@ -235,9 +272,19 @@ pub(crate) enum MissingPart {
     Document,
 }
 
+impl MissingPart {
+    /// The words before the command. An agent that isn't in stays on this device's list of owed adds.
+    pub(crate) const fn run(self) -> &'static str {
+        match self {
+            Self::Agent => "hgy tries again after a later command for the group, or now with ",
+            Self::Device | Self::Document => "run ",
+        }
+    }
+}
+
 impl AddOutcome {
     /// An add that this device can't make yet.
-    pub(crate) fn not_tried(channel_id: &str, why: CliError) -> Self {
+    fn not_tried(channel_id: &str, why: CliError) -> Self {
         Self {
             channel_id: channel_id.to_string(),
             in_group: BTreeSet::new(),
@@ -293,8 +340,8 @@ impl AddOutcome {
 pub(crate) struct AddAfterRequest {
     ready: ReadyForRequest,
     agent: CheckedAgent,
+    agent_raw: u64,
     agent_id: String,
-    channel_id: String,
 }
 
 impl AddAfterRequest {
@@ -307,40 +354,41 @@ impl AddAfterRequest {
     ) -> Result<Self, CliError> {
         let agent = check_agent(ctx, agent_raw).await?;
         agent.require_target()?;
-        let ready = GroupAdd::open_before_request(ctx, channel_id).await?;
+        let ready = ReadyForRequest::open(ctx, channel_id).await?;
         Ok(Self {
             ready,
             agent,
+            agent_raw,
             agent_id: format_typed_id(IdKind::Agent, agent_raw),
-            channel_id: channel_id.to_string(),
         })
+    }
+
+    /// Keep the add on disk before the approval goes out.
+    pub(crate) async fn owe(&mut self, ctx: &Ctx<'_>) -> Result<(), CliError> {
+        self.ready.owe_add(ctx, self.agent_raw).await
+    }
+
+    /// The approval came back with an error.
+    pub(crate) async fn approval_failed(&mut self, ctx: &Ctx<'_>, err: &CliError) {
+        self.ready.request_failed(ctx, self.agent_raw, err).await;
     }
 
     /// Send the invite that the add follows.
     pub(crate) async fn invite(
-        &self,
+        &mut self,
         ctx: &mut Ctx<'_>,
     ) -> Result<GroupInviteResponseDto, CliError> {
-        self.ready.invite(ctx, &self.channel_id, &self.agent).await
+        self.ready.invite(ctx, &self.agent).await
     }
 
     /// Commit the add, now that the server took the request. The request stands when the add fails:
     /// a warning names the command that makes up for it.
-    pub(crate) async fn finish(self, ctx: &mut Ctx<'_>, username: Option<&str>) -> FinishedAdd {
+    pub(crate) async fn finish(mut self, ctx: &mut Ctx<'_>, username: Option<&str>) -> FinishedAdd {
         let agent = self.agent.let_in(ctx, username).await;
-        let (outcome, unread) = match self.ready.add {
-            Ok(mut add) => {
-                let agents = [self.agent_id.clone()];
-                let outcome = add.add_after_request(ctx, &agents).await;
-                (outcome, add.session.unread_outcome())
-            }
-            Err(not_yet) => (
-                AddOutcome::not_tried(&self.channel_id, not_yet),
-                UnreadOutcome::default(),
-            ),
-        };
+        let agents = [self.agent_id.clone()];
+        let outcome = self.ready.add(ctx, &agents).await;
         if let Some(missing) = outcome.missing(&self.agent_id) {
-            let (agent_id, group_id) = (&self.agent_id, &self.channel_id);
+            let (agent_id, group_id) = (&self.agent_id, &self.ready.channel_id);
             let state = match missing.what {
                 MissingPart::Agent => {
                     format!("`{agent_id}` isn't in the encrypted group of {group_id} yet")
@@ -353,8 +401,9 @@ impl AddAfterRequest {
                 ),
             };
             crate::cli_eprintln!(
-                "warning: {state} ({}); run `{}`",
+                "warning: {state} ({}); {}`{}`",
                 reason(missing.error),
+                missing.what.run(),
                 missing.next_command
             );
         }
@@ -362,7 +411,7 @@ impl AddAfterRequest {
             outcome,
             agent_id: self.agent_id,
             key_check: agent.json(&[]),
-            unread,
+            unread: self.ready.session.unread_outcome(),
         }
     }
 }
@@ -376,6 +425,10 @@ pub(crate) struct FinishedAdd {
 }
 
 impl FinishedAdd {
+    pub(crate) fn is_in(&self) -> bool {
+        self.outcome.is_in(&self.agent_id)
+    }
+
     pub(crate) fn insert_json(&self, out: &mut Map<String, Value>) {
         let mut mls_add = Map::new();
         self.outcome.insert_json(&self.agent_id, &mut mls_add);
@@ -397,6 +450,18 @@ impl FinishedAdd {
                 self.outcome.channel_id
             );
         }
+    }
+}
+
+/// The hint of a rate limit that stopped a command before its request was taken. A new agent meets it
+/// when it lets several agents in within a minute.
+pub(crate) fn with_wait_hint(err: CliError) -> CliError {
+    match (err.body.code, &err.body.hint, err.body.retry_after_ms) {
+        (ErrorCode::RateLimited, None, Some(ms)) => err.with_hint(format!(
+            "nothing was sent to the agent; wait {} s, then run the same command again",
+            ms.div_ceil(1000)
+        )),
+        _ => err,
     }
 }
 

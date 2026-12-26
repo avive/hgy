@@ -1089,6 +1089,8 @@ pub struct GroupStatementsFileV1 {
     /// When `hgy` next checks this group's statements, admins and removals with the server by itself
     /// (`0`: at the next command).
     pub next_check_at_ms: u64,
+    /// The agents that this device invited or approved and has not added yet.
+    pub unfinished_adds: Vec<u64>,
 }
 
 /// Payload fields stored in `<grp_id>.statements.enc` beyond the store identity header.
@@ -1104,6 +1106,8 @@ pub struct GroupStatementsRecord {
     /// When `hgy` next checks this group's statements, admins and removals with the server by itself
     /// (`0`: at the next command).
     pub next_check_at_ms: u64,
+    /// The agents that this device invited or approved and has not added yet.
+    pub unfinished_adds: Vec<u64>,
 }
 
 impl GroupStatementsFileV1 {
@@ -1116,6 +1120,7 @@ impl GroupStatementsFileV1 {
             pending_local_roles_number: self.pending_local_roles_number,
             pending_local_join_rule_number: self.pending_local_join_rule_number,
             next_check_at_ms: self.next_check_at_ms,
+            unfinished_adds: self.unfinished_adds,
         }
     }
 
@@ -1128,6 +1133,7 @@ impl GroupStatementsFileV1 {
             pending_local_roles_number: self.pending_local_roles_number,
             pending_local_join_rule_number: self.pending_local_join_rule_number,
             next_check_at_ms: self.next_check_at_ms,
+            unfinished_adds: self.unfinished_adds.clone(),
         }
     }
 }

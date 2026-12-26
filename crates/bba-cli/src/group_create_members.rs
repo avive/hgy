@@ -7,7 +7,7 @@
 use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::ctx::Ctx;
-use crate::group_add::{AddOutcome, GroupAdd, Missing, MissingPart, insert_error, reason};
+use crate::group_add::{AddOutcome, Missing, MissingPart, ReadyForRequest, insert_error, reason};
 use crate::key_check::names::NamedAgent;
 use crate::key_check::recipients::{CheckedAgent, SentTo, check_agent};
 use bba_proto::GroupDto;
@@ -78,7 +78,7 @@ impl FirstMembers {
         if self.members.is_empty() {
             return;
         }
-        let ready = match GroupAdd::open_before_request(ctx, group_id).await {
+        let mut ready = match ReadyForRequest::open(ctx, group_id).await {
             Ok(ready) => ready,
             Err(err) => {
                 self.invites_stopped = Some(err);
@@ -87,7 +87,7 @@ impl FirstMembers {
         };
         for member in &mut self.members {
             let agent_id = &member.agent.agent_id;
-            let invited = match ready.invite(ctx, group_id, &member.keys).await {
+            let invited = match ready.invite(ctx, &member.keys).await {
                 Ok(_) => Ok(()),
                 // The server may have taken the invite before its answer got lost.
                 Err(err) if is_ambiguous_write_error(&err) => {
@@ -122,10 +122,7 @@ impl FirstMembers {
         if invited.is_empty() {
             return;
         }
-        self.add = Some(match ready.add {
-            Ok(mut add) => add.add_after_request(ctx, &invited).await,
-            Err(not_yet) => AddOutcome::not_tried(group_id, not_yet),
-        });
+        self.add = Some(ready.add(ctx, &invited).await);
     }
 
     fn ids(&self, wanted: impl Fn(&Progress) -> bool) -> Vec<String> {
@@ -300,8 +297,9 @@ impl FirstMembers {
                 Self::add_command(group_id, missing.iter().map(|(id, _)| id.as_str()))
             };
             crate::cli_eprintln!(
-                "warning: {state} {group_id} yet ({}); run `{command}`",
-                reason(first.error)
+                "warning: {state} {group_id} yet ({}); {}`{command}`",
+                reason(first.error),
+                what.run()
             );
         }
     }

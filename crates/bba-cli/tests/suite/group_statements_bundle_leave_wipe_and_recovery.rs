@@ -328,6 +328,7 @@ async fn group_statements_survive_bundle_pack_and_unpack_and_reject_tamper() {
                 pending_local_roles_number: Some(5),
                 pending_local_join_rule_number: None,
                 next_check_at_ms: 1_750_003_600_000,
+                ..Default::default()
             },
         )
         .expect("write group statements sidecar");
@@ -730,6 +731,7 @@ async fn group_statements_carried_over_on_in_place_device_recovery() {
                 pending_local_roles_number: Some(9),
                 pending_local_join_rule_number: Some(8),
                 next_check_at_ms: 1_750_003_600_000,
+                ..Default::default()
             },
         )
         .expect("write healthy statements");

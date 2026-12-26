@@ -225,6 +225,7 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
                 pending_local_roles_number: Some(2),
                 pending_local_join_rule_number: Some(3),
                 next_check_at_ms: 1_750_003_600_000,
+                ..Default::default()
             },
         )
         .unwrap();

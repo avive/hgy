@@ -7,6 +7,8 @@
 //! 5. It adds the agents that paid by an invite link that has ended since, and have not joined yet.
 //! 6. It takes out of the statements what the server no longer has, such as an admin that left or a
 //!    link that has ended. It never signs a right because the server lists it.
+//! 6. It adds the agents that this device invited or approved and could not add then. It names the
+//!    ones that another admin approved, and never adds those.
 //!
 //! It runs at the end of a command that left the group at its newest epoch, and does nothing while a
 //! message is unread, as a commit would make it unreadable. It never changes the result of that
@@ -30,6 +32,7 @@ use crate::mls_sync::{
     now_unix_ms,
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
+use crate::unfinished_adds::{OwedAdds, print_approved_by_others};
 use bba_crypto::{AgentIdentity, CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
 use bba_proto::{
     ErrorCode, GroupAccessDto, GroupAdminRightsResponseDto, GroupKeyKind, IdKind,
@@ -299,26 +302,48 @@ impl MlsSession {
             KeyRemovalEnd::LeftForLater => return Ok(RunEnd::LeftForNextCommand),
         }
 
-        let Some(signer) = StatementSigner::of(&ctx.ks) else {
-            return Ok(RunEnd::Finished);
-        };
-        let ended = match self
-            .links_to_take_out(ctx, &group, &newest, &signer, commits_left)
-            .await?
-        {
-            Ok(ended) => ended,
-            Err(end) => return Ok(end),
-        };
-        let signed = without_what_the_server_lost(&group, &newest, &ended, &signer)?.parts();
-        if signed.is_empty() {
+        if let Some(signer) = StatementSigner::of(&ctx.ks) {
+            let ended = match self
+                .links_to_take_out(ctx, &group, &newest, &signer, commits_left)
+                .await?
+            {
+                Ok(ended) => ended,
+                Err(end) => return Ok(end),
+            };
+            let signed = without_what_the_server_lost(&group, &newest, &ended, &signer)?.parts();
+            if !signed.is_empty() {
+                let next =
+                    apply_group_statements(group.channel_raw, &newest, None, &MlsParts(signed));
+                let next = MlsParts(next.in_force.group_info_parts());
+                if let Some(end) = self
+                    .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
+                    .await?
+                {
+                    return Ok(end);
+                }
+            }
+        }
+
+        print_approved_by_others(channel_id, self.self_agent_raw, &group.shown);
+        let owed = self
+            .owed_adds(ctx.passphrase, channel_id, &group.shown)
+            .await?;
+        if owed.is_empty() {
             return Ok(RunEnd::Finished);
         }
-        let next = apply_group_statements(group.channel_raw, &newest, None, &MlsParts(signed));
-        let next = MlsParts(next.in_force.group_info_parts());
-        let end = self
-            .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
+        if *commits_left == 0 {
+            self.print_commit_waits(ctx, channel_id, "The add of an agent that you let in")
+                .await?;
+            return Ok(RunEnd::Finished);
+        }
+        let ended = self
+            .make_owed_adds(ctx, channel_id, owed, &group.shown, commits_left)
             .await?;
-        Ok(end.unwrap_or(RunEnd::Finished))
+        Ok(match ended {
+            OwedAdds::Done => RunEnd::Finished,
+            OwedAdds::LeftForUnread => RunEnd::LeftForUnread,
+            OwedAdds::Failed => RunEnd::Failed,
+        })
     }
 
     /// The invite links that ended and that the join rule can lose. The buyers that paid by them come

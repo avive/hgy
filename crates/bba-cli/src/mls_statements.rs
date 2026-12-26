@@ -53,6 +53,11 @@ pub(crate) struct ShownStatements {
     /// The key hashes of the invite links that let their holder join directly and have not ended. The
     /// server shows them to the group owner and the admins only.
     pub(crate) active_links: BTreeSet<[u8; 48]>,
+    /// The members and the agents with an open invite. `None` for a followers-only stream, where the
+    /// server doesn't list them.
+    pub(crate) let_in: Option<BTreeSet<u64>>,
+    /// Approved agents without a device in the group, each with the agent that approved it.
+    pub(crate) approved_without_leaf: Vec<(u64, u64)>,
 }
 
 /// The line for a change that is saved and that no commit has brought to the members yet. `next`
@@ -160,12 +165,23 @@ impl MlsSession {
         channel_id: &str,
         shown_in: ShownIn,
     ) -> Result<ShownStatements, CliError> {
+        let (mut let_in, mut approved_without_leaf) = (None, Vec::new());
         let (channel, owner, mls_epoch, members, stream_policy, in_force, waiting, active_links) =
             match shown_in {
                 ShownIn::Group => {
                     let path = format!("/v1/groups/{}?with=statements", percent_encode(channel_id));
                     let group: GroupDto = ctx.get_json(&path).await?;
                     let active_links = active_links_in(&group)?;
+                    let agent = |id: &String| parse_typed_id(IdKind::Agent, id);
+                    let listed = group
+                        .member_agent_ids
+                        .iter()
+                        .chain(&group.pending_invite_agent_ids);
+                    let_in = Some(listed.map(agent).collect::<Result<_, _>>()?);
+                    for waits in &group.approved_without_leaf {
+                        let approver = agent(&waits.approved_by_agent_id)?;
+                        approved_without_leaf.push((agent(&waits.agent_id)?, approver));
+                    }
                     (
                         group.group_id,
                         group.owner_agent_id,
@@ -204,6 +220,8 @@ impl MlsSession {
             in_force: parts_in(in_force.as_deref()),
             waiting: parts_in(waiting.as_deref()),
             active_links,
+            let_in,
+            approved_without_leaf,
         })
     }
 
@@ -227,7 +245,7 @@ impl MlsSession {
         self.in_statements_store(channel_id, record_in).await
     }
 
-    async fn change_statements_record(
+    pub(crate) async fn change_statements_record(
         &mut self,
         passphrase: &[u8],
         channel_id: &str,
