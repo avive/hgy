@@ -247,7 +247,7 @@ pub(crate) async fn cmd_channel_join_request(
             extra_headers.push(("x-bba-invite-token", tok.as_str()));
         }
         let dir_path = format!(
-            "/v1/groups/{}/directory?mode=facts_only",
+            "/v1/groups/{}/directory?mode=facts_only&with=statements",
             percent_encode(&channel)
         );
         let dir: GroupDirectoryCardDto = ctx
@@ -268,6 +268,32 @@ pub(crate) async fn cmd_channel_join_request(
                 e
             })?;
 
+        // Seal a join-request note only to the group owner and admins named in the group's signed
+        // roles statement, never to the server's untrusted `owner_and_admin_ids` list (design doc
+        // 34 §5.2). Stop before looking up wallets, running payment hooks, or sending anything
+        // when the card carries no valid signed roles statement.
+        let in_force = crate::community_grant_join::verify_card_statements(
+            channel_raw,
+            dir.statements_b64.as_deref(),
+        )
+        .await?;
+        let Some(roles) = in_force.and_then(|s| s.roles) else {
+            return Err(crate::key_check::refusal::no_signed_roles(
+                &canonical_channel,
+            ));
+        };
+        let roles_owner_id = format_typed_id(IdKind::Agent, roles.parsed.owner.agent_id);
+        let mut admin_recipients: Vec<(String, Option<[u8; 48]>)> = vec![(
+            roles_owner_id.clone(),
+            Some(roles.parsed.owner.identity_hash),
+        )];
+        for admin in &roles.parsed.admins {
+            let id = format_typed_id(IdKind::Agent, admin.agent.agent_id);
+            if !admin_recipients.iter().any(|(existing, _)| existing == &id) {
+                admin_recipients.push((id, Some(admin.agent.identity_hash)));
+            }
+        }
+
         if let Some(ref pc) = payment_commitment {
             let expected_price_cents = dir.pay_config.as_ref().and_then(|cfg| {
                 (cfg.mode != GroupPayMode::Free && cfg.price_cents > 0).then_some(cfg.price_cents)
@@ -276,7 +302,7 @@ pub(crate) async fn cmd_channel_join_request(
                 price_unknown_warning = true;
             }
             let owner_addr =
-                fetch_agent_payable_x402_address_checked(ctx.client(), &dir.owner_agent_id).await?;
+                fetch_agent_payable_x402_address_checked(ctx.client(), &roles_owner_id).await?;
             let now_secs = now_unix_ms() / 1_000;
             validate_commitment_against_carrier(
                 pc,
@@ -304,15 +330,10 @@ pub(crate) async fn cmd_channel_join_request(
                 .set(canonical_origin.clone());
         }
 
-        // Seal to the group owner FIRST, then other admins (up to 16 device seals, bounded by the
-        // 64 KiB aggregate server limit) so the group owner receives the commitment (or note) and
-        // non-owner admins receive the signature-free summary when a payment commitment is present.
-        let mut admin_ids: Vec<String> = vec![dir.owner_agent_id.clone()];
-        for id in &dir.owner_and_admin_ids {
-            if !admin_ids.contains(id) {
-                admin_ids.push(id.clone());
-            }
-        }
+        // Seal to the signed group owner FIRST, then signed admins (up to 16 device seals,
+        // bounded by the 64 KiB aggregate server limit) so the group owner receives the commitment
+        // (or note) and non-owner admins receive the signature-free summary when a payment
+        // commitment is present.
         let owner_payload: &[u8] = owner_sealed_bytes
             .as_deref()
             .map_or(plain_note.as_bytes(), Vec::as_slice);
@@ -324,7 +345,7 @@ pub(crate) async fn cmd_channel_join_request(
             &mut ctx,
             &canonical_channel,
             &self_agent_id,
-            &admin_ids,
+            &admin_recipients,
             owner_payload,
             admin_payload,
             payment_commitment.is_some(),
@@ -424,13 +445,13 @@ async fn seal_join_note_to_recipients(
     ctx: &mut Ctx<'_>,
     canonical_channel: &str,
     self_agent_id: &str,
-    recipient_ids: &[String],
+    recipients: &[(String, Option<[u8; 48]>)],
     owner_payload: &[u8],
     admin_payload: &[u8],
     require_owner_seal: bool,
 ) -> Result<SealedJoinNote, CliError> {
     let mut sealed_note_seals: Vec<DeviceInboxSealDto> = Vec::new();
-    let mut checked = Vec::with_capacity(recipient_ids.len());
+    let mut checked = Vec::with_capacity(recipients.len());
     let aad = channel_join_note_aead_aad(canonical_channel, self_agent_id);
     let mut seen_devs = std::collections::HashSet::new();
     let mut agg_bytes: usize = 0;
@@ -438,7 +459,7 @@ async fn seal_join_note_to_recipients(
     let mut owner_seal_count: usize = 0;
     // A memory that can't be opened is an error of this device, not of a recipient's keys.
     ctx.remembered_keys().await?;
-    for (idx, admin_id) in recipient_ids.iter().enumerate() {
+    for (idx, (admin_id, expected_identity_hash)) in recipients.iter().enumerate() {
         let is_owner = idx == 0;
         let payload_for_admin: &[u8] = if is_owner {
             owner_payload
@@ -447,7 +468,23 @@ async fn seal_join_note_to_recipients(
         };
         let admin = check_agent(ctx, parse_typed_id(IdKind::Agent, admin_id)?)
             .await
-            .and_then(|admin| admin.require_target().map(|()| admin));
+            .and_then(|admin| admin.require_target().map(|()| admin))
+            .and_then(|admin| {
+                if let Some(expected_hash) = *expected_identity_hash {
+                    let matches = admin
+                        .identity()
+                        .is_ok_and(|shown| shown.identity_hash == expected_hash);
+                    if !matches {
+                        return Err(crate::key_check::refusal::identity_mismatch(
+                            admin_id,
+                            &format!(
+                                "The Root key hg shows for `{admin_id}` does not match the signed roles of `{canonical_channel}`."
+                            ),
+                        ));
+                    }
+                }
+                Ok(admin)
+            });
         let admin = match admin {
             Ok(admin) => admin,
             Err(e) if is_owner && e.body.code == ErrorCode::KeyCheckFailed => return Err(e),
@@ -523,7 +560,7 @@ async fn seal_join_note_to_recipients(
         checked.push((admin, seals_for_this_admin > 0));
     }
     if require_owner_seal && owner_seal_count == 0 {
-        let owner_id = recipient_ids.first().map(String::as_str).unwrap_or("?");
+        let owner_id = recipients.first().map(|(id, _)| id.as_str()).unwrap_or("?");
         return Err(CliError::local(
             ErrorCode::ServiceUnavailable,
             format!(
@@ -618,7 +655,7 @@ pub(crate) async fn submit_stream_join_request(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let recipients = vec![owner_agent_id.to_string()];
+    let recipients = vec![(owner_agent_id.to_string(), None)];
     let mut note = seal_join_note_to_recipients(
         ctx,
         &canonical_channel,

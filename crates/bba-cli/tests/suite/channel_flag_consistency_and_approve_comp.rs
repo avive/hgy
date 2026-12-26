@@ -999,7 +999,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
     let owner_id = format_typed_id(IdKind::Agent, 0x222);
     let grp_id = format_typed_id(IdKind::Channel, 0x223);
     let device_id = format_typed_id(IdKind::Device, 0x2210);
-    let (ks_after, ()) = update_keystore(&ks_path, pass.as_bytes(), |ks| {
+    let (_ks_after, ()) = update_keystore(&ks_path, pass.as_bytes(), |ks| {
         ks.bind_trusted_origin(&server_url, true)?;
         ks.agent_id = Some(applicant_id.clone());
         crate::common::certified_keystore::certify_own_device(ks).map_err(|e| e.to_string())?;
@@ -1011,7 +1011,19 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
         );
         Ok(())
     })?;
-    let owner_root_pk_b64 = bba_proto::b64_encode(ks_after.device_signer()?.public_key_bytes());
+    let mut owner_ks = bba_cli::keystore::LocalKeystoreState::generate("guarded-owner")?;
+    owner_ks.agent_id = Some(owner_id.clone());
+    owner_ks.device_id = Some(format_typed_id(IdKind::Device, 0x2220));
+    crate::common::certified_keystore::certify_own_device(&mut owner_ks)?;
+    let owner_root_pk_b64 =
+        bba_proto::b64_encode(&owner_ks.root_pubkey().ok_or("missing owner root pubkey")?);
+    let card_statements_b64 = bba_proto::b64_encode(&bba_crypto::encode_group_statements(
+        &crate::common::signed_group::first_statements(
+            &owner_ks,
+            &grp_id,
+            bba_crypto::JoinSetting::RequestToJoin,
+        ),
+    )?);
 
     let (req_tx, mut req_rx) = mpsc::unbounded_channel::<HttpRequest>();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -1048,7 +1060,7 @@ async fn group_join_request_fields_pre_send_receives_fields_extra_without_signat
                             notice_until_ms: None,
                             paused_since_ms: None,
                             key: None,
-                            statements_b64: None,
+                            statements_b64: Some(card_statements_b64.clone()),
                         };
                         serde_json::to_vec(&card).unwrap_or_default()
                     } else if req.method == "GET"

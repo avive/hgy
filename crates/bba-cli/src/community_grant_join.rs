@@ -214,6 +214,34 @@ pub(crate) enum StatementCheckSource {
     DirectoryCardAfter404,
 }
 
+/// Decode and verify `statements_b64` handed out on a directory card, stream view, or `402`
+/// body on a blocking worker, starting from an empty [`GroupStatementsInForce`].
+pub(crate) async fn verify_card_statements(
+    channel_raw: u64,
+    statements_b64: Option<&str>,
+) -> Result<Option<GroupStatementsInForce>, CliError> {
+    let Some(b64) = statements_b64 else {
+        return Ok(None);
+    };
+    let b64_owned = b64.to_string();
+    run_blocking("verify_group_statements_for_join", move || {
+        let Ok(bytes) = b64_decode(&b64_owned) else {
+            return Ok(None);
+        };
+        let parts = decode_group_statements(&bytes);
+        Ok(Some(
+            apply_group_statements(
+                channel_raw,
+                &GroupStatementsInForce::default(),
+                None,
+                &parts,
+            )
+            .in_force,
+        ))
+    })
+    .await
+}
+
 /// Check community-grant and waiting-rule join eligibility against `statements_b64` across
 /// `hgy group pay`, `hgy group join` (free and paid), and `hgy social stream join` (design doc
 /// 34 §5.3, design doc 35 §5).
@@ -242,28 +270,7 @@ pub(crate) async fn check_community_grant_join_eligibility(
         return Ok(());
     }
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
-    let decoded_in_force: Option<GroupStatementsInForce> = match statements_b64 {
-        None => None,
-        Some(b64) => {
-            let b64_owned = b64.to_string();
-            run_blocking("verify_group_statements_for_join", move || {
-                let Ok(bytes) = b64_decode(&b64_owned) else {
-                    return Ok(None);
-                };
-                let parts = decode_group_statements(&bytes);
-                Ok(Some(
-                    apply_group_statements(
-                        chn_raw,
-                        &GroupStatementsInForce::default(),
-                        None,
-                        &parts,
-                    )
-                    .in_force,
-                ))
-            })
-            .await?
-        }
-    };
+    let decoded_in_force = verify_card_statements(chn_raw, statements_b64).await?;
     let in_force = match decoded_in_force {
         Some(in_force) if in_force.roles.is_some() => in_force,
         _ => {
