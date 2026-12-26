@@ -397,7 +397,7 @@ impl SettingsStatements {
         self.session
             .note_signed(ctx.passphrase, &self.channel_id, &self.signed)
             .await?;
-        if self.session.is_bundle_managed()? {
+        if self.session.has_state_bundle().await? {
             return Ok(None);
         }
         let committed = self

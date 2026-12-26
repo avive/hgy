@@ -485,7 +485,7 @@ impl MlsSession {
             return Ok(None);
         }
         // With a state bundle the group is at its newest epoch too, and only a read moves it on.
-        if upkeep != Upkeep::WhenDue && !self.is_bundle_managed()? {
+        if upkeep != Upkeep::WhenDue && !self.has_state_bundle().await? {
             if self.commit_statements(ctx, channel_id, parts).await?
                 == StatementsCommit::LeftForUnread
             {

@@ -2329,7 +2329,7 @@ impl MlsSession {
         allow_just_committed_unconfirmed_epoch: bool,
     ) -> Result<(Vec<String>, Option<CliError>), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
-        if self.is_bundle_managed()? {
+        if self.has_state_bundle().await? {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if allow_just_committed_unconfirmed_epoch {
                 self.verify_bundle_claim_ready_for_initial_setup(channel_id, &read_hint)?;
@@ -2605,7 +2605,7 @@ impl MlsSession {
         channel_id: &str,
         ignore_settled: bool,
     ) -> Result<Vec<String>, CliError> {
-        if self.is_bundle_managed()? {
+        if self.has_state_bundle().await? {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if self
                 .verify_bundle_claim_ready_to_write(channel_id, &read_hint)
@@ -3085,7 +3085,8 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) {
-        if self.is_bundle_managed().unwrap_or(true) {
+        // A claim that can't be read counts as a bundle: then nothing is sealed again by itself.
+        if self.has_state_bundle().await.unwrap_or(true) {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if self
                 .verify_bundle_claim_ready_to_write(channel_id, &read_hint)
@@ -3168,8 +3169,9 @@ impl MlsSession {
             return;
         };
         // Bundle-managed devices keep `hgy inbox` strictly read-only wrt MLS epochs and Living
-        // Doc publishing so cached docs wait for explicit gated writes.
-        if session.is_bundle_managed().unwrap_or(true) {
+        // Doc publishing so cached docs wait for explicit gated writes. A claim that can't be read
+        // counts as a bundle.
+        if session.has_state_bundle().await.unwrap_or(true) {
             return;
         }
         let candidate_channels: Vec<String> = session

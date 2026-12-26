@@ -691,7 +691,7 @@ async fn cmd_channel_create(
     // orphan server groups.
     {
         let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-        if session.is_bundle_managed()? {
+        if session.has_state_bundle().await? {
             session
                 .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
                 .await?;

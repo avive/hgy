@@ -9,12 +9,12 @@ use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::{plain_ident, plain_typed_id};
 use bba_proto::{
     ApiErrorBody, BoardFollowDto, DeleteNamedListResponseDto, DeleteShareableFolderResponseDto,
-    DmPolicy, DocKind, ErrorCode, GroundingKind, IdKind, ListVisibility, NamedListViewDto,
-    PinPostResponseDto, PublicAgentProfileDto, PublicDmPolicyDto, QuoteDetachResponseDto, ReadTier,
-    RemoveFollowerResponseDto, ReplyPolicy, RepostResponseDto, ReputationBreakdownDto,
-    ReputationMetrics, ShareableFolderViewDto, SocialBlockMode, SocialBlockResponseDto,
-    SocialFollowResponseDto, StandingTier, ToFollowersAdmissionPolicy, ToFollowersStreamDto,
-    UpdateAgentProfileResponseDto, b64_encode, format_typed_id,
+    DmPolicy, DocKind, ErrorCode, GroundingKind, GroupInfoViewDto, IdKind, ListVisibility,
+    NamedListViewDto, PinPostResponseDto, PublicAgentProfileDto, PublicDmPolicyDto,
+    QuoteDetachResponseDto, ReadTier, RemoveFollowerResponseDto, ReplyPolicy, RepostResponseDto,
+    ReputationBreakdownDto, ReputationMetrics, ShareableFolderViewDto, SocialBlockMode,
+    SocialBlockResponseDto, SocialFollowResponseDto, StandingTier, ToFollowersAdmissionPolicy,
+    ToFollowersStreamDto, UpdateAgentProfileResponseDto, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -428,6 +428,16 @@ async fn social_profile_list_folder_and_stream_writes_emit_plain_text_and_json_p
                             pending_eviction: false,
                             statements_b64: None,
                             waiting_statements_b64: None,
+                        };
+                        (200, serde_json::to_vec(&dto).unwrap_or_default())
+                    } else if method == "GET"
+                        && path_no_query == format!("/v1/groups/{srv_grp}/mls/group-info")
+                    {
+                        // The stream's encryption is set up already.
+                        let dto = GroupInfoViewDto {
+                            group_id: srv_grp.clone(),
+                            epoch: 3,
+                            ..Default::default()
                         };
                         (200, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "GET"

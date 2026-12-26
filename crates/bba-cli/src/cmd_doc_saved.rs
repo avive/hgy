@@ -680,11 +680,7 @@ pub(crate) async fn cmd_doc(
                     doc_name: clean_name.clone(),
                 },
             )?;
-            let bundle_managed = resolved
-                .session
-                .as_ref()
-                .and_then(|s| s.is_bundle_managed().ok())
-                .unwrap_or(false);
+            let bundle_managed = resolved.has_state_bundle().await;
             let view: LivingDocViewDto = ctx
                 .put_json(
                     &format!(
@@ -1252,11 +1248,7 @@ pub(crate) async fn cmd_doc(
                     doc_name: clean_name.clone(),
                 },
             )?;
-            let bundle_managed = resolved
-                .session
-                .as_ref()
-                .and_then(|s| s.is_bundle_managed().ok())
-                .unwrap_or(false);
+            let bundle_managed = resolved.has_state_bundle().await;
             let view: LivingDocPolicyViewDto = ctx
                 .put_json(
                     &format!(

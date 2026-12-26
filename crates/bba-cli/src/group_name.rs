@@ -1197,11 +1197,7 @@ async fn write_group_name_inner(
     )
     .await?;
     let mut resolved = resolve_for_write(ctx, group_id, group_raw, mode).await?;
-    let bundle_managed = resolved
-        .session
-        .as_ref()
-        .and_then(|s| s.is_bundle_managed().ok())
-        .unwrap_or(false);
+    let bundle_managed = resolved.has_state_bundle().await;
     let mut kept = read_kept_head(&resolved, ctx, group_id, group_raw).await?;
     pause_after_head_read_for_tests().await;
     ensure_locked(ctx, group_id, group_raw, kept.access.as_ref()).await?;

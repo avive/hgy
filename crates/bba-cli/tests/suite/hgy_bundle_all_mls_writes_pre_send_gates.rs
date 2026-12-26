@@ -2601,14 +2601,12 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
         partial_val["mls_setup_error"]["code"],
         "SERVICE_UNAVAILABLE"
     );
-    assert_eq!(
-        partial_val["mls_setup_error"]["next_command"],
-        format!("hgy group sync-mls --group {stream_grp_id}")
-    );
+    // Only this command says who may join the stream, so it is the one that sets it up.
+    let again = "hgy social stream enable --policy approval_required --replies off";
+    assert_eq!(partial_val["mls_setup_error"]["next_command"], again);
     let partial_stderr = String::from_utf8_lossy(&out_partial.stderr);
     assert!(
-        partial_stderr.contains(&stream_grp_id)
-            && partial_stderr.contains(&format!("hgy group sync-mls --group {stream_grp_id}")),
+        partial_stderr.contains(&stream_grp_id) && partial_stderr.contains(again),
         "expected partial-success warning on stderr, got: {partial_stderr}"
     );
 

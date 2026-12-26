@@ -2143,12 +2143,8 @@ impl MlsSession {
             .map_err(CliError::from)
     }
 
-    /// Return `true` iff this device is state-bundle-managed (`bundle-claim.enc` exists).
-    pub fn is_bundle_managed(&self) -> Result<bool, CliError> {
-        Ok(self.read_bundle_claim()?.is_some())
-    }
-
-    /// [`Self::is_bundle_managed`] with the file read in a blocking worker.
+    /// Whether this device keeps its state in a bundle (`bundle-claim.enc` exists). The file is read
+    /// in a blocking worker.
     pub(crate) async fn has_state_bundle(&self) -> Result<bool, CliError> {
         let store = self.group_store.for_reading();
         run_blocking("read the bundle claim", move || {
@@ -2485,7 +2481,7 @@ impl MlsSession {
     ) -> Result<(MlsGroup, bool), CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
-        let bundle_managed = self.is_bundle_managed()?;
+        let bundle_managed = self.has_state_bundle().await?;
         let next_read_cmd = preflight.next_read_cmd.as_str();
 
         if bundle_managed {
@@ -2775,7 +2771,7 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<(), CliError> {
-        if !self.is_bundle_managed()? {
+        if !self.has_state_bundle().await? {
             return Ok(());
         }
         let preflight = BundleWritePreflight {
@@ -4663,7 +4659,7 @@ impl MlsSession {
                         );
                         let is_missing_local_kp =
                             matches!(err, bba_crypto::CryptoError::MlsWelcomeKeyPackageMissing);
-                        let is_bundle = self.is_bundle_managed()?;
+                        let is_bundle = self.has_state_bundle().await?;
                         if is_missing_local_kp && is_bundle {
                             // On a state-bundle-managed device, a missing local KeyPackage means
                             // this Welcome was likely encrypted to a newer durable KeyPackage

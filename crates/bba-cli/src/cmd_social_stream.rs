@@ -225,7 +225,7 @@ async fn cmd_stream_configure(
                     &preflight.next_read_cmd,
                 )?;
             }
-        } else if session.is_bundle_managed()? {
+        } else if session.has_state_bundle().await? {
             session
                 .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
                 .await?;

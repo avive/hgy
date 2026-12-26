@@ -87,7 +87,7 @@ impl MlsSession {
         if landed? {
             return Ok(());
         }
-        if self.is_bundle_managed()? {
+        if self.has_state_bundle().await? {
             return Err(bundle_epoch_conflict_error(refused));
         }
         if self.has_pending_commit(channel_id) {
@@ -113,7 +113,7 @@ impl MlsSession {
         if !self.has_unsettled_removal_commit(channel_id) {
             return Ok(());
         }
-        if self.is_bundle_managed()? {
+        if self.has_state_bundle().await? {
             self.reconcile_staged_removal(ctx, channel_id, PendingCommitReconcileMode::ObserveOnly)
                 .await?;
             if !self.has_unsettled_removal_commit(channel_id) {

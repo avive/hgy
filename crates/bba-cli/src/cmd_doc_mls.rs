@@ -24,6 +24,18 @@ pub(crate) struct ResolvedDocKey {
     pub session: Option<MlsSession>,
 }
 
+impl ResolvedDocKey {
+    /// Whether this device keeps its state in a bundle. It only decides how a write ends that the
+    /// server has refused for its epoch, so a claim that can't be read counts as no bundle and
+    /// doesn't stop the write.
+    pub(crate) async fn has_state_bundle(&self) -> bool {
+        match &self.session {
+            Some(session) => session.has_state_bundle().await.unwrap_or(false),
+            None => false,
+        }
+    }
+}
+
 /// Resolve the 32-byte Living Doc key either from explicit `--key-file` / `HGY_DOC_KEY_FILE` /
 /// `HGY_DOC_KEY_HEX` OR automatically via RFC 9420 `MLS-Exporter("bba-living-doc-v1", "{chn}:{doc}", 32)`
 /// from encrypted `~/.hgy/mls-state.enc`.
@@ -357,11 +369,7 @@ pub(crate) async fn execute_doc_rollback(
             doc_name: clean_name.clone(),
         },
     )?;
-    let bundle_managed = resolved
-        .session
-        .as_ref()
-        .and_then(|s| s.is_bundle_managed().ok())
-        .unwrap_or(false);
+    let bundle_managed = resolved.has_state_bundle().await;
     let view: LivingDocViewDto = ctx
         .post_json(
             &format!(

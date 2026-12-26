@@ -1799,10 +1799,13 @@ impl MlsReadCommitHandle {
         self.settle_budget_only_inner(pass);
 
         // Bundle-managed devices defer automatic cached Living Doc re-sealing during reads so
-        // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state.
+        // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state. A
+        // claim that can't be read counts as a bundle.
         if output_flushed && !self.step1_failed && self.dm_peer_raw.is_none() {
             let mut ctx = Ctx::from_parts(opts, pass, self.client, self.ks);
-            if !self.skip_living_doc_rewrap && !self.session.is_bundle_managed().unwrap_or(true) {
+            if !self.skip_living_doc_rewrap
+                && !self.session.has_state_bundle().await.unwrap_or(true)
+            {
                 self.session
                     .best_effort_rewrap_cached_living_docs_after_epoch_advance(
                         &mut ctx,
@@ -3219,9 +3222,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
 
     let already_joined = session.channel_group_ids.contains_key(channel_id);
     if !drain_kept_only && !already_joined {
-        let bundle_dm_opening = session.is_bundle_managed()?
-            && matches!(target, MlsChatTarget::Dm { .. })
-            && args.opening_dm.is_some();
+        let bundle_dm_opening = matches!(target, MlsChatTarget::Dm { .. })
+            && args.opening_dm.is_some()
+            && session.has_state_bundle().await?;
         if bundle_dm_opening {
             // On state-bundle-managed devices, `hgy dm read` uses `BootstrapPolicy::Deny` so
             // reading an unbootstrapped opening-only DM never mints an unconfirmed epoch 0->1

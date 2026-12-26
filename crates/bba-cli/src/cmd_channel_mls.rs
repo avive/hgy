@@ -1113,7 +1113,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         // Bundle-managed devices defer automatic cached Living Doc publishing during `sync-mls`
         // so prior-epoch cached snapshots stay preserved until explicit gated writes confirm an
         // open generation claim and confirmed epoch.
-        let bundle_managed = session.is_bundle_managed()?;
+        let bundle_managed = session.has_state_bundle().await?;
         if rep.deferred_groups.is_empty() && !bundle_managed {
             let rewrapped_docs = match session
                 .retry_pending_living_doc_rewraps(&mut ctx, chn, true)
@@ -1774,7 +1774,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
     session.set_removing_agents(remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
-    let bundle_managed = session.is_bundle_managed()?;
+    let bundle_managed = session.has_state_bundle().await?;
     if !bundle_managed {
         // Reconcile any staged commit for this channel BEFORE `prepare_channel_group_for_write`
         // (on non-bundle devices) so:

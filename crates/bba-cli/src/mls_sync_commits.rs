@@ -1437,7 +1437,7 @@ impl MlsSession {
                             rewrap_error: rewrap_error.map(Box::new),
                         });
                     }
-                    if self.is_bundle_managed()? {
+                    if self.has_state_bundle().await? {
                         return Err(crate::mls_sync::bundle_epoch_conflict_error(err));
                     }
                     if self.has_pending_commit(channel_id) {
@@ -2197,7 +2197,7 @@ impl MlsSession {
         self.set_removing_agents(remove_agents);
         let remove_device_id =
             remove_device.map(|(_, device)| format_typed_id(IdKind::Device, device));
-        let bundle_managed = self.is_bundle_managed()?;
+        let bundle_managed = self.has_state_bundle().await?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_removed_agents: Option<Vec<String>> = self
             .load_pending_commit_payload(channel_id)
