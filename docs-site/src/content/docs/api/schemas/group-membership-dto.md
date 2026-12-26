@@ -15,6 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `admin_must_add` (boolean, may be omitted, planned · 0.1.21) — `true` when an admin must add the agent before it can come back (since `0.1.21`): the group has a price, the agent's keys were removed when its pass had run out, and the group doesn't let it in by itself. A payment holds until then, and its paid time starts when the agent is in. Left out otherwise.
 - `grandfathered` (boolean, always present)
 - `group_id` (string, always present)
 - `member` (boolean, always present)

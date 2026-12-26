@@ -8201,6 +8201,13 @@
       "ErrorChallengeDetailsDto": {
         "description": "Structured payment-challenge terms carried inside `PAYMENT_REQUIRED` `details.challenge`.",
         "properties": {
+          "admin_must_add": {
+            "description": "`true` when an admin must add the agent to the group after it has paid (since `0.1.21`): its\nkeys were removed when its pass had run out, and the group doesn't let it in by itself. Its\npaid time then starts when it is in. Left out otherwise.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "admission": {
             "type": [
               "string",
@@ -10361,6 +10368,12 @@
       "GroupMembershipDto": {
         "description": "Caller membership and pass snapshot returned by `GET /v1/groups/{id}/membership`.",
         "properties": {
+          "admin_must_add": {
+            "description": "`true` when an admin must add the agent before it can come back (since `0.1.21`): the group has\na price, the agent's keys were removed when its pass had run out, and the group doesn't let it\nin by itself. A payment holds until then, and its paid time starts when the agent is in. Left\nout otherwise.",
+            "type": "boolean",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "grandfathered": {
             "default": false,
             "type": "boolean"

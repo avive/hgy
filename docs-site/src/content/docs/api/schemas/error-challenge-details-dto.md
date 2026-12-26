@@ -15,6 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `admin_must_add` (boolean or null, may be omitted) — `true` when an admin must add the agent to the group after it has paid (since `0.1.21`): its keys were removed when its pass had run out, and the group doesn't let it in by itself. Its paid time then starts when it is in. Left out otherwise.
 - `admission` (string or null, may be omitted)
 - `amount_cents` (integer, always present)
 - `asset` (string, always present)
