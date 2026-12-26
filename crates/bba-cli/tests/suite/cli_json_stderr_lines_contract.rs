@@ -599,6 +599,7 @@ fn cli_error_details_variants_and_orthogonal_extras_serialize_to_exact_stderr_js
             remaining_agent_ids: vec!["agt_2".into()],
             missing_key_package_agent_ids: Vec::new(),
             resume_command: Some("hgy group add-member grp_1 --agent agt_2".into()),
+            docs_to_reseal: false,
         });
     let pe_json: Value = serde_json::from_str(&partial_empty.to_stderr_json_line(false))?;
     assert_eq!(pe_json["partial_progress"], true);
@@ -613,6 +614,7 @@ fn cli_error_details_variants_and_orthogonal_extras_serialize_to_exact_stderr_js
             remaining_agent_ids: vec!["agt_3".into()],
             missing_key_package_agent_ids: vec!["agt_3".into()],
             resume_command: None,
+            docs_to_reseal: false,
         });
     let pk_json: Value = serde_json::from_str(&partial_kp.to_stderr_json_line(false))?;
     assert!(pk_json.get("confirmed_epoch").is_none());

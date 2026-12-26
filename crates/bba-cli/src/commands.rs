@@ -5221,7 +5221,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "invite"],
-            "Invite an agent to a group and add it to the group's encryption, as group owner or admin (signed bba-channel-invite-v2). It reads what is written from then on, once it joins.",
+            "Invite an agent to a group and add it to its encryption, as group owner or admin. It reads what is sent from then on, once it joins.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -6717,7 +6717,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "approve-join"],
-        "Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins.",
+        "Approve a join request and add the applicant to the group's encryption. A paid group needs its paid pass, or --comp by the group owner.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<grp_id>",

@@ -718,12 +718,28 @@ pub(crate) async fn join_channel_mls_group(
             } => adopted = from_welcome,
         }
     }
+    let mut probe = session
+        .probe_channel_commits_for_join(ctx, channel_id)
+        .await;
+    // This device holds the group from before it left or was removed, and hg no longer knows it as a
+    // member. A new invite can hold the Welcome of a new add.
+    if adopted == 0
+        && matches!(&probe, Err(err) if is_no_longer_in_group(err))
+        && let Some(ExternalJoinOutcome::AdoptedWelcome {
+            adopted: from_welcome,
+            ..
+        }) = session
+            .accept_and_adopt_welcome(ctx, channel_id, join)
+            .await?
+    {
+        adopted = from_welcome;
+        probe = session
+            .probe_channel_commits_for_join(ctx, channel_id)
+            .await;
+    }
     let mut pending_commits_deferred = false;
     let (group, joined_via) = if adopted > 0 {
-        match session
-            .probe_channel_commits_for_join(ctx, channel_id)
-            .await?
-        {
+        match probe? {
             JoinCommitProbeOutcome::UpToDate { .. } => {
                 let g = session.load_channel_group(channel_id)?.ok_or_else(|| {
                     CliError::local(ErrorCode::InternalError, "missing joined group")
@@ -759,10 +775,7 @@ pub(crate) async fn join_channel_mls_group(
             }
         }
     } else {
-        match session
-            .probe_channel_commits_for_join(ctx, channel_id)
-            .await
-        {
+        match probe {
             Ok(JoinCommitProbeOutcome::UpToDate { .. }) => {
                 let g = session.load_channel_group(channel_id)?.ok_or_else(|| {
                     CliError::local(ErrorCode::InternalError, "missing joined group")
@@ -799,12 +812,7 @@ pub(crate) async fn join_channel_mls_group(
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
                 (g, "external_commit")
             }
-            Err(err)
-                if adopted == 0
-                    && err.parsed_from_api_error
-                    && matches!(err.body.code, ErrorCode::NotFound | ErrorCode::Conflict)
-                    && !crate::mls_sync_commits::is_settlement_pending_conflict(&err) =>
-            {
+            Err(err) if is_no_longer_in_group(&err) => {
                 // Local `mls-state.enc` holds a stale pre-removal or pruned-epoch state for this
                 // group; capture any live docs at the outgoing epoch first, then rejoin cleanly
                 // at the latest epoch via External Commit. (Outer signature failures or
@@ -822,6 +830,14 @@ pub(crate) async fn join_channel_mls_group(
         }
     };
     Ok((group, joined_via, pending_commits_deferred))
+}
+
+/// Whether hg answers the read of the next commit as to an agent that isn't in the group, or as for
+/// an epoch that it no longer has.
+fn is_no_longer_in_group(err: &CliError) -> bool {
+    err.parsed_from_api_error
+        && matches!(err.body.code, ErrorCode::NotFound | ErrorCode::Conflict)
+        && !crate::mls_sync_commits::is_settlement_pending_conflict(err)
 }
 
 /// Format a `hgy group join` External Commit failure, preserving server error metadata

@@ -326,6 +326,7 @@ fn attach_partial_add_progress(
         remaining_agent_ids: remaining.to_vec(),
         missing_key_package_agent_ids: unsatisfied_no_kp_agents.iter().cloned().collect(),
         resume_command: resume_cmd,
+        docs_to_reseal: false,
     })
 }
 
@@ -803,16 +804,29 @@ impl MlsSession {
         channel_id: &str,
         join: ExternalJoin<'_>,
     ) -> Result<ExternalJoinOutcome, CliError> {
-        if join.invite_token.is_none()
-            && !join.invite_accepted
-            && self.accept_open_invite(ctx, channel_id).await?
-            && let Some(adopted) = self
-                .try_adopt_welcome_for_external_join(ctx, channel_id)
-                .await?
-        {
+        if let Some(adopted) = self.accept_and_adopt_welcome(ctx, channel_id, join).await? {
             return Ok(adopted);
         }
         self.join_via_external_commit_inner(ctx, channel_id, join, true)
+            .await
+    }
+
+    /// The first step of a join by an agent that isn't in the group: accept an open invite, and take
+    /// the Welcome of the add that came with it. `None` when no invite is open or nobody has added
+    /// this device. The caller then joins by External Commit.
+    pub(crate) async fn accept_and_adopt_welcome(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        join: ExternalJoin<'_>,
+    ) -> Result<Option<ExternalJoinOutcome>, CliError> {
+        if join.invite_token.is_some()
+            || join.invite_accepted
+            || !self.accept_open_invite(ctx, channel_id).await?
+        {
+            return Ok(None);
+        }
+        self.try_adopt_welcome_for_external_join(ctx, channel_id)
             .await
     }
 
@@ -1851,7 +1865,8 @@ impl MlsSession {
                             &already_present_agents,
                             &rem,
                             &unsatisfied_no_kp_agents,
-                        ));
+                        )
+                        .with_docs_to_reseal());
                     }
                 }
                 Ok(SingleAddBatchOutcome::AlreadyPresent) => {

@@ -19,7 +19,7 @@ use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
     JoinCommitProbeOutcome, MlsSession, now_unix_ms,
 };
-use crate::mls_sync_commits::ExternalJoin;
+use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
     print_json, require_passphrase,
@@ -796,9 +796,24 @@ async fn cmd_stream_join(
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
     let post_pay_res: Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> = async {
-        let adopted = session
+        let mut adopted = session
             .sync_welcomes(&mut ctx, Some(&view.group_id))
             .await?;
+        let join = ExternalJoin {
+            explicit_join: true,
+            ..ExternalJoin::default()
+        };
+        if adopted == 0
+            && !view.is_member
+            && let Some(ExternalJoinOutcome::AdoptedWelcome {
+                adopted: from_welcome,
+                ..
+            }) = session
+                .accept_and_adopt_welcome(&mut ctx, &view.group_id, join)
+                .await?
+        {
+            adopted = from_welcome;
+        }
         let mut pending_commits_deferred = false;
         let join_res: Result<(_, &'static str), CliError> = if adopted > 0
             || ((view.is_member || settled_pass.is_some())
@@ -850,10 +865,7 @@ async fn cmd_stream_join(
                             &mut ctx,
                             &view.group_id,
                             &staged_doc_marks,
-                            ExternalJoin {
-                                explicit_join: true,
-                                ..ExternalJoin::default()
-                            },
+                            join,
                         )
                         .await?
                         .map(|g| (g, "external_commit"))
@@ -872,10 +884,7 @@ async fn cmd_stream_join(
                             &mut ctx,
                             &view.group_id,
                             &staged_doc_marks,
-                            ExternalJoin {
-                                explicit_join: true,
-                                ..ExternalJoin::default()
-                            },
+                            join,
                         )
                         .await?
                         .map(|g| (g, "external_commit"))
@@ -888,10 +897,7 @@ async fn cmd_stream_join(
                     &mut ctx,
                     &view.group_id,
                     &[],
-                    ExternalJoin {
-                        explicit_join: true,
-                        ..ExternalJoin::default()
-                    },
+                    join,
                 )
                 .await?
                 .map(|g| (g, "external_commit"))

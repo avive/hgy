@@ -321,6 +321,8 @@ pub struct PartialMlsAddProgressContext {
     pub remaining_agent_ids: Vec<String>,
     pub missing_key_package_agent_ids: Vec<String>,
     pub resume_command: Option<String>,
+    /// The add is committed, and shared documents of the group still wait to be encrypted again.
+    pub docs_to_reseal: bool,
 }
 
 impl Serialize for PartialMlsAddProgressContext {
@@ -640,6 +642,17 @@ impl CliError {
     pub fn with_partial_mls_add_progress(mut self, ctx: PartialMlsAddProgressContext) -> Self {
         self.upsert_detail(ErrorDetails::PartialMlsAddProgress(ctx));
         self
+    }
+
+    /// Say that what stopped is the new encryption of the group's documents, after the add.
+    pub fn with_docs_to_reseal(self) -> Self {
+        match self.partial_mls_add_progress().cloned() {
+            Some(progress) => self.with_partial_mls_add_progress(PartialMlsAddProgressContext {
+                docs_to_reseal: true,
+                ..progress
+            }),
+            None => self,
+        }
     }
 
     pub fn bundle_stale_context(&self) -> Option<&BundleStaleContext> {
