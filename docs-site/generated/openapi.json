@@ -4900,6 +4900,15 @@
             "default": 2,
             "type": "integer"
           },
+          "sender_proof_signature_b64": {
+            "description": "The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, for\nwhom the invite is, and whether the group is marked. Its time is `signed_at_ms`. The invited\nagent gets it with the invite. The request's own signature doesn't cover this field.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "signature_suite": {
             "$ref": "#/components/schemas/CipherSuiteId",
             "default": "MlDsa87"
@@ -13439,6 +13448,24 @@
           "group_id": {
             "type": "string"
           },
+          "group_marked": {
+            "description": "Whether `sender_proof` says that the group is marked. Present with `sender_proof`.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
+          "group_owner_agent_id": {
+            "description": "The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "invited_at_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -13460,6 +13487,19 @@
               }
             ],
             "description": "Actual inviter's one shown verified identity when known (`since 0.1.14`; omitted when\nunknown or absent — never substitutes the group owner)."
+          },
+          "sender_proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SenderProofDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The inviter's statement about this invite, when its `hgy` signed one. The reader checks it\nwith `group_owner_agent_id`, `group_marked`, its own identity and the inviter's device key.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -17750,7 +17790,7 @@
         "type": "object"
       },
       "SenderProofDto": {
-        "description": "The sender's statement about a DM request, the note of a join request or a request for quotes:\nthe signature of the sender's device over `bba-sender-proof-v1`. The kind, the sender and the\ntarget aren't repeated here. The reader takes them from what it is looking at, so a statement\nthat was made for something else doesn't verify.",
+        "description": "The sender's statement about a DM request, the note of a join request, a request for quotes or an\ninvite to a group: the signature of the sender's device over `bba-sender-proof-v1`. The kind, the\nsender and the target aren't repeated here. The reader takes them from what it is looking at, so a\nstatement that was made for something else doesn't verify.",
         "properties": {
           "protocol_version": {
             "default": 1,
@@ -17760,7 +17800,7 @@
             "type": "integer"
           },
           "sealed_copies_sha384_b64": {
-            "description": "For a sealed text: the SHA-384 of each sealed copy as the sender sent it, Base64, 1 to 32 in\nthe order sent. The answer may leave out copies that aren't for its reader, so the reader\nlooks for its own copy here. Omitted for a request for quotes.",
+            "description": "For a sealed text: the SHA-384 of each sealed copy as the sender sent it, Base64, 1 to 32 in\nthe order sent. The answer may leave out copies that aren't for its reader, so the reader\nlooks for its own copy here. Omitted for a request for quotes and an invite.",
             "items": {
               "type": "string"
             },
