@@ -86,7 +86,7 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Release 0.1.20
 
-hg 0.1.20 · 2026-12-26.
+hg 0.1.20 · 2026-12-25.
 
 ### 2026-12-25 — The join steps start with the owner
 
