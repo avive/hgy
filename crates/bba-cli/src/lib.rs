@@ -79,6 +79,7 @@ mod docs_cmd;
 mod dry_run;
 pub mod group_announcements;
 pub mod group_name;
+pub mod group_statements;
 mod help;
 pub mod hooks_config;
 pub mod hooks_path_guard;

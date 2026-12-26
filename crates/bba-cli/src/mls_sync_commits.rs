@@ -1107,10 +1107,15 @@ impl MlsSession {
                 .iter()
                 .map(|t| (t.kp_bytes.as_slice(), &t.expected))
                 .collect();
-            let staged = self
-                .mls
-                .stage_add_members_from_key_package_bytes(group, &kp_refs)
-                .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
+            let staged = crate::group_statements::stage_member_add_commit(
+                &self.mls,
+                &ctx.ks,
+                group,
+                &kp_refs,
+                Vec::new(),
+                Vec::new(),
+            )
+            .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
             if staged.per_target_welcomes.len() != pending_targets.len() {
                 let _ = self.mls.clear_pending_commit(group);
                 return Err(CliError::local(
@@ -2170,10 +2175,15 @@ impl MlsSession {
             let skipped_docs = prepared_rewraps.skipped_docs;
             let staged_pending_marks = prepared_rewraps.staged_pending_marks;
             let new_leaves = total_leaves.saturating_sub(targets.len() as u32);
-            let staged = self
-                .mls
-                .stage_remove_device_leaves_bytes(&mut group, &targets)
-                .internal_err()?;
+            let staged = crate::group_statements::stage_member_remove_or_update_commit(
+                &self.mls,
+                &ctx.ks,
+                &mut group,
+                &targets,
+                Vec::new(),
+                Vec::new(),
+            )
+            .internal_err()?;
             // Persist the staged Remove commit + SHA-384 intent + isolated `.pending.enc` replay
             // payload BEFORE dispatching HTTP so an accepted commit whose response is lost or
             // delayed never strands this device!

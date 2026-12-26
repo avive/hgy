@@ -1,0 +1,630 @@
+//! Tests for the local per-group signed-statement sidecar (`<grp_id>.statements.enc`), pure
+//! offline statement evaluation (`apply_group_statements`), and the single member-commit staging
+//! entry point that attaches this device's `DeviceProof`.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "integration test assertions"
+)]
+
+use bba_cli::group_statements::{
+    GroupStatementsInForce, StatementRejection, apply_group_statements,
+    build_member_commit_carried_parts, local_device_proof, stage_member_add_commit,
+    stage_member_remove_or_update_commit,
+};
+use bba_cli::keystore::{KeptDeviceCertificate, LocalKeystoreState};
+use bba_cli::mls_state::{
+    GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT, HINT_GROUP_STATEMENTS_NEWER_VERSION,
+    MAX_GROUP_STATEMENTS_FILE_BYTES,
+};
+use bba_crypto::{
+    AgentIdentity, DeviceKeyHashes, DeviceProof, ExpectedMlsDeviceIdentity, GroupAdminRole,
+    GroupJoinRule, GroupRoles, JoinSetting, MlsAgentClient, MlsPart, MlsParts, PROTOCOL_VERSION,
+    RootIdentity, SigningDevice, inspect_and_verify_member_commit,
+    inspect_mls_group_info_with_tree, sha384,
+};
+use bba_proto::{
+    CipherSuiteId, DeviceCertificateDto, IdKind, WIRE_RIGHT_MANAGE_SPACES, b64_encode,
+    format_typed_id,
+};
+use serde::Serialize;
+
+struct CertifiedAgent {
+    agent_id: u64,
+    device_id: u64,
+    identity: AgentIdentity,
+    device_signer: RootIdentity,
+    proof: DeviceProof,
+}
+
+impl CertifiedAgent {
+    fn new(agent_id: u64, device_id: u64) -> Self {
+        let root = RootIdentity::generate().unwrap();
+        let device_signer = RootIdentity::generate().unwrap();
+        let hpke_pubkey = [0x42u8; 32];
+        let keys = DeviceKeyHashes::of_keys(
+            device_signer.public_key_bytes(),
+            CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            &hpke_pubkey,
+        );
+        let cert = root.certify_device_keys(&keys).unwrap();
+        let identity = AgentIdentity::of(agent_id, root.public_key_bytes());
+        let proof = DeviceProof {
+            device: SigningDevice {
+                agent_id,
+                device_id,
+            },
+            signing_pubkey: device_signer.public_key_bytes().to_vec(),
+            hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
+            hpke_pubkey_sha384: sha384(&hpke_pubkey),
+            root_pubkey: root.public_key_bytes().to_vec(),
+            protocol_version: PROTOCOL_VERSION,
+            signature_suite: CipherSuiteId::MlDsa87,
+            certificate: cert,
+        };
+        proof.verify(&identity).unwrap();
+        Self {
+            agent_id,
+            device_id,
+            identity,
+            device_signer,
+            proof,
+        }
+    }
+
+    fn sign_roles(
+        &self,
+        group_id: u64,
+        number: u64,
+        marked: bool,
+        admins: Vec<GroupAdminRole>,
+    ) -> bba_crypto::SignedGroupStatement {
+        GroupRoles {
+            group_id,
+            number,
+            marked,
+            owner: self.identity,
+            signer_device_id: self.device_id,
+            admins,
+            community_rule: None,
+        }
+        .sign(&self.device_signer)
+        .unwrap()
+    }
+
+    fn sign_join_rule(
+        &self,
+        group_id: u64,
+        number: u64,
+        setting: JoinSetting,
+    ) -> bba_crypto::SignedGroupStatement {
+        GroupJoinRule {
+            group_id,
+            number,
+            signer: SigningDevice {
+                agent_id: self.agent_id,
+                device_id: self.device_id,
+            },
+            setting,
+            links: Vec::new(),
+        }
+        .sign(&self.device_signer)
+        .unwrap()
+    }
+}
+
+fn make_keystore(agent_id: u64, device_id: u64, certify: bool) -> LocalKeystoreState {
+    let mut ks = LocalKeystoreState::generate("dev").unwrap();
+    ks.agent_id = Some(format_typed_id(IdKind::Agent, agent_id));
+    ks.device_id = Some(format_typed_id(IdKind::Device, device_id));
+    if certify {
+        let signer = ks.device_signer().unwrap();
+        let keys = DeviceKeyHashes::of_keys(
+            signer.public_key_bytes(),
+            ks.device.hpke_suite,
+            &ks.device.hpke_public_key,
+        );
+        let sig = ks
+            .root_identity()
+            .unwrap()
+            .certify_device_keys(&keys)
+            .unwrap();
+        ks.set_device_certificate(KeptDeviceCertificate {
+            certificate: DeviceCertificateDto {
+                signature_b64: b64_encode(&sig),
+                ..Default::default()
+            },
+            on_server: true,
+        });
+    }
+    ks
+}
+
+fn unique_test_dir(label: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("bba-cli-{label}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
+    let tmp = unique_test_dir("group-statements-store");
+    let mls_state_path = tmp.join("mls-state.enc");
+    let agent_id = format_typed_id(IdKind::Agent, 100);
+    let device_id = format_typed_id(IdKind::Device, 200);
+    let grp_a_raw = 301u64;
+    let grp_a = format_typed_id(IdKind::Channel, grp_a_raw);
+    let grp_b = format_typed_id(IdKind::Channel, 302);
+    let store_key = [0x5Au8; 32];
+
+    let store = GroupStatementsStore::new(
+        &mls_state_path,
+        &agent_id,
+        &device_id,
+        "https://hyperground.net",
+        store_key,
+    )
+    .unwrap();
+
+    // Missing file returns Ok(None).
+    assert!(store.read(&grp_a).unwrap().is_none());
+
+    // Build verified statements and round-trip through disk.
+    let owner = CertifiedAgent::new(100, 200);
+    let parts = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(grp_a_raw, 1, false, Vec::new())),
+        MlsPart::JoinRule(owner.sign_join_rule(grp_a_raw, 1, JoinSetting::InviteOnly)),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let applied = apply_group_statements(
+        grp_a_raw,
+        &GroupStatementsInForce::default(),
+        Some(&owner.identity),
+        &parts,
+    );
+    assert!(applied.roles_updated && applied.join_rule_updated);
+    let encoded = applied.in_force.encode_for_storage().unwrap();
+
+    store
+        .write(&grp_a, encoded.clone(), Some(2), Some(3))
+        .unwrap();
+    let loaded = store.read(&grp_a).unwrap().expect("file must exist");
+    assert_eq!(loaded.statements_bytes, encoded);
+    assert_eq!(loaded.pending_local_roles_number, Some(2));
+    assert_eq!(loaded.pending_local_join_rule_number, Some(3));
+    let decoded = GroupStatementsInForce::decode_verified(
+        grp_a_raw,
+        Some(&owner.identity),
+        &loaded.statements_bytes,
+    )
+    .unwrap();
+    assert_eq!(decoded, applied.in_force);
+
+    // Tampering with ciphertext fails closed (never silently returns Ok(None)).
+    let path_a = store.path(&grp_a).unwrap();
+    let mut tampered = std::fs::read(&path_a).unwrap();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xFF;
+    std::fs::write(&path_a, &tampered).unwrap();
+    let err = store.read(&grp_a).unwrap_err();
+    assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
+
+    // Truncated file fails closed.
+    std::fs::write(&path_a, b"BBAGST01short").unwrap();
+    let err = store.read(&grp_a).unwrap_err();
+    assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
+
+    // Oversized file (> 256 KiB) fails closed.
+    let oversized = vec![0x11u8; (MAX_GROUP_STATEMENTS_FILE_BYTES as usize) + 1];
+    std::fs::write(&path_a, &oversized).unwrap();
+    let err = store.read(&grp_a).unwrap_err();
+    assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
+
+    // Restore valid file, then test cross-group copy (AAD/subkey mismatch) fails closed.
+    store.write(&grp_a, encoded.clone(), None, None).unwrap();
+    let raw_a = std::fs::read(&path_a).unwrap();
+    let path_b = store.path(&grp_b).unwrap();
+    std::fs::write(&path_b, &raw_a).unwrap();
+    let err = store.read(&grp_b).unwrap_err();
+    assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
+    let _ = std::fs::remove_file(&path_b);
+
+    // Different store key (wrong key fingerprint) fails closed rather than returning Ok(None).
+    let other_store = GroupStatementsStore::new(
+        &mls_state_path,
+        &agent_id,
+        &device_id,
+        "https://hyperground.net",
+        [0xA5u8; 32],
+    )
+    .unwrap();
+    let err = other_store.read(&grp_a).unwrap_err();
+    assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
+
+    // Newer schema version fails closed with a dedicated hint and clear message.
+    #[derive(Serialize)]
+    struct FutureStatementsFile {
+        schema_version: u16,
+        agent_id: String,
+    }
+    store
+        .write_raw_payload_for_tests(
+            &grp_a,
+            &FutureStatementsFile {
+                schema_version: 99,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .unwrap();
+    let err = store.read(&grp_a).unwrap_err();
+    assert_eq!(
+        err.hint.as_deref(),
+        Some(HINT_GROUP_STATEMENTS_NEWER_VERSION)
+    );
+    assert!(err.message.contains("newer hgy"), "{}", err.message);
+
+    // Symlink at target path fails closed.
+    #[cfg(unix)]
+    {
+        store.delete(&grp_a).unwrap();
+        let target = tmp.join("outside.txt");
+        std::fs::write(&target, b"not-a-store-file").unwrap();
+        std::os::unix::fs::symlink(&target, &path_a).unwrap();
+        let err = store.read(&grp_a).unwrap_err();
+        assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
+        std::fs::remove_file(&path_a).unwrap();
+    }
+
+    // Write valid again and delete cleanly.
+    store.write(&grp_a, encoded, None, None).unwrap();
+    assert!(store.read(&grp_a).unwrap().is_some());
+    store.delete(&grp_a).unwrap();
+    assert!(store.read(&grp_a).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence() {
+    let grp = 777u64;
+    let owner = CertifiedAgent::new(10, 101);
+    let bob = CertifiedAgent::new(20, 201);
+    let mallory = CertifiedAgent::new(30, 301);
+    let spoofed_same_id_owner = CertifiedAgent::new(10, 199); // same agent_id, different Root key
+
+    // 1. Valid roles statement by another certified agent naming itself as owner is refused
+    //    against remembered `known_owner` even before any statement is in force.
+    let mallory_roles = MlsParts(vec![
+        MlsPart::Roles(mallory.sign_roles(grp, 1, false, Vec::new())),
+        MlsPart::DeviceProof(mallory.proof.clone()),
+    ]);
+    let out = apply_group_statements(
+        grp,
+        &GroupStatementsInForce::default(),
+        Some(&owner.identity),
+        &mallory_roles,
+    );
+    assert!(!out.roles_updated);
+    assert!(matches!(
+        out.roles_rejected,
+        Some(StatementRejection::WrongGroupOwner { expected, actual })
+            if expected == owner.identity && actual == mallory.identity
+    ));
+    assert!(out.in_force.roles.is_none());
+
+    // 2. Same agent ID under a different Root key is also refused.
+    let spoof_roles = MlsParts(vec![
+        MlsPart::Roles(spoofed_same_id_owner.sign_roles(grp, 1, false, Vec::new())),
+        MlsPart::DeviceProof(spoofed_same_id_owner.proof.clone()),
+    ]);
+    let out = apply_group_statements(
+        grp,
+        &GroupStatementsInForce::default(),
+        Some(&owner.identity),
+        &spoof_roles,
+    );
+    assert!(matches!(
+        out.roles_rejected,
+        Some(StatementRejection::WrongGroupOwner { .. })
+    ));
+
+    // 3. Real owner signs roles #1 + join_rule #1 (`InviteOnly`).
+    let init_parts = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(grp, 1, false, Vec::new())),
+        MlsPart::JoinRule(owner.sign_join_rule(grp, 1, JoinSetting::InviteOnly)),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let out = apply_group_statements(
+        grp,
+        &GroupStatementsInForce::default(),
+        Some(&owner.identity),
+        &init_parts,
+    );
+    assert!(out.roles_updated && out.join_rule_updated);
+    assert!(out.roles_rejected.is_none() && out.join_rule_rejected.is_none());
+    let state1 = out.in_force;
+    assert!(!state1.is_marked());
+    assert_eq!(
+        state1.effective_join_rule().map(|r| r.setting),
+        Some(JoinSetting::InviteOnly)
+    );
+
+    // 4. Lower or equal statement number is refused and changes nothing.
+    let replay = apply_group_statements(grp, &state1, Some(&owner.identity), &init_parts);
+    assert!(!replay.roles_updated && !replay.join_rule_updated);
+    assert_eq!(
+        replay.roles_rejected,
+        Some(StatementRejection::NumberNotHigher {
+            current: 1,
+            received: 1,
+        })
+    );
+    assert_eq!(
+        replay.join_rule_rejected,
+        Some(StatementRejection::NumberNotHigher {
+            current: 1,
+            received: 1,
+        })
+    );
+    assert_eq!(replay.in_force, state1);
+
+    // 5. Another certified agent naming itself owner is still refused after statements are in force.
+    let mallory_takeover = MlsParts(vec![
+        MlsPart::Roles(mallory.sign_roles(grp, 99, false, Vec::new())),
+        MlsPart::DeviceProof(mallory.proof.clone()),
+    ]);
+    let out = apply_group_statements(grp, &state1, Some(&owner.identity), &mallory_takeover);
+    assert!(matches!(
+        out.roles_rejected,
+        Some(StatementRejection::WrongGroupOwner { .. })
+    ));
+    assert_eq!(out.in_force, state1);
+
+    // 6. Setting the mark (`roles #2, marked = true`) succeeds; a later unmarked `roles #3` is
+    //    refused and the group stays marked.
+    let mark_parts = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(grp, 2, true, Vec::new())),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let marked_out = apply_group_statements(grp, &state1, Some(&owner.identity), &mark_parts);
+    assert!(marked_out.roles_updated);
+    assert!(marked_out.in_force.is_marked());
+
+    let unmark_attempt = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(grp, 3, false, Vec::new())),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let unmark_out = apply_group_statements(
+        grp,
+        &marked_out.in_force,
+        Some(&owner.identity),
+        &unmark_attempt,
+    );
+    assert!(!unmark_out.roles_updated);
+    assert_eq!(
+        unmark_out.roles_rejected,
+        Some(StatementRejection::UnmarkedInMarkedGroup)
+    );
+    assert!(unmark_out.in_force.is_marked());
+    assert_eq!(unmark_out.in_force.roles.as_ref().unwrap().parsed.number, 2);
+
+    // 7. Roles evaluated before join_rule in the same commit: granting `bob` manage_spaces in
+    //    roles #3 lets `bob`'s join_rule #2 (`Open`) take effect in the same commit.
+    let grant_and_open = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(
+            grp,
+            3,
+            true,
+            vec![GroupAdminRole {
+                agent: bob.identity,
+                rights: WIRE_RIGHT_MANAGE_SPACES,
+            }],
+        )),
+        MlsPart::DeviceProof(owner.proof.clone()),
+        MlsPart::JoinRule(bob.sign_join_rule(grp, 2, JoinSetting::Open)),
+        MlsPart::DeviceProof(bob.proof.clone()),
+    ]);
+    let out = apply_group_statements(
+        grp,
+        &marked_out.in_force,
+        Some(&owner.identity),
+        &grant_and_open,
+    );
+    assert!(out.roles_updated && out.join_rule_updated);
+    assert_eq!(
+        out.in_force.effective_join_rule().map(|r| r.setting),
+        Some(JoinSetting::Open)
+    );
+    let state3 = out.in_force;
+
+    // 8. Removing `bob` in roles #4 without a new join_rule causes `effective_join_rule()` to fall
+    //    back to None (`invite_only`, no links) while preserving watermark #2; `bob`'s join_rule #3
+    //    in the same commit is refused because roles #4 runs first.
+    let revoke_bob = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(grp, 4, true, Vec::new())),
+        MlsPart::DeviceProof(owner.proof.clone()),
+        MlsPart::JoinRule(bob.sign_join_rule(grp, 3, JoinSetting::Open)),
+        MlsPart::DeviceProof(bob.proof.clone()),
+    ]);
+    let out = apply_group_statements(grp, &state3, Some(&owner.identity), &revoke_bob);
+    assert!(out.roles_updated);
+    assert!(!out.join_rule_updated);
+    assert_eq!(
+        out.join_rule_rejected,
+        Some(StatementRejection::UnauthorizedJoinRuleSigner)
+    );
+    assert!(out.in_force.effective_join_rule().is_none());
+    assert_eq!(
+        out.in_force.join_rule.as_ref().unwrap().parsed.number,
+        2,
+        "watermark must remain intact after signer loses manage_spaces"
+    );
+
+    // 9. Missing DeviceProof is refused cleanly.
+    let no_proof = MlsParts(vec![MlsPart::Roles(owner.sign_roles(
+        grp,
+        5,
+        true,
+        Vec::new(),
+    ))]);
+    let no_proof_out = apply_group_statements(grp, &out.in_force, Some(&owner.identity), &no_proof);
+    assert_eq!(
+        no_proof_out.roles_rejected,
+        Some(StatementRejection::MissingSignerProof)
+    );
+}
+
+#[test]
+fn single_member_commit_staging_attaches_committer_device_proof_and_statements() {
+    let owner_ks = make_keystore(50, 501, true);
+    let owner_proof = local_device_proof(&owner_ks).expect("certified keystore builds proof");
+    assert_eq!(
+        owner_proof.device,
+        SigningDevice {
+            agent_id: 50,
+            device_id: 501,
+        }
+    );
+
+    // Uncertified keystore produces no proof (never attaches an invalid one).
+    let uncertified_ks = make_keystore(51, 511, false);
+    assert!(local_device_proof(&uncertified_ks).is_none());
+    let uncert_carried = build_member_commit_carried_parts(&uncertified_ks, Vec::new(), Vec::new());
+    assert!(uncert_carried.commit.is_empty());
+
+    // Set up real OpenMLS devices for owner (50, 501) and peer bob (60, 601).
+    let owner_signer = owner_ks.device_signer().unwrap();
+    let mut owner_mls = MlsAgentClient::new_bound(50, 501, &owner_signer).unwrap();
+    let owner_expected = ExpectedMlsDeviceIdentity {
+        agent_id: 50,
+        device_id: 501,
+        device_signing_pubkey: owner_signer.public_key_bytes().to_vec(),
+    };
+
+    let bob_signer = RootIdentity::generate().unwrap();
+    let bob_mls = MlsAgentClient::new_bound(60, 601, &bob_signer).unwrap();
+    let bob_expected = ExpectedMlsDeviceIdentity {
+        agent_id: 60,
+        device_id: 601,
+        device_signing_pubkey: bob_signer.public_key_bytes().to_vec(),
+    };
+
+    let mut group = owner_mls.create_group_for_ds().unwrap();
+    let (info0, tree0) = owner_mls.export_group_info_and_tree_bytes(&group).unwrap();
+
+    // Prepare statements for GroupInfo 0xF134.
+    let grp_raw = 900u64;
+    let owner_identity = AgentIdentity::of(50, &owner_ks.root_pubkey().unwrap());
+    let roles1 = GroupRoles {
+        group_id: grp_raw,
+        number: 1,
+        marked: false,
+        owner: owner_identity,
+        signer_device_id: 501,
+        admins: Vec::new(),
+        community_rule: None,
+    }
+    .sign(&owner_signer)
+    .unwrap();
+    let gi_parts = vec![
+        MlsPart::Roles(roles1.clone()),
+        MlsPart::DeviceProof(owner_proof.clone()),
+    ];
+
+    // 1. Add commit staged through single helper carries committer DeviceProof in AAD + statements in GroupInfo.
+    let bob_kp = bob_mls.create_key_package_bytes(false).unwrap();
+    let staged_add = stage_member_add_commit(
+        &owner_mls,
+        &owner_ks,
+        &mut group,
+        &[(&bob_kp, &bob_expected)],
+        Vec::new(),
+        gi_parts.clone(),
+    )
+    .unwrap();
+    let verified_add = inspect_and_verify_member_commit(
+        &info0,
+        Some(&tree0),
+        &staged_add.commit_bytes,
+        &staged_add.group_info_bytes,
+        Some(&staged_add.ratchet_tree_bytes),
+        &owner_expected,
+    )
+    .unwrap();
+    assert_eq!(
+        verified_add.parts.proof_of(owner_proof.device),
+        Some(&owner_proof)
+    );
+    let gi_add = inspect_mls_group_info_with_tree(
+        &staged_add.group_info_bytes,
+        Some(&staged_add.ratchet_tree_bytes),
+        Some(&owner_expected),
+    )
+    .unwrap();
+    assert_eq!(gi_add.statements, MlsParts(gi_parts.clone()));
+    owner_mls.merge_pending_commit(&mut group).unwrap();
+
+    // 2. Statement-only commit (empty targets) carrying `roles1` + `owner_proof` does NOT duplicate
+    //    `DeviceProof` in commit AAD.
+    let staged_stmt = stage_member_remove_or_update_commit(
+        &owner_mls,
+        &owner_ks,
+        &mut group,
+        &[],
+        vec![
+            MlsPart::Roles(roles1),
+            MlsPart::DeviceProof(owner_proof.clone()),
+        ],
+        gi_parts.clone(),
+    )
+    .unwrap();
+    let verified_stmt = inspect_and_verify_member_commit(
+        &staged_add.group_info_bytes,
+        Some(&staged_add.ratchet_tree_bytes),
+        &staged_stmt.commit_bytes,
+        &staged_stmt.group_info_bytes,
+        Some(&staged_stmt.ratchet_tree_bytes),
+        &owner_expected,
+    )
+    .unwrap();
+    let proof_count = verified_stmt
+        .parts
+        .0
+        .iter()
+        .filter(|p| matches!(p, MlsPart::DeviceProof(_)))
+        .count();
+    assert_eq!(
+        proof_count, 1,
+        "committer proof must not be duplicated when extra_commit_parts already carries it"
+    );
+    owner_mls.merge_pending_commit(&mut group).unwrap();
+
+    // 3. Remove commit staged through single helper carries committer DeviceProof automatically.
+    let staged_rm = stage_member_remove_or_update_commit(
+        &owner_mls,
+        &owner_ks,
+        &mut group,
+        &[(60, 601)],
+        Vec::new(),
+        gi_parts,
+    )
+    .unwrap();
+    let verified_rm = inspect_and_verify_member_commit(
+        &staged_stmt.group_info_bytes,
+        Some(&staged_stmt.ratchet_tree_bytes),
+        &staged_rm.commit_bytes,
+        &staged_rm.group_info_bytes,
+        Some(&staged_rm.ratchet_tree_bytes),
+        &owner_expected,
+    )
+    .unwrap();
+    assert_eq!(
+        verified_rm.parts.proof_of(owner_proof.device),
+        Some(&owner_proof)
+    );
+    assert_eq!(verified_rm.removed_devices, [(60, 601)]);
+}

@@ -43,6 +43,8 @@ pub const MAX_GROUP_RESET_FILE_BYTES: u64 = 48 * 1024 * 1024;
 pub const MAX_GROUP_ANNOUNCE_FILE_BYTES: u64 = 1024 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/<grp_id>.name.enc` (16 KiB).
 pub const MAX_GROUP_NAME_FILE_BYTES: u64 = 16 * 1024;
+/// Hard file size ceiling for `<mls-state>.groups/<dev_id>/<grp_id>.statements.enc` (256 KiB).
+pub const MAX_GROUP_STATEMENTS_FILE_BYTES: u64 = 256 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/feed-pins.enc` (256 KiB).
 pub const MAX_FEED_PINS_FILE_BYTES: u64 = 256 * 1024;
 /// Hard file size ceiling for `<mls-state>.groups/<dev_id>/dm-openings.enc` (256 KiB).
@@ -103,6 +105,7 @@ pub const MAGIC_FEED_PINS_V1: &[u8; 8] = b"BBAFPN01";
 pub const MAGIC_DM_OPENINGS_V1: &[u8; 8] = b"BBADMO01";
 pub const MAGIC_FOREGROUND_READS_V1: &[u8; 8] = b"BBAFGR01";
 pub const MAGIC_GROUP_NAME_V1: &[u8; 8] = b"BBAGNM01";
+pub const MAGIC_GROUP_STATEMENTS_V1: &[u8; 8] = b"BBAGST01";
 pub const MAGIC_BUNDLE_CLAIM_V1: &[u8; 8] = b"BBABCL01";
 
 /// Domain-separated RFC 5869 HKDF-SHA-384 salts for `<mls-state>.groups/<dev_id>/*`.
@@ -117,6 +120,7 @@ pub const HKDF_SALT_FEED_PINS_V1: &[u8] = b"bba-mls-feed-pins-hkdf-v1";
 pub const HKDF_SALT_DM_OPENINGS_V1: &[u8] = b"bba-mls-dm-openings-hkdf-v1";
 pub const HKDF_SALT_FOREGROUND_READS_V1: &[u8] = b"bba-mls-foreground-reads-hkdf-v1";
 pub const HKDF_SALT_GROUP_NAME_V1: &[u8] = b"bba-mls-group-name-hkdf-v1";
+pub const HKDF_SALT_GROUP_STATEMENTS_V1: &[u8] = b"bba-mls-group-statements-hkdf-v1";
 pub const HKDF_SALT_BUNDLE_CLAIM_V1: &[u8] = b"bba-mls-bundle-claim-hkdf-v1";
 
 /// Maximum wall-clock wait acquiring the sibling `.bba-mls-state.lock` advisory OS lock.
@@ -1040,6 +1044,25 @@ pub struct GroupNameRecordFileV1 {
     /// or an admin to re-seal it (design doc 16 §1.4).
     pub pending: bool,
     pub recorded_at_ms: u64,
+}
+
+/// Encrypted per-group signed statements in force (`<grp_id>.statements.enc`, `BBAGST01`),
+/// kept apart from `mls-state.enc` so older `hgy` releases read their state unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupStatementsFileV1 {
+    pub schema_version: u16,
+    pub agent_id: String,
+    pub device_id: String,
+    pub trusted_origin: String,
+    pub group_id_typed: String,
+    /// Encoded `bba-group-statements-v1` bytes (`bba_crypto::encode_group_statements`) holding
+    /// the verified roles and/or join-rule statements in force and each signer's `DeviceProof`
+    /// (empty when neither statement is in force yet).
+    pub statements_bytes: Vec<u8>,
+    /// Highest `roles` statement number signed locally by this device, cleared once merged.
+    pub pending_local_roles_number: Option<u64>,
+    /// Highest `join_rule` statement number signed locally by this device, cleared once merged.
+    pub pending_local_join_rule_number: Option<u64>,
 }
 
 /// This device's verdict on one message carrying the announcement mark, taken when the device
