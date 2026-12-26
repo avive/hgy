@@ -261,7 +261,8 @@ impl GroupJoinRule {
     }
 }
 
-/// A roles statement or a join rule as it travels: the signed bytes and the signature.
+/// A roles statement, a join rule or a signed grant ([`crate::CommunityGrant`]) as it travels: the
+/// signed bytes and the signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedGroupStatement {
     pub signed_bytes: Vec<u8>,
@@ -269,7 +270,7 @@ pub struct SignedGroupStatement {
 }
 
 impl SignedGroupStatement {
-    fn sign(signed_bytes: Vec<u8>, device: &RootIdentity) -> Result<Self, CryptoError> {
+    pub(crate) fn sign(signed_bytes: Vec<u8>, device: &RootIdentity) -> Result<Self, CryptoError> {
         Ok(Self {
             signature: device.sign_bytes(&signed_bytes)?,
             signed_bytes,
@@ -332,7 +333,7 @@ impl SignedGroupStatement {
         Ok(rule)
     }
 
-    fn verify_signer(
+    pub(crate) fn verify_signer(
         &self,
         agent: &AgentIdentity,
         device_id: u64,
@@ -401,6 +402,6 @@ impl GroupStatementNames {
 
 const OTHER_GROUP: CryptoError = CryptoError::GroupStatement("the statement is of another group");
 
-fn header(label: &str) -> Vec<u8> {
+pub(crate) fn header(label: &str) -> Vec<u8> {
     push_hdr(label, PROTOCOL_VERSION, CipherSuiteId::MlDsa87)
 }

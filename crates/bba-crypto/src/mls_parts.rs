@@ -70,6 +70,8 @@ pub enum MlsPart {
     OwnerDeletion(SignedOwnerDeletion),
     /// The key of a device that puts itself back.
     DeviceKey(DeviceKey),
+    /// Why an agent may join by the community rule. The proof of its signer is a part of its own.
+    CommunityGrant(SignedGroupStatement),
 }
 
 impl MlsPart {
@@ -84,6 +86,7 @@ impl MlsPart {
             Self::AddedAgents(agents) => (7, added_agents_to_bytes(agents)?),
             Self::OwnerDeletion(deletion) => (8, deletion.to_bytes()),
             Self::DeviceKey(key) => (9, key.to_bytes()),
+            Self::CommunityGrant(grant) => (10, grant.to_bytes()),
         })
     }
 
@@ -98,6 +101,7 @@ impl MlsPart {
             7 => added_agents_from_bytes(bytes).map(Self::AddedAgents),
             8 => SignedOwnerDeletion::from_bytes(bytes).map(Self::OwnerDeletion),
             9 => DeviceKey::from_bytes(bytes).map(Self::DeviceKey),
+            10 => SignedGroupStatement::from_bytes(bytes).map(Self::CommunityGrant),
             _ => None,
         }
     }
@@ -223,6 +227,14 @@ impl MlsParts {
     pub fn key_of(&self, device: SigningDevice) -> Option<&DeviceKey> {
         self.first(|part| match part {
             MlsPart::DeviceKey(key) if key.device == device => Some(key),
+            _ => None,
+        })
+    }
+
+    #[must_use]
+    pub fn community_grant(&self) -> Option<&SignedGroupStatement> {
+        self.first(|part| match part {
+            MlsPart::CommunityGrant(grant) => Some(grant),
             _ => None,
         })
     }

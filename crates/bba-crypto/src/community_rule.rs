@@ -27,8 +27,10 @@ pub enum CommunityRuleAdmits {
 pub struct CommunityRule {
     pub community_id: u64,
     pub admits: CommunityRuleAdmits,
+    /// Signed grants with a lower number don't count. A rule for every member asks for none.
     pub number: u64,
-    /// The staff that may sign for the rule, in rising order of their agent IDs.
+    /// The staff whose signed grants count beside the group owner's, in rising order of their agent
+    /// IDs.
     pub staff: Vec<AgentIdentity>,
 }
 

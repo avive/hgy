@@ -37,9 +37,9 @@ const REVOCATION_HEX: &str = "0001\
 /// The label, the version and the suite of the list in a GroupInfo.
 const GROUP_STATEMENTS_HEADER_HEX: &str = "6262612d67726f75702d73746174656d656e74732d763100\
     00010201";
-/// One part of each kind from 2 to 9, each with its kind and its length, in the order of
+/// One part of each kind from 2 to 10, each with its kind and its length, in the order of
 /// [`one_part_of_each_kind`].
-const OTHER_PARTS_HEX: [&str; 8] = [
+const OTHER_PARTS_HEX: [&str; 9] = [
     "00020000001000000005726f6c657300000003aabbcc",
     "00030000000f0000000472756c6500000003aabbcc",
     "00040000005a000000000000002a000000000000000700000002010203\
@@ -54,6 +54,7 @@ const OTHER_PARTS_HEX: [&str; 8] = [
         0000000000000063d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
     "0008000000190000000201020000000864656c6574696f6e00000003aabbcc",
     "000900000016000000000000002a0000000000000007000000020102",
+    "000a00000010000000056772616e7400000003aabbcc",
 ];
 const DEVICE: SigningDevice = SigningDevice {
     agent_id: 42,
@@ -127,7 +128,7 @@ fn device_key(device: SigningDevice, first_byte: u8) -> DeviceKey {
     }
 }
 
-fn one_part_of_each_kind() -> [MlsPart; 8] {
+fn one_part_of_each_kind() -> [MlsPart; 9] {
     [
         MlsPart::Roles(statement(b"roles")),
         MlsPart::JoinRule(statement(b"rule")),
@@ -146,6 +147,7 @@ fn one_part_of_each_kind() -> [MlsPart; 8] {
             signature: vec![0xaa, 0xbb, 0xcc],
         }),
         MlsPart::DeviceKey(device_key(DEVICE, 1)),
+        MlsPart::CommunityGrant(statement(b"grant")),
     ]
 }
 
@@ -174,7 +176,7 @@ fn every_other_kind_has_its_documented_bytes_in_both_lists() -> TestResult {
     }
 
     let in_group_info = bytes_of(&format!(
-        "{GROUP_STATEMENTS_HEADER_HEX}0008{}",
+        "{GROUP_STATEMENTS_HEADER_HEX}0009{}",
         OTHER_PARTS_HEX.concat()
     ))?;
     assert_eq!(encode_group_statements(&parts)?, in_group_info);
@@ -201,6 +203,8 @@ fn the_first_part_of_a_kind_counts() -> TestResult {
         MlsPart::DeviceKey(device_key(another_device, 3)),
         MlsPart::Roles(statement(b"first")),
         MlsPart::Roles(statement(b"second")),
+        MlsPart::CommunityGrant(statement(b"first grant")),
+        MlsPart::CommunityGrant(statement(b"second grant")),
         short_part(),
         short_part(),
     ];
@@ -208,6 +212,7 @@ fn the_first_part_of_a_kind_counts() -> TestResult {
     assert_eq!(read.statement_names(), Some(&names(5)));
     assert_eq!(read.proof_of(DEVICE), Some(&proof(vec![1])));
     assert_eq!(read.roles(), Some(&statement(b"first")));
+    assert_eq!(read.community_grant(), Some(&statement(b"first grant")));
     assert_eq!(read.revocations().count(), 2);
     assert_eq!(read.proof_of(another_device), None);
     assert_eq!(read.key_of(DEVICE), Some(&device_key(DEVICE, 1)));

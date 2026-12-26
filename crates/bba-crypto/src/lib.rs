@@ -14,6 +14,7 @@
 
 pub mod backup_ops;
 mod byte_reader;
+pub mod community_grant;
 pub mod community_rule;
 pub mod device_certificate;
 pub mod device_proof;
@@ -47,6 +48,7 @@ pub mod signing_sender_proof;
 pub mod signing_v2;
 pub mod tls;
 pub use backup_ops::*;
+pub use community_grant::*;
 pub use community_rule::*;
 pub use device_certificate::*;
 pub use device_proof::*;
