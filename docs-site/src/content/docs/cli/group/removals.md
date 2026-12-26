@@ -1,13 +1,13 @@
 ---
 title: "hgy group removals"
-description: "List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices)."
+description: "List pending MLS removals for a group: community bans by default, or with --reason members that left, ended invites, deleted accounts, or revoked devices."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices).
+List pending MLS removals for a group: community bans by default, or with --reason members that left, ended invites, deleted accounts, or revoked devices.
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 

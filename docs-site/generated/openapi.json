@@ -47425,7 +47425,7 @@
             }
           },
           {
-            "description": "`member_left` (since `0.1.19`): members that left on their own; `account_deleted`: deleted\naccounts with leaves still in the tree; `revoked_device`: revoked devices of active\naccounts with leaves still in the tree. Omitted: members banned from the community.",
+            "description": "`member_left` (since `0.1.19`): members that left on their own; `invite_ended` (since\n`0.1.21`): agents that were added before they accepted and can't enter any more;\n`account_deleted` (since `0.1.21`): deleted accounts with leaves still in the tree;\n`revoked_device` (since `0.1.21`): revoked devices of active accounts with leaves still in\nthe tree. Omitted: members banned from the community.",
             "in": "query",
             "name": "reason",
             "required": false,

@@ -7812,7 +7812,7 @@
         "group",
         "removals"
       ],
-      "summary": "List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices).",
+      "summary": "List pending MLS removals for a group: community bans by default, or with --reason members that left, ended invites, deleted accounts, or revoked devices.",
       "account": "session",
       "args": [
         {
