@@ -12,6 +12,7 @@ mod bound_mls_credential_and_url_validation;
 mod channel_invite_accept_v2_signing;
 mod commit_parts_are_read_the_same_by_every_member;
 mod device_state_generation_and_bundle_aead;
+mod commits_and_a_group_info_carry_parts_that_the_verifiers_return;
 mod directory_visibility_v2_canonical_signing;
 mod hashes_give_the_published_fips_values;
 mod inbox_markers_and_stream_position_v2_signing;

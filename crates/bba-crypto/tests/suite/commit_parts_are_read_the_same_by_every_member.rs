@@ -14,8 +14,8 @@ use bba_crypto::{
     MAX_ADDED_AGENTS, MAX_COMMIT_PARTS_BYTES, MAX_GROUP_STATEMENTS_BYTES, MAX_MLS_PARTS,
     ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES, MlsPart, PROTOCOL_VERSION, RootIdentity,
     SignedDeviceRevocation, SignedGroupStatement, SignedOwnerDeletion, SigningDevice,
-    canonical_device_revoke_bytes, decode_commit_parts, decode_group_statements,
-    encode_commit_parts, encode_group_statements,
+    bounded_commit_parts, canonical_device_revoke_bytes, decode_commit_parts,
+    decode_group_statements, encode_commit_parts, encode_group_statements,
 };
 use bba_proto::CipherSuiteId;
 
@@ -385,6 +385,14 @@ fn a_list_over_a_limit_is_neither_made_nor_read() -> TestResult {
     assert!(decode_commit_parts(&too_long).0.is_empty());
     let signature = vec![0; MAX_COMMIT_PARTS_BYTES];
     assert!(encode_commit_parts(&[MlsPart::DeviceRevocation(revocation(signature))]).is_err());
+
+    // The server refuses exactly these two, so that no member has to read them.
+    assert!(bounded_commit_parts(&list).is_err());
+    assert!(bounded_commit_parts(&too_long).is_err());
+    assert_eq!(bounded_commit_parts(&encode_commit_parts(&most)?)?.0, most);
+    let not_a_list = vec![0; MAX_COMMIT_PARTS_BYTES];
+    assert!(bounded_commit_parts(&not_a_list)?.0.is_empty());
+    assert!(bounded_commit_parts(&[])?.0.is_empty());
     Ok(())
 }
 

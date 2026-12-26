@@ -4,8 +4,9 @@
 //! Commit message framing inspection, and full server-side External Commit transition verification.
 
 use crate::{
-    BBA_PQ_MLS_CIPHERSUITE, CryptoError, ExpectedMlsDeviceIdentity, MlsDeviceBindingCredential,
-    sha384, verify_bound_mls_credential,
+    BBA_PQ_MLS_CIPHERSUITE, CryptoError, ExpectedMlsDeviceIdentity,
+    GROUP_STATEMENTS_EXTENSION_TYPE, MlsDeviceBindingCredential, MlsParts, bounded_commit_parts,
+    decode_group_statements, sha384, verify_bound_mls_credential,
 };
 use openmls::group::LeafNodeLifetimePolicy;
 use openmls::messages::{ConfirmationTag, group_info::GroupInfo, proposals::Proposal};
@@ -886,6 +887,9 @@ pub struct MlsGroupInfoVerified {
     pub member_leaf_credentials: Vec<MlsTreeLeafCredential>,
     pub signer_credential_bytes: Vec<u8>,
     pub signer_signature_key: Vec<u8>,
+    /// The group's signed statements that the `GroupInfo` carries, not verified yet. Empty when it
+    /// carries none.
+    pub statements: MlsParts,
 }
 
 /// Public RFC 9420 External Commit `PublicMessage` framing metadata inspected by the Delivery Service.
@@ -928,6 +932,8 @@ pub struct MlsExternalCommitVerified {
     /// Full successor leaf credential payloads for server-side verification against registered keys.
     pub new_member_leaf_credentials: Vec<MlsTreeLeafCredential>,
     pub removed_self_leaf: bool,
+    /// The parts that the commit carries, within the limits. What they say is not verified yet.
+    pub parts: MlsParts,
 }
 
 /// Upper size cap (4 MiB) on a serialized RFC 9420 MLS group Commit message (member Commit or
@@ -974,6 +980,8 @@ pub struct MlsMemberCommitVerified {
     /// Exact `(agent_id, device_id)` pairs removed by `Remove` proposals in this commit
     /// (resolved from `current_pg`'s pre-commit ratchet tree).
     pub removed_devices: Vec<(u64, u64)>,
+    /// The parts that the commit carries, within the limits. What they say is not verified yet.
+    pub parts: MlsParts,
 }
 
 /// Validate that `pk_bytes` is accepted by the OpenMLS crypto provider as a valid RFC 9180 HPKE
@@ -1563,6 +1571,11 @@ pub fn inspect_mls_group_info_with_tree(
         &external_pub_bytes,
         &confirmation_tag_bytes,
     );
+    let statements = group_info
+        .extensions()
+        .unknown(GROUP_STATEMENTS_EXTENSION_TYPE)
+        .map(|extension| decode_group_statements(&extension.0))
+        .unwrap_or_default();
     let suite_raw: u16 = public_group.ciphersuite().into();
     Ok(MlsGroupInfoVerified {
         group_id: public_group.group_id().as_slice().to_vec(),
@@ -1580,6 +1593,7 @@ pub fn inspect_mls_group_info_with_tree(
         member_leaf_credentials,
         signer_credential_bytes,
         signer_signature_key,
+        statements,
     })
 }
 
@@ -1741,6 +1755,7 @@ pub fn inspect_and_verify_external_commit(
             LeafNodeLifetimePolicy::Skip,
         )
         .map_err(|e| CryptoError::Mls(format!("External Commit validation failed: {e:?}")))?;
+    let parts = bounded_commit_parts(processed.aad())?;
     let staged = match processed.into_content() {
         ProcessedMessageContent::StagedCommitMessage(s) => s,
         other => {
@@ -1844,6 +1859,7 @@ pub fn inspect_and_verify_external_commit(
         new_member_devices: new_verified.member_devices,
         new_member_leaf_credentials: new_verified.member_leaf_credentials,
         removed_self_leaf,
+        parts,
     })
 }
 
@@ -1971,6 +1987,7 @@ pub fn inspect_and_verify_member_commit(
             LeafNodeLifetimePolicy::Skip,
         )
         .map_err(|e| CryptoError::Mls(format!("member Commit validation failed: {e:?}")))?;
+    let parts = bounded_commit_parts(processed.aad())?;
     let staged = match processed.into_content() {
         ProcessedMessageContent::StagedCommitMessage(s) => s,
         other => {
@@ -2112,5 +2129,6 @@ pub fn inspect_and_verify_member_commit(
         new_member_leaf_credentials: new_verified.member_leaf_credentials,
         added_devices,
         removed_devices,
+        parts,
     })
 }

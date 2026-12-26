@@ -139,6 +139,15 @@ impl GroupRoles {
         SignedGroupStatement::sign(self.signed_bytes()?, device)
     }
 
+    /// Every agent that the statement names: the group owner, the admins, and the staff in the
+    /// community rule.
+    pub fn agents(&self) -> impl Iterator<Item = &AgentIdentity> {
+        let staff = self.community_rule.iter().flat_map(|rule| &rule.staff);
+        std::iter::once(&self.owner)
+            .chain(self.admins.iter().map(|admin| &admin.agent))
+            .chain(staff)
+    }
+
     /// The group owner, or the admin with this agent ID that holds all of `rights`.
     #[must_use]
     pub fn holder_of(&self, agent_id: u64, rights: u8) -> Option<&AgentIdentity> {

@@ -165,6 +165,16 @@ impl MlsParts {
         })
     }
 
+    /// Each agent that a device's proof or the list of added agents names, with the Root key that it
+    /// names for it. The agents of a roles statement are in [`crate::GroupRoles::agents`].
+    pub fn named_agents(&self) -> impl Iterator<Item = AgentIdentity> {
+        let by_proofs = self.0.iter().filter_map(|part| match part {
+            MlsPart::DeviceProof(proof) => Some(proof.claimed_agent()),
+            _ => None,
+        });
+        by_proofs.chain(self.added_agents().iter().copied())
+    }
+
     /// The proof that names this device. That its key belongs to this device ID is only a claim: see
     /// [`DeviceProof`].
     #[must_use]
@@ -237,6 +247,27 @@ pub fn decode_commit_parts(authenticated_data: &[u8]) -> MlsParts {
         MAX_COMMIT_PARTS_BYTES,
         authenticated_data,
     )
+}
+
+/// The parts of a commit that the server takes in: [`decode_commit_parts`] within the two limits.
+/// Members read a list over a limit as no parts and apply the commit, so the server refuses such a
+/// commit before it reaches them. Bytes that aren't a well-formed list are no reason to refuse one.
+pub fn bounded_commit_parts(authenticated_data: &[u8]) -> Result<MlsParts, CryptoError> {
+    if authenticated_data.len() > MAX_COMMIT_PARTS_BYTES {
+        return Err(CryptoError::Mls(format!(
+            "the authenticated data of a commit takes at most {MAX_COMMIT_PARTS_BYTES} bytes, got {}",
+            authenticated_data.len()
+        )));
+    }
+    let count = authenticated_data
+        .strip_prefix(&*header(COMMIT_PARTS_V1_DOMAIN))
+        .and_then(|rest| ByteReader(rest).u16());
+    if let Some(count) = count.filter(|count| usize::from(*count) > MAX_MLS_PARTS) {
+        return Err(CryptoError::Mls(format!(
+            "a commit carries at most {MAX_MLS_PARTS} parts, got {count}"
+        )));
+    }
+    Ok(decode_commit_parts(authenticated_data))
 }
 
 /// The data of the GroupInfo extension [`GROUP_STATEMENTS_EXTENSION_TYPE`]: the same list under the

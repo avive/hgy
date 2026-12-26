@@ -5,10 +5,11 @@
 //! device-bound credential & ACL transition verification across every leaf.
 
 use crate::{
-    BBA_PQ_MLS_CIPHERSUITE, BbaMlsProvider, CryptoError, MAX_WELCOME_RECEIPTS,
-    ML_DSA_87_SIGNATURE_BYTES, MlsAgentClient, MlsDeviceBindingCredential, RootIdentity,
-    WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal, inspect_ratchet_tree, sha384,
-    verify_bound_mls_credential, verify_ml_dsa_87,
+    BBA_PQ_MLS_CIPHERSUITE, BbaMlsProvider, CryptoError, GROUP_STATEMENTS_EXTENSION_TYPE,
+    MAX_WELCOME_RECEIPTS, ML_DSA_87_SIGNATURE_BYTES, MlsAgentClient, MlsDeviceBindingCredential,
+    MlsPart, RootIdentity, WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal, encode_commit_parts,
+    encode_group_statements, inspect_ratchet_tree, sha384, verify_bound_mls_credential,
+    verify_ml_dsa_87,
 };
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
@@ -110,6 +111,34 @@ pub struct ExpectedMlsCommitTransition {
     pub allowed_add_agents: Vec<u64>,
     pub allowed_remove_agents: Vec<u64>,
     pub allowed_remove_device: Option<(u64, u64)>,
+}
+
+/// What a commit carries besides MLS's own data. With both lists empty the commit and its GroupInfo
+/// are as in a group without signed statements.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CarriedParts {
+    /// The parts in the commit's authenticated data.
+    pub commit: Vec<MlsPart>,
+    /// The group's statements in force after the commit, for the GroupInfo that it makes and the
+    /// one in its Welcomes.
+    pub group_info: Vec<MlsPart>,
+}
+
+impl CarriedParts {
+    fn authenticated_data(&self) -> Result<Vec<u8>, CryptoError> {
+        encode_commit_parts(&self.commit)
+    }
+
+    fn extensions(&self) -> Result<Vec<Extension>, CryptoError> {
+        if self.group_info.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = UnknownExtension(encode_group_statements(&self.group_info)?);
+        Ok(vec![Extension::Unknown(
+            GROUP_STATEMENTS_EXTENSION_TYPE,
+            list,
+        )])
+    }
 }
 
 /// Staged TLS-serialized wire outputs produced when adding members to a PQ-MLS group BEFORE
@@ -374,10 +403,24 @@ impl MlsAgentClient {
         &self,
         group: &MlsGroup,
     ) -> Result<(Vec<u8>, Vec<u8>), CryptoError> {
+        self.export_group_info_and_tree_carrying(group, &CarriedParts::default())
+    }
+
+    /// [`Self::export_group_info_and_tree_bytes`] with the group's statements in the GroupInfo.
+    pub fn export_group_info_and_tree_carrying(
+        &self,
+        group: &MlsGroup,
+        carried: &CarriedParts,
+    ) -> Result<(Vec<u8>, Vec<u8>), CryptoError> {
         let prov = self.provider_for_group(group)?;
         let signer = self.sig_keys.signer(prov.crypto());
         let gi = group
-            .export_group_info(prov.crypto(), &signer, false)
+            .export_group_info_with_additional_extensions(
+                prov.crypto(),
+                &signer,
+                false,
+                carried.extensions()?,
+            )
             .map_err(|e| CryptoError::Mls(format!("export GroupInfo failed: {e:?}")))?;
         let gi_bytes = gi
             .tls_serialize_detached()
@@ -413,6 +456,16 @@ impl MlsAgentClient {
         &self,
         group: &mut MlsGroup,
         targets: &[(&[u8], &ExpectedMlsDeviceIdentity)],
+    ) -> Result<StagedMlsAddCommit, CryptoError> {
+        self.stage_add_members_carrying(group, targets, &CarriedParts::default())
+    }
+
+    /// [`Self::stage_add_members_from_key_package_bytes`] with what the commit carries.
+    pub fn stage_add_members_carrying(
+        &self,
+        group: &mut MlsGroup,
+        targets: &[(&[u8], &ExpectedMlsDeviceIdentity)],
+        carried: &CarriedParts,
     ) -> Result<StagedMlsAddCommit, CryptoError> {
         if targets.is_empty() {
             return Err(CryptoError::Mls(
@@ -454,10 +507,12 @@ impl MlsAgentClient {
         let signer = self.sig_keys.signer(prov.crypto());
         let bundle = group
             .commit_builder()
+            .with_aad(carried.authenticated_data()?)
             .propose_adds(validated)
             .load_psks(prov.storage())
             .map_err(|e| CryptoError::Mls(format!("commit_builder load_psks failed: {e:?}")))?
-            .create_group_info(true)
+            .create_group_info_with_extensions(carried.extensions()?)
+            .map_err(|e| CryptoError::Mls(format!("GroupInfo extension refused: {e:?}")))?
             .use_ratchet_tree_extension(false)
             .build(prov.rand(), prov.crypto(), &signer, |_| true)
             .map_err(|e| CryptoError::Mls(format!("commit_builder build failed: {e:?}")))?
@@ -510,6 +565,17 @@ impl MlsAgentClient {
         group: &mut MlsGroup,
         targets: &[(u64, u64)],
     ) -> Result<StagedMlsRemoveCommit, CryptoError> {
+        self.stage_remove_device_leaves_carrying(group, targets, &CarriedParts::default())
+    }
+
+    /// [`Self::stage_remove_device_leaves_bytes`] with what the commit carries. Without targets it
+    /// is a commit that only carries.
+    pub fn stage_remove_device_leaves_carrying(
+        &self,
+        group: &mut MlsGroup,
+        targets: &[(u64, u64)],
+        carried: &CarriedParts,
+    ) -> Result<StagedMlsRemoveCommit, CryptoError> {
         let prov = self.provider_for_group(group)?;
         let mut to_remove = Vec::with_capacity(targets.len());
         for member in group.members() {
@@ -522,10 +588,12 @@ impl MlsAgentClient {
         let signer = self.sig_keys.signer(prov.crypto());
         let bundle = group
             .commit_builder()
+            .with_aad(carried.authenticated_data()?)
             .propose_removals(to_remove)
             .load_psks(prov.storage())
             .map_err(|e| CryptoError::Mls(format!("remove commit load_psks failed: {e:?}")))?
-            .create_group_info(true)
+            .create_group_info_with_extensions(carried.extensions()?)
+            .map_err(|e| CryptoError::Mls(format!("GroupInfo extension refused: {e:?}")))?
             .use_ratchet_tree_extension(false)
             .build(prov.rand(), prov.crypto(), &signer, |_| true)
             .map_err(|e| CryptoError::Mls(format!("remove commit build failed: {e:?}")))?
@@ -993,6 +1061,25 @@ impl MlsAgentClient {
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
+        self.stage_external_commit_carrying(
+            group_info_bytes,
+            ratchet_tree_bytes,
+            resolve_device_pk,
+            &CarriedParts::default(),
+        )
+    }
+
+    /// [`Self::stage_external_commit_bytes`] with what the commit carries.
+    pub fn stage_external_commit_carrying<F>(
+        &self,
+        group_info_bytes: &[u8],
+        ratchet_tree_bytes: Option<&[u8]>,
+        resolve_device_pk: F,
+        carried: &CarriedParts,
+    ) -> Result<StagedExternalCommit, CryptoError>
+    where
+        F: Fn(u64, u64) -> Option<Vec<u8>>,
+    {
         crate::validate_group_info_wire_bounds(group_info_bytes)?;
         let msg_in = MlsMessageIn::tls_deserialize_exact(group_info_bytes)
             .map_err(|e| CryptoError::Mls(format!("deserialize GroupInfo failed: {e:?}")))?;
@@ -1016,6 +1103,7 @@ impl MlsAgentClient {
         let signer = self.sig_keys.signer(staging_provider.crypto());
         let mut ext_builder = MlsGroup::external_commit_builder()
             .with_config(join_cfg)
+            .with_aad(carried.authenticated_data()?)
             .skip_lifetime_validation();
         let parsed_external_tree = match ratchet_tree_bytes {
             Some(raw_tree) => Some(inspect_ratchet_tree(raw_tree)?),
@@ -1112,7 +1200,12 @@ impl MlsAgentClient {
             .tls_serialize_detached()
             .map_err(|e| CryptoError::Mls(format!("serialize external commit failed: {e:?}")))?;
         let gi = group
-            .export_group_info(staging_provider.crypto(), &signer, false)
+            .export_group_info_with_additional_extensions(
+                staging_provider.crypto(),
+                &signer,
+                false,
+                carried.extensions()?,
+            )
             .map_err(|e| CryptoError::Mls(format!("export GroupInfo failed: {e:?}")))?;
         let new_gi_bytes = gi
             .tls_serialize_detached()
