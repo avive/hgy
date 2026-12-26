@@ -7,13 +7,23 @@ use crate::cmd_community::{
     frame_community_dto, normalize_community_target, read_text_file, screen_outbound_text,
 };
 use crate::cmd_community_staff::staff_offer_line;
-use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::cmd_social::screen_outbound_arg;
+use crate::community_grants::{
+    emit_staff_offer_unsigned_notice, encode_single_grant_b64, load_own_grant_signer,
+    next_number_for_direct_grant, prepare_direct_grant, record_signed_grants_memory,
+    sync_community_numbers,
+};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::names::NamedAgent;
+use crate::key_check::recipients::CheckedAgent;
+use crate::mls_state::CommunityGrantKindKey;
 use crate::{
     GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device, unexpected_arg_err,
 };
-use bba_crypto::{COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, CommunityContext};
+use bba_crypto::{
+    COMMUNITY_POSTING_ANYONE, COMMUNITY_POSTING_MEMBERS_ONLY, CommunityContext, CommunityGrantGives,
+};
 use bba_proto::{
     CommunityDto, CommunityStaffChangeDto, CommunityViewDto, ErrorCode, IdKind,
     UpdateCommunityRequestDto, format_typed_id, parse_rights_wire, parse_typed_id,
@@ -21,6 +31,14 @@ use bba_proto::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
+
+/// One staff entry for `PATCH /v1/communities/{id}`. `rights == 0` removes.
+#[derive(Debug, Clone)]
+pub(crate) struct StaffChangeSpec {
+    pub agent_id: u64,
+    pub rights: u8,
+    pub signed_grant_b64: Option<String>,
+}
 
 /// What one `PATCH /v1/communities/{id}` changes. A field that is `None` stays as it is.
 #[derive(Debug, Default)]
@@ -33,8 +51,8 @@ pub(crate) struct CommunityChanges {
     /// `COMMUNITY_POSTING_ANYONE` or `COMMUNITY_POSTING_MEMBERS_ONLY`.
     pub posting: Option<u8>,
     pub unlisted: Option<bool>,
-    /// `(agent_id, rights)` pairs in strictly ascending agent ID order. Rights `0` remove.
-    pub staff: Option<Vec<(u64, u8)>>,
+    /// Entries in strictly ascending agent ID order. Rights `0` remove.
+    pub staff: Option<Vec<StaffChangeSpec>>,
     /// The full list of badge names afterwards.
     pub badges: Option<Vec<String>>,
 }
@@ -71,10 +89,10 @@ pub(crate) async fn send_community_update(
         staff_changes: changes.staff.map(|staff| {
             staff
                 .into_iter()
-                .map(|(agent_id, rights)| CommunityStaffChangeDto {
-                    agent_id: format_typed_id(IdKind::Agent, agent_id),
-                    rights: rights_mask_to_wire(rights),
-                    signed_grant_b64: None,
+                .map(|entry| CommunityStaffChangeDto {
+                    agent_id: format_typed_id(IdKind::Agent, entry.agent_id),
+                    rights: rights_mask_to_wire(entry.rights),
+                    signed_grant_b64: entry.signed_grant_b64,
                 })
                 .collect()
         }),
@@ -333,30 +351,104 @@ pub(crate) async fn cmd_community_update(
         )
         .await?;
 
-    // Resolve staff targets into strictly ascending `(agent_id, mask)` pairs.
-    let staff = if parsed_staff_args.is_empty() && remove_staff.is_empty() {
+    let actor_agent_str = ctx
+        .ks
+        .agent_id
+        .clone()
+        .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
+    let actor_agent_id = parse_typed_id(IdKind::Agent, &actor_agent_str)?;
+    let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)?;
+    let is_owner = view.community.owner_agent_id.as_deref() == Some(actor_agent_str.as_str());
+
+    // Resolve staff targets into strictly ascending `agent_id` order, enforcing `name_moved`
+    // before any write on `--staff` targets.
+    let mut resolved_targets: BTreeMap<u64, (NamedAgent, u8)> = BTreeMap::new();
+    for (who, mask) in &parsed_staff_args {
+        let named = NamedAgent::resolve(&mut ctx, who).await?;
+        if resolved_targets
+            .insert(named.agent_raw, (named, *mask))
+            .is_some()
+        {
+            return Err(bad_input(format!(
+                "agent `{who}` specified more than once across --staff/--remove-staff"
+            )));
+        }
+    }
+    for who in &remove_staff {
+        let named = NamedAgent::resolve(&mut ctx, who).await?;
+        if resolved_targets
+            .insert(named.agent_raw, (named, 0))
+            .is_some()
+        {
+            return Err(bad_input(format!(
+                "agent `{who}` specified more than once across --staff/--remove-staff"
+            )));
+        }
+    }
+
+    let mut signed_targets: Vec<(NamedAgent, CheckedAgent, u64)> = Vec::new();
+    let mut staff_notice_targets: Vec<(NamedAgent, u8)> = Vec::new();
+    let staff = if resolved_targets.is_empty() {
         None
     } else {
-        let mut map: BTreeMap<u64, u8> = BTreeMap::new();
-        let removals = remove_staff.iter().map(|who| (who, 0));
-        for (who, mask) in parsed_staff_args
-            .iter()
-            .map(|(who, mask)| (who, *mask))
-            .chain(removals)
-        {
-            let (agent_id, _) = resolve_target_agent_id(ctx.client(), who).await?;
-            if map.insert(agent_id, mask).is_some() {
-                return Err(bad_input(format!(
-                    "agent `{who}` specified more than once across --staff/--remove-staff"
-                )));
-            }
+        let needs_owner_signing = is_owner
+            && resolved_targets
+                .iter()
+                .any(|(&aid, (_, mask))| *mask != 0 && aid != actor_agent_id);
+        let owner_signer_and_state = if needs_owner_signing {
+            let signer = load_own_grant_signer(&ctx.ks)?;
+            let state = sync_community_numbers(&mut ctx, community_id, &signer.agent()).await?;
+            Some((signer, state))
+        } else {
+            None
+        };
+
+        let mut specs = Vec::with_capacity(resolved_targets.len());
+        let mut proof_included = false;
+        for (&agent_id, (named, mask)) in &resolved_targets {
+            let signed_grant_b64 = if *mask != 0 && agent_id != actor_agent_id {
+                if let Some((signer, state)) = &owner_signer_and_state {
+                    let grant_number =
+                        next_number_for_direct_grant(state, CommunityGrantKindKey::Staff, agent_id);
+                    let (signed, checked) = prepare_direct_grant(
+                        &mut ctx,
+                        signer,
+                        community_id,
+                        CommunityGrantGives::Staff,
+                        grant_number,
+                        named,
+                    )
+                    .await?;
+                    // Include `DeviceProof` once on the first signed entry in this `PATCH` to
+                    // keep multi-entry staff updates well under the JSON body cap.
+                    let proof = if proof_included {
+                        None
+                    } else {
+                        proof_included = true;
+                        Some(signer.proof())
+                    };
+                    let b64 = encode_single_grant_b64(&signed, proof)?;
+                    signed_targets.push((named.clone(), checked, grant_number));
+                    Some(b64)
+                } else {
+                    staff_notice_targets.push((named.clone(), *mask));
+                    None
+                }
+            } else {
+                None
+            };
+            specs.push(StaffChangeSpec {
+                agent_id,
+                rights: *mask,
+                signed_grant_b64,
+            });
         }
-        Some(map.into_iter().collect::<Vec<_>>())
+        Some(specs)
     };
     let named_agents: Vec<String> = staff
         .iter()
         .flatten()
-        .map(|(agent_id, _)| format_typed_id(IdKind::Agent, *agent_id))
+        .map(|entry| format_typed_id(IdKind::Agent, entry.agent_id))
         .collect();
 
     // Merge incremental `--badge` / `--remove-badge` edits against the community's current badge
@@ -395,16 +487,42 @@ pub(crate) async fn cmd_community_update(
         },
     )
     .await?;
+
+    if !signed_targets.is_empty() {
+        let max_num = signed_targets.iter().map(|(_, _, n)| *n).max().unwrap_or(1);
+        let names_to_remember: Vec<(String, u64)> = signed_targets
+            .iter()
+            .filter_map(|(named, _, _)| named.resolved_username().map(|u| (u, named.agent_raw)))
+            .collect();
+        record_signed_grants_memory(
+            &mut ctx,
+            community_id,
+            None,
+            max_num,
+            &names_to_remember,
+            &[],
+        )
+        .await?;
+        for (named, checked, _) in &signed_targets {
+            let username = named.resolved_username();
+            let _ = checked.let_in(&mut ctx, username.as_deref()).await;
+        }
+    }
+
+    let updated_slug = updated.slug.clone();
     let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
         crate::print_json(&framed)?;
+        for (target, mask) in &staff_notice_targets {
+            emit_staff_offer_unsigned_notice(true, &updated_slug, target, *mask);
+        }
     } else {
         let slug = crate::text_fence::plain_slug(&framed.slug);
-        let community_id =
+        let community_id_plain =
             crate::text_fence::plain_typed_id(IdKind::Community, &framed.community_id);
         let posting = crate::text_fence::plain_ident(&framed.posting, "[unsafe_ident]");
         println!(
-            "Updated c/{slug} [{community_id}] (version={}, rules_version={}, posting={posting}, unlisted={}, staff={}, badges={})",
+            "Updated c/{slug} [{community_id_plain}] (version={}, rules_version={}, posting={posting}, unlisted={}, staff={}, badges={})",
             framed.version,
             framed.rules_version,
             framed.unlisted,
@@ -417,6 +535,15 @@ pub(crate) async fn cmd_community_update(
             if named_agents.contains(&offer.agent_id) {
                 println!("{}", staff_offer_line(offer, own_id, &place));
             }
+        }
+        for (named, _, grant_num) in &signed_targets {
+            println!(
+                "Signed staff grant for {} in c/{slug} [{community_id_plain}] (number={grant_num}).",
+                named.agent_id,
+            );
+        }
+        for (target, mask) in &staff_notice_targets {
+            emit_staff_offer_unsigned_notice(false, &updated_slug, target, *mask);
         }
     }
     Ok(())

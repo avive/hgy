@@ -9,8 +9,8 @@ use crate::group_statements::{
 };
 use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
-    AgentIdentity, DeviceProof, GroupJoinRule, GroupRoles, JoinSetting, MlsPart, RootIdentity,
-    SigningDevice,
+    AgentIdentity, CommunityGrant, DeviceProof, GroupJoinRule, GroupRoles, JoinSetting, MlsPart,
+    RootIdentity, SignedGroupStatement, SigningDevice,
 };
 
 /// Statements on their way into a commit or a settings request.
@@ -60,6 +60,24 @@ impl StatementSigner {
 
     pub(crate) fn signing_device(&self) -> SigningDevice {
         self.proof.device
+    }
+
+    pub(crate) fn proof(&self) -> &DeviceProof {
+        &self.proof
+    }
+
+    #[allow(dead_code, reason = "used by batch community grant signing")]
+    pub(crate) fn device(&self) -> &RootIdentity {
+        &self.device
+    }
+
+    /// Sign a community grant with this device. Stamps `grant.signer` to this device.
+    pub(crate) fn community_grant(
+        &self,
+        mut grant: CommunityGrant,
+    ) -> Result<SignedGroupStatement, CliError> {
+        grant.signer = self.signing_device();
+        grant.sign(&self.device).internal_err()
     }
 
     /// Sign `roles` as this device's. The group owner in them must be this device's agent.

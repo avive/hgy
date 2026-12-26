@@ -5,12 +5,19 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_badge_list, normalize_community_target, push_fixed_badges};
-use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::cmd_social::screen_outbound_arg;
+use crate::community_grants::{
+    emit_badge_grant_unsigned_notice, encode_single_grant_b64, load_own_grant_signer,
+    next_number_for_direct_grant, prepare_direct_grant, record_signed_grants_memory,
+    sync_community_numbers,
+};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::names::NamedAgent;
+use crate::mls_state::CommunityGrantKindKey;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{GlobalOpts, bad_input, keystore_err, sign_request_with_device, unexpected_arg_err};
-use bba_crypto::CommunityContext;
+use bba_crypto::{CommunityContext, CommunityGrantGives};
 use bba_proto::{
     CommunityBadgeRequestDto, CommunityBadgeResponseDto, CommunityViewDto, ErrorCode, IdKind,
     MAX_BADGE_NAME_BYTES, parse_typed_id,
@@ -135,6 +142,8 @@ pub(crate) async fn cmd_community_badge(
         )
         .await?;
     let community_id_str = view.community.community_id;
+    let community_slug = view.community.slug;
+    let is_owner = view.community.owner_agent_id.as_deref() == Some(actor_agent_str.as_str());
     let community_id = parse_typed_id(IdKind::Community, &community_id_str).internal_err()?;
     let badge_id = view
         .community
@@ -154,7 +163,31 @@ pub(crate) async fn cmd_community_badge(
             .with_hint("unknown_badge")
         })?;
 
-    let (_, target_agent_str) = resolve_target_agent_id(ctx.client(), &raw_agent).await?;
+    let target = NamedAgent::resolve(&mut ctx, &raw_agent).await?;
+    let target_agent_str = target.agent_id.clone();
+
+    let (signed_grant_b64, signed_meta) = if action_code == 1 && is_owner {
+        let signer = load_own_grant_signer(&ctx.ks)?;
+        let state = sync_community_numbers(&mut ctx, community_id, &signer.agent()).await?;
+        let grant_number = next_number_for_direct_grant(
+            &state,
+            CommunityGrantKindKey::Badge(badge_id),
+            target.agent_raw,
+        );
+        let (signed, checked) = prepare_direct_grant(
+            &mut ctx,
+            &signer,
+            community_id,
+            CommunityGrantGives::Badge(badge_id),
+            grant_number,
+            &target,
+        )
+        .await?;
+        let b64 = encode_single_grant_b64(&signed, Some(signer.proof()))?;
+        (Some(b64), Some((checked, grant_number)))
+    } else {
+        (None, None)
+    };
 
     let path = format!(
         "/v1/communities/{}/badges",
@@ -165,6 +198,7 @@ pub(crate) async fn cmd_community_badge(
         target_agent_id: target_agent_str.clone(),
         badge_id,
         action: action_str.to_string(),
+        signed_grant_b64,
         ..Default::default()
     };
     sign_request_with_device(
@@ -177,6 +211,19 @@ pub(crate) async fn cmd_community_badge(
     )?;
     let mut resp: CommunityBadgeResponseDto = ctx.post_json(&path, &req).await?;
 
+    if let Some((checked, grant_number)) = signed_meta {
+        let names: Vec<(String, u64)> = target
+            .resolved_username()
+            .into_iter()
+            .map(|u| (u, target.agent_raw))
+            .collect();
+        record_signed_grants_memory(&mut ctx, community_id, None, grant_number, &names, &[])
+            .await?;
+        let username = target.resolved_username();
+        let _ = checked.let_in(&mut ctx, username.as_deref()).await;
+    }
+
+    let staff_unsigned_grant = action_code == 1 && !is_owner;
     if opts.json_output {
         resp.membership.badges = frame_badge_list(
             resp.membership.badges,
@@ -184,6 +231,9 @@ pub(crate) async fn cmd_community_badge(
             opts.unsafe_raw,
         )?;
         crate::print_json(&resp)?;
+        if staff_unsigned_grant {
+            emit_badge_grant_unsigned_notice(true, &community_slug, &target, &normalized_badge);
+        }
         return Ok(());
     }
     // One answer in one fence: the member's custom badges are names a community owner wrote, so
@@ -226,5 +276,8 @@ pub(crate) async fn cmd_community_badge(
         out.push_field(PeerFieldLabel::CustomBadge, badge);
     }
     out.print_always_wrapped(&format!("community:badge:{community_id_str}"))?;
+    if staff_unsigned_grant {
+        emit_badge_grant_unsigned_notice(false, &community_slug, &target, &normalized_badge);
+    }
     Ok(())
 }

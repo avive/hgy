@@ -11,6 +11,7 @@
 //! - It is written only once `mls-state.enc` is on disk, because that file holds the store key.
 //! - What the entries mean, and who may change them, is in [`crate::key_check`].
 
+use super::group_statements_store::GroupStatementsStore;
 use super::group_store::{
     ContainerOpenOutcome, atomic_write_secret_file, build_scoped_aad,
     ensure_private_dir_no_symlink, open_binary_container_plaintext, read_bounded_secret_file,
@@ -41,6 +42,12 @@ pub const REMEMBERED_KEYS_FILE_NAME: &str = "remembered-keys.enc";
 pub const MAX_REMEMBERED_KEYS_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum number of remembered group owners kept in [`RememberedKeysFileV1::group_owners`].
 pub const MAX_REMEMBERED_GROUP_OWNERS: usize = 2_048;
+/// Maximum number of owned communities remembered in [`RememberedKeysFileV1::community_grants`].
+pub const MAX_REMEMBERED_COMMUNITIES: usize = 256;
+/// Maximum number of grant kinds (staff + badges, including retired badges) remembered per community.
+pub const MAX_REMEMBERED_GRANT_KINDS: usize = 32;
+/// Maximum number of pending grant endings remembered per community before a raise runs.
+pub const MAX_PENDING_GRANT_ENDINGS: usize = 256;
 /// Magic of the container.
 pub const MAGIC_REMEMBERED_KEYS_V1: &[u8; 8] = b"BBARKY01";
 /// Version of the layout of [`RememberedKeysFileV1`].
@@ -116,6 +123,128 @@ pub struct RememberedKeysFileV1 {
     pub group_owners: BTreeMap<u64, RememberedGroupOwner>,
     /// Local bookkeeping for the synced `key_memory` slot across this agent's own devices.
     pub shared: SharedMemoryState,
+    /// Remembered community-grant numbers and pending endings for communities this agent owns,
+    /// keyed by community ID (`<= MAX_REMEMBERED_COMMUNITIES`).
+    pub community_grants: BTreeMap<u64, RememberedCommunityGrants>,
+}
+
+/// One kind of signed community grant: staff, or a badge by its numeric ID (`>= 1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CommunityGrantKindKey {
+    Staff,
+    Badge(u16),
+}
+
+/// Number and last-raise timestamp remembered for one grant kind in an owned community.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedGrantKindState {
+    /// Minimum grant number that rules of this kind start at (`>= 1` once set).
+    pub rule_number: u64,
+    /// Unix ms of the last completed raise for this kind (`0` if never raised).
+    pub last_raise_at_ms: u64,
+}
+
+/// One removal waiting for a raise to invalidate older signed grants of `(agent_id, kind)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingGrantEnding {
+    pub agent_id: u64,
+    pub kind: CommunityGrantKindKey,
+    /// Community `highest_number` at the moment the removal was recorded.
+    pub at_number: u64,
+}
+
+/// What the community owner's `hgy` remembers for one community it owns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedCommunityGrants {
+    /// Highest signed-grant number this agent has signed or observed from itself in this community.
+    pub highest_number: u64,
+    /// Per-kind rule number and last-raise timestamp (`<= MAX_REMEMBERED_GRANT_KINDS`).
+    pub kinds: BTreeMap<CommunityGrantKindKey, RememberedGrantKindState>,
+    /// Waiting endings not yet cleared by a raise (`<= MAX_PENDING_GRANT_ENDINGS`).
+    pub pending_endings: Vec<PendingGrantEnding>,
+}
+
+impl RememberedCommunityGrants {
+    /// Raise `highest_number` (and optionally `kind.rule_number`) monotonically, enforcing
+    /// [`MAX_REMEMBERED_GRANT_KINDS`] and pruning endings superseded by a raised rule number.
+    /// Returns `true` when anything changed.
+    pub fn observe_higher_number(
+        &mut self,
+        kind: Option<CommunityGrantKindKey>,
+        number: u64,
+        active_badge_ids: &BTreeSet<u16>,
+    ) -> bool {
+        let mut changed = false;
+        if number > self.highest_number {
+            self.highest_number = number;
+            changed = true;
+        }
+        if let Some(kind) = kind {
+            if let CommunityGrantKindKey::Badge(0) = kind {
+                return changed;
+            }
+            let entry = self.kinds.entry(kind).or_default();
+            if number > entry.rule_number {
+                entry.rule_number = number;
+                changed = true;
+            }
+            if self.evict_kinds_over_limit(Some(kind), active_badge_ids) {
+                changed = true;
+            }
+            if self.prune_superseded_endings() {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Enforce [`MAX_REMEMBERED_GRANT_KINDS`]: never drop `Staff` or `keep_kind`; evict the
+    /// `Badge(id)` with the lowest `badge_id` not named in `active_badge_ids` (falling back to
+    /// the lowest non-kept `Badge(id)` if all remaining badges are active).
+    pub fn evict_kinds_over_limit(
+        &mut self,
+        keep_kind: Option<CommunityGrantKindKey>,
+        active_badge_ids: &BTreeSet<u16>,
+    ) -> bool {
+        let mut removed_any = false;
+        while self.kinds.len() > MAX_REMEMBERED_GRANT_KINDS {
+            let candidate = self
+                .kinds
+                .keys()
+                .copied()
+                .filter(|&k| k != CommunityGrantKindKey::Staff && Some(k) != keep_kind)
+                .filter(|k| match k {
+                    CommunityGrantKindKey::Badge(id) => !active_badge_ids.contains(id),
+                    CommunityGrantKindKey::Staff => false,
+                })
+                .min()
+                .or_else(|| {
+                    self.kinds
+                        .keys()
+                        .copied()
+                        .filter(|&k| k != CommunityGrantKindKey::Staff && Some(k) != keep_kind)
+                        .min()
+                });
+            let Some(drop_key) = candidate else {
+                break;
+            };
+            self.kinds.remove(&drop_key);
+            removed_any = true;
+        }
+        removed_any
+    }
+
+    /// Drop any waiting ending whose `at_number < kinds[kind].rule_number` (already superseded
+    /// by a completed raise).
+    pub fn prune_superseded_endings(&mut self) -> bool {
+        let before = self.pending_endings.len();
+        self.pending_endings.retain(|ending| {
+            self.kinds
+                .get(&ending.kind)
+                .is_none_or(|state| ending.at_number >= state.rule_number)
+        });
+        self.pending_endings.len() != before
+    }
 }
 
 /// A Root-key conflict reported by a counting entry in the agent's shared `key_memory` copy.
@@ -506,6 +635,7 @@ pub(super) fn carry_over(
             group_owners_seen_here: file.shared.group_owners_seen_here,
             group_owners_replaced: file.shared.group_owners_replaced,
         },
+        community_grants: file.community_grants,
         ..new.empty_file()
     };
     new.write(&carried, &lock)
@@ -534,6 +664,21 @@ impl RememberedKeysStore {
         self.device_dir.join(REMEMBERED_KEYS_FILE_NAME)
     }
 
+    /// Open a sibling [`GroupStatementsStore`] bound to the same device directory and store key,
+    /// without re-opening or locking `mls-state.enc`.
+    #[must_use]
+    pub fn group_statements_store(&self) -> GroupStatementsStore {
+        GroupStatementsStore::from_parts(
+            self.groups_root.clone(),
+            self.device_dir.clone(),
+            self.agent_id.clone(),
+            self.device_id.clone(),
+            self.trusted_origin.clone(),
+            self.store_key.clone(),
+            self.key_fp,
+        )
+    }
+
     /// A file that remembers nothing yet.
     #[must_use]
     pub fn empty_file(&self) -> RememberedKeysFileV1 {
@@ -549,6 +694,7 @@ impl RememberedKeysStore {
             names: BTreeMap::new(),
             group_owners: BTreeMap::new(),
             shared: SharedMemoryState::default(),
+            community_grants: BTreeMap::new(),
         }
     }
 

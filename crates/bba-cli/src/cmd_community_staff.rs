@@ -6,7 +6,7 @@
 use crate::CmdArgRef::*;
 use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
-use crate::cmd_community_update::{CommunityChanges, send_community_update};
+use crate::cmd_community_update::{CommunityChanges, StaffChangeSpec, send_community_update};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::http_date::format_iso8601_utc_ms;
@@ -181,7 +181,11 @@ async fn cmd_community_staff_answer(
         &mut ctx,
         &view,
         CommunityChanges {
-            staff: Some(vec![(agent_id, rights)]),
+            staff: Some(vec![StaffChangeSpec {
+                agent_id,
+                rights,
+                signed_grant_b64: None,
+            }]),
             ..CommunityChanges::default()
         },
     )

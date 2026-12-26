@@ -91,6 +91,7 @@ fn round_trip_populated_v1_payload() {
             learned_via: GroupOwnerSource::Invite,
             seen_by_device_ids: vec![1, 2],
         }],
+        community_grants: vec![],
     };
 
     let encoded = encode_shared_memory(&payload).expect("encode");
@@ -141,6 +142,7 @@ fn crafted_oversized_varint_counts_and_trailing_bytes_are_rejected_without_panic
         dms: vec![],
         streams: vec![],
         group_owners: vec![],
+        community_grants: vec![],
     };
     let mut with_trailing = encode_shared_memory(&empty).expect("encode empty");
     with_trailing.push(0x00);

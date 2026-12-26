@@ -65,6 +65,17 @@ impl NamedAgent {
         })
     }
 
+    /// The agent's username in lowercase without `@`, preferring what the caller asked for and
+    /// falling back to the username returned by the server when resolved from an `agt_` ID.
+    pub(crate) fn resolved_username(&self) -> Option<String> {
+        self.asked_name.clone().or_else(|| {
+            self.username
+                .as_deref()
+                .map(|u| u.trim_start_matches('@').to_ascii_lowercase())
+                .filter(|u| !u.is_empty())
+        })
+    }
+
     /// Remember the name that the caller gave, once something was sent. When that fails, a warning
     /// says so: the send isn't undone.
     pub(crate) async fn remember(&self, ctx: &mut Ctx<'_>) {
@@ -113,6 +124,42 @@ pub(crate) fn remember_name(
     }
     memory.names.insert(name, agent_id);
     true
+}
+
+/// Check whether `name` (with or without leading `@`) is already remembered for a different agent.
+#[allow(dead_code, reason = "used by batch community grant list verification")]
+pub(crate) fn check_name_not_moved(
+    memory: &RememberedKeysFileV1,
+    name: &str,
+    agent_id: u64,
+) -> Result<(), CliError> {
+    let lower = name.trim_start_matches('@').to_ascii_lowercase();
+    if lower.is_empty() {
+        return Ok(());
+    }
+    if let Some(&known) = memory.names.get(&lower)
+        && known != agent_id
+    {
+        return Err(refusal::name_moved(&lower, known, agent_id));
+    }
+    Ok(())
+}
+
+/// Remember a batch of `(username, agent_id)` pairs inside an existing memory update. Existing
+/// mappings stay untouched.
+pub(crate) fn remember_names_in_memory(
+    memory: &mut RememberedKeysFileV1,
+    pairs: &[(String, u64)],
+) -> bool {
+    let mut changed = false;
+    for (raw_name, agent_id) in pairs {
+        let lower = raw_name.trim_start_matches('@').to_ascii_lowercase();
+        if lower.is_empty() || lower.len() > 128 {
+            continue;
+        }
+        changed |= remember_name(memory, lower, *agent_id);
+    }
+    changed
 }
 
 /// Whether a remembered name is this agent's. Its keys are then never forgotten.

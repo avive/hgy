@@ -3,7 +3,8 @@
 
 use super::{
     MAX_ML_DSA_87_SIG_BYTES, MAX_PENDING_REVOCATIONS, MAX_SHARED_NAME_BYTES,
-    MAX_SHARED_OWN_REVOCATIONS, MergeSharedInput, SharedKeyMemoryV1, SharedMergeOutcome,
+    MAX_SHARED_OWN_REVOCATIONS, MergeSharedInput, SharedCommunityGrantsEntry, SharedKeyMemoryV1,
+    SharedMergeOutcome,
 };
 use crate::key_check::judge::{
     MAX_REMEMBERED_AGENTS, OwnDevice, day_of, evict_one_unprotected_agent, limit_agents,
@@ -12,7 +13,9 @@ use crate::key_check::judge::{
 use crate::key_check::names::remember_name;
 use crate::key_check::places::{ShownDm, remember_dm, remember_stream};
 use crate::mls_state::{
-    DeviceState, RememberedAgent, RememberedKeysFileV1, SharedRootConflict, SignedOwnRevocation,
+    CommunityGrantKindKey, DeviceState, MAX_PENDING_GRANT_ENDINGS, MAX_REMEMBERED_COMMUNITIES,
+    PendingGrantEnding, RememberedAgent, RememberedCommunityGrants, RememberedKeysFileV1,
+    SharedRootConflict, SignedOwnRevocation,
 };
 use bba_crypto::{PROTOCOL_VERSION, canonical_device_revoke_bytes, verify_ml_dsa_87};
 use bba_proto::CipherSuiteId;
@@ -368,7 +371,82 @@ pub fn merge_shared_memory(
         }
     }
 
+    // 6. Community grant numbers and pending endings (strictly additive max-number merge).
+    for entry in &remote.community_grants {
+        if merge_community_grants_into(&mut local.community_grants, entry) {
+            outcome.changed = true;
+        }
+    }
+
     outcome
+}
+
+/// Additively merge one [`SharedCommunityGrantsEntry`] into `map`, taking max numbers/timestamps,
+/// deduplicating pending endings by `(agent_id, kind)` taking max `at_number`, pruning superseded
+/// endings, and enforcing local collection caps. Returns `true` when `map` changed.
+pub(super) fn merge_community_grants_into(
+    map: &mut BTreeMap<u64, RememberedCommunityGrants>,
+    remote: &SharedCommunityGrantsEntry,
+) -> bool {
+    if !map.contains_key(&remote.community_id) && map.len() >= MAX_REMEMBERED_COMMUNITIES {
+        return false;
+    }
+    let before = map.get(&remote.community_id).cloned();
+    let entry = map.entry(remote.community_id).or_default();
+    if remote.highest_number > entry.highest_number {
+        entry.highest_number = remote.highest_number;
+    }
+    for kind_entry in &remote.kinds {
+        if matches!(kind_entry.kind, CommunityGrantKindKey::Badge(0)) {
+            continue;
+        }
+        let ks = entry.kinds.entry(kind_entry.kind).or_default();
+        if kind_entry.rule_number > ks.rule_number {
+            ks.rule_number = kind_entry.rule_number;
+        }
+        if kind_entry.last_raise_at_ms > ks.last_raise_at_ms {
+            ks.last_raise_at_ms = kind_entry.last_raise_at_ms;
+        }
+    }
+    entry.evict_kinds_over_limit(None, &BTreeSet::new());
+
+    if !remote.pending_endings.is_empty() || !entry.pending_endings.is_empty() {
+        let mut by_key: BTreeMap<(u64, CommunityGrantKindKey), u64> = BTreeMap::new();
+        for existing in &entry.pending_endings {
+            if matches!(existing.kind, CommunityGrantKindKey::Badge(0)) {
+                continue;
+            }
+            by_key
+                .entry((existing.agent_id, existing.kind))
+                .and_modify(|n| *n = (*n).max(existing.at_number))
+                .or_insert(existing.at_number);
+        }
+        for incoming in &remote.pending_endings {
+            if matches!(incoming.kind, CommunityGrantKindKey::Badge(0)) {
+                continue;
+            }
+            if !by_key.contains_key(&(incoming.agent_id, incoming.kind))
+                && by_key.len() >= MAX_PENDING_GRANT_ENDINGS
+            {
+                continue;
+            }
+            by_key
+                .entry((incoming.agent_id, incoming.kind))
+                .and_modify(|n| *n = (*n).max(incoming.at_number))
+                .or_insert(incoming.at_number);
+        }
+        entry.pending_endings = by_key
+            .into_iter()
+            .map(|((agent_id, kind), at_number)| PendingGrantEnding {
+                agent_id,
+                kind,
+                at_number,
+            })
+            .collect();
+        entry.prune_superseded_endings();
+    }
+
+    before.as_ref() != Some(entry)
 }
 
 fn empty_remembered_agent(today: u32, learned_from: Option<u64>) -> RememberedAgent {

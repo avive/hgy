@@ -16,8 +16,9 @@ pub use project::{project_shared_memory, replace_group_owner_after_succession};
 
 use super::judge::{MAX_REMEMBERED_DEVICES, OwnDevice};
 use crate::mls_state::{
-    ConfirmedKey, GroupOwnerSource, KeyHash, MAX_REMEMBERED_GROUP_OWNERS, SharedRootConflict,
-    SignedOwnRevocation,
+    CommunityGrantKindKey, ConfirmedKey, GroupOwnerSource, KeyHash, MAX_PENDING_GRANT_ENDINGS,
+    MAX_REMEMBERED_COMMUNITIES, MAX_REMEMBERED_GRANT_KINDS, MAX_REMEMBERED_GROUP_OWNERS,
+    PendingGrantEnding, SharedRootConflict, SignedOwnRevocation,
 };
 use bba_crypto::{MAX_PERSONAL_STATE_CIPHERTEXT_BYTES, MAX_PERSONAL_STATE_DEVICES};
 use serde::Serialize;
@@ -66,6 +67,12 @@ pub const MAX_SHARED_DMS: usize = 2_048;
 pub const MAX_SHARED_STREAMS: usize = 2_048;
 /// Maximum remembered group owners in `key_memory` (matches [`MAX_REMEMBERED_GROUP_OWNERS`]).
 pub const MAX_SHARED_GROUP_OWNERS: usize = MAX_REMEMBERED_GROUP_OWNERS;
+/// Maximum owned communities carried in `key_memory` (matches [`MAX_REMEMBERED_COMMUNITIES`]).
+pub const MAX_SHARED_COMMUNITIES: usize = MAX_REMEMBERED_COMMUNITIES;
+/// Maximum grant kinds carried per community in `key_memory` (matches [`MAX_REMEMBERED_GRANT_KINDS`]).
+pub const MAX_SHARED_GRANT_KINDS: usize = MAX_REMEMBERED_GRANT_KINDS;
+/// Maximum waiting grant endings carried per community in `key_memory`.
+pub const MAX_SHARED_PENDING_GRANT_ENDINGS: usize = MAX_PENDING_GRANT_ENDINGS;
 /// Maximum UTF-8 byte length of a confirmed DNS domain in `ConfirmedHow::Domain`.
 pub const MAX_SHARED_DOMAIN_BYTES: usize = 256;
 /// Exact byte length of an ML-DSA-87 signature (`FIPS 204`).
@@ -115,13 +122,27 @@ pub struct SharedGroupOwnerEntry {
     pub seen_by_device_ids: Vec<u64>,
 }
 
+/// One grant kind's remembered rule number and last-raise time in `key_memory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SharedGrantKindEntry {
+    pub kind: CommunityGrantKindKey,
+    pub rule_number: u64,
+    pub last_raise_at_ms: u64,
+}
+
+/// What the community owner's devices share for one owned community in `key_memory`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SharedCommunityGrantsEntry {
+    pub community_id: u64,
+    pub highest_number: u64,
+    pub kinds: Vec<SharedGrantKindEntry>,
+    pub pending_endings: Vec<PendingGrantEnding>,
+}
+
 /// Decoded `key_memory` payload (`schema_version = 1`).
 ///
 /// Every vector is sorted by its canonical ID/name when produced by [`project_shared_memory`] so
 /// identical shared content encodes to identical bytes for `shared.synced` comparison.
-///
-/// Community grant numbers and pending endings append after `group_owners` (priority 2 in upload
-/// budget eviction, immediately after `own_revocations`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SharedKeyMemoryV1 {
     pub schema_version: u16,
@@ -132,8 +153,7 @@ pub struct SharedKeyMemoryV1 {
     pub dms: Vec<SharedDmEntry>,
     pub streams: Vec<SharedStreamEntry>,
     pub group_owners: Vec<SharedGroupOwnerEntry>,
-    // Community grant numbers and pending endings append here (priority 2 in budget eviction,
-    // right after `own_revocations` and ahead of confirmed agents).
+    pub community_grants: Vec<SharedCommunityGrantsEntry>,
 }
 
 /// Result of decoding raw `key_memory` plaintext bytes.

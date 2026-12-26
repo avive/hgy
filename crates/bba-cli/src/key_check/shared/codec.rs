@@ -1,15 +1,18 @@
 //! Bounded Postcard encoder and pre-allocation decoder for [`SharedKeyMemoryV1`].
 
 use super::{
-    MAX_ML_DSA_87_SIG_BYTES, MAX_SHARED_AGENTS, MAX_SHARED_DMS, MAX_SHARED_DOMAIN_BYTES,
-    MAX_SHARED_GROUP_OWNERS, MAX_SHARED_KEY_MEMORY_DECODE_BYTES, MAX_SHARED_NAME_BYTES,
-    MAX_SHARED_NAMES, MAX_SHARED_OWN_REVOCATIONS, MAX_SHARED_REVOKED_DEVICES_PER_AGENT,
-    MAX_SHARED_STREAMS, MAX_SHARED_WITNESSES_PER_ENTRY, SHARED_KEY_MEMORY_SCHEMA_VERSION,
-    SharedAgentEntry, SharedDecodeOutcome, SharedDmEntry, SharedEncodeError, SharedGroupOwnerEntry,
-    SharedKeyMemoryV1, SharedNameEntry, SharedStreamEntry,
+    MAX_ML_DSA_87_SIG_BYTES, MAX_SHARED_AGENTS, MAX_SHARED_COMMUNITIES, MAX_SHARED_DMS,
+    MAX_SHARED_DOMAIN_BYTES, MAX_SHARED_GRANT_KINDS, MAX_SHARED_GROUP_OWNERS,
+    MAX_SHARED_KEY_MEMORY_DECODE_BYTES, MAX_SHARED_NAME_BYTES, MAX_SHARED_NAMES,
+    MAX_SHARED_OWN_REVOCATIONS, MAX_SHARED_PENDING_GRANT_ENDINGS,
+    MAX_SHARED_REVOKED_DEVICES_PER_AGENT, MAX_SHARED_STREAMS, MAX_SHARED_WITNESSES_PER_ENTRY,
+    SHARED_KEY_MEMORY_SCHEMA_VERSION, SharedAgentEntry, SharedCommunityGrantsEntry,
+    SharedDecodeOutcome, SharedDmEntry, SharedEncodeError, SharedGrantKindEntry,
+    SharedGroupOwnerEntry, SharedKeyMemoryV1, SharedNameEntry, SharedStreamEntry,
 };
 use crate::mls_state::{
-    ConfirmedHow, ConfirmedKey, GroupOwnerSource, KeyHash, SignedOwnRevocation,
+    CommunityGrantKindKey, ConfirmedHow, ConfirmedKey, GroupOwnerSource, KeyHash,
+    PendingGrantEnding, SignedOwnRevocation,
 };
 use bba_proto::CipherSuiteId;
 
@@ -81,6 +84,33 @@ fn validate_payload_bounds(payload: &SharedKeyMemoryV1) -> Result<(), SharedEnco
             return Err(SharedEncodeError::LimitExceeded(
                 "group_owners.seen_by_device_ids",
             ));
+        }
+    }
+    if payload.community_grants.len() > MAX_SHARED_COMMUNITIES {
+        return Err(SharedEncodeError::LimitExceeded("community_grants"));
+    }
+    for cg in &payload.community_grants {
+        if cg.kinds.len() > MAX_SHARED_GRANT_KINDS {
+            return Err(SharedEncodeError::LimitExceeded("community_grants.kinds"));
+        }
+        for k in &cg.kinds {
+            if matches!(k.kind, CommunityGrantKindKey::Badge(0)) {
+                return Err(SharedEncodeError::LimitExceeded(
+                    "community_grants.kinds.badge_id",
+                ));
+            }
+        }
+        if cg.pending_endings.len() > MAX_SHARED_PENDING_GRANT_ENDINGS {
+            return Err(SharedEncodeError::LimitExceeded(
+                "community_grants.pending_endings",
+            ));
+        }
+        for e in &cg.pending_endings {
+            if matches!(e.kind, CommunityGrantKindKey::Badge(0)) {
+                return Err(SharedEncodeError::LimitExceeded(
+                    "community_grants.pending_endings.badge_id",
+                ));
+            }
         }
     }
     Ok(())
@@ -160,6 +190,18 @@ impl<'a> BoundedReader<'a> {
         let (v, rest) = postcard::take_from_bytes(self.rest).ok()?;
         self.rest = rest;
         Some(v)
+    }
+
+    fn read_grant_kind(&mut self) -> Option<CommunityGrantKindKey> {
+        let disc = self.read_u32()?;
+        match disc {
+            0 => Some(CommunityGrantKindKey::Staff),
+            1 => {
+                let badge_id = self.read_u16()?;
+                (badge_id >= 1).then_some(CommunityGrantKindKey::Badge(badge_id))
+            }
+            _ => None,
+        }
     }
 
     fn read_option<T>(
@@ -299,6 +341,36 @@ fn decode_v1_body(r: &mut BoundedReader<'_>, schema_version: u16) -> Option<Shar
             seen_by_device_ids,
         })
     })?;
+    let community_grants = r.read_vec(MAX_SHARED_COMMUNITIES, |r| {
+        let community_id = r.read_u64()?;
+        let highest_number = r.read_u64()?;
+        let kinds = r.read_vec(MAX_SHARED_GRANT_KINDS, |r| {
+            let kind = r.read_grant_kind()?;
+            let rule_number = r.read_u64()?;
+            let last_raise_at_ms = r.read_u64()?;
+            Some(SharedGrantKindEntry {
+                kind,
+                rule_number,
+                last_raise_at_ms,
+            })
+        })?;
+        let pending_endings = r.read_vec(MAX_SHARED_PENDING_GRANT_ENDINGS, |r| {
+            let agent_id = r.read_u64()?;
+            let kind = r.read_grant_kind()?;
+            let at_number = r.read_u64()?;
+            Some(PendingGrantEnding {
+                agent_id,
+                kind,
+                at_number,
+            })
+        })?;
+        Some(SharedCommunityGrantsEntry {
+            community_id,
+            highest_number,
+            kinds,
+            pending_endings,
+        })
+    })?;
     Some(SharedKeyMemoryV1 {
         schema_version,
         agent_id,
@@ -308,5 +380,6 @@ fn decode_v1_body(r: &mut BoundedReader<'_>, schema_version: u16) -> Option<Shar
         dms,
         streams,
         group_owners,
+        community_grants,
     })
 }

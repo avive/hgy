@@ -140,15 +140,77 @@ pub struct GroupStatementsStore {
 impl GroupStatementsStore {
     /// Construct a store from an already-validated [`StoreIdentity`].
     pub(super) fn from_store_identity(identity: &StoreIdentity<'_>) -> Self {
+        Self::from_parts(
+            identity.groups_root.to_path_buf(),
+            identity.device_dir.to_path_buf(),
+            identity.agent_id.to_string(),
+            identity.device_id.to_string(),
+            identity.trusted_origin.to_string(),
+            identity.store_key.clone(),
+            identity.key_fp,
+        )
+    }
+
+    pub(super) fn from_parts(
+        groups_root: PathBuf,
+        device_dir: PathBuf,
+        agent_id: String,
+        device_id: String,
+        trusted_origin: String,
+        external_store_key: Zeroizing<[u8; EXTERNAL_STORE_KEY_LEN]>,
+        key_fp: [u8; EXTERNAL_STORE_KEY_FP_LEN],
+    ) -> Self {
         Self {
-            groups_root: identity.groups_root.to_path_buf(),
-            device_dir: identity.device_dir.to_path_buf(),
-            agent_id: identity.agent_id.to_string(),
-            device_id: identity.device_id.to_string(),
-            trusted_origin: identity.trusted_origin.to_string(),
-            external_store_key: identity.store_key.clone(),
-            key_fp: identity.key_fp,
+            groups_root,
+            device_dir,
+            agent_id,
+            device_id,
+            trusted_origin,
+            external_store_key,
+            key_fp,
         }
+    }
+
+    /// List canonical group IDs that have a `<grp_id>.statements.enc` file in this device's store
+    /// directory (sorted ascending, bounded at [`MAX_CARRY_OVER_GROUP_STATEMENTS`]).
+    pub fn list_group_ids(&self) -> Result<Vec<String>, MlsStateError> {
+        if !self.verify_existing_device_dir()? {
+            return Ok(Vec::new());
+        }
+        let entries = std::fs::read_dir(&self.device_dir).map_err(|e| {
+            MlsStateError::new(
+                ErrorCode::InternalError,
+                format!("read_dir {}: {e}", self.device_dir.display()),
+            )
+        })?;
+        let mut group_ids: BTreeSet<String> = BTreeSet::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                MlsStateError::new(
+                    ErrorCode::InternalError,
+                    format!("read_dir entry {}: {e}", self.device_dir.display()),
+                )
+            })?;
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if let Some(RecognizedGroupStoreFile::GroupStatements(canon_grp)) =
+                classify_recognized_group_store_file(&name)
+            {
+                if group_ids.len() >= MAX_CARRY_OVER_GROUP_STATEMENTS {
+                    break;
+                }
+                group_ids.insert(canon_grp);
+            }
+        }
+        Ok(group_ids.into_iter().collect())
     }
 
     /// Construct a store bound to `state`'s `external_store_key` and identity.

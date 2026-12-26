@@ -2,18 +2,22 @@
 //! succession replacement for `key_memory`.
 
 use super::codec::encode_shared_memory;
-use super::merge::{trim_own_revocations, verify_own_signed_revocation};
+use super::merge::{
+    merge_community_grants_into, trim_own_revocations, verify_own_signed_revocation,
+};
 use super::{
-    MAX_SHARED_AGENTS, MAX_SHARED_DMS, MAX_SHARED_DOMAIN_BYTES, MAX_SHARED_GROUP_OWNERS,
-    MAX_SHARED_KEY_MEMORY_PLAINTEXT_BYTES, MAX_SHARED_NAME_BYTES, MAX_SHARED_NAMES,
-    MAX_SHARED_REVOKED_DEVICES_PER_AGENT, MAX_SHARED_STREAMS, MAX_SHARED_WITNESSES_PER_ENTRY,
-    ProjectedSharedMemory, SHARED_KEY_MEMORY_SCHEMA_VERSION, SharedAgentEntry, SharedDmEntry,
-    SharedGroupOwnerEntry, SharedKeyMemoryV1, SharedNameEntry, SharedStreamEntry,
+    MAX_SHARED_AGENTS, MAX_SHARED_COMMUNITIES, MAX_SHARED_DMS, MAX_SHARED_DOMAIN_BYTES,
+    MAX_SHARED_GROUP_OWNERS, MAX_SHARED_KEY_MEMORY_PLAINTEXT_BYTES, MAX_SHARED_NAME_BYTES,
+    MAX_SHARED_NAMES, MAX_SHARED_PENDING_GRANT_ENDINGS, MAX_SHARED_REVOKED_DEVICES_PER_AGENT,
+    MAX_SHARED_STREAMS, MAX_SHARED_WITNESSES_PER_ENTRY, ProjectedSharedMemory,
+    SHARED_KEY_MEMORY_SCHEMA_VERSION, SharedAgentEntry, SharedCommunityGrantsEntry, SharedDmEntry,
+    SharedGrantKindEntry, SharedGroupOwnerEntry, SharedKeyMemoryV1, SharedNameEntry,
+    SharedStreamEntry,
 };
 use crate::key_check::judge::{OwnDevice, day_of};
 use crate::mls_state::{
-    ConfirmedHow, ConfirmedKey, DeviceState, GroupOwnerSource, KeyHash, RememberedGroupOwner,
-    RememberedKeysFileV1, SignedOwnRevocation,
+    ConfirmedHow, ConfirmedKey, DeviceState, GroupOwnerSource, KeyHash, RememberedCommunityGrants,
+    RememberedGroupOwner, RememberedKeysFileV1, SignedOwnRevocation,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -351,8 +355,29 @@ pub fn project_shared_memory(
         });
     }
 
+    // Community grant numbers and pending endings: additive union of local + remote (priority 2
+    // in budget eviction, strictly after `own_revocations` and ahead of confirmed agents).
+    let mut community_grants_map: BTreeMap<u64, RememberedCommunityGrants> =
+        local.community_grants.clone();
+    if let Some(rem) = remote {
+        for entry in &rem.community_grants {
+            let _ = merge_community_grants_into(&mut community_grants_map, entry);
+        }
+    }
+    for state in community_grants_map.values_mut() {
+        state.evict_kinds_over_limit(None, &BTreeSet::new());
+        state.prune_superseded_endings();
+        state
+            .pending_endings
+            .sort_by_key(|e| (e.agent_id, e.kind, e.at_number));
+        state
+            .pending_endings
+            .truncate(MAX_SHARED_PENDING_GRANT_ENDINGS);
+    }
+
     // Enforce per-collection hard caps first (oldest lowest-priority dropped first).
     let mut dropped_entries = 0usize;
+    dropped_entries += trim_map_to_cap(&mut community_grants_map, MAX_SHARED_COMMUNITIES);
     dropped_entries += trim_group_owners_to_cap(&mut group_owner_entries, MAX_SHARED_GROUP_OWNERS);
     dropped_entries += trim_agents_to_cap(
         &mut agent_entries,
@@ -377,6 +402,7 @@ pub fn project_shared_memory(
             &dms_map,
             &streams_map,
             &group_owner_entries,
+            &community_grants_map,
         );
         if let Ok(encoded) = encode_shared_memory(&payload)
             && encoded.len() <= MAX_SHARED_KEY_MEMORY_PLAINTEXT_BYTES
@@ -428,6 +454,14 @@ pub fn project_shared_memory(
             dropped_entries += trim_map_to_cap(&mut dms_map, next_cap);
             continue;
         }
+        // 4. Community grant numbers & endings (priority 2, trimmed only after all agents,
+        //    places, names, and group owners are gone, right before `own_revocations`).
+        if !community_grants_map.is_empty() {
+            let drop_count = (community_grants_map.len() / 8).max(1);
+            let next_cap = community_grants_map.len().saturating_sub(drop_count);
+            dropped_entries += trim_map_to_cap(&mut community_grants_map, next_cap);
+            continue;
+        }
         // Own revocations alone (<= 10 * 4.7 KiB < 50 KiB) always fit inside the plaintext budget;
         // return what we have so the loop is guaranteed to terminate.
         let encoded = encode_shared_memory(&payload).unwrap_or_default();
@@ -439,6 +473,10 @@ pub fn project_shared_memory(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "assembles the seven top-level collections of SharedKeyMemoryV1"
+)]
 fn assemble_payload(
     agent_id: u64,
     own_revocations: &[SignedOwnRevocation],
@@ -447,6 +485,7 @@ fn assemble_payload(
     dms_map: &BTreeMap<u64, SharedDmEntry>,
     streams_map: &BTreeMap<u64, SharedStreamEntry>,
     group_owner_entries: &BTreeMap<u64, (SharedGroupOwnerEntry, u32)>,
+    community_grants_map: &BTreeMap<u64, RememberedCommunityGrants>,
 ) -> SharedKeyMemoryV1 {
     SharedKeyMemoryV1 {
         schema_version: SHARED_KEY_MEMORY_SCHEMA_VERSION,
@@ -465,6 +504,23 @@ fn assemble_payload(
         group_owners: group_owner_entries
             .values()
             .map(|(e, _)| e.clone())
+            .collect(),
+        community_grants: community_grants_map
+            .iter()
+            .map(|(&community_id, state)| SharedCommunityGrantsEntry {
+                community_id,
+                highest_number: state.highest_number,
+                kinds: state
+                    .kinds
+                    .iter()
+                    .map(|(&kind, ks)| SharedGrantKindEntry {
+                        kind,
+                        rule_number: ks.rule_number,
+                        last_raise_at_ms: ks.last_raise_at_ms,
+                    })
+                    .collect(),
+                pending_endings: state.pending_endings.clone(),
+            })
             .collect(),
     }
 }

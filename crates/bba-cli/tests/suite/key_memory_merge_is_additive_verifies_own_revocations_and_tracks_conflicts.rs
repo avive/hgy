@@ -43,6 +43,7 @@ fn empty_file(own: OwnDevice, root_pubkey: Vec<u8>) -> RememberedKeysFileV1 {
         names: BTreeMap::new(),
         group_owners: BTreeMap::new(),
         shared: SharedMemoryState::default(),
+        community_grants: BTreeMap::new(),
     }
 }
 
@@ -149,6 +150,7 @@ fn own_revocations_verify_and_revoked_only_group_owners_leave_slot_unpinned() {
                 seen_by_device_ids: vec![12],
             },
         ],
+        community_grants: vec![],
     };
 
     let input = MergeSharedInput {
@@ -250,6 +252,7 @@ fn conflict_clears_on_matching_hash_or_revoked_witness_but_not_when_missing_from
         dms: vec![],
         streams: vec![],
         group_owners: vec![],
+        community_grants: vec![],
     };
 
     let input = MergeSharedInput {
@@ -352,6 +355,7 @@ fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_c
             },
         ],
         group_owners: vec![],
+        community_grants: vec![],
     };
 
     let input = MergeSharedInput {
@@ -422,6 +426,7 @@ fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_c
         dms: vec![],
         streams: vec![],
         group_owners: vec![],
+        community_grants: vec![],
     };
     merge_shared_memory(&mut capped, &first_new, &input);
     assert_eq!(capped.agents.len(), MAX_REMEMBERED_AGENTS);
@@ -448,6 +453,7 @@ fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_c
         dms: vec![],
         streams: vec![],
         group_owners: vec![],
+        community_grants: vec![],
     };
     merge_shared_memory(&mut capped, &second_new, &input);
     assert_eq!(capped.agents.len(), MAX_REMEMBERED_AGENTS);
@@ -468,6 +474,7 @@ fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_c
         dms: vec![],
         streams: vec![],
         group_owners: vec![],
+        community_grants: vec![],
     };
 
     let capped_rev_out = merge_shared_memory(&mut capped, &rev_payload, &input);

@@ -45,6 +45,7 @@ fn empty_file(own: OwnDevice, root_pubkey: Vec<u8>) -> RememberedKeysFileV1 {
         names: BTreeMap::new(),
         group_owners: BTreeMap::new(),
         shared: SharedMemoryState::default(),
+        community_grants: BTreeMap::new(),
     }
 }
 
@@ -143,6 +144,7 @@ fn projection_omits_group_only_is_deterministic_and_keeps_conflicting_remote_ent
         dms: vec![],
         streams: vec![],
         group_owners: vec![],
+        community_grants: vec![],
     };
 
     // Determinism across `seen_day` changes (used for `shared.synced` SHA-384 comparison).
@@ -380,6 +382,7 @@ fn offline_device_never_undoes_checked_group_owner_succession_and_cap_cleans_boo
             learned_via: GroupOwnerSource::Invite,
             seen_by_device_ids: vec![20, 21],
         }],
+        community_grants: vec![],
     };
     local_b
         .remember_group_owner(
