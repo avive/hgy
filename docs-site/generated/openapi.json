@@ -10073,6 +10073,17 @@
           "revoked": {
             "type": "boolean"
           },
+          "revoked_at_ms": {
+            "description": "When the server revoked this device, or when its account was deleted, with\n`with=certificates`. Absent when the device isn't revoked.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "signing_pubkey_b64": {
             "type": "string"
           }

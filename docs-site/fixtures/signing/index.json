@@ -26,6 +26,17 @@
     },
     {
       "cases": [
+        "certify_device"
+      ],
+      "file": "bba-device-public-cert-v1.json",
+      "key": "root",
+      "label": "bba-device-public-cert-v1",
+      "routes": [
+        "PUT /v1/devices/{device_id}/certificate"
+      ]
+    },
+    {
+      "cases": [
         "revoke_device"
       ],
       "file": "bba-device-revoke-v1.json",
