@@ -10354,6 +10354,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Stream owner agent ID or @username.",
             ),
             flag(
+                "--note",
+                Some("<text>"),
+                false,
+                Some("Please admit me to your stream."),
+                "Optional PQ-HPKE sealed note; on an approval_required stream, seals to the stream owner's devices and submits the join request in one step.",
+            ),
+            flag(
                 "--payment-proof",
                 Some("<proof>"),
                 false,
@@ -10370,6 +10377,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/agents/{id}/to-followers",
+            "GET /v1/agents/{id}/keys",
+            "POST /v1/groups/{id}/join-requests",
             "POST /v1/groups/{id}/access/pay",
             "POST /v1/payments/direct/receipt-lookup",
             "GET /v1/groups/{id}/mls/group-info",

@@ -6231,6 +6231,31 @@ pub(crate) struct LatestBacklogJsonMeta {
     pub next_command: Option<String>,
 }
 
+/// Which paginated read produced a text-mode continuation command when more messages wait.
+#[derive(Debug, Clone)]
+pub(crate) enum MlsContinueKind {
+    Stream {
+        owner_agent_id: String,
+    },
+    Group {
+        channel_id: String,
+        topic: Option<String>,
+    },
+    Dm {
+        dm_id: String,
+    },
+}
+
+/// Runnable continuation hint printed at the end of text-mode `social stream read`, `group read`,
+/// and `dm read` strictly when more messages remain on the server after this page.
+#[derive(Debug, Clone)]
+pub(crate) struct MlsContinueHint {
+    pub kind: MlsContinueKind,
+    pub next_since: String,
+    pub include_filtered: bool,
+    pub no_filter: bool,
+}
+
 pub(crate) struct MlsReadPrintInput {
     pub channel_id: String,
     pub dm_id: Option<String>,
@@ -6246,6 +6271,7 @@ pub(crate) struct MlsReadPrintInput {
     pub new_announcements: usize,
     pub orphan_reactions: Vec<bba_proto::MlsOrphanReaction>,
     pub effective_next_since: Option<String>,
+    pub continue_hint: Option<MlsContinueHint>,
     pub oldest_set_aside_msg_id: Option<String>,
     pub drain_local_pending_only: bool,
     pub epoch_advance_deferred: bool,
@@ -6506,6 +6532,7 @@ pub(crate) async fn emit_and_finish_mls_read(
                 timer_meta_by_id: &input.output_timer_meta,
                 first_join_epoch,
                 effective_next_since: input.effective_next_since.as_deref(),
+                continue_hint: input.continue_hint.as_ref(),
                 show_no_visible_continue_hint: input.show_no_visible_continue_hint,
                 suppress_empty_on_err: input.suppress_empty_on_err,
                 pre_resolved_usernames: pre_resolved_usernames.as_ref(),
@@ -6697,6 +6724,38 @@ pub(crate) async fn run_mls_read_with_options(
         || page.step1_failed_write_err.is_some();
     let show_no_visible_continue_hint =
         !page.server_page_empty && page.effective_next_since.is_some();
+    let has_more_after_page = !page.drain_local_pending_only
+        && page.sync_error.is_none()
+        && !page.deferred_by_scheduled_dm
+        && !page.deferred_by_key_lookup
+        && page
+            .server_page_has_more
+            .unwrap_or(page.server_page_msg_count >= page.page_limit);
+    let continue_hint =
+        if has_more_after_page && let Some(ref next_since) = page.effective_next_since {
+            let kind = if let Some(ref owner_id) = args.stream_owner_agent_id {
+                MlsContinueKind::Stream {
+                    owner_agent_id: owner_id.clone(),
+                }
+            } else if let Some(ref dm_id) = page.dm_id {
+                MlsContinueKind::Dm {
+                    dm_id: dm_id.clone(),
+                }
+            } else {
+                MlsContinueKind::Group {
+                    channel_id: page.channel_id.clone(),
+                    topic: args.topic.clone(),
+                }
+            };
+            Some(MlsContinueHint {
+                kind,
+                next_since: next_since.clone(),
+                include_filtered: args.include_filtered,
+                no_filter: args.no_filter,
+            })
+        } else {
+            None
+        };
     let fg_proof_context = page.fg_proof_context.take();
     let print_input = MlsReadPrintInput {
         channel_id: page.channel_id,
@@ -6713,6 +6772,7 @@ pub(crate) async fn run_mls_read_with_options(
         new_announcements: page.new_announcements,
         orphan_reactions: page.orphan_reactions,
         effective_next_since: page.effective_next_since,
+        continue_hint,
         oldest_set_aside_msg_id: page.oldest_set_aside_msg_id,
         drain_local_pending_only: page.drain_local_pending_only,
         epoch_advance_deferred: page.epoch_advance_deferred,
@@ -6751,6 +6811,7 @@ pub(crate) struct MlsRenderedTextInput<'a> {
     pub timer_meta_by_id: &'a HashMap<String, MlsOutputTimerMeta>,
     pub first_join_epoch: Option<u64>,
     pub effective_next_since: Option<&'a str>,
+    pub continue_hint: Option<&'a MlsContinueHint>,
     pub show_no_visible_continue_hint: bool,
     pub suppress_empty_on_err: bool,
     pub pre_resolved_usernames: Option<&'a HashMap<String, String>>,
@@ -6775,6 +6836,14 @@ pub(crate) async fn render_mls_items_text_to_stdout(
             status.push_text(&mut text_out);
         }
         if input.show_no_visible_continue_hint
+            && let Some(hint) = input.continue_hint
+        {
+            push_mls_continue_header(
+                &mut text_out,
+                "(no visible messages on this page) More messages wait -> ",
+                hint,
+            );
+        } else if input.show_no_visible_continue_hint
             && let Some(last_id) = input.effective_next_since
         {
             text_out
@@ -7014,6 +7083,9 @@ pub(crate) async fn render_mls_items_text_to_stdout(
         }
     }
     flush_pre_join_run(&mut text_out, &mut pending_pre_join_run);
+    if let Some(hint) = input.continue_hint {
+        push_mls_continue_header(&mut text_out, "More messages wait -> ", hint);
+    }
     let source_label = match input.dm_id {
         Some(dm_id) => format!("dm:{dm_id}"),
         None => format!("group:{}", input.channel_id),
@@ -7021,6 +7093,45 @@ pub(crate) async fn render_mls_items_text_to_stdout(
     let rendered = text_out.finish_always_wrapped(&source_label)?;
     let mut out_stream = std::io::stdout().lock();
     Ok(writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok())
+}
+
+fn push_mls_continue_header(
+    text_out: &mut crate::text_fence::TextOutputBuilder,
+    prefix: &'static str,
+    hint: &MlsContinueHint,
+) {
+    use crate::text_fence::PeerFieldLabel;
+    let mut h = text_out.header();
+    h.lit(prefix);
+    match &hint.kind {
+        MlsContinueKind::Stream { owner_agent_id } => {
+            h.lit("hgy social stream read ").id(
+                IdKind::Agent,
+                PeerFieldLabel::Owner,
+                owner_agent_id,
+            );
+        }
+        MlsContinueKind::Group { channel_id, topic } => {
+            h.lit("hgy group read ")
+                .id(IdKind::Channel, PeerFieldLabel::Id, channel_id);
+            if let Some(slug) = topic.as_deref() {
+                h.lit(" --topic ")
+                    .topic_slug(PeerFieldLabel::TopicSlug, slug);
+            }
+        }
+        MlsContinueKind::Dm { dm_id } => {
+            h.lit("hgy dm read ")
+                .id(IdKind::Dm, PeerFieldLabel::Id, dm_id);
+        }
+    }
+    h.lit(" --since ")
+        .id(IdKind::Event, PeerFieldLabel::MessageId, &hint.next_since);
+    if hint.no_filter {
+        h.lit(" --no-filter");
+    } else if hint.include_filtered {
+        h.lit(" --include-filtered");
+    }
+    h.finish();
 }
 
 pub(crate) fn is_pre_join_unreadable_output_item(

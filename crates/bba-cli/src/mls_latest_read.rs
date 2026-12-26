@@ -1321,6 +1321,7 @@ pub(crate) async fn run_mls_read_latest(
         new_announcements: new_announcement_ids.len(),
         orphan_reactions: filtered_orphans,
         effective_next_since: effective_next_since.clone(),
+        continue_hint: None,
         oldest_set_aside_msg_id,
         drain_local_pending_only: last_drain_local_pending_only,
         epoch_advance_deferred: last_epoch_advance_deferred,

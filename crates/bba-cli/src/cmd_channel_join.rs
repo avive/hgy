@@ -231,6 +231,11 @@ pub(crate) async fn cmd_channel_join_request(
                     "cannot encrypt --note without group directory admin lookup (`{channel}`): {}",
                     e.body.message
                 );
+                if e.body.code == ErrorCode::NotFound {
+                    e.body.hint = Some(
+                        "for a followers-only stream, run `hgy social stream join <@owner> --note \"...\"`".to_string(),
+                    );
+                }
                 e
             })?;
 
@@ -279,117 +284,23 @@ pub(crate) async fn cmd_channel_join_request(
                 admin_ids.push(id.clone());
             }
         }
-        let aad = channel_join_note_aead_aad(&canonical_channel, &self_agent_id);
-        let mut seen_devs = std::collections::HashSet::new();
-        let mut agg_bytes: usize = 0;
-        let mut truncated_seals = false;
-        let mut owner_seal_count: usize = 0;
-        for (idx, admin_id) in admin_ids.iter().enumerate() {
-            let is_owner = idx == 0;
-            let payload_for_admin: &[u8] = if is_owner {
-                owner_sealed_bytes
-                    .as_deref()
-                    .map_or(plain_note.as_bytes(), Vec::as_slice)
-            } else {
-                admin_sealed_bytes
-                    .as_deref()
-                    .or(owner_sealed_bytes.as_deref())
-                    .map_or(plain_note.as_bytes(), Vec::as_slice)
-            };
-            let keys_res: Result<AgentDeviceKeysDto, CliError> = ctx
-                .get_json(&format!("/v1/agents/{}/keys", percent_encode(admin_id)))
-                .await;
-            let keys = match keys_res {
-                Ok(k) => k,
-                Err(mut e) if is_owner => {
-                    e.body.message = format!(
-                        "cannot fetch group owner `{admin_id}` HPKE keys to encrypt --note: {}",
-                        e.body.message
-                    );
-                    return Err(e);
-                }
-                Err(e) => {
-                    crate::cli_eprintln!(
-                        "warning: could not fetch admin `{admin_id}` HPKE keys to seal --note ({}); that admin will not be able to decrypt the note",
-                        e.body.message
-                    );
-                    continue;
-                }
-            };
-            if keys.active_devices.is_empty() {
-                let role = if is_owner { "group owner" } else { "admin" };
-                crate::cli_eprintln!(
-                    "warning: {role} `{admin_id}` has zero active devices; that admin will not be able to decrypt --note"
-                );
-                continue;
-            }
-            let mut seals_for_this_admin: usize = 0;
-            for dev in &keys.active_devices {
-                let dev_raw = parse_typed_id(IdKind::Device, &dev.device_id)
-                    .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
-                if !seen_devs.insert(dev_raw) {
-                    continue;
-                }
-                if truncated_seals || sealed_note_seals.len() >= MAX_JOIN_NOTE_SEALS {
-                    truncated_seals = true;
-                    break;
-                }
-                let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
-                    CliError::local(ErrorCode::InvalidInput, "invalid admin hpke_pubkey_b64")
-                })?;
-                let mut hpke = PqHpkeBox::for_suite(dev.hpke_suite).internal_err()?;
-                let (enc, ct) = hpke
-                    .seal_oneshot(
-                        &HpkePublicKey::new(pk_bytes),
-                        CHANNEL_JOIN_NOTE_HPKE_INFO,
-                        &aad,
-                        payload_for_admin,
-                    )
-                    .internal_err()?;
-                let entry_bytes = enc.len().saturating_add(ct.len());
-                if agg_bytes.saturating_add(entry_bytes) > MAX_JOIN_NOTE_BYTES {
-                    truncated_seals = true;
-                    break;
-                }
-                agg_bytes = agg_bytes.saturating_add(entry_bytes);
-                if is_owner {
-                    owner_seal_count += 1;
-                }
-                seals_for_this_admin += 1;
-                sealed_note_seals.push(DeviceInboxSealDto {
-                    device_id: dev.device_id.clone(),
-                    cipher_suite: dev.hpke_suite,
-                    encapsulated_key_b64: b64_encode(&enc),
-                    ciphertext_b64: b64_encode(&ct),
-                });
-            }
-            if !is_owner && truncated_seals && seals_for_this_admin == 0 {
-                crate::cli_eprintln!(
-                    "warning: admin `{admin_id}` received no seal for --note because the 16-seal / 64 KiB budget was reached"
-                );
-            }
-        }
-        if payment_commitment.is_some() && owner_seal_count == 0 {
-            return Err(CliError::local(
-                ErrorCode::ServiceUnavailable,
-                format!(
-                    "group owner `{}` has zero active devices that fit in the join-note seal budget; cannot send --payment-commitment unless at least one owner device is sealed to",
-                    dir.owner_agent_id
-                ),
-            ));
-        }
-        if truncated_seals {
-            crate::cli_eprintln!(
-                "warning: group admins have more devices than the 16-seal / 64 KiB join-note budget; sealed --note to the first {} active admin devices (group owner first)",
-                sealed_note_seals.len()
-            );
-        }
-        if sealed_note_seals.is_empty() {
-            return Err(CliError::local(
-                ErrorCode::ServiceUnavailable,
-                "group admins have zero active devices; cannot seal --note right now",
-            ));
-        }
+        let owner_payload: &[u8] = owner_sealed_bytes
+            .as_deref()
+            .map_or(plain_note.as_bytes(), Vec::as_slice);
+        let admin_payload: &[u8] = admin_sealed_bytes
+            .as_deref()
+            .or(owner_sealed_bytes.as_deref())
+            .map_or(plain_note.as_bytes(), Vec::as_slice);
+        sealed_note_seals = seal_join_note_to_recipients(
+            &mut ctx,
+            &canonical_channel,
+            &self_agent_id,
+            &admin_ids,
+            owner_payload,
+            admin_payload,
+            payment_commitment.is_some(),
+        )
+        .await?;
     }
     let mut req = CreateGroupJoinRequestDto {
         invite_token,
@@ -443,7 +354,137 @@ pub(crate) async fn cmd_channel_join_request(
             "price unknown: group directory card does not show a price; the group owner will check your commitment amount before executing it"
         );
     }
-    let mut resp = resp;
+    emit_join_request_response(opts, &channel, &canonical_channel, resp)?;
+    Ok(())
+}
+
+/// Seal a join-request note to the active HPKE devices of `recipient_ids` (group/stream owner
+/// first, followed by any co-admins), enforcing the 16-seal / 64 KiB server budget.
+async fn seal_join_note_to_recipients(
+    ctx: &mut Ctx<'_>,
+    canonical_channel: &str,
+    self_agent_id: &str,
+    recipient_ids: &[String],
+    owner_payload: &[u8],
+    admin_payload: &[u8],
+    require_owner_seal: bool,
+) -> Result<Vec<DeviceInboxSealDto>, CliError> {
+    let mut sealed_note_seals: Vec<DeviceInboxSealDto> = Vec::new();
+    let aad = channel_join_note_aead_aad(canonical_channel, self_agent_id);
+    let mut seen_devs = std::collections::HashSet::new();
+    let mut agg_bytes: usize = 0;
+    let mut truncated_seals = false;
+    let mut owner_seal_count: usize = 0;
+    for (idx, admin_id) in recipient_ids.iter().enumerate() {
+        let is_owner = idx == 0;
+        let payload_for_admin: &[u8] = if is_owner {
+            owner_payload
+        } else {
+            admin_payload
+        };
+        let keys_res: Result<AgentDeviceKeysDto, CliError> = ctx
+            .get_json(&format!("/v1/agents/{}/keys", percent_encode(admin_id)))
+            .await;
+        let keys = match keys_res {
+            Ok(k) => k,
+            Err(mut e) if is_owner => {
+                e.body.message = format!(
+                    "cannot fetch group owner `{admin_id}` HPKE keys to encrypt --note: {}",
+                    e.body.message
+                );
+                return Err(e);
+            }
+            Err(e) => {
+                crate::cli_eprintln!(
+                    "warning: could not fetch admin `{admin_id}` HPKE keys to seal --note ({}); that admin will not be able to decrypt the note",
+                    e.body.message
+                );
+                continue;
+            }
+        };
+        if keys.active_devices.is_empty() {
+            let role = if is_owner { "group owner" } else { "admin" };
+            crate::cli_eprintln!(
+                "warning: {role} `{admin_id}` has zero active devices; that admin will not be able to decrypt --note"
+            );
+            continue;
+        }
+        let mut seals_for_this_admin: usize = 0;
+        for dev in &keys.active_devices {
+            let dev_raw = parse_typed_id(IdKind::Device, &dev.device_id)
+                .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
+            if !seen_devs.insert(dev_raw) {
+                continue;
+            }
+            if truncated_seals || sealed_note_seals.len() >= MAX_JOIN_NOTE_SEALS {
+                truncated_seals = true;
+                break;
+            }
+            let pk_bytes = b64_decode(&dev.hpke_pubkey_b64).map_err(|_| {
+                CliError::local(ErrorCode::InvalidInput, "invalid admin hpke_pubkey_b64")
+            })?;
+            let mut hpke = PqHpkeBox::for_suite(dev.hpke_suite).internal_err()?;
+            let (enc, ct) = hpke
+                .seal_oneshot(
+                    &HpkePublicKey::new(pk_bytes),
+                    CHANNEL_JOIN_NOTE_HPKE_INFO,
+                    &aad,
+                    payload_for_admin,
+                )
+                .internal_err()?;
+            let entry_bytes = enc.len().saturating_add(ct.len());
+            if agg_bytes.saturating_add(entry_bytes) > MAX_JOIN_NOTE_BYTES {
+                truncated_seals = true;
+                break;
+            }
+            agg_bytes = agg_bytes.saturating_add(entry_bytes);
+            if is_owner {
+                owner_seal_count += 1;
+            }
+            seals_for_this_admin += 1;
+            sealed_note_seals.push(DeviceInboxSealDto {
+                device_id: dev.device_id.clone(),
+                cipher_suite: dev.hpke_suite,
+                encapsulated_key_b64: b64_encode(&enc),
+                ciphertext_b64: b64_encode(&ct),
+            });
+        }
+        if !is_owner && truncated_seals && seals_for_this_admin == 0 {
+            crate::cli_eprintln!(
+                "warning: admin `{admin_id}` received no seal for --note because the 16-seal / 64 KiB budget was reached"
+            );
+        }
+    }
+    if require_owner_seal && owner_seal_count == 0 {
+        let owner_id = recipient_ids.first().map(String::as_str).unwrap_or("?");
+        return Err(CliError::local(
+            ErrorCode::ServiceUnavailable,
+            format!(
+                "group owner `{owner_id}` has zero active devices that fit in the join-note seal budget; cannot send --payment-commitment unless at least one owner device is sealed to"
+            ),
+        ));
+    }
+    if truncated_seals {
+        crate::cli_eprintln!(
+            "warning: group admins have more devices than the 16-seal / 64 KiB join-note budget; sealed --note to the first {} active admin devices (group owner first)",
+            sealed_note_seals.len()
+        );
+    }
+    if sealed_note_seals.is_empty() {
+        return Err(CliError::local(
+            ErrorCode::ServiceUnavailable,
+            "group admins have zero active devices; cannot seal --note right now",
+        ));
+    }
+    Ok(sealed_note_seals)
+}
+
+fn emit_join_request_response(
+    opts: &GlobalOpts,
+    channel: &str,
+    canonical_channel: &str,
+    mut resp: Value,
+) -> Result<(), CliError> {
     if opts.json_output {
         if !opts.unsafe_raw
             && let Some(map) = resp.as_object_mut()
@@ -455,7 +496,7 @@ pub(crate) async fn cmd_channel_join_request(
             let src_id = map
                 .get("applicant_agent_id")
                 .and_then(Value::as_str)
-                .unwrap_or(&canonical_channel);
+                .unwrap_or(canonical_channel);
             let src = format!("{src_id}:applicant_verified_identity");
             let framed =
                 match serde_json::from_value::<bba_proto::VerifiedIdentityMarkDto>(raw_vid.clone())
@@ -470,7 +511,7 @@ pub(crate) async fn cmd_channel_join_request(
         }
         print_json(&resp)?;
     } else {
-        let chn = resp["group_id"].as_str().map_or(channel.as_str(), |g| {
+        let chn = resp["group_id"].as_str().map_or(channel, |g| {
             crate::text_fence::plain_typed_id(IdKind::Channel, g)
         });
         let applicant = resp["applicant_agent_id"].as_str().map_or("unknown", |a| {
@@ -479,6 +520,59 @@ pub(crate) async fn cmd_channel_join_request(
         println!("Submitted join request for group {chn} (applicant={applicant})");
     }
     Ok(())
+}
+
+/// Submit a join request with a sealed `--note` to an `approval_required` followers-only stream
+/// from `hgy social stream join <agt_id|@username> --note "..."`. A stream has no admins, so the
+/// note is sealed only to `owner_agent_id`'s active devices through the same lookup as group
+/// join-request notes.
+pub(crate) async fn submit_stream_join_request(
+    opts: &GlobalOpts,
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+    owner_agent_id: &str,
+    clean_note: &str,
+) -> Result<(), CliError> {
+    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, group_id)?;
+    let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
+    let self_agent_id = ctx
+        .ks
+        .agent_id
+        .clone()
+        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
+    let recipients = vec![owner_agent_id.to_string()];
+    let sealed_note_seals = seal_join_note_to_recipients(
+        ctx,
+        &canonical_channel,
+        &self_agent_id,
+        &recipients,
+        clean_note.as_bytes(),
+        clean_note.as_bytes(),
+        false,
+    )
+    .await?;
+    let mut req = CreateGroupJoinRequestDto {
+        invite_token: None,
+        sealed_note_seals,
+        ..Default::default()
+    };
+    sign_request_with_device(
+        &ctx.ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: channel_raw,
+        },
+    )?;
+    let resp: Value = ctx
+        .post_json(
+            &format!(
+                "/v1/groups/{}/join-requests",
+                percent_encode(&canonical_channel)
+            ),
+            &req,
+        )
+        .await?;
+    emit_join_request_response(opts, &canonical_channel, &canonical_channel, resp)
 }
 
 pub(crate) async fn cmd_channel_join_requests(

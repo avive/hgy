@@ -504,12 +504,16 @@ async fn cmd_stream_join(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut target: Option<String> = None;
+    let mut note: Option<String> = None;
     let mut payment_proof: Option<String> = None;
     let mut amount_cents_override: Option<u64> = None;
 
     while let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
             Long("agent") => target = Some(next_str(parser)?),
+            Long("note") => {
+                note = Some(crate::cli_app::next_guarded_option_value(parser, "--note")?)
+            }
             Long("payment-proof") => payment_proof = Some(next_str(parser)?),
             Long("amount-cents") => amount_cents_override = Some(next_parse(parser)?),
             Long("yes-confirm-pay") => {
@@ -522,8 +526,21 @@ async fn cmd_stream_join(
         }
     }
     let target = target.ok_or_else(|| {
-        bad_input("usage: hgy social stream join <agt_id|@username> [--payment-proof <proof>]")
+        bad_input(
+            "usage: hgy social stream join <agt_id|@username> [--note <text>] [--payment-proof <proof>]",
+        )
     })?;
+    let clean_note: Option<String> = match note {
+        Some(raw) => {
+            let clean = bba_safety::sanitize_pure_text(&raw)?;
+            if clean.trim().is_empty() {
+                return Err(bad_input("--note must not be empty"));
+            }
+            bba_safety::scan_outbound_dlp(&clean)?;
+            Some(clean)
+        }
+        None => None,
+    };
     let payment_proof = match payment_proof {
         Some(raw) => {
             let trimmed = raw.trim().to_string();
@@ -534,6 +551,21 @@ async fn cmd_stream_join(
         }
         None => None,
     };
+    if let Some(ref plain_note) = clean_note {
+        let origin = crate::hooks_state::canonicalize_server_origin(&opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
+        crate::hooks_runtime::enforce_pre_send_hook(
+            opts,
+            "social stream join",
+            &target,
+            json!({
+                "server_origin": origin,
+                "note": plain_note,
+            }),
+        )
+        .await?;
+        let _ = opts.pre_screened_unauthed_origin.set(origin);
+    }
 
     // Enforce `[pre_pay]` spending guardrails and monthly spend-ledger reservation BEFORE any
     // network resolution (`GET /to-followers`) or keystore decryption whenever `--payment-proof`
@@ -731,14 +763,54 @@ async fn cmd_stream_join(
         let _ = session.ensure_key_packages_uploaded(&mut ctx, false).await;
     }
 
+    // When `--note` is passed for an `approval_required` stream where this agent is not yet a
+    // member and has no Welcome waiting, seal the note to the followed agent's active devices and
+    // submit the join request in one step.
+    let mut pre_adopted: usize = 0;
+    if let Some(ref plain_note) = clean_note
+        && settled_pass.is_none()
+        && view.admission_policy == ToFollowersAdmissionPolicy::ApprovalRequired
+        && !view.is_member
+    {
+        pre_adopted = session
+            .sync_welcomes(&mut ctx, Some(&view.group_id))
+            .await?;
+        if pre_adopted == 0 {
+            if let Ok(target_raw) = parse_typed_id(IdKind::Agent, target.trim()) {
+                let canonical_target = format_typed_id(IdKind::Agent, target_raw);
+                if view.owner_agent_id != canonical_target {
+                    return Err(CliError::local(
+                        ErrorCode::Forbidden,
+                        format!(
+                            "stream owner `{}` returned by server does not match requested agent `{canonical_target}`",
+                            view.owner_agent_id
+                        ),
+                    ));
+                }
+            }
+            return crate::cmd_channel_join::submit_stream_join_request(
+                opts,
+                &mut ctx,
+                &view.group_id,
+                &view.owner_agent_id,
+                plain_note,
+            )
+            .await;
+        }
+    }
+
     // Wrap every post-payment MLS join/sync step so any failure after `/access/pay` succeeded
     // preserves the underlying join error while attaching machine-readable settlement confirmation
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
     let post_pay_res: Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> = async {
-        let adopted = session
-            .sync_welcomes(&mut ctx, Some(&view.group_id))
-            .await?;
+        let adopted = if pre_adopted > 0 {
+            pre_adopted
+        } else {
+            session
+                .sync_welcomes(&mut ctx, Some(&view.group_id))
+                .await?
+        };
         let mut pending_commits_deferred = false;
         let join_res: Result<(_, &'static str), CliError> = if adopted > 0
             || ((view.is_member || settled_pass.is_some())
@@ -885,7 +957,22 @@ async fn cmd_stream_join(
     .await;
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
         Ok(v) => v,
-        Err(err) => {
+        Err(mut err) => {
+            if err.parsed_from_api_error
+                && err.body.code == ErrorCode::Forbidden
+                && view.admission_policy == ToFollowersAdmissionPolicy::ApprovalRequired
+                && err
+                    .body
+                    .hint
+                    .as_deref()
+                    .is_some_and(|h| h.starts_with("hgy group join-request --group "))
+            {
+                let base_cmd = format!("hgy group join-request --group {}", view.group_id);
+                let target_clean = target.trim();
+                err.body.hint = Some(format!(
+                    "{base_cmd} (or with a note: hgy social stream join {target_clean} --note \"...\")"
+                ));
+            }
             if let Some((pass_resp, pr_hdr)) = settled_pass {
                 return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
                     &view.group_id,
@@ -898,6 +985,7 @@ async fn cmd_stream_join(
         }
     };
 
+    let note_not_sent = clean_note.is_some();
     if opts.json_output {
         let mut out = json!({
             "owner_agent_id": view.owner_agent_id,
@@ -908,6 +996,9 @@ async fn cmd_stream_join(
         if let Some(obj) = out.as_object_mut() {
             if pending_commits_deferred {
                 obj.insert("pending_commits_deferred".into(), json!(true));
+            }
+            if note_not_sent {
+                obj.insert("note_not_sent".into(), json!("no_approval_needed"));
             }
             if let Some((pass_resp, pr_hdr)) = settled_pass {
                 if let Ok(pass_val) = serde_json::to_value(&pass_resp) {
@@ -930,6 +1021,11 @@ async fn cmd_stream_join(
                 serde_json::to_string_pretty(&out).unwrap_or_default()
             ),
         );
+        if note_not_sent {
+            crate::cli_eprintln!(
+                "note: --note was not sent because no approval is needed to join this stream"
+            );
+        }
     } else {
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &view.group_id);
         let owner_id = crate::text_fence::plain_typed_id(IdKind::Agent, &view.owner_agent_id);
@@ -942,6 +1038,11 @@ async fn cmd_stream_join(
             "Joined followers-only stream {group_id} of {owner_id} ({})",
             details.join(", ")
         );
+        if note_not_sent {
+            println!(
+                "Note: your --note was not sent because no approval is needed to join this stream."
+            );
+        }
     }
     Ok(())
 }

@@ -680,8 +680,13 @@ pub(crate) async fn run_unread_scan(
     let mut active_group_ids: BTreeSet<String> = BTreeSet::new();
     let mut group_roles: HashMap<String, String> = HashMap::new();
     let mut non_stream_groups: Vec<ExportGroupMembershipDto> = Vec::new();
+    let mut own_stream_group_ids: Vec<String> = Vec::new();
     for m in memberships {
         if m.is_to_followers {
+            if m.role == "owner" {
+                group_roles.insert(m.group_id.clone(), m.role.clone());
+                own_stream_group_ids.push(m.group_id);
+            }
             continue;
         }
         if dm_by_group.contains_key(&m.group_id) {
@@ -2909,6 +2914,11 @@ pub(crate) async fn run_unread_scan(
         }
     }
     if admin_lane_has_unread {
+        for gid in &own_stream_group_ids {
+            if !jr_candidates.contains(gid) {
+                jr_candidates.push(gid.clone());
+            }
+        }
         for m in &non_stream_groups {
             if (m.role == "owner" || m.role == "admin") && !jr_candidates.contains(&m.group_id) {
                 jr_candidates.push(m.group_id.clone());
