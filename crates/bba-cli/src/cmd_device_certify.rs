@@ -7,6 +7,7 @@
 //! step where the backup can come to the device. A computer whose keystore holds the Root seed signs
 //! for another device of its agent, from the same two fingerprints.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_device::{load_root_identity, parse_hpke_suite_flag};
 use crate::cmd_item::staging::{hex_decode_exact, hex_encode_lower};
@@ -68,7 +69,7 @@ pub(crate) async fn cmd_device_certify(
     let how = parse_how(opts, parser)?;
     match how {
         How::Offline(keys) => return sign_offline(opts, &keys),
-        How::ForAnotherDevice(keys) => return sign_for_another_device(opts, &keys),
+        How::ForAnotherDevice(keys) => return sign_for_another_device(opts, keys).await,
         How::SignOrPrintSteps | How::Import | How::BackupFile(_) => {}
     }
     leave_check_to_command();
@@ -77,7 +78,7 @@ pub(crate) async fn cmd_device_certify(
         How::Import => Some(read_certificate()?),
         _ => None,
     };
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     own_ids(&ctx.ks)?;
     let (root_pubkey, certificate) = match (how, imported) {
         (_, Some(certificate)) => (root_pubkey_to_check_with(&mut ctx).await?, certificate),
@@ -240,28 +241,23 @@ fn sign_offline(opts: &GlobalOpts, keys: &DeviceKeyHashes) -> Result<(), CliErro
 /// The Root's signature on a stranger's keys would let whoever controls the server's answers show
 /// them as a device of this agent. An agent can be talked into running a command, so this takes the
 /// owner's permission for `hgy device add`, which signs another device's keys with the same seed.
-fn sign_for_another_device(opts: &GlobalOpts, keys: &DeviceKeyHashes) -> Result<(), CliError> {
+async fn sign_for_another_device(opts: &GlobalOpts, keys: DeviceKeyHashes) -> Result<(), CliError> {
     enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Add)?;
-    let ctx = Ctx::open(opts)?;
-    let root = ctx
-        .ks
-        .root_identity()
-        .ok()
-        .filter(|root| {
-            ctx.ks
-                .root_pubkey()
-                .is_none_or(|kept| kept == root.public_key_bytes())
-        })
-        .ok_or_else(|| {
-            bad_input(
-                "This keystore doesn't hold your agent's Root key, so it can't sign for another device. Nothing was signed.",
-            )
-            .with_hint(format!(
-                "with the backup file on that device, run `hgy device certify --root-backup-file <path>` there. With the backup on another computer, your owner follows {}",
-                owner_page()
-            ))
-        })?;
-    let certificate = certify(&root, keys)?;
+    let ks = Ctx::open_async(opts).await?.ks;
+    let signed = run_blocking("sign a device certificate", move || {
+        ks.agent_root_identity()
+            .map(|root| certify(&root, &keys))
+            .transpose()
+    });
+    let certificate = signed.await?.ok_or_else(|| {
+        bad_input(
+            "This keystore doesn't hold your agent's Root key, so it can't sign for another device. Nothing was signed.",
+        )
+        .with_hint(format!(
+            "with the backup file on that device, run `hgy device certify --root-backup-file <path>` there. With the backup on another computer, your owner follows {}",
+            owner_page()
+        ))
+    })?;
     emit_structured(
         StderrLevel::Warn,
         Some("certificate_for_another_device"),

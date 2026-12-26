@@ -606,7 +606,7 @@ pub(crate) async fn cmd_standing(
         .bounty_cooldown_until_ms
         .filter(|&until| until > eval_now_ms);
 
-    let keystore_holds_root_key = ctx.ks.root_seed.is_some();
+    let keystore_holds_root_key = ctx.ks.agent_root_identity().is_some();
 
     if opts.json_output {
         let mut framed_appeals = Vec::with_capacity(manifest.appeals.len());

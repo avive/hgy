@@ -843,6 +843,17 @@ impl LocalKeystoreState {
         RootIdentity::from_seed(seed).map_err(|e| e.to_string())
     }
 
+    /// The agent's Root key, when this keystore holds its seed. A computer that made an account of
+    /// its own before it was bound to this agent can still hold that account's seed. So a seed
+    /// counts only when it is the one of the Root public key that is kept here.
+    #[must_use]
+    pub fn agent_root_identity(&self) -> Option<RootIdentity> {
+        let kept = self.root_pubkey()?;
+        self.root_identity()
+            .ok()
+            .filter(|root| root.public_key_bytes() == kept)
+    }
+
     pub fn device_signer(&self) -> Result<RootIdentity, String> {
         self.device.signing_identity().map_err(|e| e.to_string())
     }
