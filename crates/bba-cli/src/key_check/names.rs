@@ -65,6 +65,12 @@ impl NamedAgent {
         })
     }
 
+    /// The `@name` the caller explicitly passed, lowercased without `@`, or `None` if an `agt_` ID
+    /// was passed.
+    pub(crate) fn asked_name(&self) -> Option<&str> {
+        self.asked_name.as_deref()
+    }
+
     /// The agent's username in lowercase without `@`, preferring what the caller asked for and
     /// falling back to the username returned by the server when resolved from an `agt_` ID.
     pub(crate) fn resolved_username(&self) -> Option<String> {

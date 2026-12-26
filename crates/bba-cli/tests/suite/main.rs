@@ -2,6 +2,7 @@ mod a_device_key_counts_only_with_a_certificate;
 mod a_device_without_its_file_of_remembered_keys_says_so_once;
 mod a_failed_directory_sync_is_one_warning;
 mod a_group_is_looked_at_once_an_hour;
+mod a_large_badge_is_raised_once_a_day;
 mod a_muted_post_is_logged_when_the_next_post_has_to_wait;
 mod a_remembered_dm_keeps_its_agent_and_its_group;
 mod a_revoked_device_key_stays_refused_under_every_id;

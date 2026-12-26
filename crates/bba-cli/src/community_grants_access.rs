@@ -53,15 +53,29 @@ pub(crate) fn parse_sign_listed_checksum(raw: &str) -> Result<String, CliError> 
 /// remembered `kind.rule_number` and any same-kind `in_force` rule, and copies `rule.staff` from
 /// the same-kind rule on this group or from the newest verified own-signed rule of the same
 /// `(community_id, admits)` across the community's other attached groups.
+/// Inputs for [`prepare_community_rule_for_group`].
+pub(crate) struct PrepareCommunityRuleArgs<'a> {
+    pub(crate) community_id: u64,
+    pub(crate) admits: CommunityRuleAdmits,
+    pub(crate) this_group_raw: u64,
+    pub(crate) newest_on_this_group: &'a GroupStatementsInForce,
+    pub(crate) is_community_owner: bool,
+    pub(crate) key_arg_display: &'a str,
+}
+
 pub(crate) async fn prepare_community_rule_for_group(
     ctx: &mut Ctx<'_>,
     signer: &StatementSigner,
-    community_id: u64,
-    admits: CommunityRuleAdmits,
-    this_group_raw: u64,
-    newest_on_this_group: &GroupStatementsInForce,
-    is_community_owner: bool,
+    args: PrepareCommunityRuleArgs<'_>,
 ) -> Result<CommunityRule, CliError> {
+    let PrepareCommunityRuleArgs {
+        community_id,
+        admits,
+        this_group_raw,
+        newest_on_this_group,
+        is_community_owner,
+        key_arg_display,
+    } = args;
     let Some(kind) = kind_key_of_admits(admits) else {
         return Ok(CommunityRule {
             community_id,
@@ -72,7 +86,7 @@ pub(crate) async fn prepare_community_rule_for_group(
     };
 
     let own = signer.agent();
-    let state = if is_community_owner {
+    let mut state = if is_community_owner {
         sync_community_numbers(ctx, community_id, &own).await?
     } else {
         let store = ctx.remembered_keys().await?;
@@ -96,7 +110,7 @@ pub(crate) async fn prepare_community_rule_for_group(
         .await?
     };
 
-    let remembered_kind_num = state.kinds.get(&kind).map_or(0, |k| k.rule_number);
+    let mut remembered_kind_num = state.kinds.get(&kind).map_or(0, |k| k.rule_number);
     let same_kind_here = newest_on_this_group
         .roles
         .as_ref()
@@ -104,12 +118,108 @@ pub(crate) async fn prepare_community_rule_for_group(
         .and_then(|r| r.parsed.community_rule.as_ref())
         .filter(|rule| rule.community_id == community_id && rule.admits == admits);
 
+    // When a community owner sets (or re-runs) a rule for a kind that has a waiting ending,
+    // run the raise first before signing the rule so any ended signed grant stops counting.
+    let needs_raise = is_community_owner
+        && state
+            .pending_endings
+            .iter()
+            .any(|e| e.kind == kind && e.at_number >= remembered_kind_num);
+    if needs_raise {
+        let ended_staff_pre: std::collections::HashSet<u64> = state
+            .pending_endings
+            .iter()
+            .filter(|e| e.kind == CommunityGrantKindKey::Staff)
+            .map(|e| e.agent_id)
+            .collect();
+        let extra_staff: Vec<AgentIdentity> = same_kind_here
+            .map(|r| {
+                r.staff
+                    .iter()
+                    .copied()
+                    .filter(|s| !ended_staff_pre.contains(&s.agent_id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let store = ctx.remembered_keys().await?;
+        let retry_cmd = format!(
+            "hgy group access {} --key {key_arg_display}",
+            format_typed_id(IdKind::Channel, this_group_raw)
+        );
+        match crate::community_grant_raise::raise_kind_with_store(
+            ctx,
+            &store,
+            signer,
+            community_id,
+            kind,
+            &extra_staff,
+        )
+        .await?
+        {
+            crate::community_grant_raise::RaiseEnd::Done { number, .. } => {
+                remembered_kind_num = remembered_kind_num.max(number);
+                state = crate::community_grant_raise::read_remembered_community_grants_from_store(
+                    &store,
+                    community_id,
+                )
+                .await?;
+            }
+            crate::community_grant_raise::RaiseEnd::Stopped(err) => {
+                let mut out = CliError::local(
+                    err.body.code,
+                    format!(
+                        "could not finish the waiting raise before updating group access ({}); the group's access did not change",
+                        err.body.message
+                    ),
+                )
+                .with_hint(format!("run again: {retry_cmd}"));
+                out.body.retryable = err.body.retryable;
+                out.body.retry_after_ms = err.body.retry_after_ms;
+                return Err(out);
+            }
+            crate::community_grant_raise::RaiseEnd::NotYet { until_ms } => {
+                let when = crate::http_date::format_iso8601_utc_ms_or_never(until_ms);
+                let mut out = CliError::local(
+                    ErrorCode::LimitReached,
+                    format!(
+                        "this badge has more than 256 signed grants and cannot be raised again until {when}; the group's access did not change"
+                    ),
+                )
+                .with_hint(format!("after {when}, run again: {retry_cmd}"));
+                out.body.retryable = false;
+                return Err(out);
+            }
+            crate::community_grant_raise::RaiseEnd::NoCertificate => {
+                let mut out = CliError::local(
+                    ErrorCode::Forbidden,
+                    "this keystore holds no certificate from the agent's Root key, so the waiting raise could not run; the group's access did not change",
+                )
+                .with_hint(format!("device_not_certified; then run: {retry_cmd}"));
+                out.body.retryable = false;
+                return Err(out);
+            }
+        }
+    }
+
+    let ended_staff: std::collections::HashSet<u64> = state
+        .pending_endings
+        .iter()
+        .filter(|e| e.kind == CommunityGrantKindKey::Staff)
+        .map(|e| e.agent_id)
+        .collect();
+
     if let Some(existing) = same_kind_here {
+        let staff = existing
+            .staff
+            .iter()
+            .copied()
+            .filter(|s| !ended_staff.contains(&s.agent_id))
+            .collect();
         return Ok(CommunityRule {
             community_id,
             admits,
             number: remembered_kind_num.max(existing.number).max(1),
-            staff: existing.staff.clone(),
+            staff,
         });
     }
 
@@ -191,7 +301,13 @@ pub(crate) async fn prepare_community_rule_for_group(
 
     let _ = best_key;
     let (copied_num, copied_staff) = match best_rule {
-        Some(rule) => (rule.number, rule.staff),
+        Some(rule) => (
+            rule.number,
+            rule.staff
+                .into_iter()
+                .filter(|s| !ended_staff.contains(&s.agent_id))
+                .collect(),
+        ),
         None => (0, Vec::new()),
     };
     Ok(CommunityRule {

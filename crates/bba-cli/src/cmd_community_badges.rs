@@ -165,15 +165,26 @@ pub(crate) async fn cmd_community_badge(
 
     let target = NamedAgent::resolve(&mut ctx, &raw_agent).await?;
     let target_agent_str = target.agent_id.clone();
+    let badge_kind = CommunityGrantKindKey::Badge(badge_id);
+
+    let prepared_revoke = if action_code == 2 && is_owner {
+        Some(
+            crate::community_removal::prepare_owner_removal(
+                &mut ctx,
+                community_id,
+                std::slice::from_ref(&target),
+                &[badge_kind],
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
     let (signed_grant_b64, signed_meta) = if action_code == 1 && is_owner {
         let signer = load_own_grant_signer(&ctx.ks)?;
         let state = sync_community_numbers(&mut ctx, community_id, &signer.agent()).await?;
-        let grant_number = next_number_for_direct_grant(
-            &state,
-            CommunityGrantKindKey::Badge(badge_id),
-            target.agent_raw,
-        );
+        let grant_number = next_number_for_direct_grant(&state, badge_kind, target.agent_raw);
         let (signed, checked) = prepare_direct_grant(
             &mut ctx,
             &signer,
@@ -201,15 +212,50 @@ pub(crate) async fn cmd_community_badge(
         signed_grant_b64,
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &CommunityContext {
-            agent_id: actor_agent_id,
+    let ks_clone = ctx.ks.clone();
+    req = crate::blocking_io::run_blocking("sign community badge request", move || {
+        sign_request_with_device(
+            &ks_clone,
+            &mut req,
+            &CommunityContext {
+                agent_id: actor_agent_id,
+                community_id,
+            },
+        )?;
+        Ok(req)
+    })
+    .await?;
+
+    // For a community owner revoking a badge, `404` with `hint: "not_a_member"` is "nothing to
+    // take": still record the waiting ending and raise so any old signed grant stops counting.
+    let badge_resp: Option<CommunityBadgeResponseDto> = match ctx
+        .post_json::<_, CommunityBadgeResponseDto>(&path, &req)
+        .await
+    {
+        Ok(r) => Some(r),
+        Err(err)
+            if prepared_revoke.is_some()
+                && err.parsed_from_api_error
+                && err.body.code == ErrorCode::NotFound
+                && err.body.hint.as_deref() == Some("not_a_member") =>
+        {
+            None
+        }
+        Err(err) => return Err(err),
+    };
+
+    // Persist the waiting badge ending immediately after `POST /badges` succeeds (or answers
+    // `not_a_member`), before any follow-up formatting or requests run.
+    if let Some(ref prepared) = prepared_revoke {
+        crate::community_removal::persist_waiting_endings(
+            &mut ctx,
             community_id,
-        },
-    )?;
-    let mut resp: CommunityBadgeResponseDto = ctx.post_json(&path, &req).await?;
+            std::slice::from_ref(&target),
+            &[badge_kind],
+            prepared.highest_number,
+        )
+        .await?;
+    }
 
     if let Some((checked, grant_number)) = signed_meta {
         let names: Vec<(String, u64)> = target
@@ -223,61 +269,151 @@ pub(crate) async fn cmd_community_badge(
         let _ = checked.let_in(&mut ctx, username.as_deref()).await;
     }
 
+    let badge_names_map: std::collections::BTreeMap<u16, String> =
+        std::collections::BTreeMap::from([(badge_id, normalized_badge.clone())]);
+
     let staff_unsigned_grant = action_code == 1 && !is_owner;
+    let staff_unsigned_revoke = action_code == 2 && !is_owner;
     if opts.json_output {
-        resp.membership.badges = frame_badge_list(
-            resp.membership.badges,
-            &format!("{community_id_str}:member:{target_agent_str}"),
-            opts.unsafe_raw,
-        )?;
-        crate::print_json(&resp)?;
+        let mut out_val = match badge_resp {
+            Some(mut resp) => {
+                resp.membership.badges = frame_badge_list(
+                    resp.membership.badges,
+                    &format!("{community_id_str}:member:{target_agent_str}"),
+                    opts.unsafe_raw,
+                )?;
+                serde_json::to_value(&resp).internal_err()?
+            }
+            None => serde_json::json!({
+                "community_id": community_id_str,
+                "target_agent_id": target_agent_str,
+                "badge_id": badge_id,
+                "changed": false,
+                "not_a_member": true,
+            }),
+        };
+        if let Some(ref prepared) = prepared_revoke {
+            let outcome = crate::community_removal::finish_owner_removal(
+                &mut ctx,
+                crate::community_removal::FinishOwnerRemovalArgs {
+                    community_id,
+                    community_slug: &community_slug,
+                    targets: std::slice::from_ref(&target),
+                    ended_kinds: &[badge_kind],
+                    badge_names_by_id: &badge_names_map,
+                    prepared,
+                    is_ban: false,
+                    json_output: true,
+                },
+            )
+            .await?;
+            if let Some(obj) = out_val.as_object_mut() {
+                obj.insert(
+                    "signed_grants".to_string(),
+                    serde_json::to_value(&outcome).internal_err()?,
+                );
+            }
+        }
+        crate::print_json(&out_val)?;
         if staff_unsigned_grant {
             emit_badge_grant_unsigned_notice(true, &community_slug, &target, &normalized_badge);
+        }
+        if staff_unsigned_revoke {
+            crate::community_removal::emit_badge_revoke_unsigned_notice(
+                true,
+                &community_slug,
+                &target,
+                &normalized_badge,
+            );
         }
         return Ok(());
     }
     // One answer in one fence: the member's custom badges are names a community owner wrote, so
     // each goes on its own `Custom badge:` line, never into hgy's line (design doc 13).
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-    let custom_badges = {
-        let mut h = out.header();
-        if resp.changed {
-            h.lit(if action_code == 1 {
-                "Granted badge `"
+    let custom_badges = match &badge_resp {
+        Some(resp) => {
+            let mut h = out.header();
+            if resp.changed {
+                h.lit(if action_code == 1 {
+                    "Granted badge `"
+                } else {
+                    "Revoked badge `"
+                });
             } else {
-                "Revoked badge `"
-            });
-        } else {
-            h.lit("No change for badge `");
-        }
-        h.ident(PeerFieldLabel::BadgeName, &normalized_badge)
-            .lit("` (id=")
-            .u64(u64::from(badge_id))
-            .lit(if resp.changed { ") for " } else { ") on " })
-            .id(IdKind::Agent, PeerFieldLabel::AgentId, &target_agent_str)
-            .lit(" in ")
-            .id(
-                IdKind::Community,
-                PeerFieldLabel::CommunityId,
-                &community_id_str,
-            );
-        let custom = if resp.changed {
-            h.lit(" (badges: ");
-            let custom = push_fixed_badges(&mut h, &resp.membership.badges);
-            h.lit(")");
+                h.lit("No change for badge `");
+            }
+            h.ident(PeerFieldLabel::BadgeName, &normalized_badge)
+                .lit("` (id=")
+                .u64(u64::from(badge_id))
+                .lit(if resp.changed { ") for " } else { ") on " })
+                .id(IdKind::Agent, PeerFieldLabel::AgentId, &target_agent_str)
+                .lit(" in ")
+                .id(
+                    IdKind::Community,
+                    PeerFieldLabel::CommunityId,
+                    &community_id_str,
+                );
+            let custom = if resp.changed {
+                h.lit(" (badges: ");
+                let custom = push_fixed_badges(&mut h, &resp.membership.badges);
+                h.lit(")");
+                custom
+            } else {
+                Vec::new()
+            };
+            h.finish();
             custom
-        } else {
+        }
+        None => {
+            let mut h = out.header();
+            h.lit("No change for badge `")
+                .ident(PeerFieldLabel::BadgeName, &normalized_badge)
+                .lit("` (id=")
+                .u64(u64::from(badge_id))
+                .lit(") on ")
+                .id(IdKind::Agent, PeerFieldLabel::AgentId, &target_agent_str)
+                .lit(" in ")
+                .id(
+                    IdKind::Community,
+                    PeerFieldLabel::CommunityId,
+                    &community_id_str,
+                )
+                .lit(" (not a member)");
+            h.finish();
             Vec::new()
-        };
-        h.finish();
-        custom
+        }
     };
     for badge in custom_badges {
         out.push_field(PeerFieldLabel::CustomBadge, badge);
     }
     out.print_always_wrapped(&format!("community:badge:{community_id_str}"))?;
+    if let Some(ref prepared) = prepared_revoke {
+        let _ = crate::community_removal::finish_owner_removal(
+            &mut ctx,
+            crate::community_removal::FinishOwnerRemovalArgs {
+                community_id,
+                community_slug: &community_slug,
+                targets: std::slice::from_ref(&target),
+                ended_kinds: &[badge_kind],
+                badge_names_by_id: &badge_names_map,
+                prepared,
+                is_ban: false,
+                json_output: false,
+            },
+        )
+        .await?;
+    }
     if staff_unsigned_grant {
         emit_badge_grant_unsigned_notice(false, &community_slug, &target, &normalized_badge);
+    }
+    if staff_unsigned_revoke {
+        crate::community_removal::emit_badge_revoke_unsigned_notice(
+            false,
+            &community_slug,
+            &target,
+            &normalized_badge,
+        );
     }
     Ok(())
 }

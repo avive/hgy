@@ -13,7 +13,7 @@ use crate::key_check::refusal;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{
     CommunityGrantKindKey, KeyHash, MAX_REMEMBERED_COMMUNITIES, RememberedAgent,
-    RememberedCommunityGrants, RememberedKeysFileV1, StoredKeys,
+    RememberedCommunityGrants, RememberedKeysFileV1, RememberedKeysStore, StoredKeys,
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::text_fence::plain_slug;
@@ -289,6 +289,17 @@ pub(crate) async fn sync_community_numbers(
     own_identity: &AgentIdentity,
 ) -> Result<RememberedCommunityGrants, CliError> {
     let store = ctx.remembered_keys().await?;
+    sync_community_numbers_with_store(ctx, &store, community_id, own_identity).await
+}
+
+/// Same as [`sync_community_numbers`], reusing an already-opened [`RememberedKeysStore`] so
+/// callers that hold an open `MlsSession` (such as group upkeep) never call `ctx.remembered_keys()`.
+pub(crate) async fn sync_community_numbers_with_store(
+    ctx: &mut Ctx<'_>,
+    store: &RememberedKeysStore,
+    community_id: u64,
+    own_identity: &AgentIdentity,
+) -> Result<RememberedCommunityGrants, CliError> {
     let own_id_copy = *own_identity;
     let store_read = store.clone();
     let (mut state, mut active_badges, mut dirty) =
@@ -418,10 +429,11 @@ pub(crate) async fn sync_community_numbers(
     }
 
     if dirty {
+        let store_save = store.clone();
         let state_to_save = state.clone();
         let active_copy = active_badges;
         run_blocking("save synced community grant numbers", move || {
-            store.update(|memory| {
+            store_save.update(|memory| {
                 let changed =
                     merge_state_into_memory(memory, community_id, &state_to_save, &active_copy);
                 ((), changed)

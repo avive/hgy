@@ -119,6 +119,15 @@ impl StatementSigner {
         })
     }
 
+    /// Sign `grant` as this device's. Call inside a blocking worker.
+    pub(crate) fn community_grant(
+        &self,
+        mut grant: bba_crypto::CommunityGrant,
+    ) -> Result<bba_crypto::SignedGroupStatement, CliError> {
+        grant.signer = self.signing_device();
+        grant.sign(&self.device).internal_err()
+    }
+
     /// The two statements of a group that this agent has just made: it owns the group, there is no
     /// admin, and `join` says who may join. Nothing in them is the server's word.
     pub(crate) fn of_new_group(

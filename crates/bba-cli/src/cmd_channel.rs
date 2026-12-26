@@ -2060,11 +2060,14 @@ async fn cmd_channel_access(
         let rule = crate::community_grants_access::prepare_community_rule_for_group(
             &mut ctx,
             &signer,
-            cmy_raw,
-            admits,
-            channel_raw,
-            &newest.in_force,
-            is_community_owner,
+            crate::community_grants_access::PrepareCommunityRuleArgs {
+                community_id: cmy_raw,
+                admits,
+                this_group_raw: channel_raw,
+                newest_on_this_group: &newest.in_force,
+                is_community_owner,
+                key_arg_display: key_arg_display.as_deref().unwrap_or("staff"),
+            },
         )
         .await?;
 

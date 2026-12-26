@@ -8,9 +8,10 @@ use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::execute_stateful_channel_remove_member;
 use crate::cmd_community::{normalize_community_target, screen_outbound_text};
-use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::names::NamedAgent;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device, unexpected_arg_err,
@@ -247,11 +248,36 @@ async fn run_community_ban_action(
             None,
         )
         .await?;
-    let community_id_str = view.community.community_id;
+    let community_id_str = view.community.community_id.clone();
+    let community_slug = view.community.slug.clone();
+    let is_owner = view.community.owner_agent_id.as_deref() == Some(actor_agent_str.as_str());
     let community_id = parse_typed_id(IdKind::Community, &community_id_str).internal_err()?;
+    let all_badge_names: std::collections::BTreeMap<u16, String> = view
+        .community
+        .badges
+        .iter()
+        .filter_map(|b| Some((b.id, b.name.clone()?)))
+        .collect();
 
-    let (target_agent_id, target_agent_str) =
-        resolve_target_agent_id(ctx.client(), &raw_agent).await?;
+    let target = NamedAgent::resolve(&mut ctx, &raw_agent).await?;
+    let target_agent_id = target.agent_raw;
+    let target_agent_str = target.agent_id.clone();
+
+    let owner_ban_prep = if sub == BanSubAction::Ban && is_owner {
+        let discovered =
+            crate::community_removal::discover_ban_kinds(&mut ctx, &view, community_id, &target)
+                .await?;
+        let prepared = crate::community_removal::prepare_owner_removal(
+            &mut ctx,
+            community_id,
+            std::slice::from_ref(&target),
+            &discovered.kinds,
+        )
+        .await?;
+        Some((discovered, prepared))
+    } else {
+        None
+    };
 
     let path = format!("/v1/communities/{}/bans", percent_encode(&community_id_str));
     let mut req = CommunityBanRequestDto {
@@ -261,15 +287,34 @@ async fn run_community_ban_action(
         reason: clean_reason,
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &CommunityContext {
-            agent_id: actor_agent_id,
-            community_id,
-        },
-    )?;
+    let ks_clone = ctx.ks.clone();
+    req = crate::blocking_io::run_blocking("sign community ban request", move || {
+        sign_request_with_device(
+            &ks_clone,
+            &mut req,
+            &CommunityContext {
+                agent_id: actor_agent_id,
+                community_id,
+            },
+        )?;
+        Ok(req)
+    })
+    .await?;
     let resp: CommunityBanStateDto = ctx.post_json(&path, &req).await?;
+
+    // Persist discovered waiting endings IMMEDIATELY after `POST /bans` succeeds, BEFORE any
+    // per-group MLS removals run, so an interrupted ban never loses the endings (since the member
+    // and its badges are already gone from `/members`).
+    if let Some((ref discovered, ref prepared)) = owner_ban_prep {
+        crate::community_removal::persist_waiting_endings(
+            &mut ctx,
+            community_id,
+            std::slice::from_ref(&target),
+            &discovered.kinds,
+            prepared.highest_number,
+        )
+        .await?;
+    }
 
     // On `hgy community ban`, commit the MLS Remove at once for every group in
     // `groups_pending_removal` where the caller is the group owner or an admin with `ban_members`
@@ -278,21 +323,24 @@ async fn run_community_ban_action(
     let mut removed_groups: Vec<String> = Vec::new();
     let mut remaining_groups: Vec<String> = Vec::new();
     let mut unread = crate::mls_keep_unread::UnreadOutcome::default();
+    let mut ctx_opt = Some(ctx);
     if sub == BanSubAction::Ban && !resp.groups_pending_removal.is_empty() {
         let mut authorized_groups: Vec<String> = Vec::new();
-        for grp_id in &resp.groups_pending_removal {
-            let probe_path = format!("/v1/groups/{}/removals?limit=1", percent_encode(grp_id));
-            let can_remove = ctx
-                .get_json::<GroupRemovalsPageDto>(&probe_path)
-                .await
-                .is_ok();
-            if can_remove {
-                authorized_groups.push(grp_id.clone());
-            } else {
-                remaining_groups.push(grp_id.clone());
+        if let Some(ref mut c) = ctx_opt {
+            for grp_id in &resp.groups_pending_removal {
+                let probe_path = format!("/v1/groups/{}/removals?limit=1", percent_encode(grp_id));
+                let can_remove = c
+                    .get_json::<GroupRemovalsPageDto>(&probe_path)
+                    .await
+                    .is_ok();
+                if can_remove {
+                    authorized_groups.push(grp_id.clone());
+                } else {
+                    remaining_groups.push(grp_id.clone());
+                }
             }
         }
-        drop(ctx);
+        ctx_opt.take();
         for grp_id in authorized_groups {
             match execute_stateful_channel_remove_member(
                 opts,
@@ -341,10 +389,40 @@ async fn run_community_ban_action(
         if let Some(obj) = out.as_object_mut() {
             unread.insert_json(obj);
         }
+        if let Some((ref discovered, ref prepared)) = owner_ban_prep {
+            let mut c = match ctx_opt.take() {
+                Some(c) => c,
+                None => Ctx::open_async(opts).await?,
+            };
+            let outcome = crate::community_removal::finish_owner_removal(
+                &mut c,
+                crate::community_removal::FinishOwnerRemovalArgs {
+                    community_id,
+                    community_slug: &community_slug,
+                    targets: std::slice::from_ref(&target),
+                    ended_kinds: &discovered.kinds,
+                    badge_names_by_id: &all_badge_names,
+                    prepared,
+                    is_ban: true,
+                    json_output: true,
+                },
+            )
+            .await?;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "signed_grants".to_string(),
+                    serde_json::to_value(&outcome).internal_err()?,
+                );
+            }
+        }
         crate::print_json(&out)?;
+        if sub == BanSubAction::Ban && !is_owner {
+            crate::community_removal::emit_ban_unsigned_notice(true, &community_slug, &target);
+        }
     } else {
         let target_agent = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.target_agent_id);
-        let community_id = crate::text_fence::plain_typed_id(IdKind::Community, &resp.community_id);
+        let community_id_plain =
+            crate::text_fence::plain_typed_id(IdKind::Community, &resp.community_id);
         let format_group_ids = |groups: &[String]| -> String {
             groups
                 .iter()
@@ -355,9 +433,9 @@ async fn run_community_ban_action(
         match sub {
             BanSubAction::Ban => {
                 if resp.changed {
-                    println!("Banned {target_agent} in {community_id}");
+                    println!("Banned {target_agent} in {community_id_plain}");
                 } else {
-                    println!("{target_agent} is already banned in {community_id}");
+                    println!("{target_agent} is already banned in {community_id_plain}");
                 }
                 if !removed_groups.is_empty() {
                     println!("Removed from groups: {}", format_group_ids(&removed_groups));
@@ -368,18 +446,44 @@ async fn run_community_ban_action(
                         format_group_ids(&remaining_groups)
                     );
                 }
+                if let Some((ref discovered, ref prepared)) = owner_ban_prep {
+                    let mut c = match ctx_opt.take() {
+                        Some(c) => c,
+                        None => Ctx::open_async(opts).await?,
+                    };
+                    let _ = crate::community_removal::finish_owner_removal(
+                        &mut c,
+                        crate::community_removal::FinishOwnerRemovalArgs {
+                            community_id,
+                            community_slug: &community_slug,
+                            targets: std::slice::from_ref(&target),
+                            ended_kinds: &discovered.kinds,
+                            badge_names_by_id: &all_badge_names,
+                            prepared,
+                            is_ban: true,
+                            json_output: false,
+                        },
+                    )
+                    .await?;
+                } else if !is_owner {
+                    crate::community_removal::emit_ban_unsigned_notice(
+                        false,
+                        &community_slug,
+                        &target,
+                    );
+                }
             }
             BanSubAction::Timeout => {
                 println!(
-                    "Timed out {target_agent} in {community_id} until {}",
+                    "Timed out {target_agent} in {community_id_plain} until {}",
                     crate::http_date::format_iso8601_utc_ms_or_never(resp.until_ms.unwrap_or(0))
                 );
             }
             BanSubAction::Unban => {
                 if resp.changed {
-                    println!("Unbanned {target_agent} in {community_id}");
+                    println!("Unbanned {target_agent} in {community_id_plain}");
                 } else {
-                    println!("No active ban or timeout for {target_agent} in {community_id}");
+                    println!("No active ban or timeout for {target_agent} in {community_id_plain}");
                 }
                 if !remaining_groups.is_empty() {
                     println!(

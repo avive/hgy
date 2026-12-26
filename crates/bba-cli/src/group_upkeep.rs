@@ -37,7 +37,7 @@ use crate::mls_sync::{
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::unfinished_adds::{OwedAdds, print_approved_by_others};
-use bba_crypto::{CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
+use bba_crypto::{AgentIdentity, CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
 use bba_proto::{
     ErrorCode, GroupAccessDto, GroupAdminRightsResponseDto, GroupKeyKind, IdKind,
     WIRE_RIGHT_MANAGE_SPACES, parse_rights_wire, parse_typed_id,
@@ -68,6 +68,8 @@ pub(crate) enum Upkeep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunEnd {
     Finished,
+    /// Finished, with a large-badge raise waiting until `until_ms`.
+    FinishedUntil(u64),
     /// Messages have to be read first.
     LeftForUnread,
     /// Another commit came first. The next command goes on.
@@ -170,7 +172,22 @@ impl MlsSession {
                 .is_some_and(|kept| is_due(kept.next_check_at_ms, now_unix_ms(), staged))
         };
         let had_own_change = kept.as_ref().is_some_and(has_own_change_waiting);
-        if !is_asked && !had_own_change && !is_due_with(has_staged_commit) {
+        let has_rule_work = if !is_asked && !is_due_with(has_staged_commit) {
+            if let Some(root) = ctx.ks.root_pubkey() {
+                let own = AgentIdentity::of(self.self_agent_raw, &root);
+                crate::community_removal::has_community_rule_work_waiting(
+                    &self.remembered_keys,
+                    channel_id,
+                    own,
+                )
+                .await
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !is_asked && !had_own_change && !has_rule_work && !is_due_with(has_staged_commit) {
             return;
         }
         let bundle = self.bundle_standing(channel_id).await;
@@ -180,7 +197,8 @@ impl MlsSession {
             (true, Upkeep::AskedForThisGroup) => 1,
             (true, Upkeep::WhenDue | Upkeep::Now) => 0,
         };
-        let is_wanted = is_asked || is_due_with(has_staged_commit && commits_left > 0);
+        let is_wanted =
+            is_asked || has_rule_work || is_due_with(has_staged_commit && commits_left > 0);
         let mut has_unread = false;
         if is_wanted {
             let ended = self
@@ -197,6 +215,7 @@ impl MlsSession {
                 });
             let next_run_at_ms = match ended {
                 RunEnd::Finished => now_unix_ms() + NEXT_RUN_AFTER_MS,
+                RunEnd::FinishedUntil(until_ms) => until_ms.min(now_unix_ms() + NEXT_RUN_AFTER_MS),
                 RunEnd::LeftForUnread | RunEnd::LeftForNextCommand => 0,
                 RunEnd::Failed => now_unix_ms() + NEXT_RUN_AFTER_FAILURE_MS,
             };
@@ -312,6 +331,7 @@ impl MlsSession {
             KeyRemovalEnd::LeftForLater => return Ok(RunEnd::LeftForNextCommand),
         }
 
+        let mut deferred_raise_until_ms: Option<u64> = None;
         if let Some(signer) = signer {
             let ended = match self
                 .links_to_take_out(ctx, &group, &newest, &signer, commits_left)
@@ -320,41 +340,91 @@ impl MlsSession {
                 Ok(ended) => ended,
                 Err(end) => return Ok(end),
             };
-            let (settings, held) = (group.settings.clone(), newest.clone());
+            let (settings, held, lost_signer) =
+                (group.settings.clone(), newest.clone(), signer.clone());
             let signed = run_blocking("sign what the server lost", move || {
-                Ok(without_what_the_server_lost(&settings, &held, &ended, &signer)?.parts())
+                Ok(without_what_the_server_lost(&settings, &held, &ended, &lost_signer)?.parts())
             })
             .await?;
-            if !signed.is_empty() {
-                let next =
+            let newest_after_lost = if !signed.is_empty() {
+                let applied =
                     judge_statements(group.channel_raw, newest.clone(), MlsParts(signed)).await?;
-                let next = MlsParts(next.in_force.group_info_parts());
+                let next = MlsParts(applied.in_force.group_info_parts());
                 if let Some(end) = self
                     .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
                     .await?
                 {
                     return Ok(end);
                 }
+                applied.in_force
+            } else {
+                newest.clone()
+            };
+
+            // Community rule upkeep: adopt a higher own-signed rule number, finish any waiting
+            // raise of this kind, or bump `community_rule.number` / strip removed `rule.staff`.
+            let rule_upkeep = crate::community_removal::upkeep_community_rule_step(
+                ctx,
+                &self.remembered_keys,
+                &newest_after_lost,
+                &signer,
+            )
+            .await?;
+            let rule_parts = rule_upkeep.signed.parts();
+            if !rule_parts.is_empty() {
+                let applied = judge_statements(
+                    group.channel_raw,
+                    newest_after_lost.clone(),
+                    MlsParts(rule_parts),
+                )
+                .await?;
+                let next = MlsParts(applied.in_force.group_info_parts());
+                let commits_before = *commits_left;
+                if let Some(end) = self
+                    .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
+                    .await?
+                {
+                    return Ok(end);
+                }
+                if *commits_left < commits_before
+                    && let Some((cmy_id, staff_rule_num)) = rule_upkeep.prune_staff_endings_for
+                {
+                    crate::community_removal::prune_cleared_staff_endings(
+                        &self.remembered_keys,
+                        cmy_id,
+                        staff_rule_num,
+                        signer.agent(),
+                    )
+                    .await;
+                }
             }
+            if rule_upkeep.unfinished {
+                return Ok(RunEnd::LeftForNextCommand);
+            }
+            deferred_raise_until_ms = rule_upkeep.raise_deferred_until_ms;
         }
 
+        let finished_end = match deferred_raise_until_ms {
+            Some(until_ms) => RunEnd::FinishedUntil(until_ms),
+            None => RunEnd::Finished,
+        };
         print_approved_by_others(channel_id, self.self_agent_raw, &group.shown);
         let owed = self
             .owed_adds(ctx.passphrase, channel_id, &group.shown)
             .await?;
         if owed.is_empty() {
-            return Ok(RunEnd::Finished);
+            return Ok(finished_end);
         }
         if *commits_left == 0 {
             self.print_commit_waits(ctx, channel_id, "The add of an agent that you let in")
                 .await?;
-            return Ok(RunEnd::Finished);
+            return Ok(finished_end);
         }
         let ended = self
             .make_owed_adds(ctx, channel_id, owed, &group.shown, commits_left)
             .await?;
         Ok(match ended {
-            OwedAdds::Done => RunEnd::Finished,
+            OwedAdds::Done => finished_end,
             OwedAdds::LeftForUnread => RunEnd::LeftForUnread,
             OwedAdds::Failed => RunEnd::Failed,
         })

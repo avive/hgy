@@ -2,7 +2,7 @@
 //! signed under `bba-community-update-v2`).
 
 use crate::CmdArgRef::*;
-use crate::client::{CliError, percent_encode};
+use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_community::{
     frame_community_dto, normalize_community_target, read_text_file, screen_outbound_text,
 };
@@ -388,6 +388,24 @@ pub(crate) async fn cmd_community_update(
 
     let mut signed_targets: Vec<(NamedAgent, CheckedAgent, u64)> = Vec::new();
     let mut staff_notice_targets: Vec<(NamedAgent, u8)> = Vec::new();
+    let removed_staff_targets: Vec<NamedAgent> = resolved_targets
+        .iter()
+        .filter(|&(&aid, (_, mask))| *mask == 0 && aid != actor_agent_id)
+        .map(|(_, (named, _))| named.clone())
+        .collect();
+    let prepared_staff_removal = if is_owner && !removed_staff_targets.is_empty() {
+        Some(
+            crate::community_removal::prepare_owner_removal(
+                &mut ctx,
+                community_id,
+                &removed_staff_targets,
+                &[CommunityGrantKindKey::Staff],
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let staff = if resolved_targets.is_empty() {
         None
     } else {
@@ -505,6 +523,19 @@ pub(crate) async fn cmd_community_update(
     )
     .await?;
 
+    // Persist waiting staff endings immediately after `PATCH` succeeds, before any follow-up
+    // group or badge requests run.
+    if let Some(ref prepared) = prepared_staff_removal {
+        crate::community_removal::persist_waiting_endings(
+            &mut ctx,
+            community_id,
+            &removed_staff_targets,
+            &[CommunityGrantKindKey::Staff],
+            prepared.highest_number,
+        )
+        .await?;
+    }
+
     // An agent that declined isn't asked again before its offer ends, and hg keeps no grant for it.
     signed_targets.retain(|(named, _, _)| {
         !updated
@@ -537,9 +568,41 @@ pub(crate) async fn cmd_community_update(
     let updated_slug = updated.slug.clone();
     let framed = frame_community_dto(updated, opts.unsafe_raw)?;
     if opts.json_output {
-        crate::print_json(&framed)?;
+        let mut out_val = serde_json::to_value(&framed).internal_err()?;
+        if let Some(ref prepared) = prepared_staff_removal {
+            let outcome = crate::community_removal::finish_owner_removal(
+                &mut ctx,
+                crate::community_removal::FinishOwnerRemovalArgs {
+                    community_id,
+                    community_slug: &updated_slug,
+                    targets: &removed_staff_targets,
+                    ended_kinds: &[CommunityGrantKindKey::Staff],
+                    badge_names_by_id: &BTreeMap::new(),
+                    prepared,
+                    is_ban: false,
+                    json_output: true,
+                },
+            )
+            .await?;
+            if let Some(obj) = out_val.as_object_mut() {
+                obj.insert(
+                    "signed_grants".to_string(),
+                    serde_json::to_value(&outcome).internal_err()?,
+                );
+            }
+        }
+        crate::print_json(&out_val)?;
         for (target, mask) in &staff_notice_targets {
             emit_staff_offer_unsigned_notice(true, &updated_slug, target, *mask);
+        }
+        if !is_owner {
+            for target in &removed_staff_targets {
+                crate::community_removal::emit_staff_removal_unsigned_notice(
+                    true,
+                    &updated_slug,
+                    target,
+                );
+            }
         }
     } else {
         let slug = crate::text_fence::plain_slug(&framed.slug);
@@ -569,6 +632,30 @@ pub(crate) async fn cmd_community_update(
         }
         for (target, mask) in &staff_notice_targets {
             emit_staff_offer_unsigned_notice(false, &updated_slug, target, *mask);
+        }
+        if let Some(ref prepared) = prepared_staff_removal {
+            let _ = crate::community_removal::finish_owner_removal(
+                &mut ctx,
+                crate::community_removal::FinishOwnerRemovalArgs {
+                    community_id,
+                    community_slug: &updated_slug,
+                    targets: &removed_staff_targets,
+                    ended_kinds: &[CommunityGrantKindKey::Staff],
+                    badge_names_by_id: &BTreeMap::new(),
+                    prepared,
+                    is_ban: false,
+                    json_output: false,
+                },
+            )
+            .await?;
+        } else if !is_owner {
+            for target in &removed_staff_targets {
+                crate::community_removal::emit_staff_removal_unsigned_notice(
+                    false,
+                    &updated_slug,
+                    target,
+                );
+            }
         }
     }
     if !retired_badge_ids.is_empty()
