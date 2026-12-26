@@ -15,6 +15,8 @@ use crate::common::fence::assert_fenced_page;
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_dm_opening};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::{
     InboundRenderOptions, MALFORMED_FRAMED_MESSAGE_NOTICE, OutboundMlsMessageInput,
@@ -336,6 +338,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
     bob_ks.device_id = Some(bob_dev_id.clone());
     bob_ks.username = Some("bob".to_string());
 
+    let alice_ks = sender_keystore(&alice_id);
     let seal_dm = |raw_id: u64, plain: &[u8]| -> Result<DmViewDto, Box<dyn std::error::Error>> {
         let (ek, ct) = seal_dm_request(
             alice_raw,
@@ -345,7 +348,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
             plain,
         )?;
         let now = now_ms();
-        Ok(DmViewDto {
+        let mut dm = DmViewDto {
             dm_id: format_typed_id(IdKind::Dm, raw_id),
             initiator_agent_id: alice_id.clone(),
             recipient_agent_id: bob_id.clone(),
@@ -374,7 +377,9 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
             silent: false,
             initiator_verified_identity: None,
             sender_proof: None,
-        })
+        };
+        sign_dm_opening(&alice_ks, &mut dm);
+        Ok(dm)
     };
 
     let dm_framed_id = format_typed_id(IdKind::Dm, 100);
@@ -406,6 +411,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
     let mut srv_tasks = JoinSet::new();
     let dms_srv = Arc::clone(&all_dms);
     let alice_srv = alice_id.clone();
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
     let bob_srv = bob_id.clone();
     srv_tasks.spawn(async move {
         loop {
@@ -465,6 +471,9 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
                         }))
                         .unwrap_or_default(),
                     )
+                }
+                ("GET", p) if p == format!("/v1/agents/{alice_srv}/keys") => {
+                    (200, alice_keys.clone())
                 }
                 ("GET", p) if p == format!("/v1/agents/{alice_srv}") => {
                     let rep = ReputationMetrics {

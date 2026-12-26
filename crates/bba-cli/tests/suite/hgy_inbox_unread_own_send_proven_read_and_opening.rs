@@ -6,6 +6,7 @@
 //! newly sent `msg_id` sparsely in `acked_*_event_ids` and preserving cross-namespace
 //! `hidden_gap_through_inbox_event_id` and un-read reported frontiers.
 
+use crate::common::sender_statements::sender_keystore;
 use crate::common::shown_keys::keys_answer;
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, install_prepared_mls_groups,
@@ -66,7 +67,7 @@ async fn own_send_advances_only_proven_read_watermark_and_local_dm_opening() -> 
     )?;
     let dm_view = make_dm_view_with_sealed_opening(
         &dm_id,
-        &peer_id,
+        &dm_fix.peer_ks,
         &ks_template,
         DmStatus::Active,
         Some(&dm_grp_id),
@@ -442,7 +443,7 @@ async fn own_send_advances_only_proven_read_watermark_and_local_dm_opening() -> 
 #[tokio::test]
 async fn pending_dm_read_records_dm_opening_without_touching_unread_state() -> TestResult {
     let dir = unread_temp_dir("pending-dm-opening-read")?;
-    let peer_id = format_typed_id(IdKind::Agent, 58_301);
+    let peer_ks = sender_keystore(&format_typed_id(IdKind::Agent, 58_301));
     let dm_id = format_typed_id(IdKind::Dm, 58_302);
     let inbox_evt = format_typed_id(IdKind::Event, 93_301);
 
@@ -457,7 +458,7 @@ async fn pending_dm_read_records_dm_opening_without_touching_unread_state() -> T
 
     let dm_view = make_dm_view_with_sealed_opening(
         &dm_id,
-        &peer_id,
+        &peer_ks,
         &ks_template,
         DmStatus::PendingApproval,
         None,
@@ -471,6 +472,9 @@ async fn pending_dm_read_records_dm_opening_without_touching_unread_state() -> T
         pending_dm_requests: vec![dm_view],
         ..UnreadMockConfig::default()
     };
+    let peer_keys = keys_answer(&peer_ks);
+    cfg.agent_keys_by_agent
+        .insert(peer_keys.agent_id.clone(), peer_keys);
     cfg.inbox_by_lane.insert(
         "dm".to_string(),
         vec![make_dm_opening_inbox_item(&inbox_evt, &dm_id, false)],

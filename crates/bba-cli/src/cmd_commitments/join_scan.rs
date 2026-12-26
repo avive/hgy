@@ -2,17 +2,15 @@ use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy}
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
+use crate::join_note::JoinNote;
+use crate::key_check::signers::Signers;
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
-use bba_crypto::{
-    CHANNEL_JOIN_NOTE_HPKE_INFO, HpkePrivateKey, PqHpkeBox, channel_join_note_aead_aad,
-};
 use bba_proto::{
     DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, ErrorCode, GroupDto,
-    GroupJoinRequestsResponseDto, IdKind, MlsDecodedKind, b64_decode,
-    decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
+    GroupJoinRequestsResponseDto, IdKind, MlsDecodedKind, decode_sealed_opening_or_note,
+    format_typed_id, parse_typed_id,
 };
-use zeroize::Zeroizing;
 
 const MAX_COMMITMENTS_GROUPS: usize = 50;
 const MAX_COMMITMENTS_JOIN_REQUESTS_PER_GROUP: usize = 200;
@@ -24,7 +22,6 @@ const MAX_COMMITMENTS_JOIN_REQUESTS_PER_GROUP: usize = 200;
 pub(super) async fn collect_join_request_commitments(
     ctx: &mut Ctx<'_>,
     self_agent_id: &str,
-    self_device_id: &str,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
     explicit_group: bool,
     show_all: bool,
@@ -38,6 +35,7 @@ pub(super) async fn collect_join_request_commitments(
     }
 
     let join_request_groups = std::mem::take(&mut state.join_request_groups);
+    let mut signers = Signers::default();
     for grp_id in join_request_groups {
         let group_dto: GroupDto = match ctx
             .get_json(&format!("/v1/groups/{}", percent_encode(&grp_id)))
@@ -99,40 +97,15 @@ pub(super) async fn collect_join_request_commitments(
         }
 
         for req in requests {
-            if req.sealed_note_seals.is_empty() {
-                continue;
-            }
-            let Some(seal) = req
-                .sealed_note_seals
-                .iter()
-                .find(|s| s.device_id == self_device_id)
-            else {
-                state.incomplete = true;
-                continue;
+            let note = match JoinNote::open(&ctx.ks, grp_raw, &req) {
+                JoinNote::None => continue,
+                JoinNote::NotForThisDevice | JoinNote::Unreadable => {
+                    state.incomplete = true;
+                    continue;
+                }
+                JoinNote::Opened(note) => note,
             };
-            let (Ok(enc), Ok(ct), Ok(hpke)) = (
-                b64_decode(&seal.encapsulated_key_b64),
-                b64_decode(&seal.ciphertext_b64),
-                PqHpkeBox::for_suite(seal.cipher_suite),
-            ) else {
-                state.incomplete = true;
-                continue;
-            };
-            let aad = channel_join_note_aead_aad(&canon_grp, &req.applicant_agent_id);
-            let Ok(plain) = hpke
-                .open_oneshot(
-                    &enc,
-                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-                    CHANNEL_JOIN_NOTE_HPKE_INFO,
-                    &aad,
-                    &ct,
-                )
-                .map(Zeroizing::new)
-            else {
-                state.incomplete = true;
-                continue;
-            };
-            match decode_sealed_opening_or_note(&plain) {
+            match decode_sealed_opening_or_note(&note.plain) {
                 DecodedSealedOpeningOrNote::PlainText(_) => continue,
                 DecodedSealedOpeningOrNote::Framed(Ok(
                     DecodedMlsPayloadOutcome::UnsupportedVersion { .. },
@@ -154,12 +127,17 @@ pub(super) async fn collect_join_request_commitments(
                 }
             }
 
+            let check = note.check_sender(ctx, &mut signers, &req).await;
+            if state.leaves_out(&check, note.applicant) {
+                continue;
+            }
+
             let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;
             let note_src = format!("{}:note", req.applicant_agent_id);
             let rendered = render_inbound_sealed_opening_or_note(
                 &req.applicant_agent_id,
                 &note_src,
-                &plain,
+                &note.plain,
                 InboundRenderOptions {
                     is_group_or_stream: false,
                     self_payable_x402_address: self_wallet,

@@ -13,6 +13,8 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_dm_opening, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::{
     InboundRenderOptions, prepare_sealed_opening_or_note_bytes, render_inbound_mls_payload_tolerant,
@@ -379,7 +381,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
     let evt_3 = format_typed_id(IdKind::Event, 950_003);
     let evt_4 = format_typed_id(IdKind::Event, 950_004);
 
-    let dm_req_item_1 = SealedInboxItemDto {
+    let mut dm_req_item_1 = SealedInboxItemDto {
         event_id: evt_1.clone(),
         lane: "dm".to_string(),
         silent: false,
@@ -417,7 +419,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         msg_id: None,
         sender_proof: None,
     };
-    let dm_req_item_muted = SealedInboxItemDto {
+    let mut dm_req_item_muted = SealedInboxItemDto {
         event_id: evt_3.clone(),
         lane: "dm".to_string(),
         silent: false,
@@ -456,7 +458,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         sender_proof: None,
     };
 
-    let dm_view_hostile = DmViewDto {
+    let mut dm_view_hostile = DmViewDto {
         dm_id: dm_hostile_id.clone(),
         initiator_agent_id: alice_id.clone(),
         recipient_agent_id: bob_id.clone(),
@@ -486,6 +488,12 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         initiator_verified_identity: None,
         sender_proof: None,
     };
+
+    let alice_ks = sender_keystore(&alice_id);
+    sign_inbox_request(&alice_ks, &mut dm_req_item_1);
+    sign_inbox_request(&alice_ks, &mut dm_req_item_muted);
+    sign_dm_opening(&alice_ks, &mut dm_view_hostile);
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
 
     let mut mutes = PersonalMutesStateV1::default();
     mutes.muted_keywords.push(MutedKeywordEntry {
@@ -678,6 +686,9 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
                         }))
                         .unwrap_or_default(),
                     )
+                }
+                _ if path == format!("/v1/agents/{alice_srv}/keys") => {
+                    ("200 OK", "application/json", alice_keys.clone())
                 }
                 _ if path == format!("/v1/agents/{alice_srv}") => {
                     let rep = ReputationMetrics {

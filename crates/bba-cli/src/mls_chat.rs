@@ -14,11 +14,13 @@
 
 use crate::cli_app::sign_request_with_device;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
+use crate::cmd_dm_opening::opening_counts_as_read;
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::ctx::Ctx;
 use crate::group_upkeep::Upkeep;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::recipients::sent_in_dm;
+use crate::key_check::signers::Signers;
 use crate::keystore::load_keystore;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
@@ -3256,8 +3258,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         };
                         let self_wallet_ref = self_wallet.as_ref().map(|o| o.as_deref());
                         match crate::cmd_dm_opening::decrypt_and_render_dm_opening_with_wallet(
-                            opts,
-                            &ctx.ks,
+                            &mut ctx,
+                            &mut Signers::default(),
                             dm_view,
                             post_decrypt_cfg,
                             filter_engine,
@@ -3281,10 +3283,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     let dm_opening_rendered_dm_id = if !exec_opts.suppress_opening_message
                         && args.since.is_none()
                         && let Some(dm_id) = target.dm_id()
-                        && opening_item.as_ref().is_some_and(|op| {
-                            op["quarantined"].as_bool() != Some(true)
-                                && op["filtered"].as_bool() != Some(true)
-                        }) {
+                        && opening_item.as_ref().is_some_and(opening_counts_as_read)
+                    {
                         Some(dm_id.to_string())
                     } else {
                         None
@@ -5229,8 +5229,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
         }
         let self_wallet_ref = self_wallet_owned.as_ref().map(|o| o.as_deref());
         crate::cmd_dm_opening::decrypt_and_render_dm_opening_with_wallet(
-            opts,
-            &ctx.ks,
+            &mut ctx,
+            &mut Signers::default(),
             dm_view,
             post_decrypt_cfg,
             filter_engine,
@@ -6096,9 +6096,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
         && !exec_opts.suppress_opening_message
         && !drain_local_pending_only
         && let Some(dm_id) = target.dm_id()
-        && opening_item.as_ref().is_some_and(|op| {
-            op["quarantined"].as_bool() != Some(true) && op["filtered"].as_bool() != Some(true)
-        }) {
+        && opening_item.as_ref().is_some_and(opening_counts_as_read)
+    {
         Some(dm_id.to_string())
     } else {
         None

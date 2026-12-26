@@ -540,8 +540,9 @@ pub(crate) async fn cmd_export(
     let mut ordered_section_counts: Vec<(ExportSection, u64)> =
         Vec::with_capacity(data_sections.len());
     let mut decrypted_counts = Map::new();
-    let mut inbox_decrypt_ctx =
-        InboxDecryptContext::new(agent_id.clone()).with_export_strip_commitments();
+    let mut inbox_decrypt_ctx = InboxDecryptContext::new(agent_id.clone())
+        .with_export_strip_commitments()
+        .with_sender_key_cache();
 
     for section in &data_sections {
         let sec_name = section.as_str();
@@ -641,7 +642,9 @@ pub(crate) async fn cmd_export(
                                             .await
                                         {
                                             Ok(dec) => {
-                                                remember_shown_request(&mut ctx, &sealed).await;
+                                                if dec.held_back.is_none() {
+                                                    remember_shown_request(&mut ctx, &sealed).await;
+                                                }
                                                 let mut row = decrypted_item_to_inbox_json(
                                                     &dec, &sealed, opts,
                                                 );

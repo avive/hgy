@@ -12,6 +12,7 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_with_key, sign_inbox_request};
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore, update_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{
@@ -611,7 +612,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         sender_proof: None,
     };
 
-    let dm_items = vec![
+    let mut dm_items = vec![
         // Disappearing MLS envelope with a LONG hard expiry (matching an early reader in a
         // multi-member `delete_after_read_ms == 0` group): MUST preserve full `NonceFence`-framed
         // `SealedInboxItemDto` JSON in plain-text mode.
@@ -694,6 +695,9 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             sender_proof: None,
         },
     ];
+    let peer_ks = sender_with_key(&peer_agent_id, &peer_device_id, &peer_signer);
+    let dm_request = dm_items.last_mut().ok_or("the DM request")?;
+    sign_inbox_request(&peer_ks, dm_request);
     let social_items = vec![make_non_mls_opaque(
         &evt_social,
         "social",

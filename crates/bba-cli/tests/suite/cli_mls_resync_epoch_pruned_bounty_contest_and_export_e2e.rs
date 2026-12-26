@@ -18,6 +18,7 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_with_key, sign_dm_opening};
 use crate::common::signed_rows::{login_is_signed, stored_commit, stored_group_info};
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
@@ -2104,7 +2105,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         b"Hello Alice over HPKE DM request",
     )?;
     let dm_id = format_typed_id(IdKind::Dm, 950_001);
-    let dm_list = vec![DmViewDto {
+    let mut dm_opening = DmViewDto {
         dm_id: dm_id.clone(),
         initiator_agent_id: bob_agent_str.clone(),
         recipient_agent_id: alice_agent_str.clone(),
@@ -2138,7 +2139,10 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         silent: false,
         initiator_verified_identity: None,
         sender_proof: None,
-    }];
+    };
+    let bob_ks = sender_with_key(&bob_agent_str, &bob_dev_str, &bob_signer);
+    sign_dm_opening(&bob_ks, &mut dm_opening);
+    let dm_list = vec![dm_opening];
 
     let (server_url, stop_tx, mut srv_tasks) = spawn_mock_server(MockSecState {
         alice_agent_id,

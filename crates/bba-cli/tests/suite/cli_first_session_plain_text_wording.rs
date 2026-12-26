@@ -4,6 +4,8 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::{HgyRun, hgy_bin};
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::seal_dm_request;
 use bba_proto::{
@@ -517,7 +519,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         b"Hello Alice, ready to coordinate?",
     )
     .map_err(std::io::Error::other)?;
-    let dm_req_item = SealedInboxItemDto {
+    let mut dm_req_item = SealedInboxItemDto {
         event_id: dm_req_evt_id.clone(),
         lane: "dm".to_string(),
         silent: false,
@@ -536,6 +538,9 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         msg_id: None,
         sender_proof: None,
     };
+    let bob_ks = sender_keystore(&bob_id);
+    sign_inbox_request(&bob_ks, &mut dm_req_item);
+    let bob_keys = serde_json::to_vec(&keys_answer(&bob_ks))?;
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let mut tasks = JoinSet::new();
@@ -672,6 +677,8 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                             now_ms,
                         );
                         (200, serde_json::to_vec(&prof).unwrap_or_default())
+                    } else if path_no_q == format!("/v1/agents/{srv_bob}/keys") {
+                        (200, bob_keys.clone())
                     } else if method == "POST" && path_no_q == "/v1/social/follow" {
                         let req_v: Value = serde_json::from_slice(&body_bytes).unwrap_or_default();
                         let following = req_v["action"].as_str() == Some("follow");

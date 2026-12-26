@@ -879,8 +879,9 @@ impl InboxFilterEngine {
             return FilterDecision::Suppress { reason };
         }
         // An item that couldn't be decrypted is always shown: its body is hgy's own error text, and
-        // the flag from the decryption step says so.
-        if dec.is_opaque || dec.decryption_failed {
+        // the flag from the decryption step says so. The same for a DM request that is held back:
+        // hgy's own line stands in place of the text.
+        if dec.is_opaque || dec.decryption_failed || dec.held_back.is_some() {
             return FilterDecision::Pass {
                 quality_filter_status: None,
             };

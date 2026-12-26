@@ -104,6 +104,7 @@ mod http_date;
 mod inbox_decrypt;
 mod inbox_filter;
 pub mod inbox_recovery;
+mod join_note;
 pub mod key_check;
 pub mod key_code_confirm;
 pub mod keychain;

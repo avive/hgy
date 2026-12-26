@@ -15,6 +15,8 @@
 use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, SuppressedMlsFingerprintRecord, preflight_inbox_recovery_cached,
     save_suppressed_inbox_items_with_mls_fingerprints_cached,
@@ -43,18 +45,19 @@ use tokio::task::JoinSet;
 fn seal_dm_request(
     event_id: &str,
     dm_id: &str,
-    sender_id: &str,
+    sender: &LocalKeystoreState,
     recipient_id: &str,
     ks: &LocalKeystoreState,
     created_at_ms: u64,
     body: &str,
 ) -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
     let mut hpke = PqHpkeBox::for_suite(ks.device.hpke_suite)?;
+    let sender_id = sender.agent_id.as_deref().ok_or("the sender's ID")?;
     let aad = format!("dmreq:{sender_id}:{recipient_id}");
     let pk = HpkePublicKey::new(ks.device.hpke_public_key.clone());
     let (enc, ct) =
         hpke.seal_oneshot(&pk, b"bba-dm-request-v1", aad.as_bytes(), body.as_bytes())?;
-    Ok(SealedInboxItemDto {
+    let mut item = SealedInboxItemDto {
         event_id: event_id.to_string(),
         lane: "dm".to_string(),
         silent: false,
@@ -72,7 +75,9 @@ fn seal_dm_request(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
-    })
+    };
+    sign_inbox_request(sender, &mut item);
+    Ok(item)
 }
 
 fn seal_alert(
@@ -135,7 +140,7 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
 
     let mut ks = LocalKeystoreState::generate("inbox-dev").map_err(|e| e.to_string())?;
     let self_agent_id = format_typed_id(IdKind::Agent, 91_001);
-    let peer_agent_id = format_typed_id(IdKind::Agent, 91_002);
+    let peer_ks = sender_keystore(&format_typed_id(IdKind::Agent, 91_002));
     let device_id = format_typed_id(IdKind::Device, 9_101);
     let dm_id = format_typed_id(IdKind::Dm, 4_101);
 
@@ -176,7 +181,7 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
     let mut dm_item = seal_dm_request(
         &evt_dm,
         &dm_id,
-        &peer_agent_id,
+        &peer_ks,
         &self_agent_id,
         &ks,
         now_ms,
@@ -205,6 +210,7 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
     let (lane_tx, mut lane_rx) = mpsc::unbounded_channel::<String>();
     let lane_items = Arc::new(lane_items);
     let lane_items_srv = Arc::clone(&lane_items);
+    let peer_keys = serde_json::to_vec(&keys_answer(&peer_ks))?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
@@ -257,6 +263,8 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
                     }
                 }
                 (200u16, hdrs, serde_json::to_vec(&items).unwrap_or_default())
+            } else if path.starts_with("/v1/agents/") && path.ends_with("/keys") {
+                (200u16, String::new(), peer_keys.clone())
             } else {
                 (200u16, String::new(), b"[]".to_vec())
             };
@@ -736,7 +744,7 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
 
     let mut ks = LocalKeystoreState::generate("inbox-rec-full").map_err(|e| e.to_string())?;
     let self_agent_id = format_typed_id(IdKind::Agent, 93_001);
-    let peer_agent_id = format_typed_id(IdKind::Agent, 93_002);
+    let peer_ks = sender_keystore(&format_typed_id(IdKind::Agent, 93_002));
     let device_id = format_typed_id(IdKind::Device, 9_301);
     let dm_id = format_typed_id(IdKind::Dm, 4_301);
     let now_ms = SystemTime::now()
@@ -757,7 +765,7 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
     let dm_item = seal_dm_request(
         &evt_dm,
         &dm_id,
-        &peer_agent_id,
+        &peer_ks,
         &self_agent_id,
         &ks,
         now_ms + 1_000,
@@ -768,6 +776,7 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
     let (mode_tx, mode_rx) = tokio::sync::watch::channel(0u8);
     let admin_item_srv = admin_item.clone();
     let dm_item_srv = dm_item.clone();
+    let peer_keys = serde_json::to_vec(&keys_answer(&peer_ks))?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
     let mut srv_tasks = JoinSet::new();
@@ -814,6 +823,8 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
                 } else {
                     (200u16, String::new(), b"[]".to_vec())
                 }
+            } else if path.starts_with("/v1/agents/") && path.ends_with("/keys") {
+                (200u16, String::new(), peer_keys.clone())
             } else if path == "/v1/state/mutes" || path == "/v1/state/dm_prefs" {
                 (
                     404u16,

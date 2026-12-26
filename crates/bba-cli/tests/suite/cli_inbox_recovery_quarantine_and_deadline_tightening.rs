@@ -13,6 +13,8 @@ use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
     callback_failure_retain_deadlines_for_item_at_server_time, claim_watch_dlq_batch_at,
@@ -56,7 +58,7 @@ use tokio::task::JoinSet;
 fn seal_dm_request_item(
     event_id: &str,
     dm_id: &str,
-    sender_agent_id: &str,
+    sender: &LocalKeystoreState,
     recipient_agent_id: &str,
     recipient_ks: &LocalKeystoreState,
     created_at_ms: u64,
@@ -64,6 +66,7 @@ fn seal_dm_request_item(
     burned_on_read: Option<bool>,
     plaintext: &str,
 ) -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
+    let sender_agent_id = sender.agent_id.as_deref().ok_or("the sender's ID")?;
     let init_raw = parse_typed_id(IdKind::Agent, sender_agent_id)?;
     let recip_raw = parse_typed_id(IdKind::Agent, recipient_agent_id)?;
     let (enc, ct) = seal_dm_request(
@@ -73,7 +76,7 @@ fn seal_dm_request_item(
         &recipient_ks.device.hpke_public_key,
         plaintext.as_bytes(),
     )?;
-    Ok(SealedInboxItemDto {
+    let mut item = SealedInboxItemDto {
         event_id: event_id.to_string(),
         lane: "dm".to_string(),
         silent: false,
@@ -91,7 +94,9 @@ fn seal_dm_request_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
-    })
+    };
+    sign_inbox_request(sender, &mut item);
+    Ok(item)
 }
 
 #[allow(
@@ -250,6 +255,7 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     write_hooks(&timeout_script, 250)?;
 
     let alice_id = format_typed_id(IdKind::Agent, 5101);
+    let alice_ks = sender_keystore(&alice_id);
     let bob_id = format_typed_id(IdKind::Agent, 5102);
     let alice_dev = format_typed_id(IdKind::Device, 6101);
     let bob_dev = format_typed_id(IdKind::Device, 6102);
@@ -351,6 +357,10 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
             })?,
         ),
     );
+    routes.insert(
+        format!("/v1/agents/{alice_id}/keys"),
+        (200, serde_json::to_vec(&keys_answer(&alice_ks))?),
+    );
     routes.insert(format!("/v1/dms/{dm_id}/messages"), (200, b"[]".to_vec()));
     routes.insert(
         format!("/v1/groups/{chn_id}/mls/commits"),
@@ -430,7 +440,7 @@ async fn timed_out_post_decrypt_hook_and_unsupported_version_retain_recovery_for
     let dm_req_item = seal_dm_request_item(
         &evt_dm_req,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         now,

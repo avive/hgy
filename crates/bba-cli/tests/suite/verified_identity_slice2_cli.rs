@@ -22,6 +22,8 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_dm_opening};
+use crate::common::shown_keys::keys_answer;
 use crate::common::unread_mock_server::{
     UnreadMockConfig, UnreadMockServer, install_prepared_mls_groups, make_dm_view,
     make_join_request, prepare_two_party_mls_group_fixture, repin_and_save_keystore,
@@ -1324,13 +1326,16 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     let invite_known_grp = format_typed_id(IdKind::Channel, 8_752);
     let invite_unknown_grp = format_typed_id(IdKind::Channel, 8_753);
 
+    let [alice_ks, bad_ks, bob_ks] =
+        [&peer_alice, &peer_bad, &peer_bob].map(|peer| sender_keystore(peer));
     let seal_dm = |dm_id: &str,
-                   init_id: &str,
+                   initiator: &LocalKeystoreState,
                    status: DmStatus,
                    grp_id: Option<&str>,
                    body: &str,
                    mark: VerifiedIdentityMarkDto|
      -> DmViewDto {
+        let init_id = initiator.agent_id.as_deref().unwrap();
         let init_raw = parse_typed_id(IdKind::Agent, init_id).unwrap();
         let recip_raw = parse_typed_id(IdKind::Agent, &self_agent).unwrap();
         let (ek, ct) = seal_dm_request(
@@ -1354,12 +1359,13 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
             ciphertext_b64: ct_b64,
         }];
         d.initiator_verified_identity = Some(mark);
+        sign_dm_opening(initiator, &mut d);
         d
     };
 
     let d_pend_x = seal_dm(
         &dm_pending_x,
-        &peer_alice,
+        &alice_ks,
         DmStatus::PendingApproval,
         None,
         "Hello pending X",
@@ -1367,7 +1373,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     );
     let d_pend_bad = seal_dm(
         &dm_pending_bad,
-        &peer_bad,
+        &bad_ks,
         DmStatus::PendingApproval,
         None,
         "Hello pending bad",
@@ -1375,7 +1381,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     );
     let d_active = seal_dm(
         &dm_active,
-        &peer_bob,
+        &bob_ks,
         DmStatus::Active,
         Some(&active_grp),
         "Hello active DM",
@@ -1393,6 +1399,11 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     let now_ms = now_unix_ms();
     let mut tasks = JoinSet::new();
     let all_dms = vec![d_pend_x.clone(), d_pend_bad.clone(), d_active.clone()];
+    let keys_by_path = [&alice_ks, &bad_ks, &bob_ks].map(|ks| {
+        let keys = keys_answer(ks);
+        let path = format!("/v1/agents/{}/keys", keys.agent_id);
+        (path, serde_json::to_vec(&keys).unwrap())
+    });
     let (
         dm_pending_x_s,
         dm_pending_bad_s,
@@ -1420,6 +1431,9 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
     );
     let (base_url, stop_tx) = spawn_route_server(&mut tasks, move |method, target, _body| {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if let Some((_, keys)) = keys_by_path.iter().find(|(p, _)| p == path) {
+            return (StatusCode::OK, keys.clone());
+        }
         match (method, path) {
             ("GET", "/v1/state/dm_prefs") | ("GET", "/v1/state/mutes") => (
                 StatusCode::NOT_FOUND,

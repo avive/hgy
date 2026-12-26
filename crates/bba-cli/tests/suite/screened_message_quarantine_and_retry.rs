@@ -17,6 +17,8 @@
 use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::hooks_state::{
     DlqMlsReplay, DlqRowBody, DlqScreenedExtras, MAX_WATCH_DLQ_LINES, WatchDlqEntry,
 };
@@ -310,6 +312,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
 
     let bob_hpke_suite = bob_ks.device.hpke_suite;
     let bob_hpke_pk = bob_ks.device.hpke_public_key.clone();
+    let alice_ks = sender_keystore(&alice_id);
     let seal_dm_req = |dm_raw: u64,
                        event_raw: u64,
                        ts_item: u64,
@@ -319,7 +322,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
      -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
         let (_b, plain) = prepare_sealed_opening_or_note_bytes(body, &extra, Some(&pc), None)?;
         let (ek, ct) = seal_dm_request(alice_raw, bob_raw, bob_hpke_suite, &bob_hpke_pk, &plain)?;
-        Ok(SealedInboxItemDto {
+        let mut item = SealedInboxItemDto {
             event_id: format_typed_id(IdKind::Event, event_raw),
             lane: "dm".to_string(),
             silent: false,
@@ -337,7 +340,9 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             disappearing: None,
             msg_id: None,
             sender_proof: None,
-        })
+        };
+        sign_inbox_request(&alice_ks, &mut item);
+        Ok(item)
     };
 
     // Pre-build test items (distinct MLS ciphertexts encrypted sequentially in group):
@@ -484,6 +489,8 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
     let mut srv_tasks = JoinSet::new();
     let bob_srv = bob_id.clone();
     let active_dm_srv = dm_view_active.clone();
+    let alice_keys_path = format!("/v1/agents/{alice_id}/keys");
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
     srv_tasks.spawn(async move {
         let not_found_body =
             serde_json::to_vec(&ApiErrorBody::new(ErrorCode::NotFound, "not found"))
@@ -548,6 +555,8 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
                     }
                 }
                 ("200 OK", "text/event-stream", sse.into_bytes())
+            } else if path == alice_keys_path {
+                ("200 OK", "application/json", alice_keys.clone())
             } else if path == format!("/v1/agents/{bob_srv}") {
                 let rep = ReputationMetrics {
                     standing: StandingTier::Reputable,

@@ -5,6 +5,7 @@
 
 use super::common::files::{now_unix_ms, temp_dir, write_mode};
 use super::common::run::HgyRun;
+use super::common::sender_statements::sign_request_for_quotes;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, BountyClarification, BountyComplaintJudgmentDto,
@@ -88,7 +89,10 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
     crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id);
 
-    let bob_ks = LocalKeystoreState::generate("bob-row3c-dev").map_err(std::io::Error::other)?;
+    let mut bob_ks =
+        LocalKeystoreState::generate("bob-row3c-dev").map_err(std::io::Error::other)?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(bob_dev_id.clone());
     let bob_root_pk = bob_ks
         .root_identity()
         .map_err(std::io::Error::other)?
@@ -320,7 +324,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                         };
                         (201, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "GET" && path_no_query == format!("/v1/rfqs/{srv_rfq}") {
-                        let dto = RfqViewDto {
+                        let mut dto = RfqViewDto {
                             rfq_id: srv_rfq.clone(),
                             buyer_agent_id: srv_bob.clone(),
                             section: MarketSection::Services,
@@ -343,6 +347,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                             created_at_ms: now_ms,
                             expires_at_ms: fixed_exp_ms, sender_proof: None,
                         };
+                        sign_request_for_quotes(&bob_ks, &mut dto);
                         (200, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "POST"
                         && path_no_query == format!("/v1/rfqs/{srv_rfq}/quotes")

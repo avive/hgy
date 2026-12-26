@@ -16,7 +16,8 @@ pub(super) struct EventPayload<'a> {
     pub(super) group_id: Option<&'a str>,
     pub(super) msg_id: Option<&'a str>,
     pub(super) dm_id: Option<&'a str>,
-    /// Only when it is verified: an MLS credential, or a signed market payload.
+    /// Only when it is verified: an MLS credential, a signed market payload, or the statement of a DM
+    /// request's sender.
     pub(super) sender_agent_id: Option<&'a str>,
     pub(super) off_platform: Vec<&'a str>,
     pub(super) sender_marks: SenderMarks,

@@ -1,10 +1,11 @@
 use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy};
 use crate::client::{CliError, percent_encode};
-use crate::cmd_dm_opening::{DmLookupId, parse_dm_or_channel_lookup};
+use crate::cmd_dm_opening::{DmLookupId, OwnDmCopy, parse_dm_or_channel_lookup};
 use crate::ctx::Ctx;
 use crate::dm_places::{compare_dms, shown_dm};
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::key_check::refusal;
+use crate::key_check::signers::Signers;
 use crate::mls_payload_codec::{
     InboundRenderOptions, render_inbound_mls_payload_tolerant,
     render_inbound_sealed_opening_or_note,
@@ -14,7 +15,7 @@ use bba_crypto::open_dm_request;
 use bba_proto::{
     DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto, DmViewDto,
     EncryptedGroupMessageViewDto, ErrorCode, IdKind, MAX_UNREAD_META_LIMIT, MlsDecodedKind,
-    UnreadMetaPageDto, WhatsNewResponseDto, b64_decode, decode_mls_application_payload_tolerant,
+    UnreadMetaPageDto, WhatsNewResponseDto, decode_mls_application_payload_tolerant,
     decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -212,6 +213,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     }
 
     // 1. DM openings
+    let mut signers = Signers::default();
     for dm in &dms {
         if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
             continue;
@@ -224,36 +226,10 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
         if !has_any_ciphertext {
             continue;
         }
-        let matching_seal = dm
-            .device_seals
-            .iter()
-            .find(|s| s.device_id == self_device_id)
-            .map(|s| {
-                (
-                    s.cipher_suite,
-                    s.encapsulated_key_b64.as_str(),
-                    s.ciphertext_b64.as_str(),
-                )
-            })
-            .or(
-                match (
-                    dm.cipher_suite,
-                    dm.encapsulated_key_b64.as_deref(),
-                    dm.ciphertext_b64.as_deref(),
-                ) {
-                    (Some(suite), Some(ek), Some(ct)) => Some((suite, ek, ct)),
-                    _ => None,
-                },
-            );
-        let Some((suite, ek_b64, ct_b64)) = matching_seal else {
-            state.incomplete = true;
-            continue;
-        };
-        let (Ok(init_id), Ok(recip_id), Ok(ek), Ok(ct)) = (
+        let (Some(copy), Ok(init_id), Ok(recip_id)) = (
+            OwnDmCopy::of(dm, Some(self_device_id)),
             parse_typed_id(IdKind::Agent, &dm.initiator_agent_id),
             parse_typed_id(IdKind::Agent, &dm.recipient_agent_id),
-            b64_decode(ek_b64),
-            b64_decode(ct_b64),
         ) else {
             state.incomplete = true;
             continue;
@@ -261,10 +237,10 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
         let Ok(plain) = open_dm_request(
             init_id,
             recip_id,
-            suite,
+            copy.suite,
             &ctx.ks.device.hpke_private_key,
-            &ek,
-            &ct,
+            &copy.key,
+            &copy.text,
         )
         .map(Zeroizing::new) else {
             state.incomplete = true;
@@ -290,6 +266,13 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                     continue;
                 }
             }
+        }
+
+        let check = copy
+            .check_sender(ctx, &mut signers, dm, (init_id, recip_id))
+            .await;
+        if state.leaves_out(&check, init_id) {
+            continue;
         }
 
         let self_wallet = resolve_self_wallet_lazy(&mut state.self_wallet_cache, ctx).await;

@@ -387,6 +387,11 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                             comped,
                         };
                         serde_json::to_vec(&resp).unwrap_or_default()
+                    } else if path.ends_with("/join-requests") {
+                        record_req = false;
+                        serde_json::json!({ "group_id": chn_srv, "requests": [] })
+                            .to_string()
+                            .into_bytes()
                     } else {
                         record_req = false;
                         b"{}".to_vec()

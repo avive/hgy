@@ -8,7 +8,7 @@ use super::{
     MAX_WATCH_PENDING_QUEUE, RATE_LIMIT_REACHED, TargetedGroupExpiryCtx, WatchRun,
     append_watch_dlq_with_retry, build_callback_payload, dlq_entry_for_item,
     dlq_entry_for_suppressed_recovery_fallback, item_payload, keep_refused_burned_item,
-    wait_for_stop_flag,
+    wait_for_shutdown_signal_value, wait_for_stop_flag,
 };
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
 use crate::dm_places::remember_shown_request;
@@ -62,6 +62,9 @@ struct ShownText {
     parts: Vec<String>,
     prose: Vec<String>,
 }
+
+/// The waits before the keys of a DM request's sender are asked for again.
+const SENDER_KEY_WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(10)];
 
 /// Why the text of a burn-on-read message has to wait. The server has no copy any more, so the
 /// sealed one goes to the dead-letter file, or to stdout without a route.
@@ -281,11 +284,7 @@ impl WatchRun<'_> {
         }
         self.tighten_kept_deadline(item).await;
 
-        let mut dec = match self
-            .decrypt_ctx
-            .decrypt_and_frame(item, &mut self.ctx, self.post_decrypt_cfg.as_ref(), true)
-            .await
-        {
+        let mut dec = match self.open_item(item).await {
             Ok(d) => d,
             Err(e) => {
                 crate::cli_eprintln!(
@@ -379,8 +378,52 @@ impl WatchRun<'_> {
         if suppressed.is_some() || is_held_silent || is_group_worker_copy {
             return EventEnd::Done;
         }
+        if let Some(line) = dec.held_back_line() {
+            crate::cli_eprintln!("hgy watch: {}: {line}", item.event_id);
+            // The next watch gets the request again. After the last wait of a running one it stays
+            // unread in the inbox instead: a cursor that stops here would repeat every later event.
+            return if dec.stays_unread() && self.jobs.is_shutting_down() {
+                EventEnd::Blocked
+            } else {
+                EventEnd::Done
+            };
+        }
         self.hand_over(event, dec, opened, quality_filter_status, claim)
             .await
+    }
+
+    /// Decrypt an item. The stream brings a DM request once, and the keys of its sender can be
+    /// unreadable for a moment, as when the server starts again. So they are asked for again before
+    /// the watch goes on without the request.
+    async fn open_item(
+        &mut self,
+        item: &SealedInboxItemDto,
+    ) -> Result<DecryptedInboxItem, CliError> {
+        let mut waits = SENDER_KEY_WAITS.into_iter();
+        loop {
+            let dec = self
+                .decrypt_ctx
+                .decrypt_and_frame(item, &mut self.ctx, self.post_decrypt_cfg.as_ref(), true)
+                .await?;
+            if !dec.stays_unread() {
+                return Ok(dec);
+            }
+            let Some(wait) = waits.next() else {
+                return Ok(dec);
+            };
+            let mut shutdown_rx = self.jobs.shutdown_rx.clone();
+            let step = async {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown_signal_value(&mut shutdown_rx) => {}
+                    () = tokio::time::sleep(wait) => {}
+                }
+            };
+            self.jobs.settle_during(step).await;
+            if self.jobs.is_shutting_down() {
+                return Ok(dec);
+            }
+        }
     }
 
     /// The server shows this item again: a copy kept for recovery never outlives the deadline it

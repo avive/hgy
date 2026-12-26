@@ -19,11 +19,13 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{seal_dm_request, seal_ephemeral_inbox_alert};
 use bba_proto::{
-    CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, IdKind, SealedInboxItemDto,
-    UploadKeyPackagesResponseDto, b64_encode, format_typed_id,
+    AgentDeviceKeysDto, CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, IdKind,
+    SealedInboxItemDto, UploadKeyPackagesResponseDto, b64_encode, format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -76,6 +78,7 @@ struct MockFixtures {
     dm_items: Vec<SealedInboxItemDto>,
     admin_items: Vec<SealedInboxItemDto>,
     active_dms_response: DmListResponseDto,
+    peer_keys: AgentDeviceKeysDto,
     seen_dm_list_tx: mpsc::Sender<String>,
 }
 
@@ -173,6 +176,10 @@ async fn spawn_mock(cfg: MockFixtures) -> std::io::Result<(String, mpsc::Sender<
                         serde_json::to_vec(&resp).unwrap_or_default(),
                     )
                 }
+                ("GET", p) if p == format!("/v1/agents/{}/keys", cfg.peer_keys.agent_id) => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&cfg.peer_keys).unwrap_or_default(),
+                ),
                 ("POST", "/v1/mls/key-packages") => (
                     StatusCode::OK,
                     serde_json::to_vec(&UploadKeyPackagesResponseDto {
@@ -329,7 +336,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
     )?;
     spoofed_accepted.dm_initiator_agent_id = Some(peer_agent_id.clone());
 
-    let dm_items = vec![
+    let mut dm_items = vec![
         SealedInboxItemDto {
             event_id: evt_mls_dm.clone(),
             lane: "dm".to_string(),
@@ -497,6 +504,9 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
         )?,
         spoofed_accepted,
     ];
+    let peer_ks = sender_keystore(&peer_agent_id);
+    let dm_request = dm_items.iter_mut().find(|i| i.event_id == evt_dm_request);
+    sign_inbox_request(&peer_ks, dm_request.ok_or("the DM request")?);
 
     let admin_items = vec![seal_alert(
         "admin",
@@ -549,6 +559,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
         dm_items,
         admin_items,
         active_dms_response,
+        peer_keys: keys_answer(&peer_ks),
         seen_dm_list_tx,
     })
     .await?;

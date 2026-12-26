@@ -8,7 +8,7 @@ use crate::client::{
     percent_encode,
 };
 use crate::cmd_dm_opening::{
-    DmLookupId, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
+    DmLookupId, DmOpening, ResolvedDmForRead, decrypt_and_render_dm_opening_with_wallet,
     enrich_dm_already_exists_error_with_commitment, existing_dm_next_step_hint_for_commitment,
     find_existing_dm_with_agent_checked, parse_dm_or_channel_lookup, render_pending_dm_read,
     resolve_dm_for_read,
@@ -22,6 +22,7 @@ use crate::key_check::names::NamedAgent;
 use crate::key_check::places::PlaceConflict;
 use crate::key_check::recipients::{CheckedAgent, check_agent, check_own_devices};
 use crate::key_check::refusal;
+use crate::key_check::signers::Signers;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
@@ -36,6 +37,7 @@ use crate::payment_commitment_cli::{
     validate_commitment_against_carrier,
 };
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
+use crate::sender_statement;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
@@ -507,6 +509,7 @@ async fn open_dm_with_opening_message(
                 agent_id: sender_raw,
             },
         )?;
+        sender_statement::sign_dm_request(&ctx.ks, &mut req, recipient_raw)?;
         Ok((req, recipient, own))
     }
     .await;
@@ -737,9 +740,47 @@ fn strip_untrusted_dm_wire_fields(val: &mut Value, unsafe_raw: bool) {
     }
 }
 
+/// Put the opening text of a DM into its row of `hgy dm list --json`. `sender_verified` and
+/// `sender_check` are about that text.
+fn insert_opening_json(row: &mut serde_json::Map<String, Value>, opening: DmOpening) {
+    let opening = match opening {
+        DmOpening::Shown(opening) => opening,
+        DmOpening::HeldBack(held) => return held.check.insert_json(row, held.sender),
+    };
+    row.insert("sender_verified".to_string(), json!(true));
+    row.insert("decrypted_body".to_string(), Value::String(opening.body));
+    row.insert(
+        "prompt_injection_suspected".to_string(),
+        Value::Bool(!opening.pi_warnings.is_empty()),
+    );
+    if opening.quarantined {
+        row.insert("quarantined".to_string(), Value::Bool(true));
+        for key in [
+            "extra_fields",
+            "payment_commitment",
+            "payment_commitment_summary",
+            "payment_commitment_error",
+            "payment_commitment_omitted",
+        ] {
+            row.remove(key);
+        }
+    } else if let ScreenedMessage::Allowed(ref a) = opening.screened {
+        if let Some(ref extra) = a.fenced_extra_fields {
+            row.insert("extra_fields".to_string(), json!(extra));
+        }
+        if let Some(ref pc) = a.payment_commitment {
+            row.insert("payment_commitment".to_string(), pc.to_json_value());
+        }
+        if let Some(err) = a.payment_commitment_error {
+            row.insert("payment_commitment_error".to_string(), json!(err.as_str()));
+        }
+    }
+}
+
 /// Frame `initiator_verified_identity` on a `DmViewDto` before JSON serialization unless
-/// `--unsafe-raw` is passed.
+/// `--unsafe-raw` is passed. The sender's statement is left out: `hgy` prints only its result.
 fn frame_dm_view(mut dm: DmViewDto, unsafe_raw: bool) -> Result<DmViewDto, CliError> {
+    dm.sender_proof = None;
     if !unsafe_raw && let Some(mark) = dm.initiator_verified_identity.take() {
         dm.initiator_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
             &format!("{}:initiator_verified_identity", dm.dm_id),
@@ -899,10 +940,22 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         let peer = if init_raw == own { recip_raw } else { init_raw };
         Some(set.contains(&peer))
     };
+    let mut signers = Signers::default();
     if opts.json_output {
         let mut out_items: Vec<(Option<u64>, Value)> = Vec::with_capacity(all_dms.len());
         for (dm, is_archived, is_muted) in all_dms {
             let is_confirmed = dm_peer_confirmed(&dm);
+            let opening = decrypt_and_render_dm_opening_with_wallet(
+                &mut ctx,
+                &mut signers,
+                &dm,
+                post_decrypt_cfg.as_ref(),
+                None,
+                false,
+                self_wallet_ref,
+                now_unix_ms(),
+            )
+            .await?;
             let dm = frame_dm_view(dm, opts.unsafe_raw)?;
             let mut val = serde_json::to_value(&dm).unwrap_or_else(|_| json!({}));
             if let Some(obj) = val.as_object_mut() {
@@ -934,46 +987,10 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     obj.insert("muted".to_string(), Value::Bool(true));
                 }
             }
-            if let Some(opening) = decrypt_and_render_dm_opening_with_wallet(
-                ctx.opts,
-                &ctx.ks,
-                &dm,
-                post_decrypt_cfg.as_ref(),
-                None,
-                false,
-                self_wallet_ref,
-                now_unix_ms(),
-            )
-            .await?
+            if let Some(opening) = opening
                 && let Some(obj) = val.as_object_mut()
             {
-                obj.insert("decrypted_body".to_string(), Value::String(opening.body));
-                obj.insert(
-                    "prompt_injection_suspected".to_string(),
-                    Value::Bool(!opening.pi_warnings.is_empty()),
-                );
-                if opening.quarantined {
-                    obj.insert("quarantined".to_string(), Value::Bool(true));
-                    for key in [
-                        "extra_fields",
-                        "payment_commitment",
-                        "payment_commitment_summary",
-                        "payment_commitment_error",
-                        "payment_commitment_omitted",
-                    ] {
-                        obj.remove(key);
-                    }
-                } else if let ScreenedMessage::Allowed(ref a) = opening.screened {
-                    if let Some(ref extra) = a.fenced_extra_fields {
-                        obj.insert("extra_fields".to_string(), json!(extra));
-                    }
-                    if let Some(ref pc) = a.payment_commitment {
-                        obj.insert("payment_commitment".to_string(), pc.to_json_value());
-                    }
-                    if let Some(err) = a.payment_commitment_error {
-                        obj.insert("payment_commitment_error".to_string(), json!(err.as_str()));
-                    }
-                }
+                insert_opening_json(obj, opening);
             }
             let mut latest_expires_at_ms = None;
             if let Some(ref grp_id) = dm.group_id
@@ -1061,7 +1078,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 is_archived: bool,
                 is_muted: bool,
                 latest: Option<RenderedDmLatest>,
-                opening: Option<crate::cmd_dm_opening::RenderedDmOpening>,
+                opening: Option<DmOpening>,
             }
             let mut rendered_rows: Vec<RenderedDmListRow<'_>> = Vec::with_capacity(all_dms.len());
             for (dm, is_archived, is_muted) in &all_dms {
@@ -1080,8 +1097,8 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     None
                 };
                 let opening = decrypt_and_render_dm_opening_with_wallet(
-                    ctx.opts,
-                    &ctx.ks,
+                    &mut ctx,
+                    &mut signers,
                     dm,
                     post_decrypt_cfg.as_ref(),
                     None,
@@ -1208,7 +1225,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         a.payment_commitment.is_some() || a.payment_commitment_error.is_some()
                     });
                     if !latest_has_commitment
-                        && let Some(ref op) = opening
+                        && let Some(op) = opening.as_ref().and_then(DmOpening::as_shown)
                         && op.screened.as_allowed().is_some_and(|a| {
                             a.payment_commitment.is_some() || a.payment_commitment_error.is_some()
                         })
@@ -1216,7 +1233,10 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         op.screened
                             .push_commitment_line_only_to_text_builder(&mut out);
                     }
-                } else if let Some(opening) = opening {
+                } else if let Some(DmOpening::HeldBack(held)) = opening {
+                    let sender = format_typed_id(IdKind::Agent, held.sender);
+                    held.check.push_line(&mut out, &sender);
+                } else if let Some(DmOpening::Shown(opening)) = opening {
                     if !opening.pi_warnings.is_empty() || opening.quarantined {
                         out.header()
                             .lit("Opening | pi_suspected=")

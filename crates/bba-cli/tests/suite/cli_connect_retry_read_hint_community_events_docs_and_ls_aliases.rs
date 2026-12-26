@@ -13,6 +13,7 @@
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_with_key, sign_inbox_request};
 use bba_cli::client::BbaHttpClient;
 use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_crypto::{
@@ -591,7 +592,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         &ks_init.device.hpke_public_key,
         forged_ban_body.as_bytes(),
     )?;
-    let forged_dm_request = SealedInboxItemDto {
+    let mut forged_dm_request = SealedInboxItemDto {
         event_id: format_typed_id(IdKind::Event, 2003),
         lane: "dm".to_string(),
         silent: false,
@@ -610,6 +611,8 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         msg_id: None,
         sender_proof: None,
     };
+    let other_ks = sender_with_key(&other_agt, &other_dev, &mallory_signer);
+    sign_inbox_request(&other_ks, &mut forged_dm_request);
 
     // Genuine server-sealed alerts on their exact server lanes (`social` for welcome/member_joined,
     // `admin` for transfer_offer/ban), plus malformed and wrong-lane/missing-envelope_kind cases.

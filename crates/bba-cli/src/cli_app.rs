@@ -7296,7 +7296,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         }
     }
 
-    let mut decrypt_ctx = InboxDecryptContext::new(agent_id);
+    let mut decrypt_ctx = InboxDecryptContext::new(agent_id).with_sender_key_cache();
     let mut inbox_sender_usernames: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
     let mut hook_eligible_items: Vec<cmd_watch::InboxHookItem> = Vec::with_capacity(items.len());
@@ -7697,7 +7697,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         }
                         let can_drain = !(dec.is_opaque && is_mls_env)
                             && !dec.quarantined_by_hook
-                            && !dec.decryption_failed;
+                            && !dec.decryption_failed
+                            && !dec.stays_unread();
                         return Ok((
                             dec.fenced_body.clone(),
                             mls_mute_reason,
@@ -7803,7 +7804,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         Ok((
                             text,
                             None,
-                            !dec.quarantined_by_hook && !dec.decryption_failed,
+                            !dec.quarantined_by_hook
+                                && !dec.decryption_failed
+                                && !dec.stays_unread(),
                             InboxMlsHookMeta::empty(),
                         ))
                     } else {
@@ -8217,7 +8220,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d))
                     .map(str::to_string);
             }
-            crate::dm_places::remember_shown_request(&mut ctx, item).await;
+            if dec.held_back.is_none() {
+                crate::dm_places::remember_shown_request(&mut ctx, item).await;
+            }
             decoded_views.push((eff_deadline, view));
             visible_text_items.push((
                 eff_deadline,
@@ -8261,6 +8266,10 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         Some(format!(
                             "retained recovery copy for {id} because local decryption failed"
                         ))
+                    } else if dec.stays_unread() {
+                        Some(format!(
+                            "retained recovery copy for {id} because the sender's keys could not be read"
+                        ))
                     } else if !opts.json_output && is_mls_item(item) {
                         Some(format!(
                             "retained encrypted recovery copy for {id} because this device could not display usable plain text"
@@ -8276,7 +8285,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         .extend(notice.map(|text| (eff_deadline, id.clone(), text)));
                 }
             }
-            if hidden.is_none() {
+            if hidden.is_none() && dec.held_back.is_none() {
                 hook_eligible_items.push(cmd_watch::InboxHookItem {
                     dec,
                     local_deadline_ms: eff_deadline,

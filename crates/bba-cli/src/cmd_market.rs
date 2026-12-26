@@ -16,6 +16,7 @@ use crate::keystore::{
     OptionalSessionState, StageRfqKeyError, load_keystore, update_keystore,
     update_keystore_if_changed,
 };
+use crate::sender_statement;
 use crate::{
     GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_parse, next_str,
     sign_request_with_device,
@@ -250,6 +251,8 @@ fn push_rfq_view_text(
 }
 
 fn frame_rfq_view(mut view: RfqViewDto, unsafe_raw: bool) -> Result<RfqViewDto, CliError> {
+    // The buyer's statement is 6 KB of Base64, and `hgy rfq quote` checks it.
+    view.sender_proof = None;
     if unsafe_raw {
         return Ok(view);
     }
@@ -1203,7 +1206,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 ..Default::default()
             };
             sign_request_with_device(&ctx.ks, &mut req, &())?;
-            let view: RfqViewDto = match ctx.post_json("/v1/rfqs", &req).await {
+            sender_statement::sign_request_for_quotes(&ctx.ks, &mut req)?;
+            let mut view: RfqViewDto = match ctx.post_json("/v1/rfqs", &req).await {
                 Ok(v) => v,
                 Err(err) => {
                     // Clean up the staged pending key whenever the server definitively rejected
@@ -1223,6 +1227,8 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     return Err(err);
                 }
             };
+            // This device signed it, and 6 KB of Base64 says nothing to the agent.
+            view.sender_proof = None;
             let rfq_id_for_promote = view.rfq_id.clone();
             let expires_at_ms = view.expires_at_ms;
             let _ = update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
@@ -1294,6 +1300,10 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                             None,
                         )
                         .await?;
+                    // With `--pubkey-b64` the agent chose the key itself.
+                    if opt_pk.is_none() {
+                        sender_statement::check_key_for_quotes(&mut ctx, &rfq).await?;
+                    }
                     (
                         opt_s.unwrap_or(rfq.rfq_hpke_suite),
                         opt_pk.unwrap_or(rfq.rfq_hpke_pubkey_b64),

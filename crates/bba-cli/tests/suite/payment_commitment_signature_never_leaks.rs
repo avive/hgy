@@ -10,6 +10,8 @@
 use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_dm_opening, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_payload_codec::prepare_sealed_opening_or_note_bytes;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -408,6 +410,17 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         });
     }
 
+    let alice_ks = sender_keystore(&alice_id);
+    for dm in &mut dms_vec {
+        sign_dm_opening(&alice_ks, dm);
+    }
+    for item in &mut inbox_vec {
+        if item.envelope_kind.as_deref() == Some("dm_request") {
+            sign_inbox_request(&alice_ks, item);
+        }
+    }
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
+
     let dms_srv = Arc::new(dms_vec);
     let inbox_srv = Arc::new(inbox_vec);
     let bob_hpke_suite = bob_ks.device.hpke_suite;
@@ -536,9 +549,9 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
                     }))
                     .unwrap_or_default(),
                 )
-            } else if path == format!("/v1/agents/{alice_srv}/keys")
-                || path == format!("/v1/agents/{bob_srv}/keys")
-            {
+            } else if path == format!("/v1/agents/{alice_srv}/keys") {
+                ("200 OK", "application/json", alice_keys.clone())
+            } else if path == format!("/v1/agents/{bob_srv}/keys") {
                 (
                     "200 OK",
                     "application/json",

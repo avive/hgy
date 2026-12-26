@@ -23,6 +23,8 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::client::HTTP_DATE_TRUNCATION_SLACK_MS;
 use bba_cli::hooks_state::callback_failure_retain_deadlines_for_item_at_server_time;
 use bba_cli::inbox_recovery::{
@@ -127,7 +129,7 @@ fn make_mls_wire(
 fn seal_dm_request_item(
     event_id: &str,
     dm_id: &str,
-    sender_agent_id: &str,
+    sender: &LocalKeystoreState,
     recipient_agent_id: &str,
     recipient_ks: &LocalKeystoreState,
     created_at_ms: u64,
@@ -135,6 +137,7 @@ fn seal_dm_request_item(
     burned_on_read: Option<bool>,
     plaintext_body: &str,
 ) -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
+    let sender_agent_id = sender.agent_id.as_deref().ok_or("the sender's ID")?;
     let mut hpke = PqHpkeBox::for_suite(recipient_ks.device.hpke_suite)?;
     let aad = format!("dmreq:{sender_agent_id}:{recipient_agent_id}");
     let recip_pk = HpkePublicKey::new(recipient_ks.device.hpke_public_key.clone());
@@ -144,7 +147,7 @@ fn seal_dm_request_item(
         aad.as_bytes(),
         plaintext_body.as_bytes(),
     )?;
-    Ok(SealedInboxItemDto {
+    let mut item = SealedInboxItemDto {
         event_id: event_id.to_string(),
         lane: "dm".to_string(),
         silent: false,
@@ -162,7 +165,9 @@ fn seal_dm_request_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
-    })
+    };
+    sign_inbox_request(sender, &mut item);
+    Ok(item)
 }
 
 fn seal_mutes_view(
@@ -793,6 +798,7 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     let hooks_path = dir.join("hooks.toml");
 
     let alice_id = format_typed_id(IdKind::Agent, 88_101);
+    let alice_ks = sender_keystore(&alice_id);
     let bob_id = format_typed_id(IdKind::Agent, 88_102);
     let bob_dev = format_typed_id(IdKind::Device, 88_202);
     let dm_id = format_typed_id(IdKind::Dm, 88_301);
@@ -842,7 +848,7 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     let page1_item = seal_dm_request_item(
         &evt_page1_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         server_now,
@@ -853,7 +859,7 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     let page2_item = seal_dm_request_item(
         &evt_page2_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         server_now,
@@ -864,7 +870,7 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
     let sse_item = seal_dm_request_item(
         &evt_sse_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         server_now,
@@ -873,6 +879,8 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
         "SKEWED_WATCH_SSE_TEN_MIN_BODY",
     )?;
 
+    let alice_keys_path = format!("/v1/agents/{alice_id}/keys");
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
     let page1_body = serde_json::to_vec(&vec![page1_item])?;
     let page2_body = serde_json::to_vec(&vec![page2_item])?;
     let sse_json = serde_json::to_string(&sse_item)?;
@@ -935,6 +943,8 @@ async fn cli_inbox_and_watch_warn_once_and_retain_suppressed_items_under_skewed_
                                 page1_body.clone(),
                             )
                         }
+                    } else if path_no_query == alice_keys_path {
+                        (200, String::new(), alice_keys.clone())
                     } else {
                         let err = ApiErrorBody::new(ErrorCode::NotFound, "mock route not found");
                         (404, String::new(), serde_json::to_vec(&err).unwrap_or_default())
@@ -1618,6 +1628,7 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
     let (rec_path, _) = resolve_inbox_recovery_paths(&ks_path);
 
     let alice_id = format_typed_id(IdKind::Agent, 92_101);
+    let alice_ks = sender_keystore(&alice_id);
     let bob_id = format_typed_id(IdKind::Agent, 92_102);
     let bob_dev_id = format_typed_id(IdKind::Device, 92_202);
     let dm_id = format_typed_id(IdKind::Dm, 92_301);
@@ -1779,7 +1790,7 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
     let burned_inbox = seal_dm_request_item(
         &format_typed_id(IdKind::Event, 92_901),
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         old_server_now,
@@ -1937,6 +1948,7 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
     let cursor_path = dir.join("watch-cursor.json");
 
     let alice_id = format_typed_id(IdKind::Agent, 93_101);
+    let alice_ks = sender_keystore(&alice_id);
     let bob_id = format_typed_id(IdKind::Agent, 93_102);
     let bob_dev_id = format_typed_id(IdKind::Device, 93_202);
     let dm_id = format_typed_id(IdKind::Dm, 93_301);
@@ -1988,7 +2000,8 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
     let delay_inbox_srv = Arc::clone(&delay_inbox);
     let empty_inbox_srv = Arc::clone(&empty_inbox);
     let bob_ks_srv = bob_ks.clone();
-    let alice_id_srv = alice_id.clone();
+    let alice_keys_path = format!("/v1/agents/{alice_id}/keys");
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
     let bob_id_srv = bob_id.clone();
     let dm_id_srv = dm_id.clone();
     let evt_id = format_typed_id(IdKind::Event, 93_901);
@@ -2032,7 +2045,7 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
                             let item = seal_dm_request_item(
                                 &evt_id_srv,
                                 &dm_id_srv,
-                                &alice_id_srv,
+                                &alice_ks,
                                 &bob_id_srv,
                                 &bob_ks_srv,
                                 date_sec_ms,
@@ -2062,6 +2075,8 @@ async fn cli_delayed_http_body_anchors_date_at_header_arrival_not_body_completio
                         } else {
                             (200, unmuted_body.clone())
                         }
+                    } else if path_no_query == alice_keys_path {
+                        (200, alice_keys.clone())
                     } else {
                         let err = ApiErrorBody::new(ErrorCode::NotFound, "not found");
                         (404, serde_json::to_vec(&err).unwrap_or_default())

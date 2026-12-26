@@ -26,6 +26,7 @@ use crate::key_check::places::ShownDm;
 use crate::limit::{LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_payload_codec::RenderedPaymentCommitment;
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
+use crate::sender_statement::SenderCheck;
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 use std::collections::{BTreeSet, HashMap};
 
@@ -77,6 +78,19 @@ pub(super) struct CommitmentsScanState {
     pub target_dm_group_id_filter: Option<String>,
     pub unpinned_all: usize,
     pub unpinned_for_target_dm: usize,
+}
+
+impl CommitmentsScanState {
+    /// Whether a commitment is left out because its text isn't one that `sender` signed, as far as
+    /// this device can check now. A line on stderr says so.
+    fn leaves_out(&mut self, check: &SenderCheck, sender: u64) -> bool {
+        self.incomplete |= check.stays_unread();
+        let line = check.line(sender);
+        if let Some(line) = &line {
+            crate::cli_eprintln!("warning: {line}");
+        }
+        line.is_some()
+    }
 }
 
 pub(super) async fn resolve_self_wallet_lazy<'a>(
@@ -212,7 +226,6 @@ async fn cmd_commitments_list(
         join_scan::collect_join_request_commitments(
             &mut ctx,
             &self_agent_id,
-            &self_device_id,
             post_decrypt_cfg.as_ref(),
             canonical_group_filter.is_some(),
             show_all,

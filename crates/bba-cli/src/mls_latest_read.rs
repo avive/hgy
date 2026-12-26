@@ -9,9 +9,11 @@
 //! [`emit_and_finish_mls_read`] prints.
 
 use crate::client::CliError;
+use crate::cmd_dm_opening::opening_counts_as_read;
 use crate::cmd_inbox_unread::state::{dm_id_of_group, explicit_ack_raw, resolve_unread_cursor};
 use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
+use crate::key_check::signers::Signers;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::mls_chat::{
     ForegroundReadProofContext, LatestBacklogJsonMeta, MlsChatTarget, MlsIngestMode,
@@ -1016,8 +1018,7 @@ pub(crate) async fn run_mls_read_latest(
     if show_dm_opening {
         if is_unbootstrapped_opening_dm {
             if let Some(json_open) = opening_item_from_page0.take() {
-                if json_open["quarantined"].as_bool() != Some(true)
-                    && json_open["filtered"].as_bool() != Some(true)
+                if opening_counts_as_read(&json_open)
                     && let Some(ref d_id) = dm_id
                 {
                     dm_opening_rendered_dm_id = Some(d_id.clone());
@@ -1033,8 +1034,8 @@ pub(crate) async fn run_mls_read_latest(
             let self_wallet_ref = self_wallet.as_ref().map(|o| o.as_deref());
             if let Some(rendered_open) =
                 crate::cmd_dm_opening::decrypt_and_render_dm_opening_with_wallet(
-                    opts,
-                    &ctx.ks,
+                    &mut ctx,
+                    &mut Signers::default(),
                     dm_view,
                     post_decrypt_cfg.as_ref(),
                     filter_engine.as_ref(),
@@ -1045,8 +1046,7 @@ pub(crate) async fn run_mls_read_latest(
                 .await?
             {
                 let json_open = crate::cmd_dm_opening::dm_opening_to_json(&rendered_open);
-                if json_open["quarantined"].as_bool() != Some(true)
-                    && json_open["filtered"].as_bool() != Some(true)
+                if opening_counts_as_read(&json_open)
                     && let Some(ref d_id) = dm_id
                 {
                     dm_opening_rendered_dm_id = Some(d_id.clone());

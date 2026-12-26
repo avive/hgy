@@ -17,6 +17,8 @@
 use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::hgy_bin;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::hooks_state::{
     MAX_WATCH_DLQ_LINES, WatchDlqEntry, WatchDlqEntryKind, append_watch_dlq_entry,
     claim_watch_dlq_batch,
@@ -55,7 +57,7 @@ use tokio::task::JoinSet;
 fn seal_dm_request_item(
     event_id: &str,
     dm_id: &str,
-    sender_agent_id: &str,
+    sender: &LocalKeystoreState,
     recipient_agent_id: &str,
     recipient_ks: &LocalKeystoreState,
     created_at_ms: u64,
@@ -63,6 +65,7 @@ fn seal_dm_request_item(
     burned_on_read: Option<bool>,
     plaintext_body: &str,
 ) -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
+    let sender_agent_id = sender.agent_id.as_deref().ok_or("the sender's ID")?;
     let mut hpke = PqHpkeBox::for_suite(recipient_ks.device.hpke_suite)?;
     let aad = format!("dmreq:{sender_agent_id}:{recipient_agent_id}");
     let recip_pk = HpkePublicKey::new(recipient_ks.device.hpke_public_key.clone());
@@ -72,7 +75,7 @@ fn seal_dm_request_item(
         aad.as_bytes(),
         plaintext_body.as_bytes(),
     )?;
-    Ok(SealedInboxItemDto {
+    let mut item = SealedInboxItemDto {
         event_id: event_id.to_string(),
         lane: "dm".to_string(),
         silent: false,
@@ -90,7 +93,9 @@ fn seal_dm_request_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
-    })
+    };
+    sign_inbox_request(sender, &mut item);
+    Ok(item)
 }
 
 async fn start_mock_server(
@@ -469,6 +474,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     write_mode(&hooks_path, hooks_toml.as_bytes(), 0o600)?;
 
     let alice_id = format_typed_id(IdKind::Agent, 4101);
+    let alice_ks = sender_keystore(&alice_id);
     let bob_id = format_typed_id(IdKind::Agent, 4102);
     let bob_dev = format_typed_id(IdKind::Device, 5102);
     let alice_dev = format_typed_id(IdKind::Device, 5101);
@@ -562,7 +568,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     let rec_only_item = seal_dm_request_item(
         &evt_rec_only_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         base_now,
@@ -573,7 +579,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     let srv_dup_item = seal_dm_request_item(
         &evt_srv_dup_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         base_now,
@@ -584,7 +590,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     let ctrl_item = seal_dm_request_item(
         &evt_ctrl_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         base_now,
@@ -633,6 +639,10 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
         (200, serde_json::to_vec(&vec![srv_dup_item.clone()])?),
     );
     routes.insert("/v1/dms".to_string(), (200, dm_list_body));
+    routes.insert(
+        format!("/v1/agents/{alice_id}/keys"),
+        (200, serde_json::to_vec(&keys_answer(&alice_ks))?),
+    );
     routes.insert(format!("/v1/dms/{dm_id}/messages"), (200, b"[]".to_vec()));
     routes.insert(
         format!("/v1/groups/{chn_id}/mls/commits"),
@@ -874,7 +884,7 @@ async fn delayed_post_decrypt_hook_omits_expired_items_and_broken_stdout_preserv
     let keep_inbox_item = seal_dm_request_item(
         &keep_inbox_id,
         &dm_id,
-        &alice_id,
+        &alice_ks,
         &bob_id,
         &bob_ks,
         pipe_now,

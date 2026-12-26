@@ -12,6 +12,8 @@
 )]
 
 use super::files::TempDir;
+use super::sender_statements::{sender_keystore, sign_dm_opening};
+use super::shown_keys::keys_answer;
 use super::signed_rows::{stored_group_info, stored_message};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
@@ -1603,16 +1605,18 @@ pub fn make_group_meta_item(
     }
 }
 
-/// Seal an opening DM request body into a [`DmViewDto`] readable by `recipient_ks`.
+/// Seal an opening DM request body into a [`DmViewDto`] readable by `recipient_ks`, with the statement
+/// of `initiator_ks`.
 pub fn make_dm_view_with_sealed_opening(
     dm_id: &str,
-    initiator_id: &str,
+    initiator_ks: &LocalKeystoreState,
     recipient_ks: &LocalKeystoreState,
     status: DmStatus,
     group_id: Option<&str>,
     opening_body: &str,
     silent: bool,
 ) -> TestResult<DmViewDto> {
+    let initiator_id = initiator_ks.agent_id.as_deref().ok_or("missing agent_id")?;
     let recipient_id = recipient_ks.agent_id.as_deref().ok_or("missing agent_id")?;
     let recipient_dev_id = recipient_ks
         .device_id
@@ -1640,6 +1644,7 @@ pub fn make_dm_view_with_sealed_opening(
         ciphertext_b64: ct_b64,
     }];
     view.silent = silent;
+    sign_dm_opening(initiator_ks, &mut view);
     Ok(view)
 }
 
@@ -1649,6 +1654,7 @@ pub struct PreparedMlsGroupFixture {
     pub channel_id: String,
     pub group_id: Vec<u8>,
     pub snapshot: bba_crypto::PersistedMlsGroupSnapshot,
+    pub peer_ks: LocalKeystoreState,
     pub peer_keys: AgentDeviceKeysDto,
     pub messages: Vec<EncryptedGroupMessageViewDto>,
 }
@@ -1674,7 +1680,9 @@ pub fn prepare_two_party_mls_group_fixture(
     let self_did_raw = parse_typed_id(IdKind::Device, self_dev)?;
     let peer_aid_raw = parse_typed_id(IdKind::Agent, peer_agent_id)?;
     let peer_did_raw = parse_typed_id(IdKind::Device, peer_device_id)?;
-    let peer_signer = RootIdentity::generate()?;
+    let mut peer_ks = sender_keystore(peer_agent_id);
+    peer_ks.device_id = Some(peer_device_id.to_string());
+    let peer_signer = peer_ks.device_signer()?;
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
 
     let mut self_mls = MlsAgentClient::new_bound(self_aid_raw, self_did_raw, &self_signer)?;
@@ -1740,23 +1748,12 @@ pub fn prepare_two_party_mls_group_fixture(
             )?
         });
     }
-    let peer_keys = AgentDeviceKeysDto {
-        agent_id: peer_agent_id.to_string(),
-        root_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
-        active_devices: vec![PublicDeviceKeyDto {
-            device_id: peer_device_id.to_string(),
-            signing_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
-            hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-            hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
-            certificate: None,
-        }],
-        revoked_devices: Vec::new(),
-    };
     Ok(PreparedMlsGroupFixture {
         channel_id: channel_id.to_string(),
         group_id: gid,
         snapshot,
-        peer_keys,
+        peer_keys: keys_answer(&peer_ks),
+        peer_ks,
         messages: encrypted,
     })
 }

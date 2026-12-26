@@ -7,18 +7,24 @@ use crate::ctx::Ctx;
 use crate::dm_places::{NOTHING_SENT, refuse_changed_dm};
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::inbox_filter::InboxFilterEngine;
+use crate::key_check::signers::Signers;
 use crate::keystore::LocalKeystoreState;
 use crate::mls_chat::MlsChatTarget;
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
+use crate::sender_statement::{
+    OpenedText, SenderCheck, check_opened_text, json_stays_unread, push_held_back_line,
+};
 use crate::text_fence::{PeerFieldLabel, SanitizedPeerText, TextOutputBuilder};
 use crate::{GlobalOpts, keystore_err};
-use bba_crypto::open_dm_request;
+use bba_crypto::{SavedDeviceSealSignItem, open_dm_request};
 use bba_proto::{
-    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, b64_decode, parse_typed_id,
+    CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, b64_decode,
+    format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 /// Parsed lookup key accepted by DM commands that can target either a `dm_...` ID or an active
 /// DM's backing `grp_...` channel ID (as printed by `hgy dm list`).
@@ -45,6 +51,33 @@ pub(crate) fn parse_dm_or_channel_lookup(raw: &str) -> Result<DmLookupId<'_>, Cl
     }
 }
 
+/// The opening text of a DM as a command shows it.
+#[derive(Debug, Clone)]
+pub(crate) enum DmOpening {
+    Shown(Box<RenderedDmOpening>),
+    /// The sender's statement doesn't verify, or couldn't be checked now. Nothing of the text is
+    /// shown.
+    HeldBack(HeldBackDmOpening),
+}
+
+impl DmOpening {
+    pub(crate) fn as_shown(&self) -> Option<&RenderedDmOpening> {
+        match self {
+            Self::Shown(opening) => Some(opening),
+            Self::HeldBack(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct HeldBackDmOpening {
+    dm_id: String,
+    pub(crate) sender: u64,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    pub(crate) check: SenderCheck,
+}
+
 /// Decrypted, screened, and framed opening DM request payload (`bba-dm-request-v1` or `v3`
 /// sealed frame), ready for emission by `hgy dm list` or `hgy dm read`.
 #[derive(Debug, Clone)]
@@ -65,20 +98,23 @@ pub(crate) struct RenderedDmOpening {
 /// and `NonceFence`-wrap the opening PQ-HPKE message carried in `DmViewDto` when sealed to this
 /// device and still within TTL, using the signed-in agent's resolved `payable_x402_address` state
 /// so any attached `payment_commitment` populates `to_is_my_address`.
+///
+/// The sender's statement is checked right after the decryption. A text without a good one is held
+/// back before anything reads it, the filter and the owner's hook included.
 #[allow(
     clippy::too_many_arguments,
     reason = "renders encrypted DM opening with keystore, hooks, mute engine, filter flags, self wallet address, and timestamp"
 )]
 pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
-    opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
     dm: &DmViewDto,
     post_decrypt_cfg: Option<&PostDecryptHookConfig>,
     filter_engine: Option<&InboxFilterEngine>,
     include_filtered: bool,
     self_payable_x402_address: Option<Option<&str>>,
     now_ms: u64,
-) -> Result<Option<RenderedDmOpening>, CliError> {
+) -> Result<Option<DmOpening>, CliError> {
     if parse_typed_id(IdKind::Dm, &dm.dm_id).is_err() {
         return Ok(None);
     }
@@ -88,44 +124,32 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
     ) else {
         return Ok(None);
     };
-    let self_device_id = ks.device_id.as_deref().unwrap_or_default();
-    let matching_seal = dm
-        .device_seals
-        .iter()
-        .find(|s| s.device_id == self_device_id)
-        .map(|s| {
-            (
-                s.cipher_suite,
-                s.encapsulated_key_b64.as_str(),
-                s.ciphertext_b64.as_str(),
-            )
-        })
-        .or(
-            match (
-                dm.cipher_suite,
-                dm.encapsulated_key_b64.as_deref(),
-                dm.ciphertext_b64.as_deref(),
-            ) {
-                (Some(suite), Some(ek), Some(ct)) => Some((suite, ek, ct)),
-                _ => None,
-            },
-        );
-    let Some((suite, ek_b64, ct_b64)) = matching_seal else {
-        return Ok(None);
-    };
-    let (Ok(ek), Ok(ct)) = (b64_decode(ek_b64), b64_decode(ct_b64)) else {
+    let Some(copy) = OwnDmCopy::of(dm, ctx.ks.device_id.as_deref()) else {
         return Ok(None);
     };
     let Ok(plain) = open_dm_request(
         init_id,
         recip_id,
-        suite,
-        &ks.device.hpke_private_key,
-        &ek,
-        &ct,
-    ) else {
+        copy.suite,
+        &ctx.ks.device.hpke_private_key,
+        &copy.key,
+        &copy.text,
+    )
+    .map(Zeroizing::new) else {
         return Ok(None);
     };
+    let check = copy
+        .check_sender(ctx, signers, dm, (init_id, recip_id))
+        .await;
+    if !check.is_verified() {
+        return Ok(Some(DmOpening::HeldBack(HeldBackDmOpening {
+            dm_id: dm.dm_id.clone(),
+            sender: init_id,
+            created_at_ms: dm.created_at_ms,
+            expires_at_ms: dm.expires_at_ms,
+            check,
+        })));
+    }
     let fence_source = format!("{}:request", dm.dm_id);
     let rendered = render_inbound_sealed_opening_or_note(
         &dm.dm_id,
@@ -135,7 +159,7 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
             is_group_or_stream: false,
             self_payable_x402_address,
             now_secs: now_ms / 1_000,
-            unsafe_raw: opts.unsafe_raw,
+            unsafe_raw: ctx.opts.unsafe_raw,
         },
     )
     .map_err(|e| CliError::local(e.code, e.message))?;
@@ -156,13 +180,13 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
     let body = screened.primary_fenced_text().to_string();
     let quarantined = screened.is_quarantined();
     let initiator_verified_identity = match dm.initiator_verified_identity.as_ref() {
-        Some(mark) if !opts.unsafe_raw => Some(crate::cli_app::frame_verified_identity_mark(
+        Some(mark) if !ctx.opts.unsafe_raw => Some(crate::cli_app::frame_verified_identity_mark(
             &format!("{}:initiator_verified_identity", dm.dm_id),
             mark.clone(),
         )?),
         other => other.cloned(),
     };
-    Ok(Some(RenderedDmOpening {
+    Ok(Some(DmOpening::Shown(Box::new(RenderedDmOpening {
         dm_id: dm.dm_id.clone(),
         sender_agent_id: dm.initiator_agent_id.clone(),
         initiator_verified_identity,
@@ -173,17 +197,86 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
         quarantined,
         filter_reason,
         screened,
-    }))
+    }))))
 }
 
-/// Convert a [`RenderedDmOpening`] into the structured `opening_message` JSON object emitted by
+/// The sealed copy of an opening text that this device can open.
+pub(crate) struct OwnDmCopy {
+    /// 0 when the request had one envelope and no device copies.
+    device_id: u64,
+    pub(crate) suite: CipherSuiteId,
+    pub(crate) key: Vec<u8>,
+    pub(crate) text: Vec<u8>,
+}
+
+impl OwnDmCopy {
+    pub(crate) fn of(dm: &DmViewDto, own_device_id: Option<&str>) -> Option<Self> {
+        let sealed_here = dm
+            .device_seals
+            .iter()
+            .find(|seal| Some(seal.device_id.as_str()) == own_device_id);
+        let (device_id, suite, key, text) = match sealed_here {
+            Some(seal) => (
+                parse_typed_id(IdKind::Device, &seal.device_id).ok()?,
+                seal.cipher_suite,
+                &seal.encapsulated_key_b64,
+                &seal.ciphertext_b64,
+            ),
+            None => (
+                0,
+                dm.cipher_suite?,
+                dm.encapsulated_key_b64.as_ref()?,
+                dm.ciphertext_b64.as_ref()?,
+            ),
+        };
+        Some(Self {
+            device_id,
+            suite,
+            key: b64_decode(key).ok()?,
+            text: b64_decode(text).ok()?,
+        })
+    }
+
+    /// Check the statement of the DM's initiator about this copy.
+    pub(crate) async fn check_sender(
+        &self,
+        ctx: &mut Ctx<'_>,
+        signers: &mut Signers,
+        dm: &DmViewDto,
+        (initiator, recipient_agent_id): (u64, u64),
+    ) -> SenderCheck {
+        let opened = SavedDeviceSealSignItem {
+            device_id: self.device_id,
+            cipher_suite: self.suite,
+            encapsulated_key: &self.key,
+            ciphertext: &self.text,
+        };
+        let text = OpenedText::DmRequest { recipient_agent_id };
+        let statement = dm.sender_proof.as_ref();
+        check_opened_text(ctx, signers, statement, initiator, text, &opened).await
+    }
+}
+
+/// Whether a shown opening text counts as read. One that a hook or a filter took out doesn't, and
+/// one whose sender has to be checked again.
+pub(crate) fn opening_counts_as_read(opening: &Value) -> bool {
+    opening["quarantined"].as_bool() != Some(true)
+        && opening["filtered"].as_bool() != Some(true)
+        && !json_stays_unread(opening)
+}
+
+/// Convert a [`DmOpening`] into the structured `opening_message` JSON object emitted by
 /// `hgy dm read --json`.
-pub(crate) fn dm_opening_to_json(opening: &RenderedDmOpening) -> Value {
+pub(crate) fn dm_opening_to_json(opening: &DmOpening) -> Value {
+    let opening = match opening {
+        DmOpening::Shown(opening) => opening,
+        DmOpening::HeldBack(held) => return held_back_to_json(held),
+    };
     let mut obj = serde_json::Map::new();
     obj.insert("kind".into(), json!("dm_request"));
     obj.insert("dm_id".into(), json!(opening.dm_id));
     obj.insert("sender_agent_id".into(), json!(opening.sender_agent_id));
-    obj.insert("sender_verified".into(), Value::Null);
+    obj.insert("sender_verified".into(), json!(true));
     if let Some(ref vid) = opening.initiator_verified_identity {
         obj.insert("initiator_verified_identity".into(), json!(vid));
     }
@@ -197,6 +290,20 @@ pub(crate) fn dm_opening_to_json(opening: &RenderedDmOpening) -> Value {
         obj.insert("filtered".into(), json!(true));
         obj.insert("filter_reason".into(), json!(reason));
     }
+    Value::Object(obj)
+}
+
+fn held_back_to_json(held: &HeldBackDmOpening) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".into(), json!("dm_request"));
+    obj.insert("dm_id".into(), json!(held.dm_id));
+    obj.insert(
+        "sender_agent_id".into(),
+        json!(format_typed_id(IdKind::Agent, held.sender)),
+    );
+    held.check.insert_json(&mut obj, held.sender);
+    obj.insert("created_at_ms".into(), json!(held.created_at_ms));
+    obj.insert("expires_at_ms".into(), json!(held.expires_at_ms));
     Value::Object(obj)
 }
 
@@ -259,6 +366,11 @@ pub(crate) fn push_dm_opening_text(
         }
         h.finish();
     }
+    push_held_back_line(
+        out,
+        opening,
+        opening["sender_agent_id"].as_str().unwrap_or_default(),
+    );
     let body = opening["body"].as_str().unwrap_or("");
     if !body.is_empty() {
         out.push_converting_inner_fences(body);
@@ -537,8 +649,8 @@ pub(crate) async fn render_pending_dm_read(
         fetch_self_payable_x402_address_best_effort(client, ks).await
     };
     let rendered_opening = decrypt_and_render_dm_opening_with_wallet(
-        ctx.opts,
-        &ctx.ks,
+        &mut ctx,
+        &mut Signers::default(),
         dm,
         post_decrypt_cfg.as_ref(),
         filter_engine.as_ref(),
@@ -559,9 +671,7 @@ pub(crate) async fn render_pending_dm_read(
     } else {
         std::collections::HashMap::new()
     };
-    let clean_opening_rendered = opening.as_ref().is_some_and(|op| {
-        op["quarantined"].as_bool() != Some(true) && op["filtered"].as_bool() != Some(true)
-    });
+    let clean_opening_rendered = opening.as_ref().is_some_and(opening_counts_as_read);
     let stdout_ok = {
         use std::io::Write as _;
         let mut out_stream = std::io::stdout().lock();
@@ -585,15 +695,18 @@ pub(crate) async fn render_pending_dm_read(
             .is_ok()
         } else {
             let mut text_out = TextOutputBuilder::new(opts.unsafe_raw);
-            if let (Some(op), Some(ren_op)) = (opening.as_ref(), rendered_opening.as_ref()) {
+            let shown = rendered_opening.as_ref().and_then(DmOpening::as_shown);
+            if let (Some(op), Some(shown)) = (opening.as_ref(), shown) {
                 push_dm_opening_screened_text(
                     &mut text_out,
                     op,
-                    &ren_op.screened,
+                    &shown.screened,
                     Some(status_str),
                     &usernames,
                     opts.unsafe_raw,
                 );
+            } else if let Some(ref held_back) = opening {
+                push_dm_opening_text(&mut text_out, held_back, Some(status_str), &usernames);
             } else {
                 text_out
                     .header()

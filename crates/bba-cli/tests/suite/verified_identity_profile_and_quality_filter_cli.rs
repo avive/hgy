@@ -4,15 +4,18 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{seal_dm_request, seal_multi_device_personal_state};
 use bba_proto::{
     AgentExportPageDto, CipherSuiteId, DmListResponseDto, ExportSection, IdKind,
     PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto, QualityFilterConfig,
     QualityFilterLane, ReputationMetrics, SealedInboxItemDto, StandingTier,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -738,18 +741,19 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
         &recipient_dev_id,
     )?)?;
 
-    let seal_dm = |sender_raw: u64,
+    let seal_dm = |sender: &LocalKeystoreState,
                    text: &str,
                    evt_num: u64|
      -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
+        let sender_id = sender.agent_id.as_deref().ok_or("the sender's ID")?;
         let (ek, ct) = seal_dm_request(
-            sender_raw,
+            parse_typed_id(IdKind::Agent, sender_id)?,
             recipient_raw,
             recipient_ks.device.hpke_suite,
             &recipient_ks.device.hpke_public_key,
             text.as_bytes(),
         )?;
-        Ok(SealedInboxItemDto {
+        let mut item = SealedInboxItemDto {
             event_id: format_typed_id(IdKind::Event, evt_num),
             lane: "dm".to_string(),
             silent: false,
@@ -761,20 +765,24 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
             encapsulated_key_b64: b64_encode(&ek),
             ciphertext_b64: b64_encode(&ct),
             device_seals: Vec::new(),
-            dm_initiator_agent_id: Some(format_typed_id(IdKind::Agent, sender_raw)),
+            dm_initiator_agent_id: Some(sender_id.to_string()),
             dm_recipient_agent_id: Some(recipient_id.clone()),
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
             sender_proof: None,
-        })
+        };
+        sign_inbox_request(sender, &mut item);
+        Ok(item)
     };
 
     // Two DMs from stranger_verified (47 own + 5 verified = 52 Probationary) + one from stranger_plain (47).
+    let verified_ks = sender_keystore(&stranger_verified_id);
+    let plain_ks = sender_keystore(&stranger_plain_id);
     let inbox_items = vec![
-        seal_dm(stranger_verified_raw, "First DM from verified 52", 1)?,
-        seal_dm(stranger_verified_raw, "Second DM from verified 52", 2)?,
-        seal_dm(stranger_plain_raw, "Cold DM from unverified 47", 3)?,
+        seal_dm(&verified_ks, "First DM from verified 52", 1)?,
+        seal_dm(&verified_ks, "Second DM from verified 52", 2)?,
+        seal_dm(&plain_ks, "Cold DM from unverified 47", 3)?,
     ];
     let inbox_json = serde_json::to_string(&inbox_items)?;
 
@@ -838,11 +846,12 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
         dms: Vec::new(),
         next_cursor: None,
     })?;
-    let empty_keys = json!({
-        "agent_id": recipient_id,
-        "devices": []
-    })
-    .to_string();
+    let mut keys_by_path = HashMap::new();
+    for ks in [&verified_ks, &plain_ks] {
+        let keys = keys_answer(ks);
+        let path = format!("/v1/agents/{}/keys", keys.agent_id);
+        keys_by_path.insert(path, serde_json::to_string(&keys)?);
+    }
 
     let sv_path = format!("/v1/agents/{stranger_verified_id}");
     let sp_path = format!("/v1/agents/{stranger_plain_id}");
@@ -857,8 +866,8 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
             (200, empty_following.clone())
         } else if target.starts_with("/v1/dms") {
             (200, empty_dms.clone())
-        } else if target.ends_with("/keys") {
-            (200, empty_keys.clone())
+        } else if let Some(keys) = keys_by_path.get(target) {
+            (200, keys.clone())
         } else if target == sv_path {
             (200, prof_52.clone())
         } else if target == sp_path {

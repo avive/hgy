@@ -10,6 +10,7 @@ pub mod intercepting_proxy_double;
 pub mod market_relay_mock;
 pub mod owned_group;
 pub mod run;
+pub mod sender_statements;
 pub mod shown_keys;
 pub mod signed_rows;
 pub mod unread_mock_server;

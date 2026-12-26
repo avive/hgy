@@ -26,6 +26,8 @@ use crate::common::callback_capture::{CallbackCapture, json_lines_strict};
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::client::HTTP_DATE_TRUNCATION_SLACK_MS;
 use bba_cli::hooks_state::{
     WatchDlqEntry, callback_failure_retain_deadlines_for_item_at_server_time,
@@ -56,7 +58,7 @@ const MIN_MS: u64 = 60_000;
 fn seal_dm_request_item(
     event_id: &str,
     dm_id: &str,
-    sender_agent_id: &str,
+    sender: &LocalKeystoreState,
     recipient_agent_id: &str,
     recipient_ks: &LocalKeystoreState,
     created_at_ms: u64,
@@ -65,6 +67,7 @@ fn seal_dm_request_item(
     disappearing: Option<bool>,
     plaintext_body: &str,
 ) -> Result<SealedInboxItemDto, Box<dyn std::error::Error>> {
+    let sender_agent_id = sender.agent_id.as_deref().ok_or("the sender's ID")?;
     let mut hpke = PqHpkeBox::for_suite(recipient_ks.device.hpke_suite)?;
     let aad = format!("dmreq:{sender_agent_id}:{recipient_agent_id}");
     let recip_pk = HpkePublicKey::new(recipient_ks.device.hpke_public_key.clone());
@@ -74,7 +77,7 @@ fn seal_dm_request_item(
         aad.as_bytes(),
         plaintext_body.as_bytes(),
     )?;
-    Ok(SealedInboxItemDto {
+    let mut item = SealedInboxItemDto {
         event_id: event_id.to_string(),
         lane: "dm".to_string(),
         silent: false,
@@ -92,7 +95,9 @@ fn seal_dm_request_item(
         disappearing,
         msg_id: None,
         sender_proof: None,
-    })
+    };
+    sign_inbox_request(sender, &mut item);
+    Ok(item)
 }
 
 #[test]
@@ -371,6 +376,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
     )?;
 
     let alice_id = format_typed_id(IdKind::Agent, 99_101);
+    let alice_ks = sender_keystore(&alice_id);
     let bob_id = format_typed_id(IdKind::Agent, 99_102);
     let bob_dev_id = format_typed_id(IdKind::Device, 99_202);
     let mut bob_ks = LocalKeystoreState::generate("bob-r40-e2e").map_err(std::io::Error::other)?;
@@ -410,7 +416,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         seal_dm_request_item(
             &evt_inbox_disappearing,
             &dm_a,
-            &alice_id,
+            &alice_ks,
             &bob_id,
             &bob_ks,
             base_now,
@@ -422,7 +428,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         seal_dm_request_item(
             &evt_inbox_ordinary,
             &dm_b,
-            &alice_id,
+            &alice_ks,
             &bob_id,
             &bob_ks,
             base_now,
@@ -434,7 +440,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         seal_dm_request_item(
             &evt_inbox_zero_exp_disappearing,
             &dm_z,
-            &alice_id,
+            &alice_ks,
             &bob_id,
             &bob_ks,
             base_now,
@@ -448,7 +454,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         seal_dm_request_item(
             &evt_watch_disappearing,
             &dm_c,
-            &alice_id,
+            &alice_ks,
             &bob_id,
             &bob_ks,
             base_now,
@@ -460,7 +466,7 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         seal_dm_request_item(
             &evt_watch_ordinary,
             &dm_d,
-            &alice_id,
+            &alice_ks,
             &bob_id,
             &bob_ks,
             base_now,
@@ -471,6 +477,8 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
         )?,
     ];
 
+    let alice_keys_path = format!("/v1/agents/{alice_id}/keys");
+    let alice_keys = serde_json::to_vec(&keys_answer(&alice_ks))?;
     let inbox_json_bytes = Arc::new(serde_json::to_vec(&inbox_items)?);
     let sse_body = {
         let mut s = String::new();
@@ -526,6 +534,16 @@ async fn hgy_inbox_watch_and_replay_dlq_clamp_long_timer_disappearing_flag_end_t
                             "HTTP/1.1 200 OK\r\nDate: {fresh_date}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         );
                         let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.flush().await;
+                        continue;
+                    }
+                    if method == "GET" && path_no_query == alice_keys_path {
+                        let resp_head = format!(
+                            "HTTP/1.1 200 OK\r\nDate: {fresh_date}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            alice_keys.len()
+                        );
+                        let _ = stream.write_all(resp_head.as_bytes()).await;
+                        let _ = stream.write_all(&alice_keys).await;
                         let _ = stream.flush().await;
                         continue;
                     }

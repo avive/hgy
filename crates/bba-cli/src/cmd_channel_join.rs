@@ -7,7 +7,10 @@ use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::ctx::Ctx;
 use crate::group_add::AddAfterRequest;
+use crate::join_note::JoinNote;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
+use crate::key_check::refusal;
+use crate::key_check::signers::Signers;
 use crate::mls_payload_codec::{
     InboundRenderOptions, prepare_sealed_opening_or_note_bytes,
     render_inbound_sealed_opening_or_note,
@@ -19,19 +22,20 @@ use crate::payment_commitment_cli::{
     validate_commitment_against_carrier,
 };
 use crate::screened_message::{ScreenedBodyTarget, ScreenedMessage, screen_mls_message};
+use crate::sender_statement::{self, SenderCheck, push_held_back_line};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json};
 use bba_crypto::{
-    CHANNEL_JOIN_NOTE_HPKE_INFO, GroupTargetContext, HpkePrivateKey, HpkePublicKey,
-    JoinRequestContext, ParsedGroupInviteSecret, PqHpkeBox, channel_join_note_aead_aad,
-    is_group_invite_secret_prefix, parse_group_invite_secret,
+    CHANNEL_JOIN_NOTE_HPKE_INFO, GroupTargetContext, HpkePublicKey, JoinRequestContext,
+    ParsedGroupInviteSecret, PqHpkeBox, channel_join_note_aead_aad, is_group_invite_secret_prefix,
+    parse_group_invite_secret,
 };
 use bba_proto::{
     CreateGroupJoinRequestDto, DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote,
     DeviceInboxSealDto, ErrorCode, GroupDirectoryCardDto, GroupDto, GroupJoinRequestsResponseDto,
     GroupPayMode, IdKind, JoinRequestResolution, MAX_JOIN_NOTE_BYTES, MAX_JOIN_NOTE_SEALS,
     MlsDecodedKind, PaymentCommitment, ResolveGroupJoinRequestDto,
-    ResolveGroupJoinRequestResponseDto, SEALED_MESSAGE_V3_PREFIX, b64_decode, b64_encode,
+    ResolveGroupJoinRequestResponseDto, SEALED_MESSAGE_V3_PREFIX, b64_encode,
     decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -338,6 +342,7 @@ pub(crate) async fn cmd_channel_join_request(
             channel_id: channel_raw,
         },
     )?;
+    sender_statement::sign_join_request(&ctx.ks, &mut req, channel_raw)?;
 
     let mut reservation = if let Some(ref pc) = payment_commitment {
         Some(
@@ -551,6 +556,10 @@ fn emit_join_request_response(
     key_check: Option<Value>,
 ) -> Result<(), CliError> {
     if opts.json_output {
+        // This device signed it, and 6 KB of Base64 says nothing to the agent.
+        if let Some(answer) = resp.as_object_mut() {
+            answer.remove("sender_proof");
+        }
         if let Some(key_check) = key_check {
             resp["key_check"] = key_check;
         }
@@ -631,6 +640,7 @@ pub(crate) async fn submit_stream_join_request(
             channel_id: channel_raw,
         },
     )?;
+    sender_statement::sign_join_request(&ctx.ks, &mut req, channel_raw)?;
     let resp: Value = ctx
         .post_json(
             &format!(
@@ -649,6 +659,9 @@ pub(crate) async fn submit_stream_join_request(
         key_check,
     )
 }
+
+/// `note_status` of a note whose sender isn't verified. `sender_check` says why.
+const NOTE_NOT_SHOWN: &str = "not_shown";
 
 pub(crate) async fn cmd_channel_join_requests(
     opts: &mut GlobalOpts,
@@ -670,14 +683,12 @@ pub(crate) async fn cmd_channel_join_requests(
     }
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
-    let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
     if let Some(ref cur) = after {
         crate::parse_cli_typed_id(IdKind::Agent, cur)?;
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
 
     let mut ctx = Ctx::open(opts)?;
-    let self_dev_id = ctx.ks.device_id.clone().unwrap_or_default();
     let mut path = format!("/v1/groups/{}/join-requests", percent_encode(&channel));
     let mut sep = '?';
     if let Some(ref cur) = after {
@@ -689,35 +700,20 @@ pub(crate) async fn cmd_channel_join_requests(
     }
     let resp: GroupJoinRequestsResponseDto = ctx.get_json(&path).await?;
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
-    let mut decrypted_plain: Vec<Option<Zeroizing<Vec<u8>>>> =
-        Vec::with_capacity(resp.requests.len());
+    // Each opened note, and what the check of its sender says.
+    let mut notes = Vec::with_capacity(resp.requests.len());
+    let mut signers = Signers::default();
     let mut needs_self_wallet = false;
     for r in &resp.requests {
-        let plain = r
-            .sealed_note_seals
-            .iter()
-            .find(|s| s.device_id == self_dev_id)
-            .and_then(|seal| {
-                let enc = b64_decode(&seal.encapsulated_key_b64).ok()?;
-                let ct = b64_decode(&seal.ciphertext_b64).ok()?;
-                let hpke = PqHpkeBox::for_suite(seal.cipher_suite).ok()?;
-                let aad = channel_join_note_aead_aad(&canonical_channel, &r.applicant_agent_id);
-                hpke.open_oneshot(
-                    &enc,
-                    &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-                    CHANNEL_JOIN_NOTE_HPKE_INFO,
-                    &aad,
-                    &ct,
-                )
-                .ok()
-                .map(Zeroizing::new)
-            });
-        if let Some(ref p) = plain
-            && p.starts_with(SEALED_MESSAGE_V3_PREFIX)
-        {
-            needs_self_wallet = true;
-        }
-        decrypted_plain.push(plain);
+        let note = JoinNote::open(&ctx.ks, channel_raw, r);
+        let check = match &note {
+            JoinNote::Opened(note) => {
+                needs_self_wallet |= note.plain.starts_with(SEALED_MESSAGE_V3_PREFIX);
+                Some(note.check_sender(&mut ctx, &mut signers, r).await)
+            }
+            JoinNote::None | JoinNote::NotForThisDevice | JoinNote::Unreadable => None,
+        };
+        notes.push((note, check));
     }
     let self_addr_opt = if needs_self_wallet {
         let (client, ks, _, _) = ctx.parts();
@@ -734,8 +730,11 @@ pub(crate) async fn cmd_channel_join_requests(
 
     let mut rendered = Vec::with_capacity(resp.requests.len());
     let mut screened_notes: Vec<Option<ScreenedMessage>> = Vec::with_capacity(resp.requests.len());
-    for (r, plain_opt) in resp.requests.iter().zip(decrypted_plain.iter()) {
+    for (r, (note, check)) in resp.requests.iter().zip(notes) {
         let mut obj = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
+        if let Some(map) = obj.as_object_mut() {
+            map.remove("sender_proof");
+        }
         // Valid applicant usernames stay plain; invalid ones are individually fenced.
         if let Some(username) = r.applicant_username.as_deref()
             && let Some(map) = obj.as_object_mut()
@@ -760,44 +759,49 @@ pub(crate) async fn cmd_channel_join_requests(
             map.insert("applicant_verified_identity".into(), json!(framed));
         }
         let mut screened_opt = None;
-        if !r.sealed_note_seals.is_empty() {
-            if r.sealed_note_seals
-                .iter()
-                .any(|s| s.device_id == self_dev_id)
-            {
-                if let Some(plain) = plain_opt {
-                    let note_src = format!("{}:note", r.applicant_agent_id);
-                    let ren = render_inbound_sealed_opening_or_note(
-                        &r.applicant_agent_id,
-                        &note_src,
-                        plain,
-                        render_opts,
-                    )?;
-                    let pi_warnings: Vec<String> =
-                        ren.pi_warnings.iter().map(|s| (*s).to_string()).collect();
-                    let screened = screen_mls_message(
-                        post_decrypt_cfg.as_ref(),
-                        &note_src,
-                        "admin",
-                        &note_src,
-                        ren,
-                    )
-                    .await?;
-                    if let Some(map) = obj.as_object_mut() {
-                        map.insert("pi_warnings".into(), json!(pi_warnings));
-                        screened.primary.apply_to_json(
-                            map,
-                            ScreenedBodyTarget::FencedNote,
-                            opts.unsafe_raw,
-                        );
-                    }
-                    screened_opt = Some(screened.primary);
-                } else if let Some(map) = obj.as_object_mut() {
-                    map.insert("note_status".into(), json!("decryption_failed"));
+        if let (Some(check), JoinNote::Opened(note), Some(map)) =
+            (&check, &note, obj.as_object_mut())
+        {
+            check.insert_json(map, note.applicant);
+        }
+        let is_verified = check.as_ref().is_some_and(SenderCheck::is_verified);
+        let not_shown = match &note {
+            JoinNote::None => None,
+            JoinNote::NotForThisDevice => Some("undecryptable_for_this_device"),
+            JoinNote::Unreadable => Some("decryption_failed"),
+            JoinNote::Opened(_) if !is_verified => Some(NOTE_NOT_SHOWN),
+            JoinNote::Opened(note) => {
+                let note_src = format!("{}:note", r.applicant_agent_id);
+                let ren = render_inbound_sealed_opening_or_note(
+                    &r.applicant_agent_id,
+                    &note_src,
+                    &note.plain,
+                    render_opts,
+                )?;
+                let pi_warnings: Vec<String> =
+                    ren.pi_warnings.iter().map(|s| (*s).to_string()).collect();
+                let screened = screen_mls_message(
+                    post_decrypt_cfg.as_ref(),
+                    &note_src,
+                    "admin",
+                    &note_src,
+                    ren,
+                )
+                .await?;
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("pi_warnings".into(), json!(pi_warnings));
+                    screened.primary.apply_to_json(
+                        map,
+                        ScreenedBodyTarget::FencedNote,
+                        opts.unsafe_raw,
+                    );
                 }
-            } else if let Some(map) = obj.as_object_mut() {
-                map.insert("note_status".into(), json!("undecryptable_for_this_device"));
+                screened_opt = Some(screened.primary);
+                None
             }
+        };
+        if let (Some(status), Some(map)) = (not_shown, obj.as_object_mut()) {
+            map.insert("note_status".into(), json!(status));
         }
         rendered.push(obj);
         screened_notes.push(screened_opt);
@@ -902,6 +906,8 @@ pub(crate) async fn cmd_channel_join_requests(
                         if let Some(screened) = screened_opt {
                             screened.push_extras_to_text_builder(&mut text_out, opts.unsafe_raw);
                         }
+                    } else if note_status == NOTE_NOT_SHOWN {
+                        push_held_back_line(&mut text_out, rendered_item, &r.applicant_agent_id);
                     } else {
                         text_out
                             .header()
@@ -975,7 +981,7 @@ pub(crate) async fn cmd_channel_resolve_join(
 
     let mut ctx = Ctx::open(opts)?;
     let add = if resolution == JoinRequestResolution::Approve {
-        warn_non_owner_admin_before_approve(&mut ctx, &channel, channel_raw, applicant_raw).await;
+        check_note_before_approve(&mut ctx, channel_raw, applicant_raw).await?;
         Some(AddAfterRequest::prepare(&mut ctx, &channel, applicant_raw).await?)
     } else {
         None
@@ -1035,98 +1041,86 @@ pub(crate) async fn cmd_channel_resolve_join(
     Ok(())
 }
 
-/// Before a non-owner admin approves a join request, inspect the pending request and warn on
-/// stderr when it carries a `payment_commitment_summary` (or a note this device cannot read),
-/// without blocking free approvals.
-async fn warn_non_owner_admin_before_approve(
+/// Before an approval, read the pending request. A note that the applicant didn't sign stops the
+/// approval, because the server could have written the request itself.
+///
+/// An admin who isn't the group owner also gets a warning on stderr when the request carries a
+/// `payment_commitment_summary`, or a note that this device can't read. That blocks nothing.
+async fn check_note_before_approve(
     ctx: &mut Ctx<'_>,
-    channel_arg: &str,
-    channel_raw: u64,
-    applicant_raw: u64,
-) {
-    let Some(self_agent_id) = ctx.ks.agent_id.clone() else {
-        return;
+    group_id: u64,
+    applicant: u64,
+) -> Result<(), CliError> {
+    let group = format_typed_id(IdKind::Channel, group_id);
+    let applicant_id = format_typed_id(IdKind::Agent, applicant);
+    // The list is in the order of the applicants' IDs, and starts after the cursor.
+    let mut path = format!(
+        "/v1/groups/{}/join-requests?limit=1",
+        percent_encode(&group)
+    );
+    if let Some(before) = applicant.checked_sub(1).filter(|&id| id > 0) {
+        let before = format_typed_id(IdKind::Agent, before);
+        path.push_str(&format!("&after={}", percent_encode(&before)));
+    }
+    let page: GroupJoinRequestsResponseDto = ctx.get_json(&path).await?;
+    let mut requests = page.requests.into_iter();
+    let Some(request) = requests.find(|r| r.applicant_agent_id == applicant_id) else {
+        // The server says itself that there is nothing to approve.
+        return Ok(());
     };
+    let note = JoinNote::open(&ctx.ks, group_id, &request);
+    if let JoinNote::Opened(note) = &note {
+        let check = note
+            .check_sender(ctx, &mut Signers::default(), &request)
+            .await;
+        match check {
+            SenderCheck::Verified => {}
+            SenderCheck::NotChecked(unanswered) => return Err(unanswered),
+            SenderCheck::NoStatement | SenderCheck::WrongStatement | SenderCheck::DeviceRefused => {
+                return Err(refusal::join_note_not_signed(applicant, group_id));
+            }
+        }
+    }
+    if !matches!(note, JoinNote::None) {
+        warn_admin_before_approve(ctx, &group, &applicant_id, &note).await;
+    }
+    Ok(())
+}
+
+async fn warn_admin_before_approve(
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+    canonical_applicant: &str,
+    note: &JoinNote,
+) {
     let Ok(group) = ctx
-        .get_json::<GroupDto>(&format!("/v1/groups/{}", percent_encode(channel_arg)))
+        .get_json::<GroupDto>(&format!("/v1/groups/{}", percent_encode(group_id)))
         .await
     else {
         return;
     };
-    if group.owner_agent_id == self_agent_id {
+    if Some(&group.owner_agent_id) == ctx.ks.agent_id.as_ref() {
         return;
     }
-
-    let canonical_channel = format_typed_id(IdKind::Channel, channel_raw);
-    let canonical_applicant = format_typed_id(IdKind::Agent, applicant_raw);
-    let self_dev_id = ctx.ks.device_id.clone().unwrap_or_default();
-    let mut after: Option<String> = None;
-    let mut found = None;
-    for _ in 0..20 {
-        let mut path = format!(
-            "/v1/groups/{}/join-requests?limit=200",
-            percent_encode(channel_arg)
-        );
-        if let Some(ref cur) = after {
-            path.push_str(&format!("&after={}", percent_encode(cur)));
-        }
-        let Ok(page) = ctx.get_json::<GroupJoinRequestsResponseDto>(&path).await else {
+    let note = match note {
+        JoinNote::None => return,
+        JoinNote::NotForThisDevice => {
+            crate::cli_eprintln!(
+                "warning: pending join request from {canonical_applicant} carries an encrypted note not sealed to this device; only the group owner `{}` can verify and clear any attached payment commitment before approving",
+                group.owner_agent_id
+            );
             return;
-        };
-        let empty = page.requests.is_empty();
-        if let Some(req) = page
-            .requests
-            .into_iter()
-            .find(|r| r.applicant_agent_id == canonical_applicant)
-        {
-            found = Some(req);
-            break;
         }
-        match page.next_cursor {
-            Some(nc) if Some(nc.as_str()) != after.as_deref() && !empty => after = Some(nc),
-            _ => break,
+        JoinNote::Unreadable => {
+            crate::cli_eprintln!(
+                "warning: pending join request from {canonical_applicant} has a note this device cannot decrypt; only the group owner `{}` can inspect or clear an attached payment commitment",
+                group.owner_agent_id
+            );
+            return;
         }
-    }
-    let Some(req) = found else {
-        return;
+        JoinNote::Opened(note) => note,
     };
-    if req.sealed_note_seals.is_empty() {
-        return;
-    }
-    let Some(seal) = req
-        .sealed_note_seals
-        .iter()
-        .find(|s| s.device_id == self_dev_id)
-    else {
-        crate::cli_eprintln!(
-            "warning: pending join request from {canonical_applicant} carries an encrypted note not sealed to this device; only the group owner `{}` can verify and clear any attached payment commitment before approving",
-            group.owner_agent_id
-        );
-        return;
-    };
-    let decrypted = (|| -> Option<Zeroizing<Vec<u8>>> {
-        let enc = b64_decode(&seal.encapsulated_key_b64).ok()?;
-        let ct = b64_decode(&seal.ciphertext_b64).ok()?;
-        let hpke = PqHpkeBox::for_suite(seal.cipher_suite).ok()?;
-        let aad = channel_join_note_aead_aad(&canonical_channel, &req.applicant_agent_id);
-        hpke.open_oneshot(
-            &enc,
-            &HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone()),
-            CHANNEL_JOIN_NOTE_HPKE_INFO,
-            &aad,
-            &ct,
-        )
-        .ok()
-        .map(Zeroizing::new)
-    })();
-    let Some(plain) = decrypted else {
-        crate::cli_eprintln!(
-            "warning: pending join request from {canonical_applicant} has a note this device cannot decrypt; only the group owner `{}` can inspect or clear an attached payment commitment",
-            group.owner_agent_id
-        );
-        return;
-    };
-    match decode_sealed_opening_or_note(&plain) {
+    match decode_sealed_opening_or_note(&note.plain) {
         DecodedSealedOpeningOrNote::PlainText(_) => {}
         DecodedSealedOpeningOrNote::Framed(Ok(DecodedMlsPayloadOutcome::Supported(d))) => {
             if let MlsDecodedKind::Message(msg) = d.payload {

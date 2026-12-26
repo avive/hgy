@@ -312,8 +312,8 @@ pub(crate) async fn read_request_before_accept(
     .await?;
     let dm_id = format_typed_id(IdKind::Dm, dm_raw);
     if let Some(peer) = known {
-        // `hgy watch` and the text of `hgy inbox --unread` show a request without its agent. The
-        // answer in `--json` names it.
+        // The text of `hgy inbox --unread` shows a request without its agent. The answer in
+        // `--json` names it.
         return Ok((!ctx.opts.json_output).then(|| {
             let peer = format_typed_id(IdKind::Agent, peer);
             format!("`{dm_id}` is a DM with `{peer}`.")

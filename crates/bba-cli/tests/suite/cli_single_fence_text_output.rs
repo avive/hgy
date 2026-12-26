@@ -20,6 +20,8 @@ use crate::common::fence::assert_fenced_lines;
 use crate::common::files::{now_unix_ms, temp_dir};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::shown_keys::keys_answer;
 use crate::common::signed_rows::{signed_by, stored_living_doc};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -1610,7 +1612,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
     )?;
 
     let now_ms = now_unix_ms();
-    let dm_item = bba_proto::SealedInboxItemDto {
+    let mut dm_item = bba_proto::SealedInboxItemDto {
         event_id: "evt_bad=1".to_string(),
         lane: "dm".to_string(),
         silent: false,
@@ -1648,6 +1650,10 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         msg_id: None,
         sender_proof: None,
     };
+    let peer_ks = sender_keystore(&peer_agent_id);
+    sign_inbox_request(&peer_ks, &mut dm_item);
+    let peer_keys_path = format!("/v1/agents/{peer_agent_id}/keys");
+    let peer_keys_body = serde_json::to_string(&keys_answer(&peer_ks))?;
     let dm_body = serde_json::to_string(&vec![dm_item])?;
     let market_body = serde_json::to_string(&vec![market_item])?;
     let key_packages_body = json!({
@@ -1662,6 +1668,8 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
             (200, market_body.clone())
         } else if path.starts_with("/v1/inbox") {
             (200, dm_body.clone())
+        } else if path == peer_keys_path {
+            (200, peer_keys_body.clone())
         } else if path.starts_with("/v1/mls/key-packages") {
             (200, key_packages_body.clone())
         } else {

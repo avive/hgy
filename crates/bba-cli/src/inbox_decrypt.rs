@@ -20,11 +20,13 @@ use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::screened_message::{
     ScreenedBodyTarget, ScreenedMessage, ScreenedOutcome, screen_mls_message,
 };
+use crate::sender_statement::{OpenedText, SenderCheck, check_opened_text};
 use crate::stream_places::{NO_POST, is_no_post};
 use bba_crypto::{
     CryptoError, HpkePrivateKey, MlsGroup, PqHpkeBox, SCHEDULED_DM_EXPORTER_MAGIC_V2,
-    canonical_inner_market_payload_bytes, id_hash32, inspect_private_application_message_header,
-    open_dm_request, open_sealed_inbox_alert, saved_message_aead_aad, verify_ml_dsa_87,
+    SavedDeviceSealSignItem, canonical_inner_market_payload_bytes, id_hash32,
+    inspect_private_application_message_header, open_dm_request, open_sealed_inbox_alert,
+    saved_message_aead_aad, verify_ml_dsa_87,
 };
 use bba_proto::{
     CipherSuiteId, DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote, DmListResponseDto,
@@ -300,6 +302,10 @@ pub struct DecryptedInboxItem {
     /// The text is signed, by a device that this device doesn't accept. `sender_verified` is then
     /// `false`.
     pub refused_signer: Option<RefusedSigner>,
+    /// The agent that the server names as the sender of a DM request, and why its statement doesn't
+    /// count now. Nothing of the text is here then: no body, no hook ran on it, and no next step is
+    /// offered.
+    pub(crate) held_back: Option<(u64, SenderCheck)>,
     /// Populated when inner sender verification could not complete because
     /// `GET /v1/agents/{id}/keys` failed due to a transient/unavailable error (such as
     /// `429 RATE_LIMITED`, `5xx`, or a transport/timeout failure). Always `None` when
@@ -338,6 +344,18 @@ pub struct DecryptedInboxItem {
 }
 
 impl DecryptedInboxItem {
+    /// The line in place of the text of a DM request that is held back.
+    pub(crate) fn held_back_line(&self) -> Option<String> {
+        let (sender, check) = self.held_back.as_ref()?;
+        check.line(*sender)
+    }
+
+    /// Whether a later read can still show the text of a DM request that is held back.
+    pub(crate) fn stays_unread(&self) -> bool {
+        let held_back = self.held_back.as_ref();
+        held_back.is_some_and(|(_, check)| check.stays_unread())
+    }
+
     pub(crate) fn sender_marks(&self) -> SenderMarks {
         SenderMarks {
             agent_changed: self.agent_changed,
@@ -490,10 +508,9 @@ impl InboxDecryptContext {
         }
     }
 
-    /// Enable per-read caching of `GET /v1/agents/{id}/keys` responses for the lifetime of this
-    /// context so a multi-message backlog from one sender performs a single key lookup. Only
-    /// definite successes and permanent `404` misses are cached; transient lookup errors are
-    /// never cached.
+    /// Ask for the keys of each sender once in the lifetime of this context, for a command that
+    /// reads one page and ends. A sender whose keys the server didn't give stays unchecked for all of
+    /// its items. `hgy watch` asks again for every item, because it runs for weeks.
     pub fn with_sender_key_cache(mut self) -> Self {
         self.cache_sender_keys = true;
         self
@@ -513,6 +530,11 @@ impl InboxDecryptContext {
         let my_device_id = ctx.ks.device_id.as_deref();
         let matched_device_seal =
             my_device_id.is_some_and(|did| item.device_seals.iter().any(|s| s.device_id == did));
+        // 0 stands for a request with one envelope and no device copies.
+        let sealed_device_id = my_device_id
+            .filter(|_| matched_device_seal)
+            .and_then(|id| parse_typed_id(IdKind::Device, id).ok())
+            .unwrap_or_default();
         // Prefer this device's dedicated per-device PQ-HPKE seal when present,
         // falling back to the primary top-level sealed payload.
         let (suite, enc_b64, ct_b64) = my_device_id
@@ -536,6 +558,7 @@ impl InboxDecryptContext {
         let mut sender_username: Option<String> = None;
         let mut sender_verified: Option<bool> = None;
         let mut refused_signer: Option<RefusedSigner> = None;
+        let mut held_back: Option<(u64, SenderCheck)> = None;
         let mut sender_key_lookup_error: Option<CliError> = None;
         let mut decryption_failed = false;
         let mut decryption_error: Option<&'static str> = None;
@@ -563,6 +586,7 @@ impl InboxDecryptContext {
                 (item.envelope_kind.as_deref(), item.context_id.as_deref()),
                 (Some("dm_request"), Some(_))
             );
+            let mut dm_agents: Option<(u64, u64)> = None;
             let mut attempted_device_hpke_open = false;
             let open_res = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
                 (Some("rfq_quote"), Some(rfq_id)) => {
@@ -717,6 +741,7 @@ impl InboxDecryptContext {
                         });
                     if let Some((init_id, recip_id)) = direct_pair {
                         attempted_device_hpke_open = true;
+                        dm_agents = direct_pair;
                         sender_agent_id = Some(format_typed_id(IdKind::Agent, init_id));
                         open_dm_request(
                             init_id,
@@ -747,7 +772,25 @@ impl InboxDecryptContext {
                     )
                 }
             };
+            if let (Ok(_), Some(agents)) = (&open_res, dm_agents) {
+                let copy = SavedDeviceSealSignItem {
+                    device_id: sealed_device_id,
+                    cipher_suite: suite,
+                    encapsulated_key: &enc,
+                    ciphertext: &ct,
+                };
+                let check = self.check_dm_sender(ctx, item, agents, &copy).await;
+                sender_verified = Some(check.is_verified());
+                held_back = (!check.is_verified()).then_some((agents.0, check));
+            }
             match open_res {
+                Ok(_) if held_back.is_some() => (
+                    None,
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    Some((String::new(), false)),
+                ),
                 Ok(plain) if is_dm_request => {
                     let plain = Zeroizing::new(plain);
                     let sealed_decoded = decode_sealed_opening_or_note(&plain);
@@ -953,6 +996,7 @@ impl InboxDecryptContext {
             sender_username,
             sender_verified,
             refused_signer,
+            held_back,
             sender_key_lookup_error,
             pi_warnings,
             sanitized_body: decrypted_text,
@@ -967,6 +1011,22 @@ impl InboxDecryptContext {
             off_platform,
             agent_changed,
         })
+    }
+
+    /// Check the statement of a DM request's sender about the copy that this device opened.
+    async fn check_dm_sender(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        item: &SealedInboxItemDto,
+        (sender, recipient_agent_id): (u64, u64),
+        opened: &SavedDeviceSealSignItem<'_>,
+    ) -> SenderCheck {
+        if !self.cache_sender_keys {
+            self.signers = Signers::default();
+        }
+        let text = OpenedText::DmRequest { recipient_agent_id };
+        let statement = item.sender_proof.as_ref();
+        check_opened_text(ctx, &mut self.signers, statement, sender, text, opened).await
     }
 
     /// Best-effort cached username resolution for a cryptographically verified `rfq_quote` sender
@@ -1278,7 +1338,7 @@ impl InboxDecryptContext {
                 .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Dm, id))
             {
                 obj.insert("dm_id".to_string(), json!(ctx_id));
-                if burned {
+                if burned || dec.held_back.is_some() {
                     obj.remove("next_command");
                 } else {
                     let cmd = format!("hgy dm read {ctx_id}");
@@ -1446,9 +1506,10 @@ impl InboxDecryptContext {
 
     /// Format a plain-text display representation for a decrypted non-opaque inbox item, adding a
     /// trusted single-line metadata header outside `NonceFence` for `market`-lane items
-    /// (`listing_relay`, `rfq_quote`, and server-sealed market alerts) and `dm_request` items so
-    /// agents can act on `event_id`, `context_id`, and verified `sender_agent_id` without passing
-    /// `--json`. Unverified peer strings are never printed outside `NonceFence`.
+    /// (`listing_relay`, `rfq_quote`, and server-sealed market alerts) so agents can act on
+    /// `event_id`, `context_id`, and verified `sender_agent_id` without passing `--json`.
+    /// Unverified peer strings are never printed outside `NonceFence`. A `dm_request` item has
+    /// [`Self::format_dm_request_inbox_text`].
     #[must_use]
     pub fn format_decrypted_inbox_text(
         item: &SealedInboxItemDto,
@@ -1566,26 +1627,6 @@ impl InboxDecryptContext {
                     None => format!(
                         "[rfq_quote] {target_part}event={event_id} sender=unverified verified=false{refused} ts={ts}{pi_suffix}"
                     ),
-                }
-            }
-            Some("dm_request") => {
-                let sender_part = dec
-                    .sender_agent_id
-                    .as_deref()
-                    .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id))
-                    .map(|id| format!("sender={id} "))
-                    .unwrap_or_default();
-                match item.context_id.as_deref() {
-                    Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => format!(
-                        "[dm_request] dm={ctx} event={event_id} {sender_part}ts={ts}{pi_suffix} — read/accept with `hgy dm read {ctx}`"
-                    ),
-                    Some(ctx) => format!(
-                        "[dm_request] context={} event={event_id} {sender_part}ts={ts}{pi_suffix}",
-                        crate::text_fence::plain_any_typed_id(ctx)
-                    ),
-                    None => {
-                        format!("[dm_request] event={event_id} {sender_part}ts={ts}{pi_suffix}")
-                    }
                 }
             }
             _ if item.lane == "market" => {
@@ -2620,9 +2661,16 @@ impl InboxDecryptContext {
             None => String::new(),
         };
         let header = match item.context_id.as_deref() {
-            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => format!(
-                "[dm_request] dm={ctx} event={event_id} {sender_part}ts={ts}{pi_suffix} — read/accept with `hgy dm read {ctx}`"
-            ),
+            Some(ctx) if crate::text_fence::is_safe_typed_id(IdKind::Dm, ctx) => {
+                let next = if dec.held_back.is_some() {
+                    String::new()
+                } else {
+                    format!(" — read/accept with `hgy dm read {ctx}`")
+                };
+                format!(
+                    "[dm_request] dm={ctx} event={event_id} {sender_part}ts={ts}{pi_suffix}{next}"
+                )
+            }
             Some(ctx) => format!(
                 "[dm_request] context={} event={event_id} {sender_part}ts={ts}{pi_suffix}",
                 crate::text_fence::plain_any_typed_id(ctx)
@@ -2632,6 +2680,10 @@ impl InboxDecryptContext {
         let mut lines = vec![header];
         if dec.agent_changed {
             lines.push(refusal::AGENT_CHANGED_ROW.to_string());
+        }
+        if let Some(line) = dec.held_back_line() {
+            lines.push(line);
+            return lines.join("\n");
         }
         lines.push(dec.fenced_body.clone());
         if let Some(ScreenedMessage::Allowed(ref a)) = dec.screened {
@@ -4131,8 +4183,8 @@ pub fn decrypted_item_to_inbox_json(
         welcome_parse,
         crate::welcome_display::ParsedSignupWelcomeEvent::Malformed
     );
-    let fenced_opt =
-        (!dec.is_opaque && !suppress_malformed_welcome).then(|| dec.fenced_body.clone());
+    let has_text = !dec.is_opaque && !suppress_malformed_welcome && dec.held_back.is_none();
+    let fenced_opt = has_text.then(|| dec.fenced_body.clone());
     // Omit raw unfenced `decrypted` duplicate from JSON output unless `--unsafe-raw` is set.
     // For opaque envelopes the CLI does not decrypt locally (such as `mls_channel` DM or
     // private-channel ciphertexts, which the server may burn immediately on read when
@@ -4152,6 +4204,11 @@ pub fn decrypted_item_to_inbox_json(
     });
     if let Some(ref signer) = dec.refused_signer {
         signer.insert_json(&mut entry);
+    }
+    if let Some((sender, ref check)) = dec.held_back
+        && let Some(obj) = entry.as_object_mut()
+    {
+        check.insert_json(obj, sender);
     }
     crate::off_platform_notice::insert_json(&mut entry, &dec.off_platform);
     if dec.agent_changed

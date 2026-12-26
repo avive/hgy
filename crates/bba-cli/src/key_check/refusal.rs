@@ -17,6 +17,8 @@ pub(crate) enum KeyCheckReason {
     IdentityMismatch,
     CodeMismatch,
     DnsMismatch,
+    RfqKeyNotSigned,
+    JoinNoteNotSigned,
 }
 
 impl KeyCheckReason {
@@ -31,6 +33,8 @@ impl KeyCheckReason {
             Self::IdentityMismatch => "identity_mismatch",
             Self::CodeMismatch => "code_mismatch",
             Self::DnsMismatch => "dns_mismatch",
+            Self::RfqKeyNotSigned => "rfq_key_not_signed",
+            Self::JoinNoteNotSigned => "join_note_not_signed",
         }
     }
 }
@@ -165,6 +169,28 @@ pub(crate) fn unverified_device_in_dm((agent_id, device_id): (u64, u64)) -> CliE
             "Tell your owner. The DM sends again when `{agent}` certifies or revokes that device. Reading still works."
         ),
     )
+}
+
+/// The key that the server shows for a request for quotes has no valid signature of its buyer.
+pub(crate) fn rfq_key_not_signed(rfq_id: u64, buyer: u64) -> CliError {
+    let rfq = format_typed_id(IdKind::Rfq, rfq_id);
+    let message = format!(
+        "The key for quotes on `{rfq}` is not one that its buyer `{}` signed. Nothing was sent.",
+        format_typed_id(IdKind::Agent, buyer)
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::RfqKeyNotSigned, &rfq, message, hint)
+}
+
+/// The note of a join request has no valid signature of the agent that the server names for it.
+pub(crate) fn join_note_not_signed(applicant: u64, group_id: u64) -> CliError {
+    let applicant = format_typed_id(IdKind::Agent, applicant);
+    let message = format!(
+        "hg shows a request from `{applicant}` to join `{}`, and its note has no valid signature of that agent. Nothing was approved.",
+        format_typed_id(IdKind::Channel, group_id)
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::JoinNoteNotSigned, &applicant, message, hint)
 }
 
 /// What a DM that doesn't fit says in a list, where the other DMs are shown as always.
