@@ -11,7 +11,8 @@ use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
     CatchUpOptions, InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES,
-    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, now_unix_ms,
+    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, VerifiedGroupInfo,
+    now_unix_ms,
 };
 use crate::pay_quotes::signed_payment_on_quote;
 use crate::{keystore_err, sign_request_parts_with_device, sign_request_with_device};
@@ -20,10 +21,11 @@ use bba_crypto::{
     MlsDeviceBindingCredential, MlsGroup, sha384,
 };
 use bba_proto::{
-    AccessPassDto, AccessPlaceKind, ClaimKeyPackagesRequestDto, ClaimKeyPackagesResponseDto,
-    DirectPayKind, DirectPayReceiptLookupRequestDto, DirectoryJoinMode, ErrorCode,
-    ExternalCommitRequestDto, GroupDirectoryCardDto, GroupDto, IdKind, MlsCommitRequestDto,
-    MlsWelcomeUploadDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    AcceptGroupInviteDto, AccessPassDto, AccessPlaceKind, ClaimKeyPackagesRequestDto,
+    ClaimKeyPackagesResponseDto, DirectPayKind, DirectPayReceiptLookupRequestDto,
+    DirectoryJoinMode, ErrorCode, ErrorDetailsDto, ExternalCommitRequestDto, GroupDirectoryCardDto,
+    GroupDto, GroupMembershipDto, IdKind, MlsCommitRequestDto, MlsWelcomeUploadDto, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use http::Method;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -47,6 +49,28 @@ pub(crate) enum ExternalJoinOutcome {
         adopted: usize,
         allow_ext_for_catchup: bool,
     },
+}
+
+/// What an approved applicant hears until the device of the admin that approved it has added it.
+async fn waits_for_the_admins_add(ctx: &mut Ctx<'_>, channel_id: &str) -> CliError {
+    let mut message = format!(
+        "Approved for {channel_id}. Your place comes when the admin's `hgy` has added this device. Then run `hgy group join {channel_id}`."
+    );
+    // A subscription runs from the approval, so its end counts while the agent waits.
+    let path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
+    if let Ok(membership) = ctx.get_json::<GroupMembershipDto>(&path).await
+        && let Some(end) = membership.pass.and_then(|pass| pass.expires_at_ms)
+    {
+        let end = crate::http_date::format_iso8601_utc_ms(end);
+        message.push_str(&format!(" Your paid time ends at {end}."));
+    }
+    let mut err = CliError::local(ErrorCode::OperationPending, message);
+    err.body.retryable = true;
+    err.body.details = Some(Box::new(ErrorDetailsDto {
+        pending: Some("admin_add".to_string()),
+        ..Default::default()
+    }));
+    err
 }
 
 struct ClaimedAddTarget {
@@ -728,12 +752,14 @@ pub(crate) async fn settle_channel_access_pay(
 }
 
 /// What an External Commit carries besides the group. The default is the rejoin of a member.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ExternalJoin<'a> {
     pub invite_token: Option<&'a str>,
     /// `true` only for a command whose purpose is to join: an agent that left the group can join
     /// again only that way.
     pub explicit_join: bool,
+    /// The command has just accepted the invite itself, so no other one is looked for.
+    pub invite_accepted: bool,
     /// Sends `?expected_latest_msg_id=<evt_...|none>`, so that the server refuses the join
     /// (`CONFLICT`, `retryable: false`, hint `unread_messages_first`) when it holds a newer live
     /// message than the last one the caller has read.
@@ -774,9 +800,46 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
+        join: ExternalJoin<'_>,
     ) -> Result<ExternalJoinOutcome, CliError> {
-        self.join_via_external_commit_inner(ctx, channel_id, ExternalJoin::default(), true)
+        if join.invite_token.is_none()
+            && !join.invite_accepted
+            && self.accept_open_invite(ctx, channel_id).await?
+            && let Some(adopted) = self
+                .try_adopt_welcome_for_external_join(ctx, channel_id)
+                .await?
+        {
+            return Ok(adopted);
+        }
+        self.join_via_external_commit_inner(ctx, channel_id, join, true)
             .await
+    }
+
+    /// Accept an open invite to `channel_id`, and say whether there was one. An admin may have added
+    /// this agent already, and hg shows it the Welcome of that add only after the accept. Without it
+    /// the device joins by External Commit and can't read what was written since the add.
+    ///
+    /// An answer that there is nothing to accept, or that the group wants a payment first, is no
+    /// failure: the join that follows gets the same answer and reports it.
+    pub(crate) async fn accept_open_invite(
+        &self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<bool, CliError> {
+        let mut req = AcceptGroupInviteDto::default();
+        sign_request_with_device(
+            &ctx.ks,
+            &mut req,
+            &GroupTargetContext {
+                channel_id: parse_typed_id(IdKind::Channel, channel_id)?,
+            },
+        )?;
+        let path = format!("/v1/groups/{}/invites/accept", percent_encode(channel_id));
+        match ctx.post_json::<_, GroupDto>(&path, &req).await {
+            Ok(_) => Ok(true),
+            Err(err) if err.parsed_from_api_error && !err.body.retryable => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// Check for and adopt any pending targeted Welcome for `channel_id` for an unjoined
@@ -815,11 +878,18 @@ impl MlsSession {
             invite_token,
             explicit_join,
             expected_latest_msg_id,
+            ..
         } = join;
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
-            let (gi_bytes, tree_bytes, expected_epoch, verified_gid) = self
+            let VerifiedGroupInfo {
+                group_info: gi_bytes,
+                ratchet_tree: tree_bytes,
+                epoch: expected_epoch,
+                group_id: verified_gid,
+                add_follows,
+            } = self
                 .fetch_and_verify_group_info(ctx, channel_id, None, invite_token, explicit_join)
                 .await?;
             self.ensure_group_id_not_bound_to_other_channel(channel_id, &verified_gid)?;
@@ -852,6 +922,13 @@ impl MlsSession {
                     .await?
             {
                 return Ok(adopted_outcome);
+            }
+            // A join by itself would be one that nobody can prove an admin wanted.
+            if add_follows
+                && invite_token.is_none()
+                && !self.channel_group_ids.contains_key(channel_id)
+            {
+                return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
             let keys_snapshot = self.device_keys_snapshot();
             let staged = match self.mls.stage_external_commit_bytes(

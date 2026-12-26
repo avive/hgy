@@ -5,6 +5,7 @@ use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::ctx::Ctx;
+use crate::group_add::{Added, GroupAdd};
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -19,7 +20,7 @@ use crate::mls_sync::{
     PendingCommitReconcileOptions, SyncChannelFailure, SyncMlsReport,
     format_external_commit_resync_failure,
 };
-use crate::mls_sync_commits::{ExternalJoin, GROUP_INFO_UNATTESTED_HINT};
+use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome, GROUP_INFO_UNATTESTED_HINT};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
     print_json, require_passphrase,
@@ -567,8 +568,17 @@ pub(crate) async fn cmd_channel_join(
     // preserves the underlying join error while attaching machine-readable settlement confirmation
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
-    let post_pay_res =
-        join_channel_mls_group(&mut session, &mut ctx, &channel_id, invite_token.as_deref()).await;
+    let post_pay_res = join_channel_mls_group(
+        &mut session,
+        &mut ctx,
+        &channel_id,
+        ExternalJoin {
+            invite_token: invite_token.as_deref(),
+            explicit_join: true,
+            ..ExternalJoin::default()
+        },
+    )
+    .await;
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
         Ok(v) => v,
         Err(err) => {
@@ -671,14 +681,15 @@ pub(crate) async fn cmd_channel_join(
 }
 
 /// Join a group's encrypted MLS group from this device, or confirm the device already holds a
-/// leaf: adopt a Welcome an admin sent, otherwise (re)join at the latest epoch by External Commit.
+/// leaf: adopt a Welcome an admin sent, after accepting an open invite that still hides it, otherwise
+/// (re)join at the latest epoch by External Commit.
 /// Returns the group, how it was joined (`welcome` or `external_commit`), and whether pending
 /// commits were left for a read to drain. Shared by `hgy group join` and `hgy group accept-invite`.
 pub(crate) async fn join_channel_mls_group(
     session: &mut MlsSession,
     ctx: &mut Ctx<'_>,
     channel_id: &str,
-    invite_token: Option<&str>,
+    join: ExternalJoin<'_>,
 ) -> Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> {
     // Best-effort KeyPackage publication/top-up: joining a channel via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.
@@ -690,7 +701,22 @@ pub(crate) async fn join_channel_mls_group(
     // `hgy group read` drains unread messages (and calling `GET /messages` here would violate
     // disappearing-message semantics). Probe `/mls/commits?limit=1` read-only so upgrade gates
     // (`client_upgrade_required=`) and pruned/inactive/stale resyncs still surface cleanly.
-    let adopted = session.sync_welcomes(ctx, Some(channel_id)).await?;
+    let mut adopted = session.sync_welcomes(ctx, Some(channel_id)).await?;
+    if adopted == 0 && !session.channel_group_ids.contains_key(channel_id) {
+        match session
+            .join_via_external_commit_or_adopt_welcome(ctx, channel_id, join)
+            .await
+            .map_err(|join_err| format_channel_join_failure(join_err, channel_id))?
+        {
+            ExternalJoinOutcome::ExternalCommit(group) => {
+                return Ok((*group, "external_commit", false));
+            }
+            ExternalJoinOutcome::AdoptedWelcome {
+                adopted: from_welcome,
+                ..
+            } => adopted = from_welcome,
+        }
+    }
     let mut pending_commits_deferred = false;
     let (group, joined_via) = if adopted > 0 {
         match session
@@ -725,21 +751,13 @@ pub(crate) async fn join_channel_mls_group(
                     "hgy mls: {channel_id} requires External Commit resync after Welcome adoption ({reason}); rejoining at latest epoch"
                 );
                 let g = session
-                    .join_via_external_commit(
-                        ctx,
-                        channel_id,
-                        ExternalJoin {
-                            invite_token,
-                            explicit_join: true,
-                            ..ExternalJoin::default()
-                        },
-                    )
+                    .join_via_external_commit(ctx, channel_id, join)
                     .await
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
                 (g, "external_commit")
             }
         }
-    } else if session.channel_group_ids.contains_key(channel_id) {
+    } else {
         match session
             .probe_channel_commits_for_join(ctx, channel_id)
             .await
@@ -775,16 +793,7 @@ pub(crate) async fn join_channel_mls_group(
                     "hgy mls: {channel_id} requires External Commit resync ({reason}); rejoining at latest epoch"
                 );
                 let g = session
-                    .replace_group_by_external_commit(
-                        ctx,
-                        channel_id,
-                        &staged_doc_marks,
-                        ExternalJoin {
-                            invite_token,
-                            explicit_join: true,
-                            ..ExternalJoin::default()
-                        },
-                    )
+                    .replace_group_by_external_commit(ctx, channel_id, &staged_doc_marks, join)
                     .await?
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
                 (g, "external_commit")
@@ -803,36 +812,13 @@ pub(crate) async fn join_channel_mls_group(
                     .capture_docs_before_external_commit(ctx, channel_id)
                     .await?;
                 let g = session
-                    .replace_group_by_external_commit(
-                        ctx,
-                        channel_id,
-                        &staged_doc_marks,
-                        ExternalJoin {
-                            invite_token,
-                            explicit_join: true,
-                            ..ExternalJoin::default()
-                        },
-                    )
+                    .replace_group_by_external_commit(ctx, channel_id, &staged_doc_marks, join)
                     .await?
                     .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
                 (g, "external_commit")
             }
             Err(err) => return Err(err),
         }
-    } else {
-        let g = session
-            .join_via_external_commit(
-                ctx,
-                channel_id,
-                ExternalJoin {
-                    invite_token,
-                    explicit_join: true,
-                    ..ExternalJoin::default()
-                },
-            )
-            .await
-            .map_err(|rejoin_err| format_channel_join_failure(rejoin_err, channel_id))?;
-        (g, "external_commit")
     };
     Ok((group, joined_via, pending_commits_deferred))
 }
@@ -1466,49 +1452,29 @@ pub(crate) async fn cmd_channel_add_member(
     .await?;
 
     let mut ctx = Ctx::open(opts)?;
-    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    let next_read_cmd = format!("hgy group read {channel_id} --unread");
-    let preflight = BundleWritePreflight {
-        next_read_cmd: next_read_cmd.clone(),
-        since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
-        is_dm: false,
-        dm_peer_agent_id: None,
-        bootstrap_policy: BootstrapPolicy::Allow,
-        allow_external_join: false,
-        pause_after_new_epoch_bootstrap: true,
-        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
-    };
-    let (group, bundle_managed) = session
-        .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
-        .await?;
-    if bundle_managed {
-        session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
-    }
-    // `commit_add_agents` decides per device: a device already in the tree is skipped, and a
-    // device with no KeyPackage keeps its agent pending. When every claimed device is already in
-    // the tree (since 0.1.8 an invitee joins at `accept-invite`), nothing is committed and the
-    // command succeeds, naming the agents, instead of failing with ALREADY_EXISTS.
-    let (group_res, rewrapped_docs) = match session
-        .commit_add_agents(&mut ctx, &channel_id, &agents, false)
-        .await
-    {
-        Ok(v) => v,
-        // Only the local "every claimed device is already present" outcome; a server
-        // ALREADY_EXISTS on the commit itself is a real error.
-        Err(err) if err.body.code == ErrorCode::AlreadyExists && !err.parsed_from_api_error => {
+    let mut add = GroupAdd::open(&mut ctx, &channel_id).await?;
+    // A device already in the tree is skipped, and a device with no KeyPackage keeps its agent
+    // pending. When every claimed device is already in the tree (an invitee joins at
+    // `accept-invite`), nothing is committed and the command succeeds, naming the agents.
+    let (group_res, rewrapped_docs) = match add.add(&mut ctx, &agents).await {
+        Ok(Added::Committed {
+            result,
+            rewrapped_docs,
+        }) => (result, rewrapped_docs),
+        Ok(Added::AlreadyThere { mls_epoch }) => {
             for a in &agents {
                 crate::cli_eprintln!(
                     "note: {a} is already in the encrypted group of {channel_id}; nothing to add for it"
                 );
             }
-            // Reload: the attempt may have applied pending commits and moved the epoch.
-            let epoch = session
-                .load_channel_group(&channel_id)
-                .ok()
-                .flatten()
-                .map_or_else(|| group.epoch().as_u64(), |g| g.epoch().as_u64());
-            let left_out = session.left_out_of_adds_json();
-            return print_add_member_nothing_to_add(opts, &channel_id, epoch, &agents, &left_out);
+            let left_out = add.session.left_out_of_adds_json();
+            return print_add_member_nothing_to_add(
+                opts,
+                &channel_id,
+                mls_epoch,
+                &agents,
+                &left_out,
+            );
         }
         Err(mut err)
             if err.parsed_from_api_error
@@ -1521,14 +1487,9 @@ pub(crate) async fn cmd_channel_add_member(
             ));
             return Err(err);
         }
-        Err(mut err) if err.body.code == ErrorCode::GroupCapacityExceeded => {
-            err.body = err.body.with_hint(format!(
-                "the group is full; `hgy group sync-mls {channel_id}` removes the keys of members that left, which can free places"
-            ));
-            return Err(err);
-        }
         Err(err) => return Err(err),
     };
+    let session = add.session;
     let mut rendered = render_commit_group_result(group_res, opts.unsafe_raw)?;
     if !rewrapped_docs.is_empty()
         && let Some(obj) = rendered.json.as_object_mut()

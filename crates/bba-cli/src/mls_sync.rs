@@ -128,6 +128,16 @@ impl From<MlsStateError> for CliError {
     }
 }
 
+/// A `GroupInfo` whose publisher and member devices were verified.
+pub(crate) struct VerifiedGroupInfo {
+    pub(crate) group_info: Vec<u8>,
+    pub(crate) ratchet_tree: Option<Vec<u8>>,
+    pub(crate) epoch: u64,
+    pub(crate) group_id: Vec<u8>,
+    /// The admin that approved this agent adds it: its place comes with a Welcome.
+    pub(crate) add_follows: bool,
+}
+
 /// Optional inline `x402` payment fields for paid-group `hgy group join`.
 #[derive(Debug, Clone)]
 pub(crate) struct InlinePayOpts {
@@ -3932,9 +3942,9 @@ impl MlsSession {
     }
 
     /// Fetch and cryptographically verify `GroupInfo` (+ optional out-of-band `RatchetTree`),
-    /// returning `(gi_bytes, tree_bytes, epoch, group_id)` and prefetching every tree leaf's
-    /// device key. `explicit_join` tells the server that the owner asked to join: it answers an
-    /// agent that left the group only then, so a read never joins it again.
+    /// and prefetch every tree leaf's device key. `explicit_join` tells the server that the owner
+    /// asked to join: it answers an agent that left the group only then, so a read never joins it
+    /// again.
     pub(crate) async fn fetch_and_verify_group_info(
         &mut self,
         ctx: &mut Ctx<'_>,
@@ -3942,7 +3952,7 @@ impl MlsSession {
         epoch: Option<u64>,
         invite_token: Option<&str>,
         explicit_join: bool,
-    ) -> Result<(Vec<u8>, Option<Vec<u8>>, u64, Vec<u8>), CliError> {
+    ) -> Result<VerifiedGroupInfo, CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let mut path = format!("/v1/groups/{}/mls/group-info", percent_encode(channel_id));
         if let Some(ep) = epoch {
@@ -4095,7 +4105,13 @@ impl MlsSession {
         if fetched_any_new {
             let _ = self.save(ctx.passphrase);
         }
-        Ok((gi_bytes, tree_bytes, view.epoch, inspected.group_id))
+        Ok(VerifiedGroupInfo {
+            group_info: gi_bytes,
+            ratchet_tree: tree_bytes,
+            epoch: view.epoch,
+            group_id: inspected.group_id,
+            add_follows: view.add_follows,
+        })
     }
 
     /// Acknowledge a Welcome from which this device is in its group.
@@ -4220,7 +4236,11 @@ impl MlsSession {
                         continue;
                     }
                 };
-                let (_gi, tree_bytes, _ep, verified_gid) = match self
+                let VerifiedGroupInfo {
+                    ratchet_tree: tree_bytes,
+                    group_id: verified_gid,
+                    ..
+                } = match self
                     .fetch_and_verify_group_info(ctx, &w.group_id, Some(w.epoch), None, false)
                     .await
                 {
@@ -5701,7 +5721,11 @@ impl MlsSession {
                     ));
                 }
                 match self
-                    .join_via_external_commit_or_adopt_welcome(ctx, channel_id)
+                    .join_via_external_commit_or_adopt_welcome(
+                        ctx,
+                        channel_id,
+                        ExternalJoin::default(),
+                    )
                     .await
                     .map_err(|mut err| {
                         err.body.message = format_external_commit_resync_failure(&err);
@@ -5788,7 +5812,11 @@ impl MlsSession {
                             .await?
                         } else if allow_external_join {
                             match self
-                                .join_via_external_commit_or_adopt_welcome(ctx, channel_id)
+                                .join_via_external_commit_or_adopt_welcome(
+                                    ctx,
+                                    channel_id,
+                                    ExternalJoin::default(),
+                                )
                                 .await
                                 .map_err(|mut err| {
                                     err.body.message = format_external_commit_resync_failure(&err);

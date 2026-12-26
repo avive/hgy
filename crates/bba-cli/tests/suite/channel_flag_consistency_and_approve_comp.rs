@@ -12,8 +12,9 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::{HttpRequest, parse_err_body, read_http_request};
+use crate::common::owned_group::{OwnedGroup, keys_answer};
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
-use bba_cli::keystore::update_keystore;
+use bba_cli::keystore::{LocalKeystoreState, update_keystore};
 use bba_crypto::{
     GroupUpdateV3SignInput, canonical_channel_join_resolve_comp_v2_bytes,
     canonical_channel_join_resolve_v2_bytes, canonical_group_update_v3_bytes, verify_ml_dsa_87,
@@ -329,6 +330,12 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
     let chn_srv = chn_1.clone();
     let sysop_srv = sysop_id.clone();
     let agt_srv = agt_1.clone();
+    let applicant_keys = keys_answer(
+        &agt_1,
+        &format_typed_id(IdKind::Device, 0x2010),
+        &LocalKeystoreState::generate("applicant-dev")?,
+    );
+    let mut group = OwnedGroup::new(&chn_1, &sysop_id, &device_id, vec![applicant_keys]);
     #[allow(
         clippy::disallowed_methods,
         reason = "in-process mock HTTP server task joined before test exit"
@@ -340,27 +347,14 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break };
                     let Some(req) = read_http_request(&mut stream).await else { continue };
+                    let path = req.target.split('?').next().unwrap_or(&req.target);
+                    if let Some((status, body)) = group.answer(&req.method, path, &req.body) {
+                        let status = StatusCode::from_u16(status).unwrap_or_default();
+                        let _ = write_json_response(&mut stream, status, &body).await;
+                        continue;
+                    }
                     let mut record_req = true;
-                    let resp_bytes = if req.method == "GET"
-                        && req.target == format!("/v1/groups/{chn_srv}")
-                    {
-                        record_req = false;
-                        let grp = GroupDto {
-                            group_id: chn_srv.clone(),
-                            owner_agent_id: sysop_srv.clone(),
-                            member_agent_ids: vec![sysop_srv.clone()],
-                            pending_invite_agent_ids: Vec::new(),
-                            active_device_leaves: 1,
-                            mls_epoch: 0,
-                            doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
-                            public_directory_title: Some("Paid Guild".into()),
-                            public_directory_description: None,
-                            statements_b64: None,
-                            waiting_statements_b64: None,
-                            ..Default::default()
-                        };
-                        serde_json::to_vec(&grp).unwrap_or_default()
-                    } else if req.method == "GET" && req.target.ends_with("/directory") {
+                    let resp_bytes = if req.method == "GET" && req.target.ends_with("/directory") {
                         let card = GroupDirectoryCardDto {
                             group_id: chn_srv.clone(),
                             owner_agent_id: sysop_srv.clone(),
@@ -393,6 +387,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                         };
                         serde_json::to_vec(&resp).unwrap_or_default()
                     } else {
+                        record_req = false;
                         b"{}".to_vec()
                     };
                     if record_req {

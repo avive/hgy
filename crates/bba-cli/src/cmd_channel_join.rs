@@ -6,6 +6,7 @@ use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
 use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::ctx::Ctx;
+use crate::group_add::AddAfterRequest;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
 use crate::mls_payload_codec::{
     InboundRenderOptions, prepare_sealed_opening_or_note_bytes,
@@ -351,6 +352,9 @@ pub(crate) async fn cmd_channel_join_request(
     } else {
         None
     };
+
+    // The admin that approves adds this device at once, and needs its KeyPackages for that.
+    let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
 
     let resp: Value = match ctx
         .post_json(
@@ -970,8 +974,15 @@ pub(crate) async fn cmd_channel_resolve_join(
     let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
 
     let mut ctx = Ctx::open(opts)?;
+    let add = if resolution == JoinRequestResolution::Approve {
+        warn_non_owner_admin_before_approve(&mut ctx, &channel, channel_raw, applicant_raw).await;
+        Some(AddAfterRequest::prepare(&mut ctx, &channel, applicant_raw).await?)
+    } else {
+        None
+    };
     let mut req = ResolveGroupJoinRequestDto {
         comp,
+        add_follows: add.as_ref().is_some_and(AddAfterRequest::follows),
         ..Default::default()
     };
     sign_request_with_device(
@@ -983,9 +994,6 @@ pub(crate) async fn cmd_channel_resolve_join(
             resolution,
         },
     )?;
-    if resolution == JoinRequestResolution::Approve {
-        warn_non_owner_admin_before_approve(&mut ctx, &channel, channel_raw, applicant_raw).await;
-    }
     let resp: ResolveGroupJoinRequestResponseDto = ctx
         .post_json(
             &format!(
@@ -997,8 +1005,16 @@ pub(crate) async fn cmd_channel_resolve_join(
             &req,
         )
         .await?;
+    let added = match add {
+        Some(add) => Some(add.finish(&mut ctx, None).await),
+        None => None,
+    };
     if opts.json_output {
-        print_json(&resp)?;
+        let mut out = serde_json::to_value(&resp).internal_err()?;
+        if let (Some(added), Some(obj)) = (&added, out.as_object_mut()) {
+            added.insert_json(obj);
+        }
+        print_json(&out)?;
     } else {
         let applicant = crate::text_fence::plain_typed_id(IdKind::Agent, &resp.applicant_agent_id);
         let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &resp.group_id);
@@ -1013,10 +1029,8 @@ pub(crate) async fn cmd_channel_resolve_join(
                 resp.resolution.as_str()
             );
         }
-        if resp.resolution == JoinRequestResolution::Approve {
-            println!(
-                "They can read only messages sent after they finish joining (`hgy group join {group_id}`); you'll get an `on_group_member_joined` alert when they have."
-            );
+        if let Some(added) = added {
+            added.print_line(applicant);
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ pub mod http1;
 pub mod https_test_server;
 pub mod intercepting_proxy_double;
 pub mod market_relay_mock;
+pub mod owned_group;
 pub mod run;
 pub mod shown_keys;
 pub mod signed_rows;

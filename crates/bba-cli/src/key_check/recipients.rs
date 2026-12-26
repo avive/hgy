@@ -68,9 +68,9 @@ pub(crate) struct CheckedAgent {
     left_out: BTreeMap<u64, LeftOutReason>,
 }
 
-/// An agent that a private text was for, after the text went out. Only [`CheckedAgent::sent`] and
-/// [`CheckedAgent::got_no_copy`] make one, so `key_check` in `--json` never says anything about a text
-/// that was refused.
+/// An agent that a private text, an invite or an approval was for, after it went out. Only
+/// [`CheckedAgent::sent`], [`CheckedAgent::let_in`] and [`CheckedAgent::got_no_copy`] make one, so
+/// `key_check` in `--json` never says anything about a request that was refused.
 #[derive(Debug)]
 pub(crate) struct SentTo {
     agent: CheckedAgent,
@@ -242,11 +242,18 @@ impl CheckedAgent {
     /// The private text went out to this agent. Say on stderr which devices were left out, and show the
     /// agent's key code when it is the first text.
     pub(crate) async fn sent(&self, ctx: &mut Ctx<'_>, username: Option<&str>) -> SentTo {
+        let sent = self.let_in(ctx, username).await;
+        self.print_all_left_out();
+        sent
+    }
+
+    /// The invite or the approval of this agent went out. Show the agent's key code, as [`Self::sent`]
+    /// does. The add to the group that follows says on stderr which devices it leaves out.
+    pub(crate) async fn let_in(&self, ctx: &mut Ctx<'_>, username: Option<&str>) -> SentTo {
         let first_contact = match ctx.remembered_keys().await {
             Ok(store) => show_code_once(ctx, store, &self.agent_id, username).await,
             Err(_) => false,
         };
-        self.print_all_left_out();
         SentTo {
             agent: self.clone(),
             first_contact,

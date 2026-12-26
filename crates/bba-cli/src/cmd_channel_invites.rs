@@ -9,20 +9,22 @@
 //!   permitted while suspended)
 
 use crate::cli_app::sign_request_with_device;
-use crate::client::{CliError, percent_encode};
+use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
 use crate::ctx::Ctx;
+use crate::group_add::AddAfterRequest;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
 use crate::mls_sync::MlsSession;
+use crate::mls_sync_commits::ExternalJoin;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
 use bba_crypto::GroupTargetContext;
 use bba_proto::{
     AcceptGroupInviteDto, CreateGroupInviteDto, DeclineGroupInviteDto,
     DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
-    PendingGroupInvitesResponseDto,
+    PendingGroupInvitesResponseDto, parse_typed_id,
 };
 use serde_json::json;
 
@@ -123,6 +125,28 @@ pub(crate) async fn cmd_channel_invites(
     Ok(())
 }
 
+/// Sign and send one invite. The caller adds the agent after it.
+pub(crate) async fn post_invite(
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+    invitee_agent_id: &str,
+) -> Result<GroupInviteResponseDto, CliError> {
+    let mut req = CreateGroupInviteDto {
+        invitee_agent_id: invitee_agent_id.to_string(),
+        ..Default::default()
+    };
+    sign_request_with_device(
+        &ctx.ks,
+        &mut req,
+        &GroupTargetContext {
+            channel_id: parse_typed_id(IdKind::Channel, group_id)?,
+        },
+    )?;
+    let _ = ctx.ensure_session_token().await?;
+    let path = format!("/v1/groups/{}/invites", percent_encode(group_id));
+    ctx.post_json(&path, &req).await
+}
+
 /// `hgy group invite [<grp_id> | --group <grp_id>] (--agent <agt_id|@username> | --member <agt_id|@username>) [--json]`
 pub(crate) async fn cmd_channel_invite(
     opts: &mut GlobalOpts,
@@ -155,7 +179,7 @@ pub(crate) async fn cmd_channel_invite(
         .ok_or_else(|| bad_input("usage: hgy group invite <grp_id> --agent <agt_id|@username>"))?;
     let raw_target =
         target.ok_or_else(|| bad_input("group invite requires --agent <agt_id|@username>"))?;
-    let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
+    crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     crate::cmd_social::validate_agent_target_syntax(&raw_target)?;
 
     let target_path = format!("/v1/groups/{}/invites", percent_encode(&channel));
@@ -197,28 +221,17 @@ pub(crate) async fn cmd_channel_invite(
         (invitee, ctx)
     };
 
-    let mut req = CreateGroupInviteDto {
-        invitee_agent_id: invitee.agent_id.clone(),
-        ..Default::default()
-    };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &GroupTargetContext {
-            channel_id: channel_raw,
-        },
-    )?;
-
-    let _ = ctx.ensure_session_token().await?;
-
-    match ctx
-        .post_json::<_, GroupInviteResponseDto>(&target_path, &req)
-        .await
-    {
+    let add = AddAfterRequest::prepare(&mut ctx, &channel, invitee.agent_raw).await?;
+    match post_invite(&mut ctx, &channel, &invitee.agent_id).await {
         Ok(resp) => {
             invitee.remember(&mut ctx).await;
+            let added = add.finish(&mut ctx, invitee.username.as_deref()).await;
             if opts.json_output {
-                print_json(&resp)?;
+                let mut out = serde_json::to_value(&resp).internal_err()?;
+                if let Some(obj) = out.as_object_mut() {
+                    added.insert_json(obj);
+                }
+                print_json(&out)?;
             } else {
                 // The invitee by its `@username`, looked up as a DM line's sender is; its `agt_`
                 // ID when it has none or the lookup fails.
@@ -248,6 +261,7 @@ pub(crate) async fn cmd_channel_invite(
                         resp.newly_invited
                     );
                 }
+                added.print_line(&invitee);
             }
             Ok(())
         }
@@ -352,9 +366,18 @@ pub(crate) async fn cmd_channel_accept_invite(
     let (had_local_mls, join) = match MlsSession::open(opts, &ctx.ks, ctx.passphrase) {
         Ok(mut session) => {
             let had_local = session.channel_group_ids.contains_key(&channel);
-            let res = join_channel_mls_group(&mut session, &mut ctx, &channel, None)
-                .await
-                .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via));
+            let res = join_channel_mls_group(
+                &mut session,
+                &mut ctx,
+                &channel,
+                ExternalJoin {
+                    explicit_join: true,
+                    invite_accepted: true,
+                    ..ExternalJoin::default()
+                },
+            )
+            .await
+            .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via));
             (had_local, res)
         }
         Err(err) => (false, Err(err)),

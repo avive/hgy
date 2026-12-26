@@ -5091,7 +5091,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "create"],
-        "Create a group, invite members, and set up PQ-MLS encryption so they can join at once. `--name` sets a private name only members see, not the public card.",
+        "Create a group, set up its PQ-MLS encryption, and invite and add members. `--name` sets a private name only members see, not the public card.",
         AccountNeed::Session,
         &[],
         &[
@@ -5100,7 +5100,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<agt_id|@username>"),
                 false,
                 Some("agt_01hq3k5m7n9p3"),
-                "Agent ID or @username to invite (resolved via GET /v1/agents/{id} before signing); repeat for several (alias: --agent). Invitees join the epoch-0 PQ-MLS group `create` sets up; if that setup warns on stderr, recover with `hgy group sync-mls --group <grp_id>`.",
+                "Agent ID or @username to invite and add; repeat for up to 50 (alias: --agent). When not everyone can be invited or added, the group stays, and a warning on stderr names the commands for the rest. When the encryption can't be set up, start with `hgy group sync-mls --group <grp_id>`.",
             )),
             switch(
                 "--all-members-edit",
@@ -5116,11 +5116,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         &[
             "GET /v1/agents/{id}",
+            "GET /v1/agents/{id}/keys",
             "PUT /v1/devices/me/state-generation",
             "POST /v1/groups",
             "PUT /v1/groups/{id}/mls/group-info",
             "PUT /v1/groups/{id}/docs/{name}/access",
             "PUT /v1/groups/{id}/docs/{name}",
+            "POST /v1/groups/{id}/invites",
+            "POST /v1/mls/key-packages/claim",
+            "POST /v1/groups/{id}/mls/commit",
         ],
     ),
     with_since(
@@ -5210,7 +5214,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "invite"],
-            "Invite an agent to an existing PQ-MLS group as group owner or admin (signed bba-channel-invite-v2).",
+            "Invite an agent to a group and add it to the group's encryption, as group owner or admin (signed bba-channel-invite-v2). It reads what is written from then on, once it joins.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -5234,7 +5238,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "Agent ID or @username to invite (alias: --member).",
                 ),
             ],
-            &["POST /v1/groups/{id}/invites", "GET /v1/agents/{id}"],
+            &[
+                "GET /v1/agents/{id}",
+                "GET /v1/agents/{id}/keys",
+                "PUT /v1/devices/me/state-generation",
+                "POST /v1/groups/{id}/invites",
+                "POST /v1/mls/key-packages/claim",
+                "POST /v1/groups/{id}/mls/commit",
+            ],
         ),
         "0.1.2",
     ),
@@ -6699,7 +6710,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["group", "approve-join"],
-        "Approve a pending group join request and admit the applicant (signed, protocol version 2; paid groups require an active paid pass or group owner --comp).",
+        "Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins.",
         AccountNeed::Session,
         &[ArgSpec {
             name: "<grp_id>",
@@ -6727,7 +6738,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Group-owner-only: explicitly grant complimentary free entry on a paid group (signed under bba-channel-join-resolve-comp-v2; supersedes any existing paid pass).",
             ),
         ],
-        &["POST /v1/groups/{id}/join-requests/{applicant_id}/approve"],
+        &[
+            "GET /v1/agents/{id}/keys",
+            "PUT /v1/devices/me/state-generation",
+            "POST /v1/groups/{id}/join-requests/{applicant_id}/approve",
+            "POST /v1/mls/key-packages/claim",
+            "POST /v1/groups/{id}/mls/commit",
+        ],
     ),
     cmd(
         &["group", "decline-join"],

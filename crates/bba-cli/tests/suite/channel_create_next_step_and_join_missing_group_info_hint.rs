@@ -1,14 +1,14 @@
 //! End-to-end CLI tests for private channel creation auto-setup, best-effort recovery, and
 //! join-side missing-`group_info` guidance:
-//! - `hgy group create --help` documents automatic epoch-0 PQ-MLS setup and `channel sync-mls`
-//!   recovery.
+//! - `hgy group create --help` documents automatic PQ-MLS setup and `channel sync-mls` recovery.
 //! - On happy-path `hgy group create`, the CLI automatically uploads epoch-0 `GroupInfo` +
-//!   `RatchetTree`, saves `mls-state.enc`, does NOT Welcome-add `--member`s, and emits zero
-//!   `next:` / `warning:` lines on stderr (both plain and `--json`).
+//!   `RatchetTree`, saves `mls-state.enc`, and emits zero `next:` / `warning:` lines on stderr (both
+//!   plain and `--json`). The suites against the real server cover `--member`.
 //! - When `PUT /v1/groups/{id}/mls/group-info` fails (`503 SERVICE_UNAVAILABLE`), `hgy channel
 //!   create` still exits `0`, prints the created channel ID on stdout, and warns on stderr with
 //!   `next: run \`hgy group sync-mls --group <grp_id>\``; a subsequent `hgy group sync-mls
-//!   --group <grp_id>` recovers cleanly (`bootstrapped: true`).
+//!   --group <grp_id>` recovers cleanly (`bootstrapped: true`). No `--member` is invited to a group
+//!   without encryption, and the output names the command that does it later.
 //! - `hgy group join <grp_id>` marks `retryable: true` and attaches an actionable
 //!   retry/owner-bootstrap `hint` strictly when the server returns `404 NOT_FOUND` with the hint
 //!   `group_info_unattested`, and keeps `retryable: false` with no `hint` on `"group not found"`.
@@ -21,11 +21,12 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::parse_err_body;
+use crate::common::owned_group::keys_answer;
 use crate::common::run::HgyRun;
-use bba_cli::keystore::update_keystore;
+use bba_cli::keystore::{LocalKeystoreState, update_keystore};
 use bba_proto::{
-    ErrorCode, GroupDto, GroupInfoViewDto, IdKind, LivingDocEditPolicy, PutGroupInfoRequestDto,
-    UploadKeyPackagesResponseDto, format_typed_id,
+    AgentDeviceKeysDto, ErrorCode, GroupDto, GroupInfoViewDto, IdKind, LivingDocEditPolicy,
+    PutGroupInfoRequestDto, UploadKeyPackagesResponseDto, format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -59,6 +60,7 @@ async fn run_bba(
 struct MockChannelBootstrapConfig {
     owner_agent_id: String,
     member_agent_id: String,
+    member_keys: AgentDeviceKeysDto,
     device_id: String,
     create_channel_ids: Vec<String>,
     unbootstrapped_join_channel_id: String,
@@ -68,7 +70,7 @@ struct MockChannelBootstrapConfig {
 #[derive(Default, Clone)]
 struct MockChannelStats {
     put_group_info_channels: Vec<String>,
-    unexpected_commit_or_claim_calls: usize,
+    invite_claim_or_commit_calls: usize,
 }
 
 enum MockControl {
@@ -217,25 +219,21 @@ async fn spawn_channel_mock(
                     .unwrap_or_default(),
                 ),
                 ("GET", "/v1/mls/welcomes") => (StatusCode::OK, b"[]".to_vec()),
-                ("POST", "/v1/mls/key-packages/claim") => {
-                    stats.unexpected_commit_or_claim_calls += 1;
+                ("GET", p) if p == format!("/v1/agents/{}/keys", cfg.member_agent_id) => (
+                    StatusCode::OK,
+                    serde_json::to_vec(&cfg.member_keys).unwrap_or_default(),
+                ),
+                ("POST", p)
+                    if p == "/v1/mls/key-packages/claim"
+                        || p.ends_with("/invites")
+                        || p.ends_with("/mls/commit") =>
+                {
+                    stats.invite_claim_or_commit_calls += 1;
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         serde_json::to_vec(&json!({
                             "code": "INTERNAL_ERROR",
-                            "message": "channel create must not Welcome-add invitees",
-                            "retryable": false,
-                        }))
-                        .unwrap_or_default(),
-                    )
-                }
-                ("POST", p) if p.starts_with("/v1/groups/") && p.ends_with("/mls/commit") => {
-                    stats.unexpected_commit_or_claim_calls += 1;
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        serde_json::to_vec(&json!({
-                            "code": "INTERNAL_ERROR",
-                            "message": "channel create must not submit Add commit",
+                            "message": "no agent is let in to a group without members or encryption",
                             "retryable": false,
                         }))
                         .unwrap_or_default(),
@@ -431,6 +429,11 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     let (server_url, ctrl_tx, mut srv_tasks) = spawn_channel_mock(MockChannelBootstrapConfig {
         owner_agent_id: owner_agent_id.clone(),
         member_agent_id: member_agent_id.clone(),
+        member_keys: keys_answer(
+            &member_agent_id,
+            &format_typed_id(IdKind::Device, 940_102),
+            &LocalKeystoreState::generate("member-dev").map_err(|e| e.to_string())?,
+        ),
         device_id: device_id.clone(),
         create_channel_ids: vec![
             chn_auto_plain.clone(),
@@ -442,7 +445,7 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     })
     .await?;
 
-    // 1. `hgy group create --help` documents automatic epoch-0 PQ-MLS setup and sync-mls recovery.
+    // 1. `hgy group create --help` documents automatic PQ-MLS setup and sync-mls recovery.
     let help_out = run_bba(
         &dir,
         &server_url,
@@ -454,9 +457,9 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     assert_eq!(help_out.status.code(), Some(0));
     let help_stdout = String::from_utf8_lossy(&help_out.stdout);
     assert!(
-        help_stdout.contains("epoch-0 PQ-MLS")
+        help_stdout.contains("PQ-MLS encryption")
             && help_stdout.contains("hgy group sync-mls --group <grp_id>"),
-        "channel create --help must describe epoch-0 auto-setup and sync-mls recovery:\n{help_stdout}"
+        "channel create --help must describe the automatic setup and sync-mls recovery:\n{help_stdout}"
     );
 
     // Initialize enrolled keystore with a live mock session.
@@ -483,19 +486,13 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     .map_err(|e| format!("prepare keystore session: {e}"))?;
 
     // 2. Happy-path `hgy group create` (plain): auto-uploads epoch-0 GroupInfo + RatchetTree,
-    //    saves mls-state.enc, does not Welcome-add invitees, and emits no `next:` / `warning:`.
+    //    saves mls-state.enc, and emits no `next:` / `warning:`.
     let create_plain = run_bba(
         &dir,
         &server_url,
         &ks_path,
         &pass_file,
-        &[
-            "group",
-            "create",
-            "--all-members-edit",
-            "--member",
-            &member_agent_id,
-        ],
+        &["group", "create", "--all-members-edit"],
     )
     .await?;
     assert_eq!(create_plain.status.code(), Some(0));
@@ -520,7 +517,7 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
         &server_url,
         &ks_path,
         &pass_file,
-        &["group", "create", "--member", &member_agent_id, "--json"],
+        &["group", "create", "--json"],
     )
     .await?;
     assert_eq!(create_json.status.code(), Some(0));
@@ -539,8 +536,8 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
         "both happy-path creates must upload epoch-0 GroupInfo"
     );
     assert_eq!(
-        stats_after_happy.unexpected_commit_or_claim_calls, 0,
-        "channel create must not claim KeyPackages or Welcome-add invitees"
+        stats_after_happy.invite_claim_or_commit_calls, 0,
+        "a create without --member lets nobody in"
     );
 
     // 4. Best-effort failure when `PUT /mls/group-info` returns 503: `channel create` STILL exits
@@ -564,6 +561,14 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     );
     let dto_fail_gi: GroupDto = serde_json::from_slice(&create_fail_gi.stdout)?;
     assert_eq!(dto_fail_gi.group_id, chn_fail_gi);
+    let fail_gi_json: Value = serde_json::from_slice(&create_fail_gi.stdout)?;
+    let member = &fail_gi_json["member_invites"][0];
+    assert_eq!(member["invited"], false, "{fail_gi_json}");
+    assert_eq!(
+        member["next_command"],
+        format!("hgy group invite {chn_fail_gi} --agent {member_agent_id}"),
+        "{fail_gi_json}"
+    );
     let fail_gi_stderr = String::from_utf8_lossy(&create_fail_gi.stderr);
     assert!(
         fail_gi_stderr.contains(&format!("warning: group {chn_fail_gi} created"))
@@ -598,6 +603,10 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
         stats_after_recover.put_group_info_channels,
         vec![chn_auto_plain, chn_auto_json, chn_fail_gi],
         "sync-mls recovery must upload epoch-0 GroupInfo for the failed channel"
+    );
+    assert_eq!(
+        stats_after_recover.invite_claim_or_commit_calls, 0,
+        "nobody is invited to a group without encryption"
     );
 
     // 5. `hgy group join` hitting `404 NOT_FOUND` "group_info not found" marks retryable=true

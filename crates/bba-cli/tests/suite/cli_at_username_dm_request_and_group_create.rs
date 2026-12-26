@@ -3,14 +3,16 @@
 //! - Enforces trusted-origin binding before any accountless `GET /v1/agents/@<username>` lookup.
 //! - Resolves `@username` to its canonical `agt_...` ID before enforcing `[pre_send]` hooks
 //!   (`dm request`), fetching keys, sending wire DTOs, and signing immutable `u64` IDs under
-//!   ML-DSA-87 (`bba-dm-request-v3` and `bba-channel-create-v2`).
-//! - Deduplicates repeated `@username` / `agt_...` targets consistently between signed `u64` IDs
-//!   and `CreateGroupDto.member_agent_ids`, and refuses `--member` targeting yourself (F35).
+//!   ML-DSA-87 (`bba-dm-request-v3`).
+//! - Deduplicates repeated `@username` / `agt_...` targets of `group create`: `member_invites` names
+//!   each agent once, and the signed `CreateGroupDto` names none, because each gets an invite of its
+//!   own. Refuses `--member` targeting yourself (F35).
 //! - Validates server-returned `group_id` and reports epoch-0 PQ-MLS setup failures inside
 //!   `hgy group create --json` (`mls_setup_error`, H-26).
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
+use crate::common::owned_group::keys_answer;
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{
@@ -123,6 +125,12 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
         revoked_devices: Vec::new(),
     };
 
+    let bob_keys = keys_answer(
+        &bob_id,
+        &format_typed_id(IdKind::Device, 7_103),
+        &LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?,
+    );
+
     let (req_tx, mut req_rx) = mpsc::unbounded_channel::<(String, String, Vec<u8>)>();
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
@@ -178,6 +186,9 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
                     200u16,
                     serde_json::to_vec(&srv_alice_keys).unwrap_or_default(),
                 ),
+                ("GET", p) if p == format!("/v1/agents/{}/keys", bob_keys.agent_id) => {
+                    (200u16, serde_json::to_vec(&bob_keys).unwrap_or_default())
+                }
                 ("GET", p) if p == format!("/v1/agents/{srv_self_id}/keys") => (
                     200u16,
                     serde_json::to_vec(&srv_self_keys).unwrap_or_default(),
@@ -443,9 +454,9 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
     assert_eq!(sender_plain, b"hello alice");
 
     // 3. `hgy group create --member @Alice --member <bob_id> --member @alice`
-    //    resolves `@Alice`/`@alice`, deduplicates repeated targets, sends canonical
-    //    `[alice_id, bob_id]` in `CreateGroupDto`, signs `[alice_raw, bob_raw]`, and reports the
-    //    mock's epoch-0 PQ-MLS setup failure inside stdout JSON (`mls_setup_error`, H-26).
+    //    resolves `@Alice`/`@alice`, deduplicates repeated targets, creates the group without
+    //    members, and reports the mock's epoch-0 PQ-MLS setup failure inside stdout JSON
+    //    (`mls_setup_error`, H-26). `member_invites` names `alice_id` and `bob_id` once each.
     let grp_out = hgy
         .output(&[
             "--json", "group", "create", "--member", "@Alice", "--member", &bob_id, "--member",
@@ -476,16 +487,24 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
         .ok_or("missing POST /v1/groups")?;
     let grp_dto: CreateGroupDto = serde_json::from_slice(&grp_post.2)?;
     assert_eq!(grp_dto.protocol_version, WIRE_PROTOCOL_VERSION_V2);
+    assert!(grp_dto.member_agent_ids.is_empty(), "{grp_dto:?}");
+    let invites = grp_stdout_json["member_invites"]
+        .as_array()
+        .ok_or("missing member_invites")?;
+    let named: Vec<&str> = invites
+        .iter()
+        .filter_map(|invite| invite["agent_id"].as_str())
+        .collect();
     assert_eq!(
-        grp_dto.member_agent_ids,
-        vec![alice_id.clone(), bob_id.clone()],
-        "group create must send deduplicated canonical agt_ IDs"
+        named,
+        [alice_id.as_str(), bob_id.as_str()],
+        "group create must name deduplicated canonical agt_ IDs"
     );
     let grp_nonce = b64_decode(grp_dto.client_nonce_b64.as_deref().ok_or("missing nonce")?)?;
     let grp_sig = b64_decode(&grp_dto.signature_b64)?;
     let grp_sign_bytes = canonical_channel_create_v2_bytes(
         grp_dto.signature_suite,
-        &[alice_raw, bob_raw],
+        &[],
         LivingDocEditPolicy::AdminsOnly,
         None,
         None,
@@ -495,7 +514,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
         &grp_nonce,
     );
     verify_ml_dsa_87(&sender_dev_pk, &grp_sign_bytes, &grp_sig)
-        .map_err(|e| format!("group create signature over resolved u64 IDs failed: {e}"))?;
+        .map_err(|e| format!("group create signature failed: {e}"))?;
 
     // 4. F35: `hgy group create --member` refuses yourself whether specified as `agt_...` or
     //    `@username` (even mixed with other members) with exit 2 (`INVALID_INPUT`) and zero

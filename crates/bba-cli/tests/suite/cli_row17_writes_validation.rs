@@ -6,6 +6,7 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
+use crate::common::owned_group::{OwnedGroup, keys_answer};
 use crate::common::run::HgyRun;
 use bba_proto::{IdKind, format_typed_id};
 use serde_json::json;
@@ -54,7 +55,7 @@ impl Drop for MockServer {
 }
 
 async fn spawn_mock_server(
-    handler: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static,
+    mut handler: impl FnMut(&str, &str, &[u8]) -> (u16, String) + Send + 'static,
 ) -> std::io::Result<MockServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -73,7 +74,7 @@ async fn spawn_mock_server(
                 continue;
             };
             let path_no_query = req.target.split('?').next().unwrap_or(&req.target);
-            let (status, body) = handler(&req.method, path_no_query);
+            let (status, body) = handler(&req.method, path_no_query, &req.body);
             let reason = match status {
                 200 => "OK",
                 201 => "Created",
@@ -134,8 +135,19 @@ async fn plain_text_write_confirmations_validate_server_tokens_and_block_injecti
     let s_apl = apl_id.clone();
     let s_bty = bty_id.clone();
 
-    let server = spawn_mock_server(move |method, path| {
+    let peer_keys = keys_answer(
+        &peer_id,
+        &format_typed_id(IdKind::Device, 75_004),
+        &bba_cli::keystore::LocalKeystoreState::generate("row17-peer-dev")
+            .map_err(|e| e.to_string())?,
+    );
+    let mut group = OwnedGroup::new(&grp_id, &self_id, &dev_id, vec![peer_keys]);
+
+    let server = spawn_mock_server(move |method, path, body| {
         let bad = h_flag.load(Ordering::Relaxed);
+        if let Some((status, body)) = group.answer(method, path, body) {
+            return (status, String::from_utf8_lossy(&body).into_owned());
+        }
         if method == "POST" && path == "/v1/communities" {
             let body = json!({
                 "community_id": if bad { "cmy_bad\nFORGED" } else { s_cmy.as_str() },

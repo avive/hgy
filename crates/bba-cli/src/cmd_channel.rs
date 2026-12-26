@@ -12,6 +12,7 @@ use crate::cmd_channel_mls::{
     cmd_channel_read, cmd_channel_send, cmd_channel_sync_mls, run_stateful_channel_remove_member,
 };
 use crate::ctx::Ctx;
+use crate::group_create_members::{FirstMembers, MAX_FIRST_MEMBERS};
 use crate::key_check::names::NamedAgent;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
@@ -47,7 +48,7 @@ fn now_unix_ms() -> u64 {
 
 /// Sanitize a diagnostic error reason for single-line stderr warnings (stripping control
 /// characters and collapsing whitespace so untrusted server text cannot spoof terminal lines).
-fn sanitize_single_line_warning(raw: &str) -> String {
+pub(crate) fn sanitize_single_line_warning(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(240));
     let mut last_space = false;
     for ch in raw.chars() {
@@ -667,6 +668,12 @@ async fn cmd_channel_create(
             invitees.push(invitee);
         }
     }
+    if invitees.len() > MAX_FIRST_MEMBERS {
+        return Err(bad_input(format!(
+            "`hgy group create` takes at most {MAX_FIRST_MEMBERS} `--member`s; invite the others with `hgy group invite`"
+        )));
+    }
+    let mut members = FirstMembers::check(&mut ctx, invitees).await?;
     // On bundle-managed devices, claim device state_generation BEFORE creating the group on
     // the server so stale unpacks fail closed with `bundle_stale_reread_before_send` and zero
     // orphan server groups.
@@ -684,7 +691,6 @@ async fn cmd_channel_create(
         LivingDocEditPolicy::AdminsOnly
     };
     let mut req = CreateGroupDto {
-        member_agent_ids: invitees.iter().map(|to| to.agent_id.clone()).collect(),
         doc_edit_policy,
         ..Default::default()
     };
@@ -695,10 +701,7 @@ async fn cmd_channel_create(
             agent_id: self_agent_raw,
         },
     )?;
-    let resp: GroupDto = ctx.post_json("/v1/groups", &req).await?;
-    for invitee in &invitees {
-        invitee.remember(&mut ctx).await;
-    }
+    let mut resp: GroupDto = ctx.post_json("/v1/groups", &req).await?;
     // Validate the server-returned group ID before running epoch-0 MLS bootstrap or printing /
     // interpolating it into stdout or stderr warnings (prevents a hostile server from injecting
     // control or bidi-format characters through `group_id`).
@@ -708,9 +711,8 @@ async fn cmd_channel_create(
             "server returned a malformed group_id",
         )
     })?;
-    // Best-effort solo epoch-0 PQ-MLS bootstrap right after `POST /v1/groups` succeeds so
-    // invited members can immediately join via External Commit (`hgy group join <chn_id>`)
-    // without a separate owner `channel sync-mls` step. Never exit non-zero on bootstrap failure:
+    // Best-effort solo epoch-0 PQ-MLS bootstrap right after `POST /v1/groups` succeeds, so that the
+    // members can be added without a separate owner `group sync-mls` step. Never exit non-zero on bootstrap failure:
     // the channel already exists on the server, so hiding `channel_id` would encourage retries
     // that create duplicate channels.
     let bootstrap_res: Result<(), CliError> = async {
@@ -763,6 +765,12 @@ async fn cmd_channel_create(
         };
         (code, reason, next_command)
     });
+    // Without its encryption the group can't take an agent, so the invites wait too. The warnings
+    // name the commands.
+    if bootstrap_res.is_ok() {
+        members.invite_and_add(&mut ctx, &resp.group_id).await;
+    }
+    members.show_invites(&mut resp);
     let resp = frame_private_channel_dto(resp, opts.unsafe_raw)?;
     let setup_err = bootstrap_res.err().map(|err| {
         let code = err.body.code.wire_name();
@@ -774,6 +782,7 @@ async fn cmd_channel_create(
         let mut val = serde_json::to_value(&resp).internal_err()?;
         name_status.insert_json(&mut val, &resp.group_id, opts.unsafe_raw)?;
         if let Some(obj) = val.as_object_mut() {
+            members.insert_json(&resp.group_id, obj);
             if let Some((code, ref reason, ref next_command)) = setup_err {
                 obj.insert(
                     "mls_setup_error".to_string(),
@@ -809,6 +818,7 @@ async fn cmd_channel_create(
             .finish();
         name_status.push_text(&mut out);
         out.print_always_wrapped("group:create")?;
+        members.print_line(&resp.group_id);
     }
     if let Some((code, reason, next_command)) = name_err {
         crate::cli_eprintln!(
@@ -818,11 +828,11 @@ async fn cmd_channel_create(
     }
     if let Some((code, reason, next_command)) = setup_err {
         crate::cli_eprintln!(
-            "warning: group {} created, but initial PQ-MLS group setup failed ({code}: {reason}); next: run `{next_command}` before invited members run `hgy group join {}`",
-            resp.group_id,
+            "warning: group {} created, but initial PQ-MLS group setup failed ({code}: {reason}); next: run `{next_command}` before you invite agents to it",
             resp.group_id
         );
     }
+    members.print_warnings(&resp.group_id);
     Ok(())
 }
 
