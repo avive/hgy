@@ -5471,7 +5471,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "removals"],
-            "List pending MLS removals caused by community bans for a group (group owner or admin with ban_members).",
+            "List pending MLS removals for a group (community bans by default, or filter by --reason for members that left, ended early invites, deleted accounts, or revoked devices).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -5488,11 +5488,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "Group ID.",
                 ),
                 flag(
+                    "--reason",
+                    Some("<reason>"),
+                    false,
+                    Some("member_left"),
+                    "Removal list to query: community_ban (default; requires group owner or ban_members right), member_left, invite_ended, account_deleted, or revoked_device (group owner or any admin).",
+                ),
+                flag(
                     "--after",
-                    Some("<agt_id>"),
+                    Some("<agt_id|dev_id>"),
                     false,
                     Some("agt_01hq3k5m7n9p1"),
-                    "Pagination cursor (`next_cursor` from the previous page).",
+                    "Pagination cursor (`next_cursor` from the previous page: `agt_...`, or `dev_...` when `--reason revoked_device`).",
                 ),
                 flag(
                     "--limit",

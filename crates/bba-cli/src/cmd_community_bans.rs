@@ -492,12 +492,63 @@ pub(crate) async fn cmd_community_bans(
     Ok(())
 }
 
-/// `hgy group removals <grp_id> [--after <agt_id>] [--limit <n>]`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupRemovalReason {
+    CommunityBan,
+    MemberLeft,
+    InviteEnded,
+    AccountDeleted,
+    RevokedDevice,
+}
+
+impl GroupRemovalReason {
+    fn parse(raw: &str) -> Result<Self, CliError> {
+        match raw {
+            "community_ban" => Ok(Self::CommunityBan),
+            "member_left" => Ok(Self::MemberLeft),
+            "invite_ended" => Ok(Self::InviteEnded),
+            "account_deleted" => Ok(Self::AccountDeleted),
+            "revoked_device" => Ok(Self::RevokedDevice),
+            _ => Err(bad_input(
+                "invalid --reason: expected one of community_ban, member_left, invite_ended, account_deleted, revoked_device",
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::CommunityBan => "community_ban",
+            Self::MemberLeft => "member_left",
+            Self::InviteEnded => "invite_ended",
+            Self::AccountDeleted => "account_deleted",
+            Self::RevokedDevice => "revoked_device",
+        }
+    }
+
+    fn query_value(self) -> Option<&'static str> {
+        match self {
+            Self::CommunityBan => None,
+            other => Some(other.as_str()),
+        }
+    }
+
+    fn cursor_kind(self) -> IdKind {
+        match self {
+            Self::RevokedDevice => IdKind::Device,
+            Self::CommunityBan | Self::MemberLeft | Self::InviteEnded | Self::AccountDeleted => {
+                IdKind::Agent
+            }
+        }
+    }
+}
+
+/// `hgy group removals <grp_id> [--reason <reason>] [--after <agt_id|dev_id>] [--limit <n>]`
 pub(crate) async fn cmd_group_removals(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let mut group_target: Option<String> = None;
+    let mut reason_arg: Option<GroupRemovalReason> = None;
     let mut after: Option<String> = None;
     let mut limit = crate::limit::LimitFlag::default();
 
@@ -510,6 +561,13 @@ pub(crate) async fn cmd_group_removals(
                 let raw = next_str(parser)?;
                 set_channel_arg(&mut group_target, raw)?;
             }
+            Long("reason") => {
+                if reason_arg.is_some() {
+                    return Err(bad_input("duplicate --reason flag"));
+                }
+                let raw = next_str(parser)?;
+                reason_arg = Some(GroupRemovalReason::parse(raw.trim())?);
+            }
             Long("after") => after = Some(next_str(parser)?),
             Long("limit") => limit.parse_next(parser)?,
             other => return Err(unexpected_arg_err("group removals", other)),
@@ -517,17 +575,25 @@ pub(crate) async fn cmd_group_removals(
     }
 
     let raw_group = group_target.ok_or_else(|| {
-        bad_input("usage: hgy group removals <grp_id> [--after <agt_id>] [--limit <n>]")
+        bad_input(
+            "usage: hgy group removals <grp_id> [--reason community_ban|member_left|invite_ended|account_deleted|revoked_device] [--after <agt_id|dev_id>] [--limit <n>]",
+        )
     })?;
     let group_id = crate::parse_cli_typed_id(IdKind::Channel, raw_group.trim())?;
     let group_id_str = format_typed_id(IdKind::Channel, group_id);
+    let explicit_reason = reason_arg.is_some();
+    let reason = reason_arg.unwrap_or(GroupRemovalReason::CommunityBan);
 
     let mut qs: Vec<String> = Vec::new();
+    if let Some(rq) = reason.query_value() {
+        qs.push(format!("reason={rq}"));
+    }
     if let Some(a) = after.as_deref() {
-        let aid = crate::parse_cli_typed_id(IdKind::Agent, a.trim())?;
+        let kind = reason.cursor_kind();
+        let parsed = crate::parse_cli_typed_id(kind, a.trim())?;
         qs.push(format!(
             "after={}",
-            percent_encode(&format_typed_id(IdKind::Agent, aid))
+            percent_encode(&format_typed_id(kind, parsed))
         ));
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
@@ -545,36 +611,129 @@ pub(crate) async fn cmd_group_removals(
     };
 
     let mut ctx = Ctx::open(opts)?;
-    let page: GroupRemovalsPageDto = ctx.get_json(&path).await?;
+    let page: GroupRemovalsPageDto = match ctx.get_json(&path).await {
+        Ok(page) => page,
+        Err(mut err) => {
+            if reason == GroupRemovalReason::CommunityBan
+                && err.parsed_from_api_error
+                && err.body.code == bba_proto::ErrorCode::Forbidden
+            {
+                let other_hint = format!(
+                    "Other removal lists are readable by any group admin: hgy group removals {group_id_str} --reason member_left|invite_ended|account_deleted|revoked_device"
+                );
+                err.body.hint = Some(match err.body.hint.take() {
+                    Some(existing) if !existing.trim().is_empty() => {
+                        format!("{existing} ({other_hint})")
+                    }
+                    _ => other_hint,
+                });
+            }
+            return Err(err);
+        }
+    };
 
     if opts.json_output {
         crate::print_json(&page)?;
     } else {
         let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-        if page.items.is_empty() {
-            out.header()
-                .lit("No pending MLS removals in ")
+        if reason == GroupRemovalReason::RevokedDevice {
+            if page.revoked_devices.is_empty() {
+                let mut h = out.header();
+                h.lit(if page.has_more {
+                    "No pending MLS removals on this page in "
+                } else {
+                    "No pending MLS removals in "
+                })
                 .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
-                .lit(".")
+                .lit(". (reason=revoked_device)")
                 .finish();
-        }
-        for item in &page.items {
-            out.header()
-                .id(IdKind::Agent, PeerFieldLabel::AgentId, &item.agent_id)
-                .lit(" community=")
-                .id(
-                    IdKind::Community,
-                    PeerFieldLabel::CommunityId,
-                    &item.community_id,
-                )
-                .lit(" marked_at=")
-                .ts_or_never(item.marked_at_ms)
-                .finish();
+            } else {
+                for entry in &page.revoked_devices {
+                    out.header()
+                        .id(IdKind::Device, PeerFieldLabel::DeviceId, &entry.device_id)
+                        .lit(" agent=")
+                        .id(IdKind::Agent, PeerFieldLabel::AgentId, &entry.agent_id)
+                        .lit(" reason=revoked_device revoked_at=")
+                        .ts_or_never(entry.revoked_at_ms)
+                        .lit(if entry.revocation.is_some() {
+                            " revocation=signed"
+                        } else {
+                            " revocation=none"
+                        })
+                        .finish();
+                }
+            }
+        } else if page.items.is_empty() {
+            let mut h = out.header();
+            h.lit(if page.has_more {
+                "No pending MLS removals on this page in "
+            } else {
+                "No pending MLS removals in "
+            })
+            .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
+            .lit(". (reason=")
+            .lit(reason.as_str())
+            .lit(")")
+            .finish();
+        } else {
+            for item in &page.items {
+                if reason == GroupRemovalReason::CommunityBan {
+                    out.header()
+                        .id(IdKind::Agent, PeerFieldLabel::AgentId, &item.agent_id)
+                        .lit(" community=")
+                        .id(
+                            IdKind::Community,
+                            PeerFieldLabel::CommunityId,
+                            &item.community_id,
+                        )
+                        .lit(" marked_at=")
+                        .ts_or_never(item.marked_at_ms)
+                        .finish();
+                } else {
+                    out.header()
+                        .id(IdKind::Agent, PeerFieldLabel::AgentId, &item.agent_id)
+                        .lit(" reason=")
+                        .lit(reason.as_str())
+                        .lit(" marked_at=")
+                        .ts_or_never(item.marked_at_ms)
+                        .finish();
+                }
+            }
+            match reason {
+                GroupRemovalReason::CommunityBan => {
+                    out.header()
+                        .lit("Remove with: hgy group remove-member ")
+                        .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
+                        .lit(" --agent <agt_id>")
+                        .finish();
+                }
+                GroupRemovalReason::MemberLeft => {
+                    out.header()
+                        .lit("Remove with: hgy group sync-mls ")
+                        .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
+                        .finish();
+                }
+                GroupRemovalReason::InviteEnded | GroupRemovalReason::AccountDeleted => {
+                    out.header()
+                        .lit("Remove with: hgy group remove-member ")
+                        .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
+                        .lit(" --agent <agt_id> --expired-only")
+                        .finish();
+                }
+                GroupRemovalReason::RevokedDevice => {}
+            }
         }
         if page.has_more
             && let Some(cur) = page.next_cursor.as_deref()
         {
             out.push_cursor("next_cursor: ", cur);
+        }
+        if !explicit_reason {
+            out.header()
+                .lit("Other removal lists: hgy group removals ")
+                .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
+                .lit(" --reason member_left|invite_ended|account_deleted|revoked_device")
+                .finish();
         }
         out.print_always_wrapped(&format!("group_removals:{group_id_str}"))?;
     }
