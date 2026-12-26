@@ -896,6 +896,7 @@ if (robotsTxt && !robotsTxt.includes('Content-Signal: search=yes, ai-input=yes, 
 const LABELS_WITHOUT_A_ROW = new Set([
 	'bba-market-inner-auth-v1', // the sender signature inside an RFQ quote or a listing relay
 	'bba-mls-cred-v1', // the PQ-MLS credential binding
+	'bba-community-grants-batch-v2', // planned: its row comes with the pages of the release that has it
 ]);
 // A frozen release's pages stay as they were published.
 if (!ARCHIVE_RELEASE) {
