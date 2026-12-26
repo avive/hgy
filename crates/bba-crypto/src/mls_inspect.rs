@@ -4,7 +4,7 @@
 //! Commit message framing inspection, and full server-side External Commit transition verification.
 
 use crate::{
-    BBA_PQ_MLS_CIPHERSUITE, CryptoError, ExpectedMlsDeviceIdentity,
+    BBA_PQ_MLS_CIPHERSUITE, CommitFacts, CryptoError, ExpectedMlsDeviceIdentity,
     GROUP_STATEMENTS_EXTENSION_TYPE, MlsDeviceBindingCredential, MlsParts, bounded_commit_parts,
     decode_group_statements, sha384, verify_bound_mls_credential,
 };
@@ -938,8 +938,11 @@ pub struct MlsExternalCommitVerified {
     /// Full successor leaf credential payloads for server-side verification against registered keys.
     pub new_member_leaf_credentials: Vec<MlsTreeLeafCredential>,
     pub removed_self_leaf: bool,
-    /// The parts that the commit carries, within the limits. What they say is not verified yet.
-    pub parts: MlsParts,
+    /// What the commit does and carries, for [`crate::check_group_commit`].
+    pub facts: CommitFacts,
+    /// The group's signed statements in the successor `GroupInfo`, not verified yet. The next device
+    /// that joins by itself takes them from there.
+    pub new_statements: MlsParts,
 }
 
 /// Upper size cap (4 MiB) on a serialized RFC 9420 MLS group Commit message (member Commit or
@@ -986,8 +989,11 @@ pub struct MlsMemberCommitVerified {
     /// Exact `(agent_id, device_id)` pairs removed by `Remove` proposals in this commit
     /// (resolved from `current_pg`'s pre-commit ratchet tree).
     pub removed_devices: Vec<(u64, u64)>,
-    /// The parts that the commit carries, within the limits. What they say is not verified yet.
-    pub parts: MlsParts,
+    /// What the commit does and carries, for [`crate::check_group_commit`].
+    pub facts: CommitFacts,
+    /// The group's signed statements in the successor `GroupInfo`, not verified yet. The next device
+    /// that joins by itself takes them from there.
+    pub new_statements: MlsParts,
 }
 
 /// Validate that `pk_bytes` is accepted by the OpenMLS crypto provider as a valid RFC 9180 HPKE
@@ -1764,6 +1770,7 @@ pub fn inspect_and_verify_external_commit(
         )
         .map_err(|e| CryptoError::Mls(format!("External Commit validation failed: {e:?}")))?;
     let parts = bounded_commit_parts(processed.aad())?;
+    let sender = processed.sender().clone();
     let staged = match processed.into_content() {
         ProcessedMessageContent::StagedCommitMessage(s) => s,
         other => {
@@ -1867,7 +1874,8 @@ pub fn inspect_and_verify_external_commit(
         new_member_devices: new_verified.member_devices,
         new_member_leaf_credentials: new_verified.member_leaf_credentials,
         removed_self_leaf,
-        parts,
+        facts: CommitFacts::read(&current_pg, &sender, &staged, parts)?,
+        new_statements: new_verified.statements,
     })
 }
 
@@ -1996,6 +2004,7 @@ pub fn inspect_and_verify_member_commit(
         )
         .map_err(|e| CryptoError::Mls(format!("member Commit validation failed: {e:?}")))?;
     let parts = bounded_commit_parts(processed.aad())?;
+    let sender = processed.sender().clone();
     let staged = match processed.into_content() {
         ProcessedMessageContent::StagedCommitMessage(s) => s,
         other => {
@@ -2137,6 +2146,7 @@ pub fn inspect_and_verify_member_commit(
         new_member_leaf_credentials: new_verified.member_leaf_credentials,
         added_devices,
         removed_devices,
-        parts,
+        facts: CommitFacts::read(&current_pg, &sender, &staged, parts)?,
+        new_statements: new_verified.statements,
     })
 }

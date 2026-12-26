@@ -2948,6 +2948,7 @@ fn expired_existing_leaf_lifetime_never_freezes_group_info_external_commit_welco
             &hostile_tx,
             valid_at_secs,
             resolve2,
+            |_, _| false,
         )
         .expect("historical catch-up with VerifyAt(commit_secs) must succeed");
     let _victim_grp = victim

@@ -633,6 +633,7 @@ impl PreparedCommit {
                 expected,
                 self.accept_secs,
                 key_of,
+                |_, _| false,
             )
         } else {
             mls.merge_verified_commit_bytes(group, &self.bytes, expected, key_of)
@@ -4802,26 +4803,22 @@ impl MlsSession {
     ) -> Result<bool, CliError> {
         const MAX_PER_DEVICE_LOOKUPS_FOR_FETCHED_AGENTS_PER_COMMIT: usize = 32;
         let mut fetched_any_agent = false;
-        if let Ok(referenced) = self.mls.inspect_commit_referenced_devices_at(
+        if let Ok(facts) = self.mls.inspect_commit_at(
             group,
             commit_bytes,
             (accept_secs > 0).then_some(accept_secs),
         ) {
-            let has_unauthorized_add = referenced
+            let has_unauthorized_add = facts
                 .added
                 .iter()
-                .any(|(aid, _)| !add_ids.contains(aid));
+                .any(|leaf| !add_ids.contains(&leaf.device.agent_id));
             if !has_unauthorized_add {
-                let mut to_resolve: Vec<(u64, u64)> = Vec::new();
-                for pair in referenced
-                    .sender_and_updates
+                let to_resolve: Vec<(u64, u64)> = facts
+                    .devices_to_check()
                     .into_iter()
-                    .chain(referenced.added)
-                {
-                    if !self.device_keys.contains_key(&pair) && !to_resolve.contains(&pair) {
-                        to_resolve.push(pair);
-                    }
-                }
+                    .map(|device| (device.agent_id, device.device_id))
+                    .filter(|pair| !self.device_keys.contains_key(pair))
+                    .collect();
                 if !to_resolve.is_empty() {
                     fetched_any_agent |= self
                         .prefetch_channel_member_keys(ctx, channel_id, None, false)

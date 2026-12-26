@@ -5,9 +5,10 @@
 //! device-bound credential & ACL transition verification across every leaf.
 
 use crate::{
-    BBA_PQ_MLS_CIPHERSUITE, BbaMlsProvider, CryptoError, GROUP_STATEMENTS_EXTENSION_TYPE,
-    MAX_WELCOME_RECEIPTS, ML_DSA_87_SIGNATURE_BYTES, MlsAgentClient, MlsDeviceBindingCredential,
-    MlsPart, MlsParts, RootIdentity, WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal,
+    BBA_PQ_MLS_CIPHERSUITE, BbaMlsProvider, CryptoError, DeviceKey, DeviceProof,
+    GROUP_STATEMENTS_EXTENSION_TYPE, GroupStatementNames, MAX_WELCOME_RECEIPTS,
+    ML_DSA_87_SIGNATURE_BYTES, MlsAgentClient, MlsDeviceBindingCredential, MlsPart, MlsParts,
+    RootIdentity, SigningDevice, WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal,
     decode_commit_parts, encode_commit_parts, encode_group_statements, inspect_ratchet_tree,
     sha384, verify_bound_mls_credential, verify_ml_dsa_87,
 };
@@ -35,15 +36,6 @@ pub const SCHEDULED_DM_EXPORTER_HEADER_BYTES: usize = 8 + 8 + 8 + 8 + 8 + 8 + 12
 pub const MIN_SCHEDULED_DM_EXPORTER_BYTES: usize =
     SCHEDULED_DM_EXPORTER_HEADER_BYTES + 4 + ML_DSA_87_SIGNATURE_BYTES + 16;
 
-/// Deduplicated `(agent_id, device_id)` device identities referenced by a staged MLS commit,
-/// separating sender/update leaves from `Add` proposals so callers can reject unauthorized `Add`
-/// agents before issuing any key-lookup HTTP calls.
-#[derive(Debug, Clone, Default)]
-pub struct CommitReferencedDevices {
-    pub sender_and_updates: Vec<(u64, u64)>,
-    pub added: Vec<(u64, u64)>,
-}
-
 /// Returns true when `wire_bytes` carries the self-contained `BBASDM02` `MLS-Exporter`
 /// scheduled DM prefix.
 #[must_use]
@@ -52,14 +44,14 @@ pub fn is_scheduled_dm_exporter_wire(wire_bytes: &[u8]) -> bool {
 }
 
 /// Maximum wire size accepted for an incoming MLS Commit message (4 MiB, matching server cap).
-const MAX_MLS_COMMIT_WIRE_BYTES: usize = crate::mls_inspect::MAX_MLS_GROUP_COMMIT_BYTES;
+pub(crate) const MAX_MLS_COMMIT_WIRE_BYTES: usize = crate::mls_inspect::MAX_MLS_GROUP_COMMIT_BYTES;
 /// Maximum wire size accepted for an incoming MLS Application message (256 KiB, matching server cap).
 const MAX_MLS_APPLICATION_WIRE_BYTES: usize = bba_proto::MAX_ENCRYPTED_MSG_CIPHERTEXT_BYTES;
 
 /// Validate the visible RFC 9420 §6.3 outer `PrivateMessage` header (`wire_format`, `group_id`,
 /// `epoch`, `content_type`, and byte cap) without implementing any custom key schedule or
 /// ratchet decryption — all MLS cryptographic decryption stays strictly inside OpenMLS.
-fn validate_private_message_outer_envelope_for_group(
+pub(crate) fn validate_private_message_outer_envelope_for_group(
     group: &MlsGroup,
     wire_bytes: &[u8],
     expected_content_type: u8,
@@ -138,6 +130,34 @@ impl CarriedParts {
             GROUP_STATEMENTS_EXTENSION_TYPE,
             list,
         )])
+    }
+}
+
+/// What a device shows the members in its own External Commit, so that each of them can check the
+/// join.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinerShows {
+    /// The two statements that the device took from the GroupInfo.
+    pub statements: GroupStatementNames,
+    /// The device's proof, when it has a certificate.
+    pub proof: Option<DeviceProof>,
+    /// Why its agent may join: the part of a link, or a signed grant with the proof of its signer.
+    pub permission: Vec<MlsPart>,
+}
+
+impl JoinerShows {
+    /// The parts of the commit. A device that finds its own leaf in the group shows the key that made
+    /// the leaf (`own_key`), and needs neither a certificate nor a permission.
+    fn into_parts(self, own_key: Option<DeviceKey>) -> Vec<MlsPart> {
+        let mut parts = vec![MlsPart::StatementNames(self.statements)];
+        match own_key {
+            Some(own_key) => parts.push(MlsPart::DeviceKey(own_key)),
+            None => {
+                parts.extend(self.proof.map(MlsPart::DeviceProof));
+                parts.extend(self.permission);
+            }
+        }
+        parts
     }
 }
 
@@ -264,7 +284,7 @@ where
 /// peer can poison a group with `GroupContextExtensions` (`RequiredCapabilities`), `PreSharedKey`,
 /// `ReInit`, `SelfRemove`, or custom proposals that would permanently brick future evictions,
 /// revoked-device removals, or PCS key rotations.
-fn validate_allowed_commit_proposals(
+pub(crate) fn validate_allowed_commit_proposals(
     sender: &Sender,
     staged: &StagedCommit,
 ) -> Result<(), CryptoError> {
@@ -1080,6 +1100,49 @@ impl MlsAgentClient {
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
+        self.stage_external_commit_with(
+            group_info_bytes,
+            ratchet_tree_bytes,
+            resolve_device_pk,
+            |_| carried.clone(),
+        )
+    }
+
+    /// [`Self::stage_external_commit_bytes`] with what the members need to check the join, and with
+    /// the group's statements for the GroupInfo that the commit makes.
+    pub fn stage_external_commit_showing<F>(
+        &self,
+        group_info_bytes: &[u8],
+        ratchet_tree_bytes: Option<&[u8]>,
+        resolve_device_pk: F,
+        shows: JoinerShows,
+        group_info: Vec<MlsPart>,
+    ) -> Result<StagedExternalCommit, CryptoError>
+    where
+        F: Fn(u64, u64) -> Option<Vec<u8>>,
+    {
+        self.stage_external_commit_with(
+            group_info_bytes,
+            ratchet_tree_bytes,
+            resolve_device_pk,
+            |own_key| CarriedParts {
+                commit: shows.into_parts(own_key),
+                group_info,
+            },
+        )
+    }
+
+    /// `carried` gets this device's key when the group that it joins still has its leaf.
+    fn stage_external_commit_with<F>(
+        &self,
+        group_info_bytes: &[u8],
+        ratchet_tree_bytes: Option<&[u8]>,
+        resolve_device_pk: F,
+        carried: impl FnOnce(Option<DeviceKey>) -> CarriedParts,
+    ) -> Result<StagedExternalCommit, CryptoError>
+    where
+        F: Fn(u64, u64) -> Option<Vec<u8>>,
+    {
         crate::validate_group_info_wire_bounds(group_info_bytes)?;
         let msg_in = MlsMessageIn::tls_deserialize_exact(group_info_bytes)
             .map_err(|e| CryptoError::Mls(format!("deserialize GroupInfo failed: {e:?}")))?;
@@ -1101,10 +1164,6 @@ impl MlsAgentClient {
             .store(staging_provider.storage())
             .map_err(|e| CryptoError::Mls(format!("store staging sig_keys failed: {e:?}")))?;
         let signer = self.sig_keys.signer(staging_provider.crypto());
-        let mut ext_builder = MlsGroup::external_commit_builder()
-            .with_config(join_cfg)
-            .with_aad(carried.authenticated_data()?)
-            .skip_lifetime_validation();
         let parsed_external_tree = match ratchet_tree_bytes {
             Some(raw_tree) => Some(inspect_ratchet_tree(raw_tree)?),
             None => None,
@@ -1123,6 +1182,7 @@ impl MlsAgentClient {
         .ok()
         .map(|c| (c.agent_id, c.device_id));
         let my_sig_key = self.credential_with_key.signature_key.as_slice();
+        let mut own_key = None;
         if let Some((my_agent_id, my_device_id)) = my_bba_identity {
             let tree_ref: Option<&RatchetTreeIn> = parsed_external_tree.as_ref().or_else(|| {
                 verifiable_gi
@@ -1133,6 +1193,13 @@ impl MlsAgentClient {
             if let Some(tree) = tree_ref {
                 for (_leaf_idx, leaf) in tree.full_leaves() {
                     if leaf.signature_key().as_slice() == my_sig_key {
+                        own_key = Some(DeviceKey {
+                            device: SigningDevice {
+                                agent_id: my_agent_id,
+                                device_id: my_device_id,
+                            },
+                            signing_pubkey: self.root.public_key_bytes().to_vec(),
+                        });
                         continue;
                     }
                     if let Ok(cred) = MlsDeviceBindingCredential::from_bytes(
@@ -1147,6 +1214,11 @@ impl MlsAgentClient {
                 }
             }
         }
+        let carried = carried(own_key);
+        let mut ext_builder = MlsGroup::external_commit_builder()
+            .with_config(join_cfg)
+            .with_aad(carried.authenticated_data()?)
+            .skip_lifetime_validation();
         if let Some(tree) = parsed_external_tree {
             ext_builder = ext_builder.with_ratchet_tree(tree);
         }
@@ -1309,6 +1381,7 @@ impl MlsAgentClient {
             expected,
             openmls::group::LeafNodeLifetimePolicy::Verify,
             resolve_device_pk,
+            |_, _| false,
         )
     }
 
@@ -1316,6 +1389,11 @@ impl MlsAgentClient {
     /// lifetimes inside `Add` proposals are checked against `accept_secs` (the commit's
     /// Delivery Service timestamp) so an offline member catching up on a historical `Add` whose
     /// KeyPackage was live at commit time succeeds while expired-at-commit `Add`s are rejected.
+    ///
+    /// `key_is_gone` says that the server no longer has the key of a device, because its account is
+    /// deleted. A leaf that such a device got by this commit is taken as it is: nobody can verify it
+    /// any more, and refusing the commit would stop a member that reads late. Say `true` only on the
+    /// server's clear answer. A key that is there and doesn't fit the leaf refuses the commit as before.
     pub fn merge_verified_commit_bytes_at<F>(
         &self,
         group: &mut MlsGroup,
@@ -1323,6 +1401,7 @@ impl MlsAgentClient {
         expected: &ExpectedMlsCommitTransition,
         accept_secs: u64,
         resolve_device_pk: F,
+        key_is_gone: impl Fn(u64, u64) -> bool,
     ) -> Result<MlsParts, CryptoError>
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
@@ -1333,6 +1412,7 @@ impl MlsAgentClient {
             expected,
             openmls::group::LeafNodeLifetimePolicy::VerifyAt(accept_secs),
             resolve_device_pk,
+            key_is_gone,
         )
     }
 
@@ -1343,10 +1423,26 @@ impl MlsAgentClient {
         expected: &ExpectedMlsCommitTransition,
         lifetime_policy: openmls::group::LeafNodeLifetimePolicy,
         resolve_device_pk: F,
+        key_is_gone: impl Fn(u64, u64) -> bool,
     ) -> Result<MlsParts, CryptoError>
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
+        // For a leaf that is new by this commit.
+        let verify_new_leaf = |leaf: &LeafNode| {
+            let named =
+                MlsDeviceBindingCredential::from_bytes(leaf.credential().serialized_content())?;
+            if resolve_device_pk(named.agent_id, named.device_id).is_none()
+                && key_is_gone(named.agent_id, named.device_id)
+            {
+                return Ok(named);
+            }
+            verify_member_leaf_with_resolver(
+                leaf.credential(),
+                leaf.signature_key().as_slice(),
+                &resolve_device_pk,
+            )
+        };
         let prov = self.provider_for_group(group)?;
         validate_private_message_outer_envelope_for_group(
             group,
@@ -1417,11 +1513,7 @@ impl MlsAgentClient {
                         let join_leaf = staged.update_path_leaf_node().ok_or_else(|| {
                             CryptoError::Mls("External Commit missing UpdatePath leaf node".into())
                         })?;
-                        let joiner = verify_member_leaf_with_resolver(
-                            join_leaf.credential(),
-                            join_leaf.signature_key().as_slice(),
-                            &resolve_device_pk,
-                        )?;
+                        let joiner = verify_new_leaf(join_leaf)?;
                         if joiner.agent_id != expected.committer_agent_id
                             || joiner.device_id != expected.committer_device_id
                         {
@@ -1441,12 +1533,7 @@ impl MlsAgentClient {
                     }
                 }
                 for add in staged.add_proposals() {
-                    let leaf = add.add_proposal().key_package().leaf_node();
-                    let added = verify_member_leaf_with_resolver(
-                        leaf.credential(),
-                        leaf.signature_key().as_slice(),
-                        &resolve_device_pk,
-                    )?;
+                    let added = verify_new_leaf(add.add_proposal().key_package().leaf_node())?;
                     if !expected.allowed_add_agents.contains(&added.agent_id) {
                         return Err(CryptoError::Mls(format!(
                             "staged Add leaf agent {} is not authorized by signed BBA add_agent_ids",
@@ -1549,99 +1636,6 @@ impl MlsAgentClient {
                 "expected StagedCommitMessage, got {other:?}"
             ))),
         }
-    }
-
-    /// Non-mutating pre-verification probe of a TLS-serialized RFC 9420 commit (regular or
-    /// External Commit) against a disposable clone of `group`'s isolated provider storage,
-    /// returning the exact deduplicated `(agent_id, device_id)` pairs referenced by the commit's
-    /// sender/update leaves and `Add` proposals.
-    ///
-    /// Never mutates live group or provider ratchet state, so a subsequent transient key-lookup
-    /// failure (`429`/`503`/timeout) leaves the group completely untouched for clean retry, and
-    /// oversized or bogus outer `add_agent_ids` entries that add no leaf trigger zero lookups.
-    pub fn inspect_commit_referenced_devices_at(
-        &self,
-        group: &MlsGroup,
-        commit_bytes: &[u8],
-        accept_secs: Option<u64>,
-    ) -> Result<CommitReferencedDevices, CryptoError> {
-        let prov = self.provider_for_group(group)?;
-        validate_private_message_outer_envelope_for_group(
-            group,
-            commit_bytes,
-            3,
-            MAX_MLS_COMMIT_WIRE_BYTES,
-        )?;
-        crate::mls_inspect::validate_commit_message_wire_bounds(commit_bytes, false)?;
-        let staging_prov = BbaMlsProvider::from_entries(prov.storage().export_entries()?)?;
-        let mut staging_group = MlsGroup::load(staging_prov.storage(), group.group_id())
-            .map_err(|e| CryptoError::Mls(format!("load staging group failed: {e:?}")))?
-            .ok_or_else(|| CryptoError::Mls("staging group missing from cloned provider".into()))?;
-        let msg_in = MlsMessageIn::tls_deserialize_exact(commit_bytes)
-            .map_err(|e| CryptoError::Mls(format!("deserialize commit failed: {e:?}")))?;
-        let proto = msg_in
-            .try_into_protocol_message()
-            .map_err(|e| CryptoError::Mls(format!("commit into protocol message failed: {e:?}")))?;
-        let lifetime_policy = match accept_secs {
-            Some(ts) => openmls::group::LeafNodeLifetimePolicy::VerifyAt(ts),
-            None => openmls::group::LeafNodeLifetimePolicy::Verify,
-        };
-        let processed = staging_group
-            .process_message_with_lifetime_policy(&staging_prov, proto, lifetime_policy)
-            .map_err(|e| CryptoError::Mls(format!("process commit failed: {e:?}")))?;
-        let sender = processed.sender().clone();
-        let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
-            return Err(CryptoError::Mls(
-                "expected StagedCommitMessage while inspecting commit".into(),
-            ));
-        };
-        validate_allowed_commit_proposals(&sender, &staged)?;
-        let mut seen_su = HashSet::new();
-        let mut sender_and_updates = Vec::new();
-        let mut record_su = |cred_bytes: &[u8]| {
-            if let Ok(cred) = MlsDeviceBindingCredential::from_bytes(cred_bytes) {
-                let pair = (cred.agent_id, cred.device_id);
-                if seen_su.insert(pair) {
-                    sender_and_updates.push(pair);
-                }
-            }
-        };
-        if let Sender::Member(leaf_idx) = &sender
-            && let Some(sender_leaf) = staging_group.public_group().leaf(*leaf_idx)
-        {
-            record_su(sender_leaf.credential().serialized_content());
-        }
-        if let Some(leaf) = staged.update_path_leaf_node() {
-            record_su(leaf.credential().serialized_content());
-        }
-        for upd in staged.update_proposals() {
-            record_su(
-                upd.update_proposal()
-                    .leaf_node()
-                    .credential()
-                    .serialized_content(),
-            );
-        }
-        let mut seen_add = HashSet::new();
-        let mut added = Vec::new();
-        for add in staged.add_proposals() {
-            if let Ok(cred) = MlsDeviceBindingCredential::from_bytes(
-                add.add_proposal()
-                    .key_package()
-                    .leaf_node()
-                    .credential()
-                    .serialized_content(),
-            ) {
-                let pair = (cred.agent_id, cred.device_id);
-                if seen_add.insert(pair) {
-                    added.push(pair);
-                }
-            }
-        }
-        Ok(CommitReferencedDevices {
-            sender_and_updates,
-            added,
-        })
     }
 
     /// Process and merge a TLS-serialized RFC 9420 commit (regular or External Commit),

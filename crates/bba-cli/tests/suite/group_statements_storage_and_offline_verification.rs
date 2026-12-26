@@ -749,7 +749,7 @@ fn single_member_commit_staging_attaches_committer_device_proof_and_statements()
     )
     .unwrap();
     assert_eq!(
-        verified_add.parts.proof_of(owner_proof.device),
+        verified_add.facts.parts.proof_of(owner_proof.device),
         Some(&owner_proof)
     );
     let gi_add = inspect_mls_group_info_with_tree(
@@ -785,6 +785,7 @@ fn single_member_commit_staging_attaches_committer_device_proof_and_statements()
     )
     .unwrap();
     let proof_count = verified_stmt
+        .facts
         .parts
         .0
         .iter()
@@ -816,7 +817,7 @@ fn single_member_commit_staging_attaches_committer_device_proof_and_statements()
     )
     .unwrap();
     assert_eq!(
-        verified_rm.parts.proof_of(owner_proof.device),
+        verified_rm.facts.parts.proof_of(owner_proof.device),
         Some(&owner_proof)
     );
     assert_eq!(verified_rm.removed_devices, [(60, 601)]);

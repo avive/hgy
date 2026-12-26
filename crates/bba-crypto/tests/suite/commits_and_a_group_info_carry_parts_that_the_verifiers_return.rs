@@ -108,7 +108,8 @@ fn the_verifiers_return_what_each_message_carries() -> TestResult {
         Some(&added.ratchet_tree_bytes),
         &owner.identity,
     )?;
-    assert_eq!(verified.parts, MlsParts(adds.commit));
+    assert_eq!(verified.facts.parts, MlsParts(adds.commit));
+    assert_eq!(verified.new_statements, MlsParts(largest.clone()));
     assert_eq!(verified.added_devices, [(2, 21)]);
     owner.client.merge_pending_commit(&mut group)?;
     bob.client
@@ -136,7 +137,7 @@ fn the_verifiers_return_what_each_message_carries() -> TestResult {
         Some(&carried.ratchet_tree_bytes),
         &owner.identity,
     )?;
-    assert_eq!(verified.parts, MlsParts(only_carries.commit));
+    assert_eq!(verified.facts.parts, MlsParts(only_carries.commit));
     assert!(verified.added_devices.is_empty() && verified.removed_devices.is_empty());
     owner.client.merge_pending_commit(&mut group)?;
 
@@ -165,7 +166,8 @@ fn the_verifiers_return_what_each_message_carries() -> TestResult {
         Some(&joined.ratchet_tree_bytes),
         &carol.identity,
     )?;
-    assert_eq!(verified.parts, MlsParts(joins.commit));
+    assert_eq!(verified.facts.parts, MlsParts(joins.commit));
+    assert_eq!(verified.new_statements, MlsParts(largest.clone()));
     let seen = inspect_mls_group_info_with_tree(
         &joined.group_info_bytes,
         Some(&joined.ratchet_tree_bytes),
@@ -185,7 +187,8 @@ fn the_verifiers_return_what_each_message_carries() -> TestResult {
         Some(&plain.ratchet_tree_bytes),
         &owner.identity,
     )?;
-    assert_eq!(verified.parts, MlsParts::default());
+    assert_eq!(verified.facts.parts, MlsParts::default());
+    assert_eq!(verified.new_statements, MlsParts::default());
     let seen = inspect_mls_group_info_with_tree(
         &plain.group_info_bytes,
         Some(&plain.ratchet_tree_bytes),

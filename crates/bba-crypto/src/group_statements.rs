@@ -369,6 +369,34 @@ pub struct GroupStatementNames {
     pub join_rule_sha384: [u8; 48],
 }
 
+/// The two statements in force in a group, each verified, with the signed bytes that it came in.
+#[derive(Debug, Clone, Copy)]
+pub struct StatementsInForce<'a> {
+    pub roles: (&'a GroupRoles, &'a SignedGroupStatement),
+    /// `None` when no join rule counts, for example because its signer lost the right. Then no link and
+    /// no join setting lets an agent in.
+    pub join_rule: Option<(&'a GroupJoinRule, &'a SignedGroupStatement)>,
+}
+
+impl StatementsInForce<'_> {
+    /// How a device that takes these two statements names them when it joins. Without a join rule its
+    /// number is 0 and its hash is 48 zero bytes.
+    #[must_use]
+    pub fn names(&self) -> GroupStatementNames {
+        let (roles, signed_roles) = self.roles;
+        let (join_rule_number, join_rule_sha384) =
+            self.join_rule.map_or((0, [0; 48]), |(rule, signed)| {
+                (rule.number, signed.sha384())
+            });
+        GroupStatementNames {
+            roles_number: roles.number,
+            roles_sha384: signed_roles.sha384(),
+            join_rule_number,
+            join_rule_sha384,
+        }
+    }
+}
+
 impl GroupStatementNames {
     /// `roles_number u64 BE || roles_sha384 (48 B) || join_rule_number u64 BE ||
     /// join_rule_sha384 (48 B)`, 112 bytes.

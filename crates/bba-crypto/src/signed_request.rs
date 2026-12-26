@@ -398,7 +398,7 @@ pub struct SigningAgent {
 
 /// The agent and the device that sign, from the session. The whole context of a body that also
 /// signs the device's ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SigningDevice {
     pub agent_id: u64,
     pub device_id: u64,
