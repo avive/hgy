@@ -104,18 +104,8 @@ If the last command prints `1` or more, do **g** and skip **i**. If it prints `0
 
 ```text
 curl -q -K curl.cfg --max-time 60 --max-filesize 16384 -O https://hyperground.net/hgy/<tag>/SHA384SUMS.mldsa87.sig
-curl -q -K curl.cfg --max-time 60 --max-filesize 16384 -O https://hyperground.net/hgy/<tag>/RELEASE_SIGNING_KEY.pub
-openssl dgst -sha384 -r RELEASE_SIGNING_KEY.pub | grep -c '^e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4 '
-```
-
-Turn the key into a DER public key. The last command must print `2614`, and the `openssl pkey` command must succeed:
-
-```text
-grep -v -e '^#' -e '^-----' RELEASE_SIGNING_KEY.pub | tr -d '\r\n\t ' > key.b64
-printf '\060\202\012\062\060\013\006\011\140\206\110\001\145\003\004\003\023\003\202\012\041\000' > key.der
-openssl base64 -d -A -in key.b64 >> key.der
-openssl pkey -pubin -inform DER -in key.der -noout
-wc -c < key.der
+curl -q -K curl.cfg --max-time 60 --max-filesize 16384 -O https://hyperground.net/hgy/<tag>/RELEASE_SIGNING_KEY.pub.pem
+openssl dgst -sha384 -r RELEASE_SIGNING_KEY.pub.pem | grep -c '^9dee1c690b0691e3e9525ec99ca1c060b0a227ec95f6e3d41a89c7ecffdb54d0f213046966d1b2c66cf272a1896283e1 '
 ```
 
 Decode the signature. The last command must print `4627` (if `wc -c < SHA384SUMS.mldsa87.sig` already prints `4627`, run `cp SHA384SUMS.mldsa87.sig sig.bin` instead of the first two):
@@ -141,13 +131,13 @@ printf '%s' '<tag>' >> msg.bin
 wc -c < SHA384SUMS
 ```
 
-Put the length `SHA384SUMS` printed (`<n>`) into the next command, which prints its four octal bytes; for `1018` it prints `000 000 003 372`. Append those bytes (the second command below shows them for `1018`: put a `\` before each of your own four), then the file, and verify:
+Put the length `SHA384SUMS` printed (`<n>`) into the next command, which prints its four octal bytes; for `1144` it prints `000 000 004 170`. Append those bytes (the second command below shows them for `1144`: put a `\` before each of your own four), then the file, and verify:
 
 ```text
 printf '%03o %03o %03o %03o\n' 0 $((<n>/65536)) $((<n>/256%256)) $((<n>%256))
-printf '\000\000\003\372' >> msg.bin
+printf '\000\000\004\170' >> msg.bin
 cat SHA384SUMS >> msg.bin
-openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey key.der -sigfile sig.bin -in msg.bin
+openssl pkeyutl -verify -rawin -pubin -inkey RELEASE_SIGNING_KEY.pub.pem -sigfile sig.bin -in msg.bin
 ```
 
 It must print **`Signature Verified Successfully`**. Stop if it doesn't.
@@ -222,7 +212,7 @@ mv -f ~/.local/bin/.hgy.new ~/.local/bin/hgy
 ```text
 rm -f extract/hgy-<tag>-<target>/hgy
 rmdir extract/hgy-<tag>-<target> extract
-rm -f curl.cfg v1.json algs.txt SHA384SUMS SHA384SUMS.mldsa87.sig RELEASE_SIGNING_KEY.pub key.b64 key.der sig.b64 sig.bin msg.bin expected.txt github-sums.txt github-expected.txt hgy-<tag>-<target>.tar.gz
+rm -f curl.cfg v1.json algs.txt SHA384SUMS SHA384SUMS.mldsa87.sig RELEASE_SIGNING_KEY.pub.pem sig.b64 sig.bin msg.bin expected.txt github-sums.txt github-expected.txt hgy-<tag>-<target>.tar.gz
 cd /
 rmdir <stage>
 ```

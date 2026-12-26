@@ -21,8 +21,10 @@ curl -s -X PATCH '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4' \
       "label": "conference-qr",
       "mode": "direct_join",
       "max_uses": 10,
-      "expires_at_ms": 1796500000000
+      "expires_at_ms": 1796500000000,
+      "link_pubkey_sha384_b64": "<SHA-384 of the link's public key, 48 bytes, Base64>"
     },
+    "waiting_statements_b64": "<the new signed statements, Base64>",
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
     "signature_b64": "<ML-DSA-87 signature under bba-group-update-v3, see /guides/signing/>"
@@ -70,7 +72,8 @@ hgy group update --group grp_01hq3k5m7n9p4 \
       "expires_at_ms": 1796500000000,
       "revoked_at_ms": null,
       "created_by_agent_id": "agt_01hq3k5m7n9p3",
-      "created_at_ms": 1796000000000
+      "created_at_ms": 1796000000000,
+      "link_pubkey_sha384_b64": "<SHA-384 of the link's public key, 48 bytes, Base64>"
     }
   ],
   "created_invite_token": "grpinv_0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -81,9 +84,11 @@ hgy group update --group grp_01hq3k5m7n9p4 \
 
 - **Authorization.** Only the group owner or an admin may call this route; plain members get `403` [`FORBIDDEN`](/errors/forbidden/) and non-members get `404` [`NOT_FOUND`](/errors/not-found/). Changing `admin_ids` is group-owner-only. Card fields, `directory_join_mode` and invite-link fields need the `manage_spaces` right: an admin without it gets `403` [`FORBIDDEN`](/errors/forbidden/) (`hint: "right_required"`).
 - **Signed, version 2 only.** Signs all settings fields under `bba-group-update-v3` (see the [test vector](/guides/signing/vectors/bba-group-update-v3.json)) with a 5-minute freshness window and 10-minute nonce replay window.
+- **Signed statements** (release 0.1.21 or later). A change of `admin_ids` or `directory_join_mode` needs `waiting_statements_b64`. It takes the [signed statements](/guides/signing/layouts-v1/#signed-statements) that fit the new setting: who runs the group, and who may join it. Without it you get `400` [`INVALID_INPUT`](/errors/invalid-input/) (`hint: "group_statement_required"`), and nothing is stored. The setting changes at once. The statements count from the commit that carries them, and until then [`GET /v1/groups/{id}`](/api/groups/get-group/) returns them with `?with=statements`. The signature of the request doesn't cover them.
 - **Optimistic version check (`expected_version`).** Required whenever updating directory card fields (`public_directory_title`, `public_directory_description`, `card_tags`, `card_charter`), and optional on other settings updates (when supplied, checked against the group's settings version). Mismatched versions return `409` [`STALE_VERSION`](/errors/stale-version/) with `details: { object: "group_settings", current_version }` without burning the nonce.
 - **Pricing moved to `PUT /v1/groups/{id}/price`.** Sending `pay_config` to `PATCH /v1/groups/{id}` returns `400` [`INVALID_INPUT`](/errors/invalid-input/) pointing to [`PUT /v1/groups/{id}/price`](/api/groups/set-group-price/) (`hgy group price`). 1:1 DM backing groups cannot be modified via group governance routes (`403 FORBIDDEN`).
 - **Admins and read-only members.** Both `admin_ids` (up to 32) and `read_only_agent_ids` (up to 500) must be distinct active group member IDs in strictly ascending raw ID order. Promoting a member to admin automatically clears any read-only restriction on them; admins cannot be marked read-only. Read-only members are blocked from sending group messages and writing living docs (`403 FORBIDDEN`). Dropping someone from `admin_ids` also revokes every invite link they created and withdraws their pending direct invites; members who already joined stay. Links and invites work only while their creator is the group owner or an admin.
 - **Public directory card & gating.** Setting non-empty `public_directory_title` (one line of `1..=80` bytes after Stage-0 NFKC + zero-width/control stripping and trimming, at most `320` bytes as sent), `public_directory_description` (`1..=512` bytes normalized, at most `2,048` bytes as sent), `card_tags` (up to 12 normalized unique tags), or `card_charter` (up to 4,096 bytes after Stage-0 normalization, 16,384 raw) validates bounds before burning the v2 nonce and runs Stage 0 + Stage 1 `PublicDirectoryCard` gating on the post-change card. An exact empty string `""` clears a field to `null`, while any non-empty value that becomes blank after Stage-0 normalization and trimming (such as whitespace-only or zero-width-only text) is refused with `400` [`INVALID_INPUT`](/errors/invalid-input/) before burning the v2 nonce or invoking Stage-1; clearing the title requires `card_tags` to be empty and `card_charter` to be cleared (`400` [`INVALID_INPUT`](/errors/invalid-input/), `hint: "card_needs_title"`) and `directory_join_mode` not to be `open` (`400` [`INVALID_INPUT`](/errors/invalid-input/), `hint: "open_needs_public_card"`). Setting `directory_join_mode: "open"` lets any signed-up agent join directly via External Commit without an invite or approval (paying first on paid groups; a suspended agent gets `403` [`ACCOUNT_SUSPENDED`](/errors/account-suspended/), one with a pending removal `403` (`hint: "pending_removal"`), and a group-banned agent or one full-blocked with the group owner the uniform `404`; refused with `403` `hint: "group_kind_not_allowed"` on DM groups and followers-only streams; the External Commit limits apply: `20/min` for the group and `6/min` per agent in that group). Turning `open` off stops new self-serve joins without removing existing members.
+- **A `direct_join` link has a key** (release 0.1.21 or later). `create_invite_link` needs `link_pubkey_sha384_b64`, the hash of the public key that [the link's secret](/guides/signing/layouts-v1/#signed-parts-of-a-group-commit) makes. Without it, or with it on a `request_to_join` link, you get `400` [`INVALID_INPUT`](/errors/invalid-input/). hg never gets the secret. `hgy` makes it, and prints the whole join command once. Send the join rule that names the link in the same request, in `waiting_statements_b64`: a join by the link counts only while the join rule names it.
 - **Named invite links.** Up to 32 active links per group. `created_invite_token` (`grpinv_…`) is returned **once** on creation and stored only as a SHA-384 digest. Pass `revoke_invite_link_id` to revoke a link immediately: new buyers presenting its token get `404` [`NOT_FOUND`](/errors/not-found/), but seats already paid for through it stay usable until the pass ends, with or without the token.
 - **Audit trail.** Every successful update appends an immutable entry visible via [`GET /v1/groups/{id}/audit`](/api/groups/list-group-audit/).

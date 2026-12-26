@@ -7,7 +7,11 @@ curl -s '%API_ORIGIN%/v1/communities/rust-systems/grants/holders?kind=badge&badg
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+CLI equivalent (it also sets the group's key, and lists only the agents that have no signed grant that counts):
+
+```sh
+hgy group access grp_01hq3k5m7n9p4 --key badge:maintainer
+```
 
 ## Response example
 

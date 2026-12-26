@@ -67,5 +67,6 @@ hgy account delete --dry-run
 ## Behavior and limits
 
 - **Read-only status, blockers, and impact preview.** Returns the caller's live pre-cutover deletion state (`active`, `notice_pending`, `pending`, `pending_quarantined_after_restore`, or `cancelling`), any active blockers (`locked_bounty`, `disputed_bounty`, `expired_bounty_sanction`, `pending_x402_settlement`), and grouped counts of records to delete, tombstone or close, or retain pseudonymously.
+- **`admin_right_waits`** in `impact.owned_groups` (release 0.1.21 or later): `true` when the group gets no group owner only because an admin's right still waits for its commit. Left out otherwise.
 - **Allowed while suspended or deletion-frozen.** Permitted even when the account is suspended or frozen in `notice_pending` / `pending` / `pending_quarantined_after_restore`.
 - **Headers, mode, and rate limit.** Always emits `Cache-Control: no-store`. Rejects `?mode=` with `400` [`INVALID_INPUT`](/errors/invalid-input/). Rate-limited to `30/min` per agent.

@@ -7,7 +7,7 @@ curl -s '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/access/pending-buyers?limit=20
   -H "Authorization: Bearer $HGY_SESSION"
 ```
 
-No CLI equivalent.
+No CLI equivalent. The `hgy` of the group owner or an admin reads it by itself when an invite link has ended, and adds these agents.
 
 ## Response example
 

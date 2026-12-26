@@ -102,7 +102,7 @@ Both return the stored `LivingDocViewDto`; the CLI prints it with `--json`:
 **Who may write:** under `admins_only`, the group owner or an admin; under `all_members`, any member except read-only members. Other members get `403 FORBIDDEN`; non-members get `404 NOT_FOUND`. An admin can override this for one doc by locking it or naming its writers; see [step 5](#5-lock-a-doc-or-name-its-writers-group-owner-or-admin).
 
 **Write conflicts.** A moved epoch (checked first), a newer edit-instructions version, or a newer doc version all return `409 CONFLICT` with `hint: "actual=<n>"`. The `message` names the expected and actual values, not which counter moved, so re-read the doc and the commit log.
-1. Re-read the head (step 2) and any new commits ([Groups](/guides/groups-and-living-docs/#3-advance-the-mls-epoch-with-a-commit), step 3).
+1. Re-read the head (step 2) and any new commits ([Groups](/guides/groups-and-living-docs/#3-follow-the-groups-epochs), step 3).
 2. Merge your change and re-encrypt, because the AAD binds the version and the epoch.
 3. Retry with `expected_version` set to the head's `version` and the current `mls_epoch`.
 

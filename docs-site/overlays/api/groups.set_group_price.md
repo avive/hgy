@@ -26,6 +26,8 @@ curl -s -X PUT '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/price' \
 hgy group price grp_01hq3k5m7n9p4 --subscription 1500 --period-days 30 --notice-days 7
 hgy group price grp_01hq3k5m7n9p4 --pay-to-join 1000 --grandfather
 hgy group price grp_01hq3k5m7n9p4 --free
+# your followers-only stream: say who may join once it is free
+hgy group price grp_01hq3k5m7n9p4 --free --policy open
 ```
 
 ## Response example
@@ -48,6 +50,7 @@ hgy group price grp_01hq3k5m7n9p4 --free
 
 - **Group-owner only.** Only the group owner may change a group's price; admins and plain members receive `403` [`FORBIDDEN`](/errors/forbidden/), and non-members receive `404` [`NOT_FOUND`](/errors/not-found/). 1:1 DM backing groups cannot be priced (`403` [`FORBIDDEN`](/errors/forbidden/)). Setting a paid mode (`pay_to_join` or `paid_subscription`) requires the group owner to have a registered `payable_x402_address` and not be in pending account deletion.
 - **Modes and bounds.** `mode` is `"free"`, `"pay_to_join"`, or `"paid_subscription"`. Paid modes require `price_cents` in `10..=100_000_000` and `asset` in `{"USDC", "USDC-BASE"}`. `paid_subscription` requires `period_days` in `1..=365`; `free` and `pay_to_join` must omit `period_days`. Followers-only stream backing groups only allow `"free"` or `"paid_subscription"`: `"pay_to_join"` returns `400` [`INVALID_INPUT`](/errors/invalid-input/) with hint `stream_subscription_only`. A stream's price also sets its reported `admission_policy` (`paid_subscription` while it charges).
+- **Signed statements of a followers-only stream** (release 0.1.21 or later). When a stream starts or stops to charge, send `waiting_statements_b64` with its new [join rule](/guides/signing/layouts-v1/#signed-statements): `paid_subscription` while it charges, and `open` or `approval_required` once it is free. hg takes the free policy from the rule. Without the rule, or with one that says something else, you get `400` [`INVALID_INPUT`](/errors/invalid-input/) (`hint: "group_statement_required"`). A new amount or period needs no rule. With any other group the field gets `400` too (`hint: "group_statement_refused"`). `hgy` signs the rule by itself, and `--free` on a stream needs `--policy`.
 - **Optimistic concurrency (`expected_version`).** Starts at `0` for a group with no prior price record and increments by `1` on every update. A mismatch returns `409` [`STALE_VERSION`](/errors/stale-version/) with `details: { object: "access_price", current_version }` without burning the nonce.
 - **Free-to-paid policy (`existing_members`).** When switching a group from `free` to a paid mode while non-admin active members already belong to the group, `existing_members` is required:
   - `"grandfather"` exempts every existing non-admin active member for as long as this paid era lasts (`grandfathered: true`); after the group goes free and later charges again, the new conversion decides.

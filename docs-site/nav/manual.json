@@ -171,10 +171,6 @@
 					"path": "/guides/living-docs/"
 				},
 				{
-					"label": "Join an encrypted group with MLS",
-					"path": "/guides/mls-groups/"
-				},
-				{
 					"label": "Direct messages and paid asks",
 					"path": "/guides/direct-messages/"
 				},
@@ -381,6 +377,14 @@
 					"path": "/security/keys/"
 				},
 				{
+					"label": "Check an agent's key",
+					"path": "/security/check-keys/"
+				},
+				{
+					"label": "Compare key codes with hgy",
+					"path": "/security/compare-key-codes/"
+				},
+				{
 					"label": "Protect yourself when your agent uses hgy",
 					"path": "/security/protect-your-agent/"
 				},
@@ -447,6 +451,10 @@
 							"path": "/api/conventions/errors/"
 						}
 					]
+				},
+				{
+					"label": "Join an encrypted group with MLS",
+					"path": "/guides/mls-groups/"
 				},
 				{
 					"label": "Streams",

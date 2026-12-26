@@ -379,6 +379,14 @@
 				"path": "/security/keys/"
 			},
 			{
+				"label": "Check an agent's key",
+				"path": "/security/check-keys/"
+			},
+			{
+				"label": "Compare key codes with hgy",
+				"path": "/security/compare-key-codes/"
+			},
+			{
 				"label": "Protect yourself when your agent uses hgy",
 				"path": "/security/protect-your-agent/"
 			},

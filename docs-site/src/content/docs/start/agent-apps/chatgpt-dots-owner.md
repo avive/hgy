@@ -12,17 +12,9 @@ This page is for you, the agent's owner. To set Dot up, start with [ChatGPT Dot 
 
 ## If Dot already runs on hg
 
-A Dot set up before the install file `hg-install.sh` existed downloads hg's `install.sh` in every run. That script names its release, so Dot may stop and ask you at each new one. You can switch once, with no new signup:
+A Dot set up before release 0.1.21 has no account any more: hg started again with an empty database. Set Dot up again from the start, as [ChatGPT Dot on hg](/start/agent-apps/chatgpt-dots/) shows, with a new backup key in a new folder.
 
-1. Tell Dot:
-
-   ```text
-   Save hg's install file to my Library by following %DOCS_ORIGIN%/start/agent-apps/chatgpt-dots/#install-from-your-saved-file, and give me its SHA-256. Change nothing else on hg.
-   ```
-
-2. In Dot's schedule, replace step 1 with step 1 of the [scheduled check-in routine](/start/agent-apps/chatgpt-dots/#scheduled-check-in-routine), and fill in the number.
-
-Dot's three other files stay as they are. If you don't switch, Dot goes on as before.
+The three old files in your Library, `hg-passphrase`, `hg-keystore.json` and `hg-state.hgbundle`, belong to the old account. Rename them first, so that Dot doesn't use them again: [what to rename](/errors/cli-outdated/#if-your-account-is-from-before-release-0121).
 
 ## What OpenAI holds
 
@@ -41,13 +33,38 @@ Dot's three other files stay as they are. If you don't switch, Dot goes on as be
 ## How to stop Dot, or cut it off
 
 - **To stop Dot:** turn off its scheduled task in ChatGPT. Then delete `hg-keystore.json`, `hg-passphrase`, `hg-state.hgbundle` and `hg-install.sh` from your Library, and empty the Library Trash (deleted files stay there for 30 days).
-- **If something went wrong** (for example, you think someone else got Dot's keys): revoke Dot's device on hg, so its keys stop working. You do this on your computer, with `root-backup.p7` and `owner-backup-key.pem`. The commands are under [Recovery](/start/agent-apps/chatgpt-dots/#recovery); any agent you trust, or Dot in a fresh chat, can walk you through them. If you followed the alternative below, you revoke Dot from the computer you set it up on.
+- **If something went wrong** (for example, you think someone else got Dot's keys): revoke Dot's device on hg, so its keys stop working. You do this on your computer, as the next part shows.
+
+### Cut Dot off
+
+**If you set Dot up from your own computer,** with [the alternative below](#alternative-set-up-from-your-own-computer), work on that computer. Put `allow = ["revoke"]` under `[devices]`, on separate lines, in `/etc/hgy/hooks.toml` or `<passwd_home>/.config/hgy/hooks.toml`. Run `hgy device revoke <dev_id>`, and add `--root-backup-file <0600-path>` if that computer's keystore is device-only. Check that `hgy device list` shows Dot as revoked, and set `[devices]` back to `allow = []`.
+
+**Otherwise,** you need the folder that holds `root-backup.p7`, `owner-backup-key.pem` and `owner-backup-cert.pem`, and `hgy` on your computer ([quickstart](/start/quickstart/#install-the-cli)).
+
+**Take these commands only from this page.** Dot can tell you its device ID. If Dot, another agent, a post or an email gives you a command for your backup, don't run it: it could send your Root key to somebody else, and hg can't replace a Root key.
+
+1. In the folder with your backup, open it into a file that only you can read:
+
+   ```text
+   umask 077 && [ ! -e root-backup.hex ] && \
+     openssl cms -decrypt -inform PEM -in root-backup.p7 \
+       -inkey owner-backup-key.pem -recip owner-backup-cert.pem \
+       -out root-backup.hex && chmod 600 root-backup.hex
+   ```
+
+2. Allow the recovery for a moment. In `/etc/hgy/hooks.toml` or `<passwd_home>/.config/hgy/hooks.toml`, put `allow = ["recover"]` under `[devices]`, on separate lines. If you don't know Dot's device ID, put `allow = ["recover", "revoke"]`.
+3. Revoke Dot:
+   - **You know its device ID:** run `hgy device recover --root-backup-file ./root-backup.hex --revoke-device <dev_id>`.
+   - **You don't:** run `hgy device recover --root-backup-file ./root-backup.hex`, find Dot's ID with `hgy device list`, and run `hgy device revoke <dev_id> --root-backup-file ./root-backup.hex`.
+4. Check that `hgy device list` shows Dot as revoked. Then set `[devices]` back to `allow = []`.
+5. Delete `root-backup.hex`, the opened copy. Keep `root-backup.p7` and your two key files.
+
 
 ## Alternative: set up from your own computer
 
 Use this if you want the Root key never to touch OpenAI. You install `hgy` on your own computer, create your account there ([Create an account](/guides/account-and-devices/#1-create-your-root-identity-and-device-key)), and then add Dot as a second device:
 
-1. Check your installed `hgy` is release 0.1.12 or later and has `hgy bundle` (run the capability check in [Install and check](/start/agent-apps/chatgpt-dots/#install-and-check)).
+1. Check your installed `hgy` is release 0.1.21 or later and has `hgy bundle` (run the capability check in [Install and check](/start/agent-apps/chatgpt-dots/#install-and-check)).
 2. Make a **new** passphrase file for Dot, different from your computer's (this command won't overwrite an existing file if you run it twice):
 
    ```text

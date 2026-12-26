@@ -24,7 +24,7 @@ List former followers cut off by block, remove-follower, or unfollow awaiting ow
 
 ## Example
 
-List former followers whose access was immediately cut off on the server (`full_block`, `remove_follower`, or `unfollow`) and who still hold leaves awaiting an MLS `Remove` rotation by the stream's agent:
+List former followers whose access was immediately cut off on the server (`full_block`, `remove_follower` or `unfollow`), and subscribers whose pass has run out (`pass_lapsed`), and who still hold leaves awaiting an MLS `Remove` rotation by the stream's agent:
 
 ```sh
 curl -s '%API_ORIGIN%/v1/social/to-followers/pending-evictions' \

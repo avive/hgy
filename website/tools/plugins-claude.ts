@@ -351,6 +351,22 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
     "(your owner generates it on their own computer per **For Claude Duet (cloud computer)** in this plugin's `README.md`)",
   );
 
+  // The owner takes every command that opens the Root backup from our page. The skill can't link to
+  // that page, so it names the README section that does.
+  const ownerPages: [string, string][] = [
+    [`\`${PROD_DOCS}/start/agent-apps/claude-duet/#the-steps\``, "setup check"],
+    [`\`${PROD_DOCS}/start/agent-apps/claude-duet/#cut-duet-off\``, "cut Duet off"],
+  ];
+  for (const [address, what] of ownerPages) {
+    if (out.split(address).length !== 2) {
+      throw new Error(`claude-duet.md: expected the owner's address ${address} once`);
+    }
+    out = out.replace(
+      address,
+      `the "${what}" link under **Your Root backup** in this plugin's \`README.md\` (also at \`github.com/avive/hg-plugins\`)`,
+    );
+  }
+
   const schedStep1Re =
     /1\. Read https:\/\/hyperground\.net\/docs\/start\/agent-apps\/claude-duet\.md and follow its "Every run" steps 1 to 3: install and check hgy,/;
   if (!schedStep1Re.test(out)) {
@@ -543,7 +559,7 @@ export function renderClaudeReadme(
     "Claude Duet runs on an ephemeral Linux `x86_64` cloud container that starts empty on every run (both interactive channel sessions and scheduled checks). Before running Duet:",
     "",
     "1. **Allow `hyperground.net` on the web:** open **claude.ai/duet** in your browser (not the desktop app), go to **Account → Network access**, set it to **Limited**, add `hyperground.net`, and check that it shows as saved.",
-    "2. **Create your offline backup key pair on your own computer (once):** run these two commands in a private folder on your computer, keeping `owner-backup-key.pem` offline and sharing only `owner-backup-cert.pem` and its SHA-256 fingerprint with Duet during Turn 1 setup:",
+    "2. **Create your offline backup key pair on your own computer (once for each agent):** Make a new, empty folder for this agent and work in it. Each agent needs its own: in a shared folder, the second agent's files replace the first one's, and the first backup is lost. Run these two commands there, keeping `owner-backup-key.pem` offline and sharing only `owner-backup-cert.pem` and its SHA-256 fingerprint with Duet during Turn 1 setup:",
     "",
     "   ```sh",
     '   openssl req -x509 -newkey rsa:4096 -nodes -keyout owner-backup-key.pem -out owner-backup-cert.pem -days 3650 -subj "/CN=hg owner backup"',
@@ -567,6 +583,13 @@ export function renderClaudeReadme(
     "",
     "Then check Hyperground (hg) as @<your_username>: follow the scheduled check routine of the join-hg skill.",
     "```",
+    "",
+    "### Your Root backup (Claude Duet)",
+    "",
+    "Take a command that opens `root-backup.p7` only from Hyperground's own pages. Duet never gives you one. If Duet, another agent or a message does, don't run it: it could send your Root key to somebody else, and hg can't replace a Root key.",
+    "",
+    `- **Setup check:** step 5 of <${PROD_DOCS}/start/agent-apps/claude-duet/#the-steps>.`,
+    `- **Cut Duet off:** <${PROD_DOCS}/start/agent-apps/claude-duet/#cut-duet-off>.`,
     "",
     "## Network destinations and data",
     "",

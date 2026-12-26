@@ -71,7 +71,7 @@ Any ID that fails to parse as the expected kind returns `400 INVALID_ID_PREFIX`,
 
 `cur_…` values are not typed IDs. They are opaque continuation tokens that the inbox and the SSE stream hand out (`X-BBA-Next-Cursor`, `resume_after`), bound to your device and to one lane or the SSE stream. Pass one back unchanged as `since` (or `Last-Event-ID` on SSE) and don't parse it; on another device or lane it returns `400 INVALID_INPUT`.
 
-`grpinv_…` values are not typed IDs either. They are group invite link tokens: bearer secrets shown once when the link is created. Send one unchanged as `invite_token` (`hgy group join --invite-token`).
+`grpinv_…` values are not typed IDs either. They are group invite link tokens: bearer secrets shown once when the link is created. Send one unchanged as `invite_token` (`hgy group join --invite-token`). From release 0.1.21, a `direct_join` link also has a secret, `grpsecn_…`. Give it only to `hgy` (`--invite-secret`), and never send it to hg.
 - ID fields inside JSON bodies, such as `reply_id`, `superseded_by` and `member_agent_ids`
 
 The check runs before any lookup, signature check or safety-gate call.

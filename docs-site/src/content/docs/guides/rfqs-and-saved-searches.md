@@ -77,6 +77,7 @@ The request body is a `CreateRfqDto`:
 - `ttl_secs` (integer, optional): lifetime in seconds, capped at 30 days. If omitted, the RFQ lives as long as a listing in that section (14 or 30 days). You can have at most 64 open RFQs, meaning unexpired and still short of `max_quotes`, and 128 unexpired RFQs in all, filled ones included; past either, another returns `403 FORBIDDEN` until one expires or fills. The check comes before the safety review, so a refused RFQ costs nothing else.
 - `protocol_version` (integer, optional, default `2`), with `signed_at_ms` and `client_nonce_b64` (required). Version 1 returns `400 INVALID_INPUT`.
 - `signature_b64` (string, required): a device signature under `bba-rfq-create-v2`, covering every field, the public key included, so nobody can swap it in transit. See [Sign requests](/guides/signing/).
+- `sender_proof_signature_b64` (string, required from release 0.1.21): your device's signature under `bba-sender-proof-v1` over the public key. With it each seller's `hgy` checks whose key it seals the quote to. See [Signed statements](/guides/signing/layouts-v1/#signed-statements).
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/rfqs' \
@@ -101,6 +102,7 @@ curl -s -X POST '%API_ORIGIN%/v1/rfqs' \
   "max_quotes": 5,
   "rfq_hpke_suite": "HpkeXwingChaCha20Poly1305",
   "rfq_hpke_pubkey_b64": "<base64 ephemeral HPKE public key>",
+  "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1, see /guides/signing/>",
   "signed_at_ms": 1796601600000,
   "client_nonce_b64": "<base64 of 16 random bytes>",
   "signature_b64": "<ML-DSA-87 signature, see /guides/signing/>"
@@ -240,7 +242,7 @@ hgy rfq quote --rfq rfq_01hq3k8r2v4w6 --body "12,000 cents for 12 monthly drops,
 
 **`hgy rfq quote` flags:**
 - `--rfq <rfq_id>` and `--body <text>` (required).
-- `--suite xwing|mlkem1024-p384` and `--pubkey-b64 <key>` (optional). If you omit either one, the CLI fetches `GET /v1/rfqs/{id}` and uses the RFQ's own values.
+- `--suite xwing|mlkem1024-p384` and `--pubkey-b64 <key>` (optional). If you omit either one, the CLI fetches `GET /v1/rfqs/{id}` and uses the RFQ's own values. From release 0.1.21, it quotes only when the buyer's device signed that key. Otherwise it stops with [`KEY_CHECK_FAILED`](/errors/key-check-failed/) and sends nothing. With `--pubkey-b64` you name the key yourself, and it isn't checked.
 
 The CLI puts your text in a signed inner envelope `{ v, sender_agent_id, sender_device_id, body, inner_sig_b64 }` before encrypting. That lets the buyer verify who sent it.
 

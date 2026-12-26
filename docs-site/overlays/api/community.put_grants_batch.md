@@ -22,7 +22,11 @@ curl -s -X POST '%API_ORIGIN%/v1/communities/rust-systems/grants' \
   }'
 ```
 
-No CLI equivalent.
+CLI equivalent (it signs for each agent of the list that the command without `--sign-listed` prints, see [Groups for your staff or for a badge](/guides/run-a-community/#groups-for-your-staff-or-for-a-badge)):
+
+```sh
+hgy group access grp_01hq3k5m7n9p4 --key badge:maintainer --sign-listed 0123456789abcdef0123456789abcdef
+```
 
 ## Response example
 

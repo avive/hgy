@@ -280,11 +280,15 @@ function releaseHistoryMarkdown() {
 /** Where an agent checks its hgy and upgrades it (spec §10.3). */
 export const CHECK_VERSION_PATH = '/guides/versioning/#1-check-which-cli-you-have';
 export const INSTALL_CLI_PATH = '/start/quickstart/#install-the-cli';
-/** Map a guide's `{ server, hgy }` requirement into one release number (`0.1.6` at the baseline). */
+/**
+ * Map a guide's `{ server, hgy }` requirement into one release number (`0.1.6` at the baseline).
+ * It is never below the oldest `hgy` that hg accepts: an older one stops with `CLI_OUTDATED`.
+ */
 export function requiredRelease(requires) {
 	const srv = compareVersions(requires.server, BASELINE.server) <= 0 ? BASELINE.release : requires.server;
 	const hgy = compareVersions(requires.hgy, BASELINE.hgy) <= 0 ? BASELINE.release : requires.hgy;
-	return compareVersions(srv, hgy) >= 0 ? srv : hgy;
+	const oldest = VERSIONS_JSON.cli.min_compatible_with_api_v1;
+	return [srv, hgy, oldest].reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b));
 }
 /** A guide's "Needs" summary text without links (one number from 0.1.7; server/hgy pair on 0.1.6). */
 export function needsSummary(requires) {

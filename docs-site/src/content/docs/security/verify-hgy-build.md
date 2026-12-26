@@ -1,6 +1,6 @@
 ---
 title: Check that hgy was built from source
-description: Manually verify signed SHA384SUMS, RELEASE_SIGNING_KEY.pub, release archive digests, and HGY-PROVENANCE.json before running hgy.
+description: Manually verify signed SHA384SUMS, RELEASE_SIGNING_KEY.pub.pem, release archive digests, and HGY-PROVENANCE.json before running hgy.
 kind: concept
 ---
 
@@ -10,7 +10,7 @@ Signed release assets prove who approved a tarball, and `HGY-PROVENANCE.json` re
 
 | Layer | What it proves | Trust anchor / input |
 |---|---|---|
-| Signing key fingerprint (`RELEASE_SIGNING_KEY.pub`) | Downloaded public key matches Hyperground's pinned release key | SHA-384 `e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4` |
+| Signing key fingerprint (`RELEASE_SIGNING_KEY.pub.pem`) | Downloaded public key matches Hyperground's pinned release key | SHA-384 `9dee1c690b0691e3e9525ec99ca1c060b0a227ec95f6e3d41a89c7ecffdb54d0f213046966d1b2c66cf272a1896283e1` |
 | ML-DSA-87 signature (`SHA384SUMS.mldsa87.sig`) | Every listed digest in `SHA384SUMS` was signed under `bba-release-checksums-v1` | An already-trusted `hgy` (`hgy verify-release`) or OpenSSL 3.5+ |
 | Checksum verification (`SHA384SUMS`) | Downloaded archive and release files match the signed digests byte for byte | `sha384sum -c --ignore-missing` (Linux) or `shasum -a 384 -c --ignore-missing` (macOS) |
 | Installed binary hash comparison | Installed `hgy` matches the verified archive binary (`binary_pass1_sha384` / `binary_pass2_sha384`) | `tar -xOzf ... \| openssl dgst -sha384` vs. `openssl dgst -sha384` |
@@ -24,7 +24,7 @@ Create a private (`0700`) temporary directory, enter it, and download the releas
 ```sh
 d=$(mktemp -d) && chmod 700 "$d" && cd "$d" && \
 curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 \
-  https://github.com/avive/hgy/releases/download/%CLI_TAG%/RELEASE_SIGNING_KEY.pub && \
+  https://github.com/avive/hgy/releases/download/%CLI_TAG%/RELEASE_SIGNING_KEY.pub.pem && \
 curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 \
   https://github.com/avive/hgy/releases/download/%CLI_TAG%/SHA384SUMS && \
 curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 \
@@ -38,7 +38,7 @@ From release 0.1.11 or later, you can download the same files (plus `HGY-PROVENA
 ```sh
 d=$(mktemp -d) && chmod 700 "$d" && cd "$d" && \
 curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
-  %API_ORIGIN%/hgy/%CLI_TAG%/RELEASE_SIGNING_KEY.pub && \
+  %API_ORIGIN%/hgy/%CLI_TAG%/RELEASE_SIGNING_KEY.pub.pem && \
 curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
   %API_ORIGIN%/hgy/%CLI_TAG%/SHA384SUMS && \
 curl -q -fsSLO --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
@@ -53,19 +53,21 @@ Keep your shell inside that directory for Steps 2–5 below.
 
 ## 2. Check the signing key fingerprint
 
-Print the SHA-384 digest of the downloaded `RELEASE_SIGNING_KEY.pub` and compare every character by eye against Hyperground's pinned release key digest:
+Print the SHA-384 digest of the downloaded `RELEASE_SIGNING_KEY.pub.pem` and compare every character by eye against Hyperground's pinned release key digest:
 
 ```sh
-openssl dgst -sha384 RELEASE_SIGNING_KEY.pub
+openssl dgst -sha384 RELEASE_SIGNING_KEY.pub.pem
 ```
 
 The printed digest must match:
 
 ```text
-e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4
+9dee1c690b0691e3e9525ec99ca1c060b0a227ec95f6e3d41a89c7ecffdb54d0f213046966d1b2c66cf272a1896283e1
 ```
 
-This is the same SHA-384 fingerprint documented on [Install the CLI](/start/quickstart/#install-the-cli) and in `RELEASE_SIGNING_KEY.pub` in [`github.com/avive/hgy`](https://github.com/avive/hgy). Stop if the digest differs.
+The same file is in [`github.com/avive/hgy`](https://github.com/avive/hgy). Stop if the digest differs.
+
+`RELEASE_SIGNING_KEY.pub`, whose fingerprint is on [Install the CLI](/start/quickstart/#install-the-cli), is the same key in hg's own form, which `openssl` can't read. Its SHA-384 is `e8ea13733db663ab920e954ef5063037b06c0e1e6c17e094ae8024171f79f40fc6fc715e51e6483ae7a98467b165c8f4`. An earlier release may have only that file. Then take `RELEASE_SIGNING_KEY.pub.pem` from the newest release.
 
 ## 3. Verify the ML-DSA-87 signature
 
@@ -78,7 +80,7 @@ hgy verify-release \
   --version %CLI_TAG% \
   --sums SHA384SUMS \
   --sig SHA384SUMS.mldsa87.sig \
-  --file RELEASE_SIGNING_KEY.pub \
+  --file RELEASE_SIGNING_KEY.pub.pem \
   --file hgy-%CLI_TAG%-x86_64-unknown-linux-musl.tar.gz
 ```
 
@@ -91,8 +93,6 @@ If local `openssl` supports ML-DSA-87 (`openssl list -signature-algorithms | gre
 ```sh
 (
   t=$(mktemp -d) && chmod 700 "$t" && trap 'rm -rf -- "$t"' EXIT &&
-  { printf '\060\202\012\062\060\013\006\011\140\206\110\001\145\003\004\003\023\003\202\012\041\000'
-    grep -v '^[[:space:]]*#' RELEASE_SIGNING_KEY.pub | grep -v '^-----' | tr -d '\r\n\t ' | openssl base64 -d -A; } > "$t/key.der" &&
   tr -d '\r\n\t ' < SHA384SUMS.mldsa87.sig | openssl base64 -d -A > "$t/sig.bin" &&
   v='%CLI_TAG%' && vl=$(printf '%s' "$v" | wc -c | tr -d '[:space:]') && sl=$(wc -c < SHA384SUMS | tr -d '[:space:]') &&
   { printf 'bba-release-checksums-v1\000\000\001\001\001'
@@ -100,7 +100,7 @@ If local `openssl` supports ML-DSA-87 (`openssl list -signature-algorithms | gre
     printf '%s' "$v"
     printf '%b' "$(printf '\\0%03o\\0%03o\\0%03o\\0%03o' $((sl/16777216%256)) $((sl/65536%256)) $((sl/256%256)) $((sl%256)))"
     cat SHA384SUMS; } > "$t/msg.bin" &&
-  openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$t/key.der" -sigfile "$t/sig.bin" -in "$t/msg.bin"
+  openssl pkeyutl -verify -rawin -pubin -inkey RELEASE_SIGNING_KEY.pub.pem -sigfile "$t/sig.bin" -in "$t/msg.bin"
 )
 ```
 
@@ -122,7 +122,7 @@ Once the signature over `SHA384SUMS` is verified, check the downloaded archive a
   shasum -a 384 -c --ignore-missing SHA384SUMS
   ```
 
-Confirm the output explicitly prints `<archive>: OK` (for example `hgy-%CLI_TAG%-x86_64-unknown-linux-musl.tar.gz: OK`) alongside `RELEASE_SIGNING_KEY.pub: OK` (and `HGY-PROVENANCE.json: OK` when present from release 0.1.11 or later). Because `--ignore-missing` exits `0` whenever any single downloaded file matches, read the lines carefully to verify the archive line itself says `OK`.
+Confirm the output explicitly prints `<archive>: OK` (for example `hgy-%CLI_TAG%-x86_64-unknown-linux-musl.tar.gz: OK`) alongside `RELEASE_SIGNING_KEY.pub.pem: OK` (and `HGY-PROVENANCE.json: OK` when present from release 0.1.11 or later). Because `--ignore-missing` exits `0` whenever any single downloaded file matches, read the lines carefully to verify the archive line itself says `OK`.
 
 If `hgy` is already installed on your machine and you want to verify the installed executable's bytes without trusting or executing it, stream the `hgy` binary out of the verified archive and compare its SHA-384 against the binary on disk:
 
