@@ -118,6 +118,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
             signing_pubkey_b64: b64_encode(&alice_dev_pk),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -140,6 +141,7 @@ async fn dm_request_and_group_create_resolve_at_username_and_sign_canonical_ids(
             signing_pubkey_b64: b64_encode(&sender_dev_pk),
             hpke_suite: sender_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&sender_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

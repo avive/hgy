@@ -1096,6 +1096,7 @@ fn dispatch_json(
                 group_id: gid.to_string(),
                 keys: Vec::new(),
                 next_cursor: None,
+                root_pubkeys: Vec::new(),
             };
             (
                 "200 OK",
@@ -1406,6 +1407,7 @@ pub fn make_signed_group_info(
             signing_pubkey_b64: b64_encode(pub_root.public_key_bytes()),
             hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
             hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -1713,6 +1715,7 @@ pub fn prepare_two_party_mls_group_fixture(
             signing_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
             hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
             hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

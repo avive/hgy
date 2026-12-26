@@ -597,6 +597,7 @@ fn handle_mock_request(
                     signing_pubkey_b64: st.bob_signing_pk_b64.clone(),
                     hpke_suite: CipherSuiteId::MlsPqCnsa2Level5,
                     hpke_pubkey_b64: st.bob_hpke_pk_b64.clone(),
+                    certificate: None,
                 }],
                 revoked_devices: Vec::new(),
             };
@@ -615,6 +616,7 @@ fn handle_mock_request(
                     signing_pubkey_b64: st.carol_signing_pk_b64.clone(),
                     hpke_suite: CipherSuiteId::MlsPqCnsa2Level5,
                     hpke_pubkey_b64: st.carol_hpke_pk_b64.clone(),
+                    certificate: None,
                 }],
                 revoked_devices: Vec::new(),
             };

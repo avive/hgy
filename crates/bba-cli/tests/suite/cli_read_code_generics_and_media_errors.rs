@@ -236,6 +236,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
             signing_pubkey_b64: b64_encode(&alice_dev_pk),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -247,6 +248,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
             signing_pubkey_b64: b64_encode(&bob_dev_pk),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

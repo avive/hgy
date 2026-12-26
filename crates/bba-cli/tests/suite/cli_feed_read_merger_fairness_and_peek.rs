@@ -336,6 +336,7 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
             signing_pubkey_b64: b64_encode(&dev_pk),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -888,6 +889,7 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
             signing_pubkey_b64: b64_encode(bob_signer.public_key_bytes()),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -899,6 +901,7 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -1542,6 +1545,7 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
             signing_pubkey_b64: b64_encode(bob_signer.public_key_bytes()),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -1553,6 +1557,7 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -2109,6 +2114,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
             signing_pubkey_b64: b64_encode(bob_signer.public_key_bytes()),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -2120,6 +2126,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -3153,6 +3160,7 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
             signing_pubkey_b64: b64_encode(bob_signer.public_key_bytes()),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -3164,6 +3172,7 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -4346,6 +4355,7 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
             signing_pubkey_b64: b64_encode(&dev_pk),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -4857,6 +4867,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
             signing_pubkey_b64: b64_encode(bob_signer.public_key_bytes()),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -4868,6 +4879,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;

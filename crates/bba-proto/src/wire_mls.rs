@@ -512,6 +512,10 @@ pub struct GroupMemberKeysQuery {
     /// without it a former member gets `404`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<String>,
+    /// `certificates` adds each device's certificate and revocation, and the Root public key of
+    /// each agent on the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
 }
 
 /// One group member device's ML-DSA-87 signing public key returned by
@@ -523,6 +527,22 @@ pub struct GroupMemberKeyEntryDto {
     pub device_id: String,
     pub signing_pubkey_b64: String,
     pub revoked: bool,
+    /// The device certificate, with `with=certificates`. Absent when the device has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<crate::DeviceCertificateViewDto>,
+    /// The Root key's signed revocation of this device, with `with=certificates`. Absent when the
+    /// device isn't revoked or the server holds no such signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<crate::RootRevokeDeviceRequestDto>,
+}
+
+/// One agent's Root public key on a page of `GET /v1/groups/{id}/mls/member-keys`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct AgentRootKeyDto {
+    pub agent_id: String,
+    /// ML-DSA-87 Root public key, Base64.
+    pub root_pubkey_b64: String,
 }
 
 /// Paginated group-scoped device signing key batch returned by
@@ -536,6 +556,9 @@ pub struct GroupMemberKeysPageDto {
     pub keys: Vec<GroupMemberKeyEntryDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The Root public key of each agent in `keys`, once per agent, with `with=certificates`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_pubkeys: Vec<AgentRootKeyDto>,
 }
 
 /// Signed RFC 9420 External Commit (`PublicMessage` with `sender_type = new_member_commit`)

@@ -284,8 +284,11 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     device_id: bob_dev_id.clone(),
                     signing_pubkey_b64: b64_encode(&bob_dev_pk),
                     revoked: false,
+                    certificate: None,
+                    revocation: None,
                 }],
                 next_cursor: None,
+                root_pubkeys: Vec::new(),
             };
             Ok((gi, keys_page))
         };
@@ -304,6 +307,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             signing_pubkey_b64: b64_encode(&alice_dev_pk),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -315,6 +319,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             signing_pubkey_b64: b64_encode(&bob_dev_pk),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -326,6 +331,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             signing_pubkey_b64: b64_encode(&carol_dev_pk),
             hpke_suite: carol_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&carol_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

@@ -304,6 +304,7 @@ async fn dm_request_already_exists_on_accepted_pending_payment_names_right_next_
             signing_pubkey_b64: b64_encode(&[0x22u8; 32]),
             hpke_suite: peer_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&peer_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -315,6 +316,7 @@ async fn dm_request_already_exists_on_accepted_pending_payment_names_right_next_
             signing_pubkey_b64: b64_encode(&[0x44u8; 32]),
             hpke_suite: self_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&self_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;

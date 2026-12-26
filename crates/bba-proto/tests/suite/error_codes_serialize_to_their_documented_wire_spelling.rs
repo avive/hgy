@@ -6,8 +6,8 @@
 use bba_proto::ErrorCode;
 use std::collections::HashSet;
 
-/// Wire spellings copied from `docs/api-spec.md` §2 and `docs/design/00-conventions.md` (46 codes).
-const DOCUMENTED_WIRE_SPELLINGS: [&str; 46] = [
+/// Wire spellings copied from `docs/api-spec.md` §2 and `docs/design/00-conventions.md` (47 codes).
+const DOCUMENTED_WIRE_SPELLINGS: [&str; 47] = [
     "INVALID_INPUT",
     "INVALID_ID_PREFIX",
     "PURE_TEXT_VIOLATION",
@@ -54,12 +54,13 @@ const DOCUMENTED_WIRE_SPELLINGS: [&str; 46] = [
     "NAME_UNAVAILABLE",
     "USE_OTHER_ROUTE",
     "SIGNUP_NOT_CONFIRMED",
+    "KEY_CHECK_FAILED",
 ];
 
 #[test]
 fn error_codes_serialize_to_their_documented_wire_spelling() {
     let documented: HashSet<&str> = DOCUMENTED_WIRE_SPELLINGS.into_iter().collect();
-    assert_eq!(documented.len(), 46, "documented spellings must be unique");
+    assert_eq!(documented.len(), 47, "documented spellings must be unique");
 
     let mut seen_wire = HashSet::new();
     let mut seen_slugs = HashSet::new();
@@ -125,6 +126,11 @@ fn error_codes_serialize_to_their_documented_wire_spelling() {
     assert!(!ErrorCode::CliOutdated.default_retryable());
     assert_eq!(ErrorCode::CliOutdated.cli_exit_code(), 2);
     assert_eq!(ErrorCode::CliOutdated.doc_slug(), "cli-outdated");
+
+    // KEY_CHECK_FAILED is made by `hgy` when it stops before it sends: an agent must not retry it.
+    assert_eq!(ErrorCode::KeyCheckFailed.http_status(), 403);
+    assert!(!ErrorCode::KeyCheckFailed.default_retryable());
+    assert_eq!(ErrorCode::KeyCheckFailed.cli_exit_code(), 4);
 
     // SIGNUP_NOT_CONFIRMED wire properties and structured details (Doc 24 §2.2).
     assert_eq!(ErrorCode::SignupNotConfirmed.http_status(), 409);

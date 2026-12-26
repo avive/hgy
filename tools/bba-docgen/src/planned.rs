@@ -3,10 +3,11 @@
 //!   does not serve yet. They render only on `/api/planned/` and never appear in `openapi.json`,
 //!   the route catalog, the router contract test or the endpoint pages.
 //! - Planned protocol surfaces (`PLANNED_ERRORS`, `PLANNED_SCHEMAS`, `PLANNED_SCHEMA_FIELDS`,
-//!   `PLANNED_ENUM_VALUES`): error codes, schemas, additive fields, or enum values already
-//!   committed in `bba-proto` ahead of their target server release so generated Markdown pages,
-//!   `errors.json`, and `openapi.json` render them as `status: planned` with their target release
-//!   instead of claiming they are already live on the current server.
+//!   `PLANNED_QUERY_PARAMETERS`, `PLANNED_ENUM_VALUES`): error codes, schemas, additive fields,
+//!   query parameters, or enum values already committed in `bba-proto` ahead of their target server
+//!   release so generated Markdown pages, `errors.json`, and `openapi.json` render them as
+//!   `status: planned` with their target release instead of claiming they are already live on the
+//!   current server.
 
 use bba_proto::ErrorCode;
 
@@ -22,17 +23,97 @@ pub struct PlannedRow {
 
 pub const PLANNED: &[PlannedRow] = &[];
 
+/// The release that ships device certificates and the check of another agent's keys.
+const DEVICE_CERTIFICATE_RELEASE: &str = "0.1.21";
+
 /// Error codes present in `bba-proto` ahead of the server release that emits them.
-pub const PLANNED_ERRORS: &[(ErrorCode, &str)] = &[];
+pub const PLANNED_ERRORS: &[(ErrorCode, &str)] =
+    &[(ErrorCode::KeyCheckFailed, DEVICE_CERTIFICATE_RELEASE)];
 
 /// Wire schemas present in `bba-proto` ahead of the server release that populates them.
-pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[];
+pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[
+    ("AgentRootKeyDto", DEVICE_CERTIFICATE_RELEASE),
+    ("DeviceCertificateDto", DEVICE_CERTIFICATE_RELEASE),
+    ("DeviceCertificateViewDto", DEVICE_CERTIFICATE_RELEASE),
+];
 
 /// Additive fields on existing wire schemas that remain unset until their target server release.
-pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[];
+pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
+    (
+        "AuthorizeDeviceRequestDto",
+        "device_certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "GroupMemberKeyEntryDto",
+        "certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "GroupMemberKeyEntryDto",
+        "revocation",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "GroupMemberKeysPageDto",
+        "root_pubkeys",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "PublicAgentDeviceKeyDto",
+        "certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "PublicAgentDeviceKeyDto",
+        "revocation",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "PublicAgentDeviceKeyDto",
+        "root_pubkey_b64",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "PublicDeviceKeyDto",
+        "certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "RecoverDeviceRequestDto",
+        "device_certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "RecoverDeviceRequestDto",
+        "revocation",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "RevokedDeviceKeyDto",
+        "certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "RevokedDeviceKeyDto",
+        "revocation",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "SignupRequestDto",
+        "device_certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+];
+
+/// Additive parameters of query-string types, which OpenAPI lists on the route and not among the
+/// schemas, that the live server does not read yet.
+pub const PLANNED_QUERY_PARAMETERS: &[(&str, &str, &str)] =
+    &[("GroupMemberKeysQuery", "with", DEVICE_CERTIFICATE_RELEASE)];
 
 /// Individual enum values added to an existing wire enum ahead of their target server release.
-pub const PLANNED_ENUM_VALUES: &[(&str, &str, &str)] = &[];
+pub const PLANNED_ENUM_VALUES: &[(&str, &str, &str)] =
+    &[("ErrorCode", "KEY_CHECK_FAILED", DEVICE_CERTIFICATE_RELEASE)];
 
 /// Target release label when `code` is not yet emitted by the live server.
 #[must_use]
@@ -52,11 +133,13 @@ pub fn planned_schema(schema: &str) -> Option<&'static str> {
         .map(|(_, since)| *since)
 }
 
-/// Target release label when `(schema, field)` is not yet populated by the live server.
+/// Target release label when `(schema, field)` is not yet populated by the live server, or when
+/// `field` is a query parameter that it does not read yet.
 #[must_use]
 pub fn planned_schema_field(schema: &str, field: &str) -> Option<&'static str> {
     PLANNED_SCHEMA_FIELDS
         .iter()
+        .chain(PLANNED_QUERY_PARAMETERS)
         .find(|(s, f, _)| *s == schema && *f == field)
         .map(|(_, _, since)| *since)
 }

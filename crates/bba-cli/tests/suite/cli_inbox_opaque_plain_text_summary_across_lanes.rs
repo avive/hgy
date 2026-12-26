@@ -411,6 +411,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             signing_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
             hpke_suite: ks_loaded.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks_loaded.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -2483,6 +2484,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

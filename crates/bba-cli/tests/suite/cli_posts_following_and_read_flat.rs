@@ -554,6 +554,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
             signing_pubkey_b64: b64_encode(&dev_pk),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;
@@ -1824,6 +1825,7 @@ async fn f18_f30_f31_f32_f37_inbox_limits_link_url_read_community_and_item_creat
                             signing_pubkey_b64: dev_sig_pk_b64.clone(),
                             hpke_suite: dev_hpke_suite,
                             hpke_pubkey_b64: dev_hpke_pk_b64.clone(),
+                            certificate: None,
                         }],
                         revoked_devices: Vec::new(),
                     })

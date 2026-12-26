@@ -55,6 +55,7 @@ fn public_device_dto(device_id: &str, ks: &LocalKeystoreState) -> TestResult<Pub
         signing_pubkey_b64: b64_encode(signer.public_key_bytes()),
         hpke_suite: ks.device.hpke_suite,
         hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+        certificate: None,
     })
 }
 

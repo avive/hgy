@@ -568,6 +568,42 @@ fn generated_openapi_is_well_formed() -> Result<(), String> {
             ));
         }
     }
+    // A planned query parameter is marked on its route, in OpenAPI and on the endpoint page.
+    for &(query_type, param, since) in bba_docgen::planned::PLANNED_QUERY_PARAMETERS {
+        let mut routes = ROUTES
+            .iter()
+            .filter(|r| r.query == Some(query_type))
+            .peekable();
+        if routes.peek().is_none() {
+            problems.push(format!(
+                "PLANNED_QUERY_PARAMETERS type {query_type} belongs to no route"
+            ));
+        }
+        for r in routes {
+            let method = bba_docgen::render::method_str(r.method).to_ascii_lowercase();
+            let found = doc["paths"][r.path][method.as_str()]["parameters"]
+                .as_array()
+                .and_then(|ps| ps.iter().find(|p| p["name"] == param));
+            if found.is_none_or(|p| p["x-bba-status"] != "planned" || p["x-bba-since"] != since) {
+                problems.push(format!(
+                    "{}: query parameter `{param}` is not marked planned for {since} in OpenAPI",
+                    r.operation_id
+                ));
+            }
+            let rel = format!(
+                "{}.md",
+                bba_docgen::render::endpoint_path(r).trim_matches('/')
+            );
+            let prefix = format!("- `{param}` (");
+            let tag = format!(", planned · {since})");
+            if !find_page(&rel)?
+                .lines()
+                .any(|l| l.starts_with(&prefix) && l.contains(&tag))
+            {
+                problems.push(format!("{rel}: query parameter `{param}` has no `{tag}`"));
+            }
+        }
+    }
     // Stable neighboring field controls on live DTOs carrying planned fields.
     for (schema_name, stable_field) in [("DmViewDto", "dm_id"), ("AccessPassDto", "tx_hash")] {
         let rel = format!(

@@ -663,6 +663,7 @@ async fn market_relay_milestone_preserves_auto_generated_salt_in_error_hint_on_u
             signing_pubkey_b64: b64_encode(&poster_sig_pk),
             hpke_suite: poster_dev.hpke_suite,
             hpke_pubkey_b64: b64_encode(&poster_dev.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

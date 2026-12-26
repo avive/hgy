@@ -411,6 +411,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             signing_pubkey_b64: b64_encode(&dev_pk),
             hpke_suite: ks_loaded.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks_loaded.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;

@@ -1058,6 +1058,9 @@ fn render_error(
         ErrorCode::LocalPolicyBlocked => body.push_str(
             "Emitted locally by the `hgy` CLI before sending a request (never returned by server HTTP routes).\n",
         ),
+        ErrorCode::KeyCheckFailed if planned_since.is_none() => body.push_str(
+            "Emitted locally by the `hgy` CLI (never returned by server HTTP routes).\n",
+        ),
         ErrorCode::CliOutdated => body.push_str(
             "Emitted locally by the `hgy` CLI before sending a request when this `hgy` is older than the server's `Hgy-Min-Version` (never returned by server HTTP routes).\n",
         ),

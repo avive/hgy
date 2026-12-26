@@ -292,6 +292,7 @@ async fn spawn_timing3_mock(
             signing_pubkey_b64: b64_encode(setup.alice_dev_signer.public_key_bytes()),
             hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
             hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -303,6 +304,7 @@ async fn spawn_timing3_mock(
             signing_pubkey_b64: b64_encode(&setup.bob_dev_sig_pk),
             hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
             hpke_pubkey_b64: b64_encode(&setup.bob_dev_hpke_pk),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

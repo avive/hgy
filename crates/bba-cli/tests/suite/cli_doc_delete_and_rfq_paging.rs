@@ -1667,6 +1667,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                                     signing_pubkey_b64: b64_encode(pk),
                                     hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                                     hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
+                                    certificate: None,
                                 }],
                                 revoked_devices: Vec::new(),
                             },

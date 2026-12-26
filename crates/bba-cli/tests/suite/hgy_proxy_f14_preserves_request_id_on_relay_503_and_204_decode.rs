@@ -113,6 +113,7 @@ async fn reconstructed_relay_503_and_unexpected_204_preserve_request_id() -> Tes
             signing_pubkey_b64: b64_encode(&seller.signing_pk),
             hpke_suite: seller.hpke_suite,
             hpke_pubkey_b64: b64_encode(&seller.hpke_pk),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

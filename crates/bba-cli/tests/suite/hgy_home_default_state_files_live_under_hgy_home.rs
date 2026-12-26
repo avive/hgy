@@ -536,18 +536,23 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             device_id: dev_srv.clone(),
                             signing_pubkey_b64: b64_encode(&stored_device_sign_pk),
                             revoked: false,
+                            certificate: None,
+                            revocation: None,
                         },
                         GroupMemberKeyEntryDto {
                             agent_id: alice_aid_srv.clone(),
                             device_id: alice_did_srv.clone(),
                             signing_pubkey_b64: b64_encode(&alice_sign_pk),
                             revoked: false,
+                            certificate: None,
+                            revocation: None,
                         },
                     ];
                     let dto = GroupMemberKeysPageDto {
                         group_id: grp_srv.clone(),
                         keys,
                         next_cursor: None,
+                        root_pubkeys: Vec::new(),
                     };
                     ("200 OK", serde_json::to_string(&dto).unwrap())
                 }
@@ -560,6 +565,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             signing_pubkey_b64: b64_encode(&alice_sign_pk),
                             hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                             hpke_pubkey_b64: String::new(),
+                            certificate: None,
                         }],
                         revoked_devices: Vec::new(),
                     };
@@ -574,6 +580,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             signing_pubkey_b64: b64_encode(&stored_device_sign_pk),
                             hpke_suite: stored_device_hpke_suite,
                             hpke_pubkey_b64: b64_encode(&stored_device_hpke_pk),
+                            certificate: None,
                         }],
                         revoked_devices: Vec::new(),
                     };

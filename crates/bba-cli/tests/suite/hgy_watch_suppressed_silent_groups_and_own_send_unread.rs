@@ -290,6 +290,7 @@ fn build_two_party_group_fixture(
             signing_pubkey_b64: b64_encode(peer_signer.public_key_bytes()),
             hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
             hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };
@@ -1122,6 +1123,7 @@ fn dispatch_burning_req(
                 group_id: gid.to_string(),
                 keys: Vec::new(),
                 next_cursor: None,
+                root_pubkeys: Vec::new(),
             };
             (
                 "200 OK",
@@ -2224,6 +2226,7 @@ async fn foreground_reads_strict_eligibility_topic_since_pipe_partial_dm_and_bun
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
                 hpke_suite: ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+                certificate: None,
             }],
             revoked_devices: Vec::new(),
         },
@@ -3072,6 +3075,7 @@ async fn local_filtered_and_hook_deferred_barriers_block_unread_ack_and_foregrou
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
                 hpke_suite: ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+                certificate: None,
             }],
             revoked_devices: Vec::new(),
         },
@@ -4758,6 +4762,7 @@ async fn closed_pipe_local_feed_drain_preserves_inverse_skew_kept_silent_message
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
                 hpke_suite: ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+                certificate: None,
             }],
             revoked_devices: Vec::new(),
         },
@@ -5559,6 +5564,7 @@ async fn v0113_unclamped_dar0_kept_row_expires_in_local_feed_drain() -> TestResu
                 signing_pubkey_b64: b64_encode(self_signer.public_key_bytes()),
                 hpke_suite: ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+                certificate: None,
             }],
             revoked_devices: Vec::new(),
         },

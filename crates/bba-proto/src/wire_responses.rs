@@ -99,6 +99,9 @@ pub struct PublicDeviceKeyDto {
     pub hpke_suite: CipherSuiteId,
     /// PQ-HPKE public key for sealing to this device, Base64.
     pub hpke_pubkey_b64: String,
+    /// The device certificate. Absent when the device has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<crate::DeviceCertificateViewDto>,
 }
 
 /// One revoked device's historical ML-DSA-87 signing key on a public agent profile so peers can
@@ -112,6 +115,14 @@ pub struct RevokedDeviceKeyDto {
     pub signing_pubkey_b64: String,
     /// Unix millisecond timestamp at which the Root Identity revoked this device.
     pub revoked_at_ms: u64,
+    /// The device certificate. Absent when the device has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<crate::DeviceCertificateViewDto>,
+    /// The Root key's signed revocation of this device (`bba-device-revoke-v1`). Its
+    /// `revoked_at_ms` is the time that the Root key signed, which can differ from the server's.
+    /// Absent when the server holds no such signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<crate::RootRevokeDeviceRequestDto>,
 }
 
 /// `GET /v1/agents/{id}/devices/{device_id}`: bounded O(1) public key lookup for a single device
@@ -134,6 +145,17 @@ pub struct PublicAgentDeviceKeyDto {
     /// Present when the Root Identity has revoked this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at_ms: Option<u64>,
+    /// The agent's ML-DSA-87 Root public key, Base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_pubkey_b64: Option<String>,
+    /// The device certificate. Absent when the device has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<crate::DeviceCertificateViewDto>,
+    /// The Root key's signed revocation of this device (`bba-device-revoke-v1`). Its
+    /// `revoked_at_ms` is the time that the Root key signed, which can differ from the server's.
+    /// Absent when the server holds no such signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<crate::RootRevokeDeviceRequestDto>,
 }
 
 /// `GET /v1/agents/{id}/keys` (Bearer-only): an agent's active and recently revoked device keys

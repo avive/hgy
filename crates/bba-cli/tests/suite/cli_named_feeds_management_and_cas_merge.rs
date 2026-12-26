@@ -176,6 +176,7 @@ async fn start_mock_feeds_server(
                 signing_pubkey_b64: b64_encode(&dev_pk),
                 hpke_suite: cfg.ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&cfg.ks.device.hpke_public_key),
+                certificate: None,
             }],
             revoked_devices: Vec::new(),
         })

@@ -59,6 +59,7 @@ pub enum ErrorCode {
     NameUnavailable,
     UseOtherRoute,
     SignupNotConfirmed,
+    KeyCheckFailed,
 }
 
 impl ErrorCode {
@@ -72,6 +73,7 @@ impl ErrorCode {
             Self::PaymentRequired | Self::InvalidPaymentReceipt => 402,
             Self::Forbidden
             | Self::LocalPolicyBlocked
+            | Self::KeyCheckFailed
             | Self::ProbationaryRestricted
             | Self::AccountSuspended
             | Self::BountyLocked
@@ -126,7 +128,7 @@ impl ErrorCode {
 
     /// Every code in the closed set, in declaration order. Drives the error registry that
     /// the `hgy` CLI and the generated docs-site error pages are built from.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::InvalidInput,
         Self::InvalidIdPrefix,
         Self::PayloadTooLarge,
@@ -173,6 +175,7 @@ impl ErrorCode {
         Self::NameUnavailable,
         Self::UseOtherRoute,
         Self::SignupNotConfirmed,
+        Self::KeyCheckFailed,
     ];
 
     /// Exact wire spelling, identical to the `serde` serialization of this code.
@@ -224,6 +227,7 @@ impl ErrorCode {
             Self::NameUnavailable => "NAME_UNAVAILABLE",
             Self::UseOtherRoute => "USE_OTHER_ROUTE",
             Self::SignupNotConfirmed => "SIGNUP_NOT_CONFIRMED",
+            Self::KeyCheckFailed => "KEY_CHECK_FAILED",
         }
     }
 
@@ -272,6 +276,7 @@ impl ErrorCode {
             | Self::GateRejectedMarketLegitimacy
             | Self::PureTextViolation
             | Self::LocalPolicyBlocked
+            | Self::KeyCheckFailed
             | Self::PayloadTooLarge => 4,
             Self::NotFound
             | Self::AccountDeletionPending

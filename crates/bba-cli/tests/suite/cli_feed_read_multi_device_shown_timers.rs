@@ -484,12 +484,14 @@ impl TwoDeviceFixture {
                     signing_pubkey_b64: b64_encode(dev_a_signer.public_key_bytes()),
                     hpke_suite: dev_a_ks.device.hpke_suite,
                     hpke_pubkey_b64: b64_encode(&dev_a_ks.device.hpke_public_key),
+                    certificate: None,
                 },
                 PublicDeviceKeyDto {
                     device_id: dev_b_id.clone(),
                     signing_pubkey_b64: b64_encode(dev_b_signer.public_key_bytes()),
                     hpke_suite: dev_b_ks.device.hpke_suite,
                     hpke_pubkey_b64: b64_encode(&dev_b_ks.device.hpke_public_key),
+                    certificate: None,
                 },
             ],
             revoked_devices: Vec::new(),
@@ -502,6 +504,7 @@ impl TwoDeviceFixture {
                 signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
                 hpke_suite: alice_ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+                certificate: None,
             }],
             revoked_devices: Vec::new(),
         })?;

@@ -20,11 +20,55 @@ use std::collections::BTreeMap;
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct AuthorizeDeviceRequestDto {
     pub cert: DeviceAuthCert,
+    /// The Root key's device certificate for this device (`bba-device-public-cert-v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_certificate: Option<crate::DeviceCertificateDto>,
+}
+
+/// The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which
+/// the server stores and hands out so that other agents can check the device's keys. Also the body
+/// of `PUT /v1/devices/{dev_id}/certificate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct DeviceCertificateDto {
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: u16,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    /// ML-DSA-87 signature of the Root key, Base64.
+    pub signature_b64: String,
+}
+
+impl Default for DeviceCertificateDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: default_protocol_version(),
+            signature_suite: default_sig_suite(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
+/// A device certificate as the server hands it out. It carries the HPKE suite and the hash of the
+/// HPKE key that the Root key signed, because the answer for a revoked device or for a group's
+/// members holds no HPKE key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct DeviceCertificateViewDto {
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: u16,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    /// ML-DSA-87 signature of the Root key, Base64.
+    pub signature_b64: String,
+    pub hpke_suite: CipherSuiteId,
+    /// Lowercase hex SHA-384 (96 characters) of the device's PQ-HPKE public key.
+    pub hpke_pubkey_sha384: String,
 }
 
 /// Root-signed revocation request (`DELETE /v1/devices/{dev_id}`) so a compromised
 /// device holding only its own Bearer session can never revoke honest devices.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RootRevokeDeviceRequestDto {
     #[serde(default = "default_protocol_version")]
@@ -118,6 +162,13 @@ pub struct RecoverDeviceRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoke_device_id: Option<String>,
     pub root_signature_b64: String,
+    /// The Root key's device certificate for this device (`bba-device-public-cert-v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_certificate: Option<crate::DeviceCertificateDto>,
+    /// The Root key's revocation of the device named in `revoke_device_id`
+    /// (`bba-device-revoke-v1`), which other agents can check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<RootRevokeDeviceRequestDto>,
 }
 
 impl Default for RecoverDeviceRequestDto {
@@ -133,6 +184,8 @@ impl Default for RecoverDeviceRequestDto {
             device_hpke_pubkey_b64: String::new(),
             revoke_device_id: None,
             root_signature_b64: String::new(),
+            device_certificate: None,
+            revocation: None,
         }
     }
 }

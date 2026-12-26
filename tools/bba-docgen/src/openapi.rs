@@ -74,6 +74,10 @@ fn query_parameters(inline: &mut SchemaGenerator, name: &str) -> Result<Vec<Valu
             if !description.is_null() {
                 p["description"] = description;
             }
+            if let Some(since) = crate::planned::planned_schema_field(name, prop) {
+                p["x-bba-status"] = json!("planned");
+                p["x-bba-since"] = json!(since);
+            }
             p
         })
         .collect())

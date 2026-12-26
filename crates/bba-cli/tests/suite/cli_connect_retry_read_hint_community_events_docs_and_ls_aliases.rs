@@ -762,6 +762,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
                         signing_pubkey_b64: mallory_sig_pk_b64.clone(),
                         hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                         hpke_pubkey_b64: mallory_hpke_pk_b64.clone(),
+                        certificate: None,
                     }],
                     revoked_devices: Vec::new(),
                 };

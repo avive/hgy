@@ -612,6 +612,8 @@ fn handle_mock_request(
                             device_id: format_typed_id(IdKind::Device, d.device_id),
                             signing_pubkey_b64: b64_encode(&d.signing_pubkey),
                             revoked_at_ms: rev_at,
+                            certificate: None,
+                            revocation: None,
                         });
                     } else {
                         active_devices.push(PublicDeviceKeyDto {
@@ -619,6 +621,7 @@ fn handle_mock_request(
                             signing_pubkey_b64: b64_encode(&d.signing_pubkey),
                             hpke_suite: d.hpke_suite,
                             hpke_pubkey_b64: b64_encode(&d.hpke_pubkey),
+                            certificate: None,
                         });
                     }
                 }
@@ -968,6 +971,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                     signing_pubkey_b64: b64_encode(&bob_sig_pk),
                     hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                     hpke_pubkey_b64: b64_encode(&[0x55u8; 32]),
+                    certificate: None,
                 }],
                 revoked_devices: Vec::new(),
             },

@@ -363,6 +363,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                     signing_pubkey_b64: b64_encode(pk),
                                     hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                                     hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
+                                    certificate: None,
                                 }],
                                 revoked_devices: Vec::new(),
                             },

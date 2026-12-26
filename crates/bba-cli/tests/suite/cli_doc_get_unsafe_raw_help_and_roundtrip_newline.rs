@@ -208,6 +208,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             signing_pubkey_b64: dev_sig_pk_b64.clone(),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: dev_hpke_pk_b64.clone(),
+            certificate: None,
         }],
         revoked_devices: vec![],
     })?;
@@ -219,6 +220,8 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             device_id: device_id.clone(),
             signing_pubkey_b64: dev_sig_pk_b64,
             revoked_at_ms: 1_765_065_600_000,
+            certificate: None,
+            revocation: None,
         }],
     })?;
     let serve_revoked_signer = Arc::new(AtomicBool::new(false));

@@ -579,6 +579,7 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
             signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     })?;

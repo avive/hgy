@@ -460,7 +460,13 @@ async fn cmd_device_add(
         .internal_err()?;
 
     let resp: DeviceSummaryDto = ctx
-        .post_json("/v1/devices", &AuthorizeDeviceRequestDto { cert })
+        .post_json(
+            "/v1/devices",
+            &AuthorizeDeviceRequestDto {
+                cert,
+                device_certificate: None,
+            },
+        )
         .await?;
 
     if let (Some(out_path), Some(new_device), Some(new_pass)) =

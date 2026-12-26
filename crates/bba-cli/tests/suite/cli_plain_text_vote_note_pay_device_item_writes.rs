@@ -267,6 +267,7 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
             signing_pubkey_b64: alice_sig_pk_b64,
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: alice_hpke_pk_b64,
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

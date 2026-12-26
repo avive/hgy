@@ -93,6 +93,7 @@ fn device_keys_dto(agent_id: &str, device_id: &str, ks: &LocalKeystoreState) -> 
             signing_pubkey_b64: b64_encode(&dev_pk),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     }

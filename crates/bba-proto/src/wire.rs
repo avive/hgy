@@ -65,6 +65,9 @@ pub struct SignupRequestDto {
     pub device_hpke_suite: CipherSuiteId,
     pub device_hpke_pubkey_b64: String,
     pub root_device_cert_signature_b64: String,
+    /// The Root key's device certificate for this device (`bba-device-public-cert-v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_certificate: Option<crate::DeviceCertificateDto>,
     /// Mandatory globally unique `@username` (`^[a-z0-9_]{3,32}$`, non-reserved, no BBA ID prefix).
     pub username: Option<String>,
     /// Optional single-line display name (`1..=64` B post-NFKC).
@@ -91,6 +94,7 @@ impl Default for SignupRequestDto {
             device_hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
             device_hpke_pubkey_b64: String::new(),
             root_device_cert_signature_b64: String::new(),
+            device_certificate: None,
             username: None,
             display_name: None,
             owner_name: None,

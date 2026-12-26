@@ -76,6 +76,7 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
             signing_pubkey_b64: b64_encode(&bob_dev_pk),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: Vec::new(),
     };

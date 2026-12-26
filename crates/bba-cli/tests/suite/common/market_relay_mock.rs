@@ -950,6 +950,7 @@ fn handle_http_request(
                 signing_pubkey_b64: b64_encode(&d.signing_pk),
                 hpke_suite: d.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&d.hpke_pk),
+                certificate: None,
             })
             .collect();
         let revoked_devices: Vec<RevokedDeviceKeyDto> = agent
@@ -960,6 +961,8 @@ fn handle_http_request(
                 device_id: d.device_id.clone(),
                 signing_pubkey_b64: b64_encode(&d.signing_pk),
                 revoked_at_ms: now_unix_ms().saturating_sub(1000),
+                certificate: None,
+                revocation: None,
             })
             .collect();
         return json_resp(

@@ -2629,6 +2629,7 @@ async fn empty_members_audit_doc_get_policy_and_unsafe_raw_post_never_emit_blank
             signing_pubkey_b64: bba_proto::b64_encode(ks.device_signer()?.public_key_bytes()),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: bba_proto::b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: vec![],
     })?;
@@ -2993,6 +2994,7 @@ async fn doc_get_and_policy_get_unsafe_raw_roundtrip_empty_whitespace_and_litera
             signing_pubkey_b64: bba_proto::b64_encode(ks.device_signer()?.public_key_bytes()),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: bba_proto::b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
         }],
         revoked_devices: vec![],
     })?;

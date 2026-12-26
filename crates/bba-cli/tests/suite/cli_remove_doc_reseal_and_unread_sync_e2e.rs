@@ -570,6 +570,7 @@ fn handle_mock_http_inner(
                 signing_pubkey_b64: rec.device_signing_pubkey_b64.clone(),
                 hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                 hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
+                certificate: None,
             }];
             for (extra_did, (_, pk_b64, _)) in &rec.extra_devices {
                 active_devices.push(PublicDeviceKeyDto {
@@ -577,6 +578,7 @@ fn handle_mock_http_inner(
                     signing_pubkey_b64: pk_b64.clone(),
                     hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                     hpke_pubkey_b64: b64_encode(&[0x34u8; 32]),
+                    certificate: None,
                 });
             }
             json_r(
