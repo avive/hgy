@@ -30,7 +30,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 const MAX_PASSPHRASE_FILE_BYTES: u64 = 4096;
 const MAX_KEY_FILE_BYTES: u64 = 512;
-const MAX_KEYSTORE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_KEYSTORE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum wall-clock wait when acquiring the sibling keystore advisory OS lock.
 const KEYSTORE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum retained active per-RFQ ephemeral PQ-HPKE keys after pruning expired entries.
@@ -634,7 +634,7 @@ impl LocalKeystoreState {
     }
 
     /// The signed-up account, as `@name (agt_…)`.
-    fn account_text(&self) -> String {
+    pub(crate) fn account_text(&self) -> String {
         match (&self.username, &self.agent_id) {
             (Some(name), Some(id)) => format!("@{name} ({id})"),
             (None, Some(id)) => id.clone(),
@@ -1385,18 +1385,16 @@ pub(crate) fn folder_for_files_from_before_0121(keystore_path: &Path) -> PathBuf
     keystore_path.with_file_name("before-0.1.21")
 }
 
-/// The account in the keystore at `path`, as a text for its owner, when it is from before hg 0.1.21
-/// and `passphrase` opens the file. Only `hgy init` asks: every other command stops at such a
-/// keystore.
+/// The keystore at `path`, when its account is from before hg 0.1.21 and `passphrase` opens the
+/// file. Only `hgy init` asks: every other command stops at such a keystore.
 pub(crate) fn account_from_before_0121(
     path: &Path,
     passphrase: &[u8],
     _lock: &KeystoreLockGuard,
-) -> Option<String> {
+) -> Option<LocalKeystoreState> {
     open_keystore_file(path, passphrase)
         .ok()
         .filter(LocalKeystoreState::is_from_before_0121)
-        .map(|state| state.account_text())
 }
 
 /// Open the keystore for a command. Every command but `hgy init` opens it here, so none of them

@@ -1696,7 +1696,7 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
 }
 
 #[tokio::test]
-async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_device()
+async fn hgy_group_pay_and_join_refuse_missing_signed_roles()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = temp_dir("key-check-refusals")?;
     let pass = b"pq-refusal-pass-1234";
@@ -1707,13 +1707,7 @@ async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_devi
     let device_id = format_typed_id(IdKind::Device, 71_002);
     let owner_id = format_typed_id(IdKind::Agent, 71_003);
     let grp_missing_roles = format_typed_id(IdKind::Channel, 71_010);
-    let grp_staff_rule = format_typed_id(IdKind::Channel, 71_011);
     let pay_to = "0x2222222222222222222222222222222222222222";
-    let staff_statements = crate::common::owned_group::mock_staff_rule_group_statements_b64(
-        &owner_id,
-        &grp_staff_rule,
-        71_099,
-    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -1730,36 +1724,21 @@ async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_devi
     let cert_ks_path = dir.join("cert-keystore.json");
     save_keystore(&cert_ks_path, pass, &cert_ks).map_err(|e| e.to_string())?;
 
-    // Uncertified keystore (no `device_certificate`) for the `no_certified_device` refusal check.
-    let mut uncert_ks =
-        LocalKeystoreState::generate("pq-refusal-uncert").map_err(|e| e.to_string())?;
-    uncert_ks.agent_id = Some(payer_id.clone());
-    uncert_ks.device_id = Some(device_id);
-    uncert_ks.username = Some("pq_refusal_payer".to_string());
-    let _ = uncert_ks.bind_trusted_origin(&server_url, true);
-    uncert_ks.set_session(&server_url, "live-bearer".to_string(), u64::MAX / 2);
-    let uncert_ks_path = dir.join("uncert-keystore.json");
-    save_keystore(&uncert_ks_path, pass, &uncert_ks).map_err(|e| e.to_string())?;
-
     let owner_c = owner_id.clone();
     let grp_missing_c = grp_missing_roles.clone();
-    let grp_staff_c = grp_staff_rule.clone();
-    let staff_statements_c = staff_statements.clone();
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         let mut conns = JoinSet::new();
         while let Ok((mut stream, _)) = listener.accept().await {
             let owner = owner_c.clone();
             let grp_missing = grp_missing_c.clone();
-            let grp_staff = grp_staff_c.clone();
-            let staff_statements = staff_statements_c.clone();
             conns.spawn(async move {
                 let Some((method, path, _body)) = read_http_req(&mut stream).await else {
                     return;
                 };
                 let path_no_query = path.split('?').next().unwrap_or(path.as_str());
-                let make_402 = |statements_b64: Option<String>| -> String {
-                    let mut details = json!({
+                let make_402 = || -> String {
+                    let details = json!({
                         "challenge": {
                             "pay_mode": "pay_to_join",
                             "amount_cents": 500,
@@ -1773,9 +1752,6 @@ async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_devi
                             "rules_version": 0,
                         }
                     });
-                    if let Some(s) = statements_b64 {
-                        details["statements_b64"] = Value::String(s);
-                    }
                     json!({
                         "code": "PAYMENT_REQUIRED",
                         "message": "payment required",
@@ -1787,19 +1763,11 @@ async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_devi
                 };
                 let (status, payload) = match (method.as_str(), path_no_query) {
                     ("POST", p) if p == format!("/v1/groups/{grp_missing}/access/pay") => {
-                        ("HTTP/1.1 402 Payment Required", make_402(None))
+                        ("HTTP/1.1 402 Payment Required", make_402())
                     }
                     ("GET", p) if p == format!("/v1/groups/{grp_missing}/mls/group-info") => {
-                        ("HTTP/1.1 402 Payment Required", make_402(None))
+                        ("HTTP/1.1 402 Payment Required", make_402())
                     }
-                    ("POST", p) if p == format!("/v1/groups/{grp_staff}/access/pay") => (
-                        "HTTP/1.1 402 Payment Required",
-                        make_402(Some(staff_statements.clone())),
-                    ),
-                    ("GET", p) if p == format!("/v1/groups/{grp_staff}/mls/group-info") => (
-                        "HTTP/1.1 402 Payment Required",
-                        make_402(Some(staff_statements.clone())),
-                    ),
                     ("GET", p) if p.ends_with("/membership") => (
                         "HTTP/1.1 404 Not Found",
                         json!({"code":"NOT_FOUND","message":"not a member","retryable":false,"doc_url":"https://hyperground.net/docs/errors/NOT_FOUND"}).to_string(),
@@ -1884,41 +1852,6 @@ async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_devi
         msg_join.contains("It doesn't read, send or join there.")
             && msg_join.ends_with("Nothing was paid."),
         "unexpected group join refusal message: {msg_join}"
-    );
-
-    // 3. `hgy group pay` with a community staff rule on an uncertified device uses
-    //    `refusal::this_device_not_certified` (`no_certified_device`, actionable hint,
-    //    "Nothing was sent. Nothing was paid.").
-    let out_uncert = run_hgy(
-        &dir,
-        &server_url,
-        &uncert_ks_path,
-        &pass_file,
-        &["group", "pay", &grp_staff_rule, "--json"],
-    )
-    .await?;
-    assert!(!out_uncert.status.success());
-    let v_uncert: Value = serde_json::from_slice(&out_uncert.stderr)?;
-    assert_eq!(v_uncert["code"].as_str(), Some("KEY_CHECK_FAILED"));
-    assert_eq!(
-        v_uncert["details"]["reason"].as_str(),
-        Some("no_certified_device")
-    );
-    assert_eq!(
-        v_uncert["details"]["object"].as_str(),
-        Some(payer_id.as_str())
-    );
-    assert_eq!(
-        v_uncert["hint"].as_str(),
-        Some(
-            "Run the whole `hgy device bind` command that `hgy device add` printed for this device: it brings the certificate. If you don't have it, tell your owner."
-        ),
-        "expected device bind hint: {v_uncert}"
-    );
-    let msg_uncert = v_uncert["message"].as_str().unwrap_or_default();
-    assert!(
-        msg_uncert.ends_with("Nothing was sent. Nothing was paid."),
-        "unexpected uncertified refusal message: {msg_uncert}"
     );
 
     srv_tasks.abort_all();

@@ -85,8 +85,8 @@ pub use io::{
     save_mls_state_locked, wipe_mls_state_if_owned,
 };
 pub(crate) use io::{
-    StateOwner, is_mls_state_of_other_device_or_origin, open_remembered_keys,
-    read_remembered_keys_readonly,
+    StateOwner, decode_mls_state_plain, is_mls_state_of_other_device_or_origin,
+    open_remembered_keys, read_remembered_keys_readonly,
 };
 pub use remembered_keys::{
     CommunityGrantKindKey, ConfirmedHow, ConfirmedKey, DeviceState, GroupOwnerConflict,

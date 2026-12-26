@@ -2111,8 +2111,33 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         })?;
         validate_keychain_passphrase(s).map_err(|e| bad_input(e.to_string()))?;
     }
-    let moved_aside =
-        crate::account_before_0121::move_aside(opts, pass, root_backup_file.as_deref())?;
+    let moved_aside = crate::account_before_0121::move_aside(
+        opts,
+        pass,
+        root_backup_file.as_deref(),
+        |folder| {
+            let mut flags = Vec::new();
+            if label_set {
+                flags.push(format!(
+                    "--label {}",
+                    posix_shell_quote_if_needed(&clean_label)
+                ));
+            }
+            if device_only {
+                flags.push("--device-only".to_string());
+            }
+            if save_keychain {
+                flags.push("--save-keychain".to_string());
+            }
+            if let Some(asked) = root_backup_file.as_deref() {
+                let in_shared_folder = asked.parent() == opts.keystore_path.parent();
+                let name = asked.file_name().filter(|_| in_shared_folder);
+                let path = name.map_or_else(|| asked.to_path_buf(), |name| folder.join(name));
+                flags.push(path_flag_or_placeholder("--root-backup-file", &path));
+            }
+            format_init_in_own_folder(opts, folder, &flags)
+        },
+    )?;
     if let Some(moved) = moved_aside.as_ref().filter(|_| !opts.json_output) {
         println!(
             "The old account, {}, was made before hg 0.1.21 and is gone. Its files are now in {}/, and nothing was deleted.",
@@ -2123,6 +2148,12 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             println!(
                 "The old Root backup is now at {}. It fits only the old account.",
                 backup.display()
+            );
+        }
+        for path in &moved.left_in_place {
+            println!(
+                "{} stays where it is: it belongs to another agent, or hgy can't tell whose it is.",
+                path.display()
             );
         }
     }
@@ -2251,6 +2282,9 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
                 "old_files_moved_to": moved_aside.as_ref().map(|m| m.folder.display().to_string()),
                 "old_root_backups": moved_aside.as_ref().map(|m| {
                     m.root_backups.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
+                }),
+                "files_left_in_place": moved_aside.as_ref().map(|m| {
+                    m.left_in_place.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
                 }),
                 "root_fingerprint_prefix": hex,
                 "root_pubkey_bytes": root.public_key_bytes().len(),
@@ -3955,6 +3989,62 @@ pub(crate) fn format_caller_global_flags(opts: &GlobalOpts) -> (String, Vec<&'st
     (prefix, omitted)
 }
 
+/// The flag that names where this run's passphrase came from, unless it came from `HGY_PASSPHRASE`
+/// or was typed.
+fn passphrase_source_flag(opts: &GlobalOpts) -> Option<String> {
+    let file = |path: &std::path::Path| {
+        format_explicit_path_flag("--passphrase-file", path)
+            .unwrap_or_else(|_| "--passphrase-file <passphrase-file>".to_string())
+    };
+    if let Some(path) = opts.explicit_passphrase_file_arg.as_deref() {
+        Some(file(path))
+    } else if let Some(fd) = opts.explicit_passphrase_fd_arg {
+        Some(format!("--passphrase-fd {fd}"))
+    } else if let Some(path) = opts.env_passphrase_file_path.as_deref() {
+        Some(file(path))
+    } else {
+        opts.use_keychain.then(|| "--keychain".to_string())
+    }
+}
+
+/// `flag` with `path`, or with a placeholder when a shell can't take the path.
+fn path_flag_or_placeholder(flag: &'static str, path: &std::path::Path) -> String {
+    format_explicit_path_flag(flag, path).unwrap_or_else(|_| format!("{flag} <path>"))
+}
+
+/// The `hgy init` that starts an agent in `folder`, whatever variables name another place, with this
+/// run's server and passphrase.
+fn format_init_in_own_folder(
+    opts: &GlobalOpts,
+    folder: &std::path::Path,
+    init_flags: &[String],
+) -> String {
+    let home = folder.to_str().map_or_else(
+        || "<folder>".to_string(),
+        |home| posix_shell_quote_if_needed(home).to_string(),
+    );
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(server_flag_if_needed(opts));
+    parts.push(path_flag_or_placeholder(
+        "--keystore",
+        &folder.join("keystore.json"),
+    ));
+    let chosen = crate::mls_state::resolve_mls_state_path(
+        opts.mls_state_path.as_deref(),
+        &opts.keystore_path,
+    );
+    if chosen.parent() != opts.keystore_path.parent() {
+        parts.push(path_flag_or_placeholder(
+            "--mls-state",
+            &folder.join("mls-state.enc"),
+        ));
+    }
+    parts.extend(passphrase_source_flag(opts));
+    parts.push("init".to_string());
+    parts.extend_from_slice(init_flags);
+    format!("HGY_HOME={home} hgy {}", parts.join(" "))
+}
+
 /// Format the copy-pasteable `hgy ... init ... --force --device-only --root-backup-file <path>`
 /// command printed after a default `hgy init`, carrying over the run's non-secret global and init
 /// flags (`--server` when explicit or non-default, `--keystore` when passed via `--keystore`,
@@ -4006,21 +4096,7 @@ fn format_init_move_offline_command(
     {
         globals.push(flag);
     }
-    if let Some(pf) = opts.explicit_passphrase_file_arg.as_deref() {
-        globals.push(
-            format_explicit_path_flag("--passphrase-file", pf)
-                .unwrap_or_else(|_| "--passphrase-file <passphrase-file>".to_string()),
-        );
-    } else if let Some(fd) = opts.explicit_passphrase_fd_arg {
-        globals.push(format!("--passphrase-fd {fd}"));
-    } else if let Some(pf) = opts.env_passphrase_file_path.as_deref() {
-        globals.push(
-            format_explicit_path_flag("--passphrase-file", pf)
-                .unwrap_or_else(|_| "--passphrase-file <passphrase-file>".to_string()),
-        );
-    } else if opts.use_keychain {
-        globals.push("--keychain".to_string());
-    }
+    globals.extend(passphrase_source_flag(opts));
     let global_prefix = if globals.is_empty() {
         String::new()
     } else {

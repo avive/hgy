@@ -3385,6 +3385,44 @@ pub fn retire_dlq_sealed_item_rows_for_delivery(
     })
 }
 
+/// The server and the agent that each row of the callback queue at `path` names, and each entry of
+/// its seal state. `None` stands for a row, an entry or a file that doesn't say.
+pub(crate) fn watch_dlq_owners(path: &Path) -> Vec<Option<(String, String)>> {
+    #[derive(Deserialize)]
+    struct RowOwner {
+        #[serde(default)]
+        server_url: String,
+        #[serde(default)]
+        agent_id: String,
+    }
+    let named = |server: &str, agent: &str| {
+        (!server.trim().is_empty() && !agent.trim().is_empty())
+            .then(|| (server.to_string(), agent.to_string()))
+    };
+    let mut owners = Vec::new();
+    match read_private_regular_file(path, "DLQ file", MAX_WATCH_DLQ_BYTES) {
+        Ok(None) => {}
+        Ok(Some(raw)) => owners.extend(
+            raw.split(|byte| *byte == b'\n')
+                .filter(|line| !line.trim_ascii().is_empty())
+                .map(|line| {
+                    let row: RowOwner = serde_json::from_slice(line).ok()?;
+                    named(&row.server_url, &row.agent_id)
+                }),
+        ),
+        Err(_) => owners.push(None),
+    }
+    match read_watch_dlq_seal_state_unlocked(path) {
+        Ok(None) => {}
+        Ok(Some(state)) => owners.extend(state.entries.keys().map(|key| {
+            let mut parts = key.split('|');
+            named(parts.next()?, parts.next()?)
+        })),
+        Err(_) => owners.push(None),
+    }
+    owners
+}
+
 /// Result of wiping a deleted account's rows from a shared `watch-dlq.jsonl` under both the
 /// replay lock and the interprocess DLQ file lock.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
