@@ -16,6 +16,7 @@ use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::HgyRun;
 use crate::common::shown_keys::write_met_devices;
 use crate::common::signed_rows::stored_commit;
+use bba_cli::group_statements::stage_member_add_commit;
 use bba_cli::key_check::judge::OwnDevice;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
@@ -25,8 +26,9 @@ use bba_cli::mls_state::{
     rotate_mls_state_for_device_recovery, save_mls_state_locked, wipe_mls_state_if_owned,
 };
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity,
-    WelcomeJoinOutcome, canonical_account_deletion_receipt_v1_bytes, random_bytes, sha384,
+    AccountDeletionReceiptV1SignInput, AgentIdentity, ExpectedMlsDeviceIdentity, MlsAgentClient,
+    MlsPart, RootIdentity, WelcomeJoinOutcome, canonical_account_deletion_receipt_v1_bytes,
+    random_bytes, sha384,
 };
 use bba_proto::{
     AccessAdmissionKind, AccessPassDto, AccessPlaceKind, AccountDeletionReceiptDto,
@@ -714,7 +716,7 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
     let ks_path = dir.path().join("keystore.json");
     let mls_path = dir.path().join("mls-state.enc");
     let dev_dir = device_groups_dir(&mls_path, &canon_dev)?;
-    let (_ks, signer) = make_enrolled_keystore(
+    let (own_ks, signer) = make_enrolled_keystore(
         &agent_id,
         &device_id,
         "paid_joiner",
@@ -777,6 +779,11 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
         gmap.insert(chn_group.clone(), g1.group_id().as_slice().to_vec());
         gmap.insert(chn_stream.clone(), g2.group_id().as_slice().to_vec());
         loaded.persist_self_groups_locked(&gmap, pass, 10_000, &lock)?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &own_ks,
+            gmap.keys(),
+        );
         group_enc_backup = fs::read(dev_dir.join(format!("{canon_group}.enc")))?;
 
         // Build individually authentic but mutually inconsistent staged files for `chn_group`:
@@ -2026,7 +2033,7 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
     let ks_path = dir.path().join("keystore.json");
     let mls_path = dir.path().join("mls-state.enc");
     let dev_dir = device_groups_dir(&mls_path, &canon_alice_dev)?;
-    let (_ks, alice_signer) = make_enrolled_keystore(
+    let (own_ks, alice_signer) = make_enrolled_keystore(
         &alice_id,
         &alice_dev,
         "alice_admin",
@@ -2077,6 +2084,11 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
         let mut gmap = BTreeMap::new();
         gmap.insert(chn_id.clone(), gid.clone());
         loaded.persist_self_groups_locked(&gmap, pass, 10_000, &lock)?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &own_ks,
+            gmap.keys(),
+        );
 
         // Stage Commit A (0 -> 1).
         let staged_a = loaded.client.stage_add_members_from_key_package_bytes(
@@ -3232,8 +3244,10 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         pass,
     )?;
 
-    let bob_signer = RootIdentity::generate()?;
+    let bob_ks = crate::common::certified_keystore::certified_keystore(&bob_id, &bob_dev)?;
+    let bob_signer = bob_ks.device_signer()?;
     let carol_signer = RootIdentity::generate()?;
+    let carol_identity = AgentIdentity::of(carol_raw, carol_signer.public_key_bytes());
     let mut bob_client = MlsAgentClient::new_bound(bob_raw, bob_dev_raw, &bob_signer)?;
     let carol_client = MlsAgentClient::new_bound(carol_raw, carol_dev_raw, &carol_signer)?;
 
@@ -3329,6 +3343,11 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         gmap.insert(chn_a.clone(), alice_a.group_id().as_slice().to_vec());
         gmap.insert(chn_b.clone(), alice_b.group_id().as_slice().to_vec());
         loaded.persist_self_groups_locked(&gmap, pass, 30_000, &lock)?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &bob_ks,
+            gmap.keys(),
+        );
         write_met_devices(
             &loaded.group_store.remembered_keys(),
             OwnDevice {
@@ -3375,9 +3394,13 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         };
 
         let carol_kp_a = carol_client.create_key_package_bytes(false)?;
-        let staged_a2 = bob_client.stage_add_members_from_key_package_bytes(
+        let staged_a2 = stage_member_add_commit(
+            &bob_client,
+            &bob_ks,
             &mut bob_grp_a,
             &[(carol_kp_a.as_slice(), &carol_expected)],
+            vec![MlsPart::AddedAgents(vec![carol_identity])],
+            Vec::new(),
         )?;
         bob_client.merge_pending_commit(&mut bob_grp_a)?;
         commit_a_ep2 = make_signed_commit(
@@ -3389,9 +3412,13 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         )?;
 
         let carol_kp_b = carol_client.create_key_package_bytes(false)?;
-        let staged_b2 = bob_client.stage_add_members_from_key_package_bytes(
+        let staged_b2 = stage_member_add_commit(
+            &bob_client,
+            &bob_ks,
             &mut bob_grp_b,
             &[(carol_kp_b.as_slice(), &carol_expected)],
+            vec![MlsPart::AddedAgents(vec![carol_identity])],
+            Vec::new(),
         )?;
         bob_client.merge_pending_commit(&mut bob_grp_b)?;
         commit_b_ep2 = make_signed_commit(
@@ -3738,7 +3765,7 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
     let ks_path = dir.path().join("keystore.json");
     let mls_path = dir.path().join("mls-state.enc");
     let dev_dir = device_groups_dir(&mls_path, &canon_alice_dev)?;
-    let (_ks, alice_signer) = make_enrolled_keystore(
+    let (own_ks, alice_signer) = make_enrolled_keystore(
         &alice_id,
         &alice_dev,
         "alice_orphan",
@@ -3793,6 +3820,11 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
         let _ = loaded.client.create_key_package_bytes(true)?;
         loaded.state.key_packages_uploaded = true;
         loaded.persist_self_groups_locked(&gmap, pass, 40_000, &lock)?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &own_ks,
+            gmap.keys(),
+        );
 
         // Snapshot 1: stage Add-Carol (`1->2`), persist, then clear ONLY `pending_commits[chn]`
         // in `mls-state.enc` (exact interrupted safe-abort state).

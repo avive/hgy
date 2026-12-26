@@ -190,7 +190,7 @@ impl MlsSession {
                 tokio::time::sleep(ACCEPTED_RETRY_WAIT).await;
             }
         }
-        self.take_statements_of_own_commit(ctx.passphrase, channel_id)
+        self.keep_own_commit(ctx.passphrase, channel_id, group)
             .await?;
         self.mls.merge_pending_commit(group).internal_err()
     }

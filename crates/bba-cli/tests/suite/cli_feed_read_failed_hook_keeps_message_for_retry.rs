@@ -396,6 +396,11 @@ impl Fixture {
                 now,
                 &lock,
             )?;
+            crate::common::signed_group::keep_first_statements(
+                &loaded.group_store,
+                &alice_ks,
+                bob_gmap.keys(),
+            );
         }
 
         let mut feed_doc = NamedFeedsDocV1::default();

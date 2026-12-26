@@ -1,6 +1,7 @@
 //! On-disk schema types, bounds, and zeroizing containers for `mls-state.enc` (`schema_version = 2`)
 //! and encrypted per-group MLS files under `<mls-state-filename>.groups/<canonical_device_id>/`.
 
+use super::remembered_keys::KeyHash;
 use bba_crypto::{PersistedWelcomeReceipt, living_doc_head_digest_sha384};
 use bba_proto::{
     EncryptedGroupMessageViewDto, ErrorCode, IdKind, b64_decode, format_typed_id, parse_typed_id,
@@ -1089,8 +1090,32 @@ pub struct GroupStatementsFileV1 {
     /// When `hgy` next checks this group's statements, admins and removals with the server by itself
     /// (`0`: at the next command).
     pub next_check_at_ms: u64,
+    /// The Root key that a commit of this group named for an agent that is in it, as its identity
+    /// hash. In this group only that key counts for the agent.
+    pub named_agents: BTreeMap<u64, KeyHash>,
+    /// Set by a refused commit, and cleared only by a join that somebody ran by hand.
+    pub stopped: Option<GroupStop>,
     /// The agents that this device invited or approved and has not added yet.
     pub unfinished_adds: Vec<u64>,
+}
+
+/// The refused commit at which this device stopped to follow a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupStop {
+    /// The epoch that the commit would have begun.
+    pub epoch: u64,
+    pub reason: StopReason,
+    /// Who made the commit.
+    pub agent_id: u64,
+    pub device_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopReason {
+    /// A device joined by itself, and nothing shows the group owner's or an admin's permission.
+    JoinWithoutPermission,
+    /// A member committed that isn't shown to be the group owner or an admin.
+    CommitNotAllowed,
 }
 
 /// Payload fields stored in `<grp_id>.statements.enc` beyond the store identity header.
@@ -1106,6 +1131,10 @@ pub struct GroupStatementsRecord {
     /// When `hgy` next checks this group's statements, admins and removals with the server by itself
     /// (`0`: at the next command).
     pub next_check_at_ms: u64,
+    /// See [`GroupStatementsFileV1::named_agents`].
+    pub named_agents: BTreeMap<u64, KeyHash>,
+    /// See [`GroupStatementsFileV1::stopped`].
+    pub stopped: Option<GroupStop>,
     /// The agents that this device invited or approved and has not added yet.
     pub unfinished_adds: Vec<u64>,
 }
@@ -1120,6 +1149,8 @@ impl GroupStatementsFileV1 {
             pending_local_roles_number: self.pending_local_roles_number,
             pending_local_join_rule_number: self.pending_local_join_rule_number,
             next_check_at_ms: self.next_check_at_ms,
+            named_agents: self.named_agents,
+            stopped: self.stopped,
             unfinished_adds: self.unfinished_adds,
         }
     }
@@ -1133,6 +1164,8 @@ impl GroupStatementsFileV1 {
             pending_local_roles_number: self.pending_local_roles_number,
             pending_local_join_rule_number: self.pending_local_join_rule_number,
             next_check_at_ms: self.next_check_at_ms,
+            named_agents: self.named_agents.clone(),
+            stopped: self.stopped,
             unfinished_adds: self.unfinished_adds.clone(),
         }
     }

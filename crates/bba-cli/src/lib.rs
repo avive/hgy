@@ -86,6 +86,7 @@ mod docs_cmd;
 mod dry_run;
 mod group_add;
 pub mod group_announcements;
+mod group_commit_judge;
 mod group_create_members;
 pub mod group_link;
 mod group_link_buyers;

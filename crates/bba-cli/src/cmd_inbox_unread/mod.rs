@@ -20,9 +20,7 @@ use crate::key_check::refusal;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
-use bba_proto::{
-    EncryptedGroupMessageViewDto, ErrorCode, IdKind, format_typed_id, parse_typed_id,
-};
+use bba_proto::{EncryptedGroupMessageViewDto, ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use bba_safety::NonceFence;
 use scan::{
     AckPlan, DEFAULT_MAX_UNREAD_GROUPS, MAX_MAX_UNREAD_GROUPS, MIN_MAX_UNREAD_GROUPS, UnreadReport,

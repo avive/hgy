@@ -147,11 +147,11 @@ pub(super) enum ContainerOpenOutcome<T> {
     WrongKeyFingerprint,
 }
 
-// Note: `MAGIC_BUNDLE_CLAIM_V1` (`BBABCL01`) and `MAGIC_GROUP_STATEMENTS_V1` (`BBAGST01`) are
-// deliberately excluded from wrong-key quarantine so a damaged or mismatched `bundle-claim.enc`
-// or `<grp_id>.statements.enc` fails closed (`bundle_claim_corrupt` / `group_statements_corrupt`)
-// instead of silently being quarantined away and disabling bundle-mode send guards or dropping
-// `roles_in_force`.
+// Note: `MAGIC_BUNDLE_CLAIM_V1` (`BBABCL01`) is deliberately excluded from wrong-key quarantine so a
+// damaged or mismatched `bundle-claim.enc` fails closed (`bundle_claim_corrupt`) instead of silently
+// being quarantined away and disabling bundle-mode send guards. The signed statements are included:
+// the quarantine runs only for a new `mls-state.enc`, whose device is in no group any more, and a file
+// that nothing can open would stop it from joining the group again.
 fn is_known_group_store_magic(prefix: &[u8]) -> bool {
     prefix.len() >= 8
         && matches!(
@@ -169,6 +169,7 @@ fn is_known_group_store_magic(prefix: &[u8]) -> bool {
                 | b"BBAGNM01"
                 | b"BBACMP01"
                 | b"BBARKY01"
+                | b"BBAGST01"
         )
 }
 

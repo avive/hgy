@@ -319,6 +319,12 @@ pub(crate) async fn cmd_channel_accept_invite(
     let mut ctx = Ctx::open(opts)?;
     let _ = ctx.ensure_session_token().await?;
 
+    // Before the request: in a group that this device stopped following, the invite stays open.
+    let session = MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None).await;
+    if let Ok(Some(session)) = &session {
+        session.require_not_stopped(&channel).await?;
+    }
+
     let mut req = AcceptGroupInviteDto::default();
     sign_request_with_device(
         &ctx.ks,
@@ -369,7 +375,12 @@ pub(crate) async fn cmd_channel_accept_invite(
     // Join the group's encrypted MLS group at once: until this device holds a leaf,
     // messages sent to the group are encrypted without it and it can never read them.
     // The accept stands even if the join fails; the agent is told how to join.
-    let (had_local_mls, join) = match MlsSession::open(opts, &ctx.ks, ctx.passphrase) {
+    let session = match session {
+        Ok(Some(session)) => Ok(session),
+        Ok(None) => MlsSession::open_async(opts, &ctx.ks, ctx.passphrase).await,
+        Err(err) => Err(err),
+    };
+    let (had_local_mls, join) = match session {
         Ok(mut session) => {
             let had_local = session.channel_group_ids.contains_key(&channel);
             let res = join_channel_mls_group(
@@ -388,7 +399,16 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
         Err(err) => (false, Err(err)),
     };
-    let join_hint = format!("run `hgy group join {channel}` to join its encrypted group");
+    let join_hint = match &join {
+        // The keys were refused, and another join doesn't change that.
+        Err(err) if err.body.code == ErrorCode::KeyCheckFailed => {
+            if already_member {
+                return join.map(|_| ());
+            }
+            err.body.hint.clone().unwrap_or_default()
+        }
+        _ => format!("run `hgy group join {channel}` to join its encrypted group"),
+    };
     let mls_join = match &join {
         Ok((epoch, joined_via)) => {
             json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via })

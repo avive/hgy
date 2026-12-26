@@ -118,6 +118,7 @@ async fn group_send_notify_warns_on_stderr_for_non_members_and_self() -> TestRes
         let mut gmap = BTreeMap::new();
         gmap.insert(grp_id.clone(), group.group_id().as_slice().to_vec());
         loaded.persist_self_groups_locked(&gmap, pass.as_bytes(), 1_770_000_000_000, &lock)?;
+        crate::common::signed_group::keep_first_statements(&loaded.group_store, &ks, gmap.keys());
     }
 
     let msg_seq = Arc::new(AtomicU64::new(800_001));

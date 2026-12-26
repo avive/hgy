@@ -597,6 +597,7 @@ pub(crate) async fn cmd_channel_join(
             (MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?, None)
         };
     drop(pre_pay_guard);
+    session.join_by_hand(&channel_id);
 
     // Wrap every post-payment MLS join/sync step so any failure after `/access/pay` succeeded
     // preserves the underlying join error while attaching machine-readable settlement confirmation
@@ -762,6 +763,7 @@ pub(crate) async fn join_channel_mls_group(
     channel_id: &str,
     join: ExternalJoin<'_>,
 ) -> Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> {
+    session.require_not_stopped(channel_id).await?;
     // Best-effort KeyPackage publication/top-up: joining a channel via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.
     let _ = session.ensure_key_packages_uploaded(ctx, false).await;

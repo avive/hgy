@@ -12,6 +12,7 @@ pub mod owned_group;
 pub mod run;
 pub mod sender_statements;
 pub mod shown_keys;
+pub mod signed_group;
 pub mod signed_rows;
 pub mod unread_mock_server;
 pub mod upgrade_release_server;

@@ -41,13 +41,17 @@ impl ReadyForRequest {
         let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         let add_waits = match session.get_ready_for_add(ctx, channel_id).await {
             Ok(mut group) => {
+                session.refuse_waiting_right(ctx, channel_id, &[]).await?;
                 let epoch = group.epoch().as_u64();
                 session
                     .keep_unread_before_commit(ctx, channel_id, &mut group, epoch)
                     .await?;
                 None
             }
-            Err(err) if err.body.hint.as_deref() == Some(PACK_BUNDLE_FIRST_HINT) => Some(err),
+            Err(err) if err.body.hint.as_deref() == Some(PACK_BUNDLE_FIRST_HINT) => {
+                session.refuse_waiting_right(ctx, channel_id, &[]).await?;
+                Some(err)
+            }
             Err(err) => return Err(err),
         };
         let roles = session.statements_in_force(channel_id).await?.roles;

@@ -9,13 +9,15 @@
 //! - `hgy rfq list --before <rfq_id>` (cursor validation, query forwarding, NonceFence framing, and
 //!   `X-BBA-Has-More` / `X-BBA-Next-Cursor` stderr reporting)
 
-use crate::common::certified_keystore::certify_own_device;
+use crate::common::certified_keystore::certify_saved_keystore;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::signed_group::{keep_first_statements, make_open_groups};
 use crate::common::signed_rows::login_is_signed;
-use bba_cli::keystore::{load_keystore, update_keystore};
+use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
     acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
+    resolve_mls_state_path,
 };
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, LivingDocDeleteV2SignInput, MlsAgentClient, RootIdentity,
@@ -39,7 +41,7 @@ use std::path::Path;
 use std::process::Output;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 async fn run_bba(
@@ -894,6 +896,7 @@ async fn doc_delete_v2_signing_and_rfq_list_before_paging_e2e()
     )
     .await?;
     assert_eq!(out_bind.status.code(), Some(0));
+    certify_saved_keystore(&ks_path, pass_str)?;
 
     // Seed local `mls-state.enc` with:
     // - an MLS group for `chn_str` at epoch 1 (so historical epoch-0 docs rely on digest-verified
@@ -940,6 +943,8 @@ async fn doc_delete_v2_signing_and_rfq_list_before_paging_e2e()
             1_770_000_000_000,
             &lock,
         )?;
+        let owner = load_keystore(&ks_path, pass_str.as_bytes())?;
+        keep_first_statements(&loaded.group_store, &owner, gmap.keys());
     }
 
     // 1. Positional unconditional `hgy doc delete <chn_id> <doc_name> --json` -> DELETE with verified v2 signature.
@@ -1519,12 +1524,17 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
     let addr = listener.local_addr()?;
     let server_url = format!("http://{addr}");
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (serve_tx, mut serve_rx) = mpsc::channel::<GroupInfoViewDto>(1);
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         let mut st = state;
         loop {
             let mut stream = tokio::select! {
                 _ = &mut stop_rx => break,
+                Some(group_info) = serve_rx.recv() => {
+                    st.group_info = Some(group_info);
+                    continue;
+                }
                 accepted = listener.accept() => match accepted {
                     Ok((s, _)) => s,
                     Err(_) => break,
@@ -1984,17 +1994,22 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
             "device bind failed: {}",
             String::from_utf8_lossy(&out_bind.stderr)
         );
-        // The first statements of a group need a device with a certificate. `device bind` forgets a
-        // Root key that the server doesn't confirm, so this comes after it.
-        update_keystore(ks_p, pass_str.as_bytes(), |ks| {
-            let root = ks.root_identity().map_err(|e| e.to_string())?;
-            ks.set_root_pubkey(Some(root.public_key_bytes()));
-            certify_own_device(ks).map_err(|e| e.to_string())
-        })
-        .map_err(|e| format!("certify the device: {e}"))?;
+        certify_saved_keystore(ks_p, pass_str)?;
     }
 
-    // 1. Alice bootstraps the channel at epoch 0 and publishes two Living Docs + policies at epoch 0.
+    // 1. Alice's group is open, because Bob joins it by an External Commit. She publishes two Living
+    //    Docs + policies at epoch 0.
+    let open_group = make_open_groups(
+        &resolve_mls_state_path(None, &alice_ks_path),
+        pass_str,
+        &server_url,
+        &load_keystore(&alice_ks_path, pass_str.as_bytes())?,
+        &[],
+        std::slice::from_ref(&chn_str),
+    )?;
+    for group_info in open_group {
+        serve_tx.send(group_info).await?;
+    }
     let out_boot = run_bba(
         &alice_dir,
         &server_url,

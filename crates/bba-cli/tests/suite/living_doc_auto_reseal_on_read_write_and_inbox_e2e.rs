@@ -3,11 +3,12 @@
 //! advancement, read-only `hgy doc get`/`policy-get` behavior, joiner wait-naming `CONFLICT`
 //! guidance, steady-state zero-HTTP short-circuiting, and multi-member unread-message safety.
 
-use crate::common::certified_keystore::certify_own_device;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::signed_group::make_open_groups;
 use crate::common::signed_rows::login_is_signed;
-use bba_cli::keystore::{load_keystore, update_keystore};
+use bba_cli::keystore::load_keystore;
+use bba_cli::mls_state::resolve_mls_state_path;
 use bba_crypto::mls_group_info_bundle_digest_sha384;
 use bba_proto::{
     AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
@@ -78,6 +79,8 @@ enum ServerCmd {
         f: Box<dyn FnOnce(&MockServerState) -> Value + Send>,
         reply: oneshot::Sender<Value>,
     },
+    /// The GroupInfo of groups that a test has made on an agent's device.
+    ServeGroups(Vec<GroupInfoViewDto>),
 }
 
 fn json_r(status: StatusCode, body: &impl serde::Serialize) -> (StatusCode, Vec<u8>) {
@@ -231,6 +234,14 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                     match cmd {
                         ServerCmd::Inspect { f, reply } => {
                             let _ = reply.send(f(&st));
+                        }
+                        ServerCmd::ServeGroups(group_infos) => {
+                            for group_info in group_infos {
+                                let id = parse_typed_id(IdKind::Channel, &group_info.group_id);
+                                let id = id.expect("group ID");
+                                let ch = st.channels.get_mut(&id).expect("the group");
+                                ch.group_info = Some(group_info);
+                            }
                         }
                     }
                     continue;
@@ -799,14 +810,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
             "device bind failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        // The first statements of a group need a device with a certificate. `device bind` forgets a
-        // Root key that the server doesn't confirm, so this comes after it.
-        update_keystore(ks_p, pass_str.as_bytes(), |ks| {
-            let root = ks.root_identity().map_err(|e| e.to_string())?;
-            ks.set_root_pubkey(Some(root.public_key_bytes()));
-            certify_own_device(ks).map_err(|e| e.to_string())
-        })
-        .map_err(|e| format!("certify the device: {e}"))?;
+        crate::common::certified_keystore::certify_saved_keystore(ks_p, pass_str)?;
     }
 
     let chn_a_s = format_typed_id(IdKind::Channel, chn_a);
@@ -815,6 +819,18 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
     let chn_d_s = format_typed_id(IdKind::Channel, chn_d);
     let chn_e_s = format_typed_id(IdKind::Channel, chn_e);
     let chn_f_s = format_typed_id(IdKind::Channel, chn_f);
+
+    // Alice's groups are open, because the others join them by an External Commit.
+    let alice_keys = load_keystore(&alice_ks, pass_str.as_bytes())?;
+    let open_groups = make_open_groups(
+        &resolve_mls_state_path(None, &alice_ks),
+        pass_str,
+        &server_url,
+        &alice_keys,
+        &[],
+        &[&chn_a_s, &chn_b_s, &chn_c_s, &chn_d_s, &chn_e_s, &chn_f_s].map(String::clone),
+    )?;
+    cmd_tx.send(ServerCmd::ServeGroups(open_groups)).await?;
 
     // -------------------------------------------------------------------------
     // Scenario 1A: Empty chat -> joiner wait-naming CONFLICT, creator read-only

@@ -7,7 +7,7 @@
 //! 5. It adds the agents that paid by an invite link that has ended since, and have not joined yet.
 //! 6. It takes out of the statements what the server no longer has, such as an admin that left or a
 //!    link that has ended. It never signs a right because the server lists it.
-//! 6. It adds the agents that this device invited or approved and could not add then. It names the
+//! 7. It adds the agents that this device invited or approved and could not add then. It names the
 //!    ones that another admin approved, and never adds those.
 //!
 //! It runs at the end of a command that left the group at its newest epoch, and does nothing while a
@@ -150,7 +150,10 @@ impl MlsSession {
         upkeep: Upkeep,
         report: &mut LeftMemberKeys,
     ) {
-        if !self.is_in_group(channel_id) || self.dm_of(channel_id).is_some() {
+        if !self.is_in_group(channel_id)
+            || self.dm_of(channel_id).is_some()
+            || self.require_not_stopped(channel_id).await.is_err()
+        {
             return;
         }
         // Before the hour has passed, and with nothing waiting, this one file is all that is read:

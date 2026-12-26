@@ -180,6 +180,20 @@ pub(crate) fn remembered_verdicts(file: &RememberedKeysFileV1) -> HashMap<(u64, 
         .collect()
 }
 
+/// The Root key of each agent, as its identity hash. The own one comes from the keystore.
+pub(crate) fn remembered_identities(
+    file: &RememberedKeysFileV1,
+    own: OwnDevice,
+) -> HashMap<u64, KeyHash> {
+    let own_root = file.own.root_pubkey.as_deref();
+    let own = own_root.map(|root| (own.agent_id, KeyHash::of_identity(own.agent_id, root)));
+    file.agents
+        .iter()
+        .filter_map(|(agent_id, agent)| Some((*agent_id, agent.identity_hash?)))
+        .chain(own)
+        .collect()
+}
+
 /// The cached device keys that count: those whose hash the file has for that device. The keys that
 /// an `hgy` before 0.1.21 cached were never checked.
 pub(crate) fn usable_cached_keys(

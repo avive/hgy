@@ -12,7 +12,7 @@ use crate::key_check::recipients::{left_out_entry, print_left_out};
 use crate::key_check::{
     answer_of_agent, answer_of_device, answers_of_members, judge_and_remember, own_devices, refusal,
 };
-use crate::mls_state::LeftOutReason;
+use crate::mls_state::{KeyHash, LeftOutReason};
 use crate::mls_sync::MlsSession;
 use bba_crypto::{
     AgentIdentity, MlsDeviceBindingCredential, SignedDeviceRevocation, verify_bound_mls_credential,
@@ -79,8 +79,15 @@ impl MlsSession {
         let judged = judge_and_remember(&self.remembered_keys, own, answers).await?;
         let mut any_new = false;
         for (answer, judged) in judged {
-            if let Err(changed) = &judged {
-                self.root_changed.insert(answer.agent_id, *changed);
+            match (&judged, &answer.root_pubkey) {
+                (Err(changed), _) => {
+                    self.root_changed.insert(answer.agent_id, *changed);
+                }
+                (Ok(_), Some(root)) => {
+                    let key = KeyHash::of_identity(answer.agent_id, root);
+                    self.remembered_identities.insert(answer.agent_id, key);
+                }
+                (Ok(_), None) => {}
             }
             for device in answer.devices {
                 let leaf = (answer.agent_id, device.device_id);
@@ -359,13 +366,13 @@ impl MlsSession {
         }
     }
 
-    /// The signing key of the device that sent a commit. `None` when the server says that the key is
-    /// gone.
+    /// The signing key of a device that a commit in the group names. `None` when the server says that
+    /// the key is gone.
     ///
     /// The group's own list comes first: it has the key of a deleted account for as long as the
     /// account's leaf is in the group, and the lookups by agent answer `404` for it. While the server
     /// refuses the list only for now, their `404` doesn't settle it, and that refusal is the error.
-    pub(crate) async fn committer_pubkey(
+    pub(crate) async fn key_named_in_commit(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,

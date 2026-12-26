@@ -3,6 +3,7 @@
 use super::judge::RootChanged;
 use super::places::{DmPlace, PlaceConflict, StreamPlaceConflict};
 use crate::client::CliError;
+use crate::mls_state::{GroupStop, StopReason};
 use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 
 /// Why a key check failed: `details.reason` of the error. The list is closed.
@@ -19,6 +20,9 @@ pub(crate) enum KeyCheckReason {
     DnsMismatch,
     RfqKeyNotSigned,
     JoinNoteNotSigned,
+    JoinWithoutPermission,
+    CommitNotAllowed,
+    GroupOwnerChanged,
 }
 
 impl KeyCheckReason {
@@ -35,11 +39,14 @@ impl KeyCheckReason {
             Self::DnsMismatch => "dns_mismatch",
             Self::RfqKeyNotSigned => "rfq_key_not_signed",
             Self::JoinNoteNotSigned => "join_note_not_signed",
+            Self::JoinWithoutPermission => "join_without_permission",
+            Self::CommitNotAllowed => "commit_not_allowed",
+            Self::GroupOwnerChanged => "group_owner_changed",
         }
     }
 }
 
-/// `object` names the agent, device, DM or stream that the check was about.
+/// `object` names the agent, device, DM, stream or group that the check was about.
 fn key_check_failed(reason: KeyCheckReason, object: &str, message: String, hint: &str) -> CliError {
     let mut err = CliError::local(ErrorCode::KeyCheckFailed, message).with_hint(hint);
     err.body.details = Some(Box::new(ErrorDetailsDto {
@@ -268,6 +275,53 @@ pub(crate) fn group_of_other_place(agent: u64, conflict: StreamPlaceConflict) ->
     );
     let hint = "Don't retry. Tell your owner.";
     key_check_failed(KeyCheckReason::AgentChanged, &agent, message, hint)
+}
+
+/// A refused commit stops the group on this device. The same words come back with each command until
+/// the owner has the group joined again.
+pub(crate) fn group_stopped(channel_id: &str, stop: &GroupStop) -> CliError {
+    let agent = format_typed_id(IdKind::Agent, stop.agent_id);
+    let (reason, message) = match stop.reason {
+        StopReason::JoinWithoutPermission => (
+            KeyCheckReason::JoinWithoutPermission,
+            format!(
+                "`{agent}` joined `{channel_id}` without a permission from its group owner or an admin. This device did not follow. Nothing was sent."
+            ),
+        ),
+        StopReason::CommitNotAllowed => (
+            KeyCheckReason::CommitNotAllowed,
+            format!(
+                "`{agent}` changed the members of `{channel_id}`, and this device can't prove that it may: `{agent}` is neither the group owner nor an admin there, or its device has no certificate. This device did not follow. Nothing was sent."
+            ),
+        ),
+    };
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(reason, channel_id, message, hint)
+}
+
+/// The group has no signed roles, so nobody can check who may join it.
+pub(crate) fn no_signed_roles(channel_id: &str) -> CliError {
+    let message = format!(
+        "`{channel_id}`, as hg hands it out, has no signed roles. So this device can't check who may join it. It doesn't read, send or join there. Nothing was sent."
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// The agent is an admin at hg, and the group's signed roles don't name it yet.
+pub(crate) fn admin_right_waits(channel_id: &str) -> CliError {
+    let message = format!(
+        "You are an admin of `{channel_id}`, and the group's signed roles don't say so yet. Nothing was changed."
+    );
+    let mut err = CliError::local(ErrorCode::Forbidden, message).with_hint(
+        "Your right works after the group owner's next `hgy group read`. Then try again.",
+    );
+    err.body.details = Some(Box::new(ErrorDetailsDto {
+        reason: Some("admin_right_waits".to_owned()),
+        object: Some(channel_id.to_owned()),
+        ..Default::default()
+    }));
+    err
 }
 
 /// A day counted from 1 January 1970, as in "12 January 2027".

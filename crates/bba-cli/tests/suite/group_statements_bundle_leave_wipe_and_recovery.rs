@@ -3,8 +3,8 @@
 //!   tampered-entry fail-closed refusal and stale sidecar cleanup on unpack
 //! - orphan `.bba-gst-*.tmp` sweep on store open and deletion on `MlsGroupStore::forget_group`
 //! - `--wipe-local` (`wipe_mls_state_if_owned`) deleting owned sidecars (including forward-compat
-//!   trailing fields) while preserving foreign-key sidecars, and keeping `BBAGST01` out of
-//!   wrong-key quarantine so tampered/wrong-key sidecars fail closed
+//!   trailing fields) while preserving foreign-key sidecars, and a wrong-key sidecar beside an index
+//!   that opens staying in place and failing closed
 //! - in-place device recovery (`rotate_mls_state_for_device_recovery`) re-sealing healthy
 //!   sidecars under the replacement device's key while skipping a damaged one with a warning.
 
@@ -570,7 +570,7 @@ struct ForwardCompatStatementsRecord {
 }
 
 #[test]
-fn group_statements_removed_on_wipe_local_while_preserving_foreign_and_unquarantined() {
+fn group_statements_removed_on_wipe_local_while_preserving_foreign() {
     let dir = TestDir::new("gst-wipe");
     let pass = b"wipe-local-passphrase-42";
     let agent_id = format_typed_id(IdKind::Agent, 1201);
@@ -645,8 +645,8 @@ fn group_statements_removed_on_wipe_local_while_preserving_foreign_and_unquarant
     let p_foreign = store.group_statements_path(&grp_foreign).unwrap();
     assert!(p1.exists() && p2.exists() && p_foreign.exists());
 
-    // Confirm wrong-key quarantine on a fresh generation-0 state does NOT quarantine BBAGST01,
-    // and reading the foreign sidecar fails closed with HINT_GROUP_STATEMENTS_CORRUPT.
+    // The index opens with this device's key, so `mls-state.enc` was not lost and nothing is set
+    // aside. Reading the foreign sidecar fails closed with HINT_GROUP_STATEMENTS_CORRUPT.
     {
         let mut fresh_gen0 = state.clone();
         fresh_gen0.group_index_generation = 0;
@@ -657,7 +657,7 @@ fn group_statements_removed_on_wipe_local_while_preserving_foreign_and_unquarant
         drop(lock);
         assert!(
             p_foreign.exists(),
-            "BBAGST01 must never be silently quarantined away on wrong-key scan"
+            "a statements file stays in place while the index opens with this device's key"
         );
         let err = store
             .group_statements()

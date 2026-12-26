@@ -844,6 +844,7 @@ async fn cmd_stream_join(
         (view, ctx, session, None)
     };
     drop(pre_pay_guard);
+    session.join_by_hand(&view.group_id);
 
     // Best-effort KeyPackage publication/top-up: joining a stream via Welcome or External Commit
     // must never fail solely because the KeyPackage upload endpoint is transiently unavailable.

@@ -21,6 +21,7 @@
 //! 6. Best-effort KeyPackage top-ups on read paths (`hgy group read`) never fail the command when
 //!    `POST /v1/mls/key-packages` returns `503`.
 
+use crate::common::certified_keystore::certify_saved_keystore;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::signed_rows::login_is_signed;
@@ -719,6 +720,7 @@ async fn failed_kp_renewal_recovers_after_restart_and_outage_bounds_local_pool()
     )
     .await?;
     assert_eq!(bind_b.status.code(), Some(0));
+    certify_saved_keystore(&ks_b, pass_str)?;
 
     let out_b1 = run_bba(&home_b, &server_b, &ks_b, &pass_file, &["dm", "list"]).await?;
     assert_eq!(out_b1.status.code(), Some(0));
@@ -796,6 +798,8 @@ async fn failed_kp_renewal_recovers_after_restart_and_outage_bounds_local_pool()
             p.next_retry_after_ms = 0;
         }
         loaded.persist_self_groups_locked(&gmap, pass_str.as_bytes(), now_secs * 1_000, &lock)?;
+        let ks_b = load_keystore(&ks_b, pass_str.as_bytes())?;
+        crate::common::signed_group::keep_first_statements(&loaded.group_store, &ks_b, gmap.keys());
     }
     let out_read_under_503 = run_bba(
         &home_b,

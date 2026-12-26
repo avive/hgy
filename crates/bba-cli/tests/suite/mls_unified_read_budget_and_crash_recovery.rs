@@ -642,6 +642,11 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
             now_ms,
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            gmap.keys(),
+        );
     }
 
     let run_hgy = |extra_args: &[&str], hooks_path: Option<&Path>| {
@@ -740,7 +745,14 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
     )?;
 
     // Advance Alice to epoch 2 via a signed self-update commit, and encrypt an epoch-2 message.
-    let staged_update = alice_mls.stage_remove_device_leaves_bytes(&mut alice_group, &[])?;
+    let staged_update = bba_cli::group_statements::stage_member_remove_or_update_commit(
+        &alice_mls,
+        &alice_ks,
+        &mut alice_group,
+        &[],
+        Vec::new(),
+        Vec::new(),
+    )?;
     alice_mls.merge_pending_commit(&mut alice_group)?;
     assert_eq!(alice_group.epoch().as_u64(), 2);
     let commit_nonce = [0x42u8; 16];

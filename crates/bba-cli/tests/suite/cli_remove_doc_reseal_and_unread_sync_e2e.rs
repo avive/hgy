@@ -10,10 +10,12 @@
 //! - `retry_pending_living_doc_rewraps` surfacing non-404 live GET errors and refusing to settle
 //!   on non-JSON proxy `403` responses
 
+use crate::common::certified_keystore::{certify_device_with_root, certify_saved_keystore};
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::signed_group::make_open_groups;
 use crate::common::signed_rows::{login_is_signed, signed_by, stored_living_doc, stored_message};
-use bba_cli::keystore::load_keystore;
+use bba_cli::keystore::{load_keystore, save_keystore};
 use bba_cli::mls_state::{
     LoadedMlsState, acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
     resolve_mls_state_path, save_mls_state_locked,
@@ -34,10 +36,11 @@ fn load_mls_state_for_test(
     )?)
 }
 use bba_crypto::{
-    ChannelMsgTopicV2SignInput, DmScheduleV2SignInput, RootIdentity, ScheduleDmContext,
-    ScheduledDmCryptoContext, aes256_gcm_seal, canonical_channel_msg_topic_v2_bytes,
-    canonical_dm_schedule_v2_bytes, canonical_living_doc_policy_bytes, living_doc_aead_aad,
-    living_doc_policy_aead_aad, mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384,
+    AgentIdentity, ChannelMsgTopicV2SignInput, DmScheduleV2SignInput, RootIdentity,
+    ScheduleDmContext, ScheduledDmCryptoContext, aes256_gcm_seal,
+    canonical_channel_msg_topic_v2_bytes, canonical_dm_schedule_v2_bytes,
+    canonical_living_doc_policy_bytes, living_doc_aead_aad, living_doc_policy_aead_aad,
+    mls_group_info_bundle_digest_sha384, mls_welcomes_digest_sha384,
 };
 use bba_proto::{
     AckMlsWelcomeResponseDto, AgentDeviceKeysDto, AuthChallengeRequestDto,
@@ -1723,6 +1726,78 @@ async fn bind_agent_fixture(
         ag.aid_str,
         String::from_utf8_lossy(&out.stderr)
     );
+    let pass = fs::read_to_string(&ag.pass_file)?;
+    certify_saved_keystore(&ag.ks_path, pass.trim_end())
+}
+
+/// Certify the second computer of an agent with the Root key on its first one, as `hgy device add`
+/// does. The keys that `hgy init` made there keep no Root of their own.
+fn certify_second_device(
+    ks_path: &Path,
+    first: &AgentFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pass = fs::read_to_string(&first.pass_file)?;
+    let pass = pass.trim_end().as_bytes();
+    let root = load_keystore(&first.ks_path, pass)?.root_identity()?;
+    let mut ks = load_keystore(ks_path, pass)?;
+    ks.root_seed = None;
+    certify_device_with_root(&mut ks, &root)?;
+    save_keystore(ks_path, pass, &ks)?;
+    Ok(())
+}
+
+/// Make the groups of `owner` that the mock lets agents join by an External Commit. They are open,
+/// so every member's `hgy` allows such a join, and `admins` have every right there.
+#[allow(clippy::expect_used, reason = "test fixture setup")]
+async fn make_own_open_groups(
+    owner: &AgentFixture,
+    admins: &[&AgentFixture],
+    server_url: &str,
+    cmd_tx: &mpsc::Sender<ServerCmd>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (found_tx, found_rx) = oneshot::channel();
+    let (done, wait) = oneshot::channel();
+    let owner_aid = owner.aid;
+    let find = Box::new(move |st: &mut MultiChannelMockState| {
+        let own = st
+            .channels
+            .iter()
+            .filter(|(_, ch)| ch.sysop_aid == owner_aid);
+        let open: Vec<String> = own
+            .filter(|(_, ch)| ch.allow_external_commit)
+            .map(|(id, _)| format_typed_id(IdKind::Channel, *id))
+            .collect();
+        let _ = found_tx.send(open);
+    });
+    cmd_tx.send(ServerCmd::Mutate { f: find, done }).await?;
+    wait.await?;
+    let groups = found_rx.await?;
+
+    let pass = fs::read_to_string(&owner.pass_file)?;
+    let pass = pass.trim_end();
+    let ks = load_keystore(&owner.ks_path, pass.as_bytes())?;
+    let mls_path = resolve_mls_state_path(None, &owner.ks_path);
+    let admins = admins
+        .iter()
+        .map(|admin| {
+            let admin_pass = fs::read_to_string(&admin.pass_file)?;
+            let root =
+                load_keystore(&admin.ks_path, admin_pass.trim_end().as_bytes())?.root_identity()?;
+            Ok(AgentIdentity::of(admin.aid, root.public_key_bytes()))
+        })
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+    let shown = make_open_groups(&mls_path, pass, server_url, &ks, &admins, &groups)?;
+    let (done, wait) = oneshot::channel();
+    let serve = Box::new(move |st: &mut MultiChannelMockState| {
+        for group_info in shown {
+            let id = parse_typed_id(IdKind::Channel, &group_info.group_id).expect("group ID");
+            let ch = st.channels.get_mut(&id).expect("the group");
+            ch.group_infos_by_epoch.insert(0, group_info.clone());
+            ch.group_info = Some(group_info);
+        }
+    });
+    cmd_tx.send(ServerCmd::Mutate { f: serve, done }).await?;
+    wait.await?;
     Ok(())
 }
 
@@ -3457,6 +3532,7 @@ async fn intervening_ext_commit_and_departing_only_doc_captured_and_resealed_on_
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     let kp_bob = run_bba(
         &bob.dir,
         &server_url,
@@ -3867,6 +3943,7 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
     )
     .await?;
     assert!(bind_a2.status.success());
+    certify_second_device(&alice2_ks, &alice)?;
 
     let kp_bob = run_bba(
         &bob.dir,
@@ -4955,6 +5032,7 @@ async fn same_epoch_recreate_lru_pinning_and_docs_list_error_handling_e2e()
     for ag in [&alice, &bob, &carol, &dave] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[&dave], &server_url, &cmd_tx).await?;
     for ag in [&bob, &carol, &dave] {
         let kp = run_bba(
             &ag.dir,
@@ -6447,6 +6525,7 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
     )
     .await?;
     assert!(bind_a2.status.success());
+    certify_second_device(&alice2_ks, &alice)?;
 
     let kp_bob = run_bba(
         &bob.dir,
@@ -7099,6 +7178,7 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     let bind_a2 = run_bba(
         &alice2_dir,
         &server_url,
@@ -7115,6 +7195,7 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
     )
     .await?;
     assert!(bind_a2.status.success());
+    certify_second_device(&alice2_ks, &alice)?;
     for ag in [&bob, &carol] {
         let kp = run_bba(
             &ag.dir,
@@ -8209,6 +8290,7 @@ async fn paginated_same_epoch_ratchet_and_drain_only_epoch_watermark_e2e()
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     assert!(
         run_bba(
             &alice2_dir,
@@ -8228,6 +8310,7 @@ async fn paginated_same_epoch_ratchet_and_drain_only_epoch_watermark_e2e()
         .status
         .success()
     );
+    certify_second_device(&alice2_ks, &alice)?;
     for ag in [&bob, &carol] {
         assert!(
             run_bba(
@@ -9078,6 +9161,7 @@ async fn sparse_topic_distance_legacy_upgrade_and_doc_budget_e2e()
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     for ag in [&bob, &carol] {
         assert!(
             run_bba(
@@ -10291,6 +10375,7 @@ async fn cf1_cf2_cf3_doc_pin_settlement_failed_commit_and_topic_forged_gen_e2e()
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     for ag in [&bob, &carol] {
         assert!(
             run_bba(
@@ -11010,6 +11095,7 @@ async fn cf4_removed_channel_unpins_doc_budget_and_hook_runtime_failure_keeps_pi
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
 
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -12552,6 +12638,7 @@ async fn rr1_dropped_staged_removal_warns_fails_once_conflict_and_restages_on_re
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
 
     // Bootstrap channel at epoch 1 with Alice + Bob.
     assert!(

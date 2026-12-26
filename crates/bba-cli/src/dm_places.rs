@@ -15,7 +15,7 @@
 //! The rule itself is in [`crate::key_check::places`].
 
 use crate::blocking_io::run_blocking;
-use crate::client::CliError;
+use crate::client::{CliError, percent_encode};
 use crate::cmd_dm_opening::fetch_dm;
 use crate::ctx::Ctx;
 use crate::key_check::places::{
@@ -28,10 +28,12 @@ use crate::mls_state::{RememberedKeysFileV1, RememberedKeysStore, StoredKeys};
 use crate::mls_sync::MlsSession;
 use bba_crypto::MlsDeviceBindingCredential;
 use bba_proto::{
-    DmViewDto, ErrorCode, IdKind, SealedInboxItemDto, format_typed_id, parse_typed_id,
+    DmListResponseDto, DmViewDto, ErrorCode, IdKind, SealedInboxItemDto, format_typed_id,
+    parse_typed_id,
 };
 
 pub(crate) const NOTHING_SENT: &str = "Nothing was sent.";
+const MAX_DM_PAGES: usize = 8;
 
 /// The IDs in an answer about a DM.
 pub(crate) fn shown_dm(view: &DmViewDto) -> Result<ShownDm, CliError> {
@@ -88,6 +90,27 @@ impl MlsSession {
     pub(crate) fn dm_of(&self, channel_id: &str) -> Option<DmPlace> {
         let group_id = parse_typed_id(IdKind::Channel, channel_id).ok()?;
         self.dms_by_group.get(&group_id).copied()
+    }
+
+    /// Whether the group is a DM's. One that this device doesn't know yet is looked up in hg's list of
+    /// the agent's DMs, and remembered.
+    pub(crate) async fn is_dm_group(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<bool, CliError> {
+        if self.dm_of(channel_id).is_some() {
+            return Ok(true);
+        }
+        let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+        for dm in active_dms(ctx).await? {
+            let shown = shown_dm(&dm)?;
+            if shown.group_id == Some(group_id) {
+                self.use_dm(ctx.passphrase, shown).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Compare DMs with what this device remembers, and remember the ones that fit. The others come
@@ -172,6 +195,27 @@ impl MlsSession {
             None => Ok(()),
         }
     }
+}
+
+/// The agent's DMs that have a group, as hg lists them: the newest [`MAX_DM_PAGES`] pages.
+pub(crate) async fn active_dms(ctx: &mut Ctx<'_>) -> Result<Vec<DmViewDto>, CliError> {
+    let mut dms = Vec::new();
+    let mut path = "/v1/dms?view=active&limit=100".to_string();
+    for _ in 0..MAX_DM_PAGES {
+        let page: DmListResponseDto = ctx.get_json(&path).await?;
+        let is_empty = page.dms.is_empty();
+        dms.extend(page.dms);
+        match page.next_cursor {
+            Some(next) if !is_empty => {
+                path = format!(
+                    "/v1/dms?view=active&limit=100&before={}",
+                    percent_encode(&next)
+                );
+            }
+            _ => break,
+        }
+    }
+    Ok(dms)
 }
 
 async fn remember_in(

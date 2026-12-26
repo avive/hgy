@@ -2,7 +2,7 @@
 //! makes carries.
 
 use crate::blocking_io::run_blocking;
-use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_statement_signing::SignedStatements;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
@@ -14,9 +14,7 @@ use crate::mls_sync::{
 };
 use crate::mls_sync_commits::GROUP_INFO_UNATTESTED_HINT;
 use crate::stderr_out::{StderrLevel, emit_structured};
-use bba_crypto::{
-    AgentIdentity, MlsPart, MlsParts, decode_group_statements, inspect_mls_commit_message,
-};
+use bba_crypto::{AgentIdentity, MlsPart, MlsParts, decode_group_statements};
 use bba_proto::{
     ActiveDirectJoinLinkDto, ErrorCode, GroupDto, IdKind, ToFollowersAdmissionPolicy,
     ToFollowersStreamDto, b64_decode, parse_typed_id,
@@ -270,6 +268,7 @@ impl MlsSession {
         self.in_statements_store(channel_id, record_in).await
     }
 
+    /// Change what this device keeps about a group's statements. An unchanged record isn't written.
     pub(crate) async fn change_statements_record(
         &mut self,
         passphrase: &[u8],
@@ -451,7 +450,11 @@ impl MlsSession {
     ) -> Result<GroupStatementsInForce, CliError> {
         let held = self.statements_in_force(channel_id).await?;
         let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
-        Ok(apply_group_statements(group_id, &held, None, carried).in_force)
+        let carried = carried.clone();
+        run_blocking("check the statements of a group", move || {
+            Ok(apply_group_statements(group_id, &held, None, &carried).in_force)
+        })
+        .await
     }
 
     /// Keep `in_force` as the statements in force in a group. What this device signed counts as
@@ -481,38 +484,6 @@ impl MlsSession {
                 .filter(|signed| *signed > rule_number);
         })
         .await
-    }
-
-    /// Take the statements that a commit carries, as [`Self::keep_statements`] keeps them.
-    pub(crate) async fn take_statements(
-        &mut self,
-        passphrase: &[u8],
-        channel_id: &str,
-        carried: &MlsParts,
-    ) -> Result<(), CliError> {
-        if carried.roles().is_none() && carried.join_rule().is_none() {
-            return Ok(());
-        }
-        let in_force = self.statements_in_force_with(channel_id, carried).await?;
-        self.keep_statements(passphrase, channel_id, &in_force)
-            .await
-    }
-
-    /// Take the statements of our own staged commit, which the server has accepted.
-    pub(crate) async fn take_statements_of_own_commit(
-        &mut self,
-        passphrase: &[u8],
-        channel_id: &str,
-    ) -> Result<(), CliError> {
-        let Some(staged) = self.load_pending_commit_payload(channel_id).await else {
-            return Ok(());
-        };
-        let carried = run_blocking("read our own commit", move || {
-            let commit = inspect_mls_commit_message(&staged.commit_bytes).internal_err()?;
-            Ok(commit.parts)
-        })
-        .await?;
-        self.take_statements(passphrase, channel_id, &carried).await
     }
 
     /// What the GroupInfo of a commit carries, so that a joining device needs nothing else to check

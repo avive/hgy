@@ -1525,6 +1525,11 @@ http_url = "{sink_b_url}"
         now_unix_ms(),
         &c_lock,
     )?;
+    crate::common::signed_group::keep_first_statements(
+        &c_loaded.group_store,
+        &env_c.ks,
+        c_gmap.keys(),
+    );
     drop(c_lock);
 
     env_c.save_for_server(
@@ -1909,6 +1914,7 @@ async fn watch_coalesce_rechecks_group_expiry_after_semaphore_permit_with_zero_d
         now_unix_ms(),
         &lock,
     )?;
+    crate::common::signed_group::keep_first_statements(&loaded.group_store, &env.ks, gmap.keys());
     drop(lock);
 
     env.save_for_server(
@@ -3533,6 +3539,11 @@ async fn watch_coalesce_bounded_sigterm_unblocks_groups_poller_and_acks_targeted
             now_unix_ms(),
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &env.ks,
+            gmap.keys(),
+        );
     }
 
     env.save_for_server(
@@ -4661,6 +4672,11 @@ async fn watch_coalesce_bounded_sigterm_while_inspect_pending_on_groups_poll() -
             now_unix_ms(),
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &env.ks,
+            gmap.keys(),
+        );
     }
 
     env.save_for_server(
@@ -5167,6 +5183,11 @@ async fn watch_coalesce_groups_cursor_save_failure_cancels_page_and_preserves_ss
             now_unix_ms(),
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &env.ks,
+            gmap.keys(),
+        );
     }
 
     env.save_for_server(
@@ -5654,6 +5675,11 @@ async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -
             now_unix_ms(),
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &env.ks,
+            gmap.keys(),
+        );
     }
 
     env.save_for_server(
@@ -6233,6 +6259,11 @@ async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_wi
             now_unix_ms(),
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &env.ks,
+            gmap.keys(),
+        );
     }
 
     env.save_for_server(

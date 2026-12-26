@@ -11,9 +11,11 @@
     reason = "shared unread mock server helpers used selectively across separate H11 test suites"
 )]
 
+use super::certified_keystore::{certified_keystore, certify_own_device};
 use super::files::TempDir;
 use super::sender_statements::{sender_keystore, sign_dm_opening};
 use super::shown_keys::keys_answer;
+use super::signed_group::first_statements;
 use super::signed_rows::{stored_group_info, stored_message};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
@@ -21,8 +23,8 @@ use bba_cli::mls_state::{
     resolve_mls_state_path, save_mls_state_locked,
 };
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, PersonalStateDeviceKey, PqHpkeBox,
-    PqTlsProfile, RootIdentity, build_pq_tls_server_config, seal_dm_request,
+    CarriedParts, ExpectedMlsDeviceIdentity, HpkePublicKey, JoinSetting, MlsAgentClient,
+    PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config, seal_dm_request,
     seal_multi_device_personal_state,
 };
 use bba_proto::{
@@ -33,9 +35,9 @@ use bba_proto::{
     GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
     LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto, PendingGroupInviteDto,
     PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1, PersonalMutesStateV1,
-    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicDeviceKeyDto,
-    PublicRefDto, PutGroupInfoRequestDto, ReadTier, ReplyPolicy, ReputationBreakdownDto,
-    ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
+    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto,
+    PutGroupInfoRequestDto, ReadTier, ReplyPolicy, ReputationBreakdownDto, ReputationMetrics,
+    SealedInboxItemDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
     SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto, UnreadMetaPageDto,
     UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2,
     format_typed_id, parse_typed_id,
@@ -111,7 +113,7 @@ pub fn seed_enrolled_agent(
     let agent_id = format_typed_id(IdKind::Agent, 44_001);
     let device_id = format_typed_id(IdKind::Device, 44_002);
     ks.agent_id = Some(agent_id);
-    crate::common::certified_keystore::certify_own_device(&mut ks)?;
+    certify_own_device(&mut ks)?;
     ks.device_id = Some(device_id);
     ks.username = Some(username.to_string());
     ks.bind_trusted_origin(server_url, true)?;
@@ -1146,7 +1148,7 @@ fn dispatch_json(
         }
         ("GET", p) if p.starts_with("/v1/groups/") && !p["/v1/groups/".len()..].contains('/') => {
             let gid = &p["/v1/groups/".len()..];
-            let epoch = cfg.group_info_by_group.get(gid).map_or(1, |gi| gi.epoch);
+            let epoch = cfg.group_info_by_group.get(gid).map_or(0, |gi| gi.epoch);
             let body = GroupDto {
                 group_id: gid.to_string(),
                 owner_agent_id: cfg.agent_id.clone(),
@@ -1406,19 +1408,24 @@ pub fn make_signed_group_info(
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
     let pub_agent_raw = parse_typed_id(IdKind::Agent, publisher_agent_id)?;
     let pub_dev_raw = parse_typed_id(IdKind::Device, publisher_device_id)?;
-    let pub_root = RootIdentity::generate()?;
-    let mut pub_mls = MlsAgentClient::new_bound(pub_agent_raw, pub_dev_raw, &pub_root)?;
+    let publisher = certified_keystore(publisher_agent_id, publisher_device_id)?;
+    let pub_key = publisher.device_signer()?;
+    let mut pub_mls = MlsAgentClient::new_bound(pub_agent_raw, pub_dev_raw, &pub_key)?;
     let mut grp = pub_mls.create_group_for_ds()?;
     while grp.epoch().as_u64() < min_epoch {
         let _ = pub_mls.stage_remove_device_leaves_bytes(&mut grp, &[])?;
         pub_mls.merge_pending_commit(&mut grp)?;
     }
     let epoch = grp.epoch().as_u64();
-    let (gi_bytes, tree_bytes) = pub_mls.export_group_info_and_tree_bytes(&grp)?;
+    let carried = CarriedParts {
+        group_info: first_statements(&publisher, channel_id, JoinSetting::Open),
+        ..Default::default()
+    };
+    let (gi_bytes, tree_bytes) = pub_mls.export_group_info_and_tree_carrying(&grp, &carried)?;
     let ts = now_unix_ms();
     let nonce = [0x33u8; 16];
     let gi_view = stored_group_info(
-        &pub_root,
+        &pub_key,
         chn_raw,
         publisher_agent_id,
         publisher_device_id,
@@ -1431,19 +1438,7 @@ pub fn make_signed_group_info(
             ..Default::default()
         },
     )?;
-    let keys_dto = AgentDeviceKeysDto {
-        agent_id: publisher_agent_id.to_string(),
-        root_pubkey_b64: b64_encode(pub_root.public_key_bytes()),
-        active_devices: vec![PublicDeviceKeyDto {
-            device_id: publisher_device_id.to_string(),
-            signing_pubkey_b64: b64_encode(pub_root.public_key_bytes()),
-            hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-            hpke_pubkey_b64: b64_encode(&[0x42u8; 32]),
-            certificate: None,
-        }],
-        revoked_devices: Vec::new(),
-    };
-    Ok((gi_view, keys_dto))
+    Ok((gi_view, keys_answer(&publisher)))
 }
 
 pub fn make_mls_commit_view(
@@ -1797,6 +1792,11 @@ pub fn install_prepared_mls_groups(
     loaded
         .persist_self_groups_locked(&gmap, passphrase.as_bytes(), now_unix_ms(), &lock)
         .map_err(|e| std::io::Error::other(format!("save mls groups: {}", e.message)))?;
+    crate::common::signed_group::keep_first_statements(
+        &loaded.group_store,
+        recipient_ks,
+        gmap.keys(),
+    );
     Ok(())
 }
 

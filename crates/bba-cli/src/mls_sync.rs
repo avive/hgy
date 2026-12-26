@@ -10,6 +10,8 @@ use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::dm_places::active_dms;
+use crate::group_commit_judge::JudgedCommit;
 use crate::group_statement_signing::StatementSigner;
 use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::judge::{LeafVerdict, OwnDevice, RootChanged};
@@ -19,8 +21,8 @@ use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
-    BundleClaimStateV1, ChannelGroupIndexFileV1, ChannelPendingCommitFileV1, LeftOutReason,
-    LoadedMlsState, LocalMlsStateV2, MlsGroupStore, MlsStateError, MlsStateLock,
+    BundleClaimStateV1, ChannelGroupIndexFileV1, ChannelPendingCommitFileV1, KeyHash,
+    LeftOutReason, LoadedMlsState, LocalMlsStateV2, MlsGroupStore, MlsStateError, MlsStateLock,
     PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
     RememberedKeysFileV1, RememberedKeysStore, StateOwner, acquire_mls_state_lock,
     acquire_mls_state_lock_within, canonical_group_id, load_or_init_mls_state,
@@ -30,19 +32,20 @@ use crate::mls_state::{
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
-    CarriedParts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity, GroupTargetContext,
-    JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput, MlsDeviceBindingCredential, MlsGroup,
-    MlsParts, SigningDevice, WelcomeAckContext, WelcomeJoinOutcome,
-    canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
-    canonical_mls_group_info_v2_bytes, inspect_mls_group_info_with_tree,
-    inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
+    CarriedParts, CommitFacts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
+    GroupTargetContext, JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput,
+    MlsDeviceBindingCredential, MlsGroup, MlsParts, SigningDevice, WelcomeAckContext,
+    WelcomeJoinOutcome, canonical_mls_commit_expiry_cleanup_v2_bytes,
+    canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
+    inspect_mls_commit_message, inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch,
+    sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, CipherSuiteId,
-    ClaimDeviceStateGenerationRequestDto, DeviceStateGenerationViewDto, DmListResponseDto,
-    ErrorCode, GroupDto, GroupInfoViewDto, HEADER_EPOCH_PRUNED, IdKind, MlsCommitRequestDto,
-    MlsCommitViewDto, MlsWelcomeUploadDto, MlsWelcomeViewDto, PutGroupInfoRequestDto,
-    ToFollowersStreamDto, UnreadMetaPageDto, UploadKeyPackageItemDto, UploadKeyPackagesRequestDto,
+    ClaimDeviceStateGenerationRequestDto, DeviceStateGenerationViewDto, ErrorCode, GroupDto,
+    GroupInfoViewDto, HEADER_EPOCH_PRUNED, IdKind, MlsCommitRequestDto, MlsCommitViewDto,
+    MlsWelcomeUploadDto, MlsWelcomeViewDto, PutGroupInfoRequestDto, ToFollowersStreamDto,
+    UnreadMetaPageDto, UploadKeyPackageItemDto, UploadKeyPackagesRequestDto,
     UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -653,26 +656,52 @@ struct PreparedCommit {
     /// The time its sender signed, or else the time hg stored it. The keys in it must have been valid
     /// then. `0` when neither is known, and then the current time counts.
     accept_secs: u64,
-    /// The only changes that its sender signed for. `None` when hg no longer has the sender's key: then
-    /// nothing in the commit can be checked, and it can't be merged.
-    expected: Option<ExpectedMlsCommitTransition>,
+    /// The only changes that its sender signed for. `Err` says why the commit can't be checked, and
+    /// then it can't be merged.
+    expected: Result<ExpectedMlsCommitTransition, String>,
+    /// The signing key of the device that sent it.
+    committer_key: Vec<u8>,
+    /// The devices that it adds and whose keys hg no longer has, because their accounts are deleted.
+    /// Their leaves are applied, and nobody can verify them.
+    keys_gone: HashSet<(u64, u64)>,
+    /// What the check by the group's rules allowed. `None` in a DM.
+    judged: Option<JudgedCommit>,
     /// Whether the check fetched keys, which aren't saved yet.
     fetched_keys: bool,
 }
 
 impl PreparedCommit {
+    /// A commit that can't be checked. The device then has to join the group again.
+    fn unusable(bytes: Vec<u8>, accept_secs: u64, why: String) -> Self {
+        Self {
+            bytes,
+            accept_secs,
+            expected: Err(why),
+            committer_key: Vec::new(),
+            keys_gone: HashSet::new(),
+            judged: None,
+            fetched_keys: false,
+        }
+    }
+
     fn merge_into(
         &self,
         mls: &MlsAgentClient,
         group: &mut MlsGroup,
         device_keys: &HashMap<(u64, u64), Vec<u8>>,
-    ) -> Result<MlsParts, bba_crypto::CryptoError> {
-        let Some(expected) = &self.expected else {
-            return Err(bba_crypto::CryptoError::Mls(
-                "hg no longer has the key of the device that sent it".into(),
-            ));
+    ) -> Result<(), bba_crypto::CryptoError> {
+        let expected = match &self.expected {
+            Ok(expected) => expected,
+            Err(why) => return Err(bba_crypto::CryptoError::Mls(why.clone())),
         };
-        let key_of = |agent, device| device_keys.get(&(agent, device)).cloned();
+        let committer = (expected.committer_agent_id, expected.committer_device_id);
+        let key_of = |agent, device| {
+            if (agent, device) == committer {
+                Some(self.committer_key.clone())
+            } else {
+                device_keys.get(&(agent, device)).cloned()
+            }
+        };
         if self.accept_secs > 0 {
             mls.merge_verified_commit_bytes_at(
                 group,
@@ -680,12 +709,21 @@ impl PreparedCommit {
                 expected,
                 self.accept_secs,
                 key_of,
-                |_, _| false,
-            )
+                |agent, device| self.keys_gone.contains(&(agent, device)),
+            )?;
         } else {
-            mls.merge_verified_commit_bytes(group, &self.bytes, expected, key_of)
+            mls.merge_verified_commit_bytes(group, &self.bytes, expected, key_of)?;
         }
+        Ok(())
     }
+}
+
+/// The signing key of `device` in the parts of a commit: from the device's proof, or the key alone.
+fn key_carried_by(commit: &[u8], device: SigningDevice) -> Option<Vec<u8>> {
+    let parts = inspect_mls_commit_message(commit).ok()?.parts;
+    let proof = parts.proof_of(device).map(|proof| &proof.signing_pubkey);
+    let key = proof.or_else(|| parts.key_of(device).map(|key| &key.signing_pubkey));
+    key.cloned()
 }
 
 /// Per-channel failure entry recorded when bare `hgy group sync-mls` isolates a channel error
@@ -768,6 +806,10 @@ pub(crate) struct MlsSession {
     pub(crate) dms_by_group: HashMap<u64, DmPlace>,
     /// The agent of each followers-only stream that this device remembers, by the ID of its group.
     pub(crate) stream_agents: HashMap<u64, u64>,
+    /// The Root key that this device remembers for each agent, as its identity hash.
+    pub(crate) remembered_identities: HashMap<u64, KeyHash>,
+    /// The group that this run joins by hand.
+    pub(crate) joined_by_hand: Option<String>,
     /// The signing key of each device, also of one that this device doesn't accept.
     pub(crate) device_keys: HashMap<(u64, u64), Vec<u8>>,
     /// What this device makes of each device.
@@ -1345,6 +1387,7 @@ impl MlsSession {
         Self::insert_own_key(own, self_pk, &mut device_keys, &mut leaf_verdicts);
         let dms_by_group = dms_by_group(&remembered);
         let stream_agents = stream_agents(&remembered);
+        let remembered_identities = memory::remembered_identities(&remembered, own);
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
@@ -1363,6 +1406,8 @@ impl MlsSession {
             new_remembered_keys: (!existed).then_some(remembered),
             dms_by_group,
             stream_agents,
+            remembered_identities,
+            joined_by_hand: None,
             device_keys,
             leaf_verdicts,
             answered_devices: HashSet::new(),
@@ -1427,27 +1472,12 @@ impl MlsSession {
             return Some(dm_id.clone());
         }
         if self.dm_ids_by_channel.is_none() {
-            let mut map = HashMap::new();
-            let mut before: Option<String> = None;
-            for _ in 0..8 {
-                let mut path = "/v1/dms?view=active&limit=100".to_string();
-                if let Some(ref cur) = before {
-                    path.push_str(&format!("&before={}", percent_encode(cur)));
-                }
-                let Ok(page) = ctx.get_json::<DmListResponseDto>(&path).await else {
-                    break;
-                };
-                for d in &page.dms {
-                    if let Some(ref chn) = d.group_id {
-                        map.insert(chn.clone(), d.dm_id.clone());
-                    }
-                }
-                if page.next_cursor.is_none() || page.dms.is_empty() {
-                    break;
-                }
-                before = page.next_cursor;
-            }
-            self.dm_ids_by_channel = Some(map);
+            let dms = active_dms(ctx).await.unwrap_or_default();
+            let by_group = dms
+                .into_iter()
+                .filter_map(|dm| Some((dm.group_id?, dm.dm_id)))
+                .collect();
+            self.dm_ids_by_channel = Some(by_group);
         }
         self.dm_ids_by_channel
             .as_ref()
@@ -4438,6 +4468,10 @@ impl MlsSession {
                 {
                     continue;
                 }
+                if let Err(err) = self.require_not_stopped(&w.group_id).await {
+                    paused_channels.entry(w.group_id.clone()).or_insert(err);
+                    continue;
+                }
                 let welcome_bytes = match b64_decode(&w.welcome_b64) {
                     Ok(bytes) => bytes,
                     Err(_) => {
@@ -4457,6 +4491,7 @@ impl MlsSession {
                     ratchet_tree: tree_bytes,
                     group_id: verified_gid,
                     statements,
+                    member_devices,
                     ..
                 } = match self
                     .fetch_and_verify_group_info(ctx, &w.group_id, Some(w.epoch), None, false)
@@ -4551,6 +4586,16 @@ impl MlsSession {
                     }
                     Err(err) => return Err(err),
                 };
+                let in_force = self
+                    .statements_in_force_with(&w.group_id, &statements)
+                    .await?;
+                if let Err(err) = self
+                    .require_roles(ctx, &w.group_id, in_force.roles.is_some())
+                    .await
+                {
+                    paused_channels.entry(w.group_id.clone()).or_insert(err);
+                    continue;
+                }
                 if let Err(err) =
                     self.ensure_group_id_not_bound_to_other_channel(&w.group_id, &verified_gid)
                 {
@@ -4709,10 +4754,7 @@ impl MlsSession {
                             &group,
                             ctx.passphrase,
                         )?;
-                        let in_force = self
-                            .statements_in_force_with(&w.group_id, &statements)
-                            .await?;
-                        self.keep_statements(ctx.passphrase, &w.group_id, &in_force)
+                        self.keep_joined(ctx.passphrase, &w.group_id, &in_force, &member_devices)
                             .await?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(ctx.passphrase)?;
@@ -4937,95 +4979,63 @@ impl MlsSession {
         })
     }
 
-    /// Inspect `commit_bytes` on a non-mutating staging clone and resolve Root-verified device
-    /// signing pubkeys ONLY for `(agent_id, device_id)` leaves actually referenced by the commit's
-    /// sender, update path, authorized `Add`, or `Update` proposals. If any `Add` proposal names
-    /// an agent outside the outer signed `add_agent_ids`, or if any referenced device returns HTTP
-    /// `404`, stops looking up keys immediately so a hostile commit carrying 120+ fake `Add`
-    /// proposals cannot exhaust `/devices` into a permanent `429` stall; returns `Ok(fetched_any)`
-    /// so the caller falls straight through to `merge_verified_commit_bytes_at` which rejects the
-    /// commit locally and steps over it via External Commit resync.
+    /// Fetch the signing keys of the devices that a commit names, as far as this device doesn't have
+    /// them. Says whether it fetched one, and which devices' keys hg no longer has.
     ///
-    /// Note on lookup bounds: agents not yet in `self.fetched_agents` are resolved once via the
-    /// batched `GET /v1/agents/{aid}/keys` endpoint (already bounded by the outer signed
-    /// `add_agent_ids` allowlist and channel membership); once an agent is in `self.fetched_agents`,
-    /// any still-missing `(aid, did)` falls back to a per-device `GET /v1/agents/{aid}/devices/{did}`
-    /// lookup, capped at `MAX_PER_DEVICE_LOOKUPS_FOR_FETCHED_AGENTS_PER_COMMIT` and aborted on the
-    /// first HTTP `404`.
-    async fn resolve_commit_referenced_device_keys(
+    /// A commit that adds an agent which its sender didn't sign for is refused by the merge, so nothing
+    /// is fetched for it. In a DM the first key that hg doesn't have ends the lookups for the same
+    /// reason. So a commit with many made-up devices can't use up this device's limit for `/devices`.
+    /// A group's commit comes here only after its sender is shown to be an admin.
+    async fn fetch_keys_of_commit(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &MlsGroup,
-        commit_bytes: &[u8],
-        accept_secs: u64,
-        add_ids: &[u64],
-    ) -> Result<bool, CliError> {
+        facts: &CommitFacts,
+        signed_adds: &[u64],
+    ) -> Result<(bool, HashSet<(u64, u64)>), CliError> {
         const MAX_PER_DEVICE_LOOKUPS_FOR_FETCHED_AGENTS_PER_COMMIT: usize = 32;
-        let mut fetched_any_agent = false;
-        if let Ok(facts) = self.mls.inspect_commit_at(
-            group,
-            commit_bytes,
-            (accept_secs > 0).then_some(accept_secs),
-        ) {
-            let has_unauthorized_add = facts
-                .added
-                .iter()
-                .any(|leaf| !add_ids.contains(&leaf.device.agent_id));
-            if !has_unauthorized_add {
-                let to_resolve: Vec<(u64, u64)> = facts
-                    .devices_to_check()
-                    .into_iter()
-                    .map(|device| (device.agent_id, device.device_id))
-                    .filter(|pair| !self.device_keys.contains_key(pair))
-                    .collect();
-                if !to_resolve.is_empty() {
-                    fetched_any_agent |= self
-                        .prefetch_channel_member_keys(ctx, channel_id, None, false)
-                        .await?;
-                    let mut per_device_attempts = 0usize;
-                    for (aid, did) in to_resolve {
-                        if self.device_keys.contains_key(&(aid, did)) {
-                            continue;
-                        }
-                        let already_fetched_agent = self.fetched_agents.contains(&aid);
-                        if already_fetched_agent {
-                            if per_device_attempts
-                                >= MAX_PER_DEVICE_LOOKUPS_FOR_FETCHED_AGENTS_PER_COMMIT
-                            {
-                                break;
-                            }
-                            per_device_attempts += 1;
-                        }
-                        match self.resolve_device_pubkey(ctx, aid, did).await {
-                            Ok(_) => {
-                                fetched_any_agent = true;
-                            }
-                            Err(err)
-                                if err.parsed_from_api_error
-                                    && err.server_http_status == Some(404) =>
-                            {
-                                // Unknown/nonexistent device key means this commit cannot pass BBA
-                                // verification; stop immediately so fake `Add` lists cannot burn
-                                // the caller's `/devices` quota.
-                                break;
-                            }
-                            Err(err) => {
-                                if fetched_any_agent {
-                                    let _ = self.save(ctx.passphrase);
-                                }
-                                return Err(err);
-                            }
-                        }
+        let mut fetched = false;
+        let mut gone = HashSet::new();
+        let adds_unsigned = facts
+            .added
+            .iter()
+            .any(|leaf| !signed_adds.contains(&leaf.device.agent_id));
+        if adds_unsigned {
+            return Ok((fetched, gone));
+        }
+        let is_dm = self.dm_of(channel_id).is_some();
+        let mut per_device_lookups = 0usize;
+        for device in facts.devices_to_check() {
+            let leaf = (device.agent_id, device.device_id);
+            if device == facts.committer.device || self.device_keys.contains_key(&leaf) {
+                continue;
+            }
+            if self.fetched_agents.contains(&device.agent_id) {
+                if per_device_lookups >= MAX_PER_DEVICE_LOOKUPS_FOR_FETCHED_AGENTS_PER_COMMIT {
+                    break;
+                }
+                per_device_lookups += 1;
+            }
+            match self.key_named_in_commit(ctx, channel_id, leaf).await {
+                Ok(Some(_)) => fetched = true,
+                Ok(None) if is_dm => break,
+                Ok(None) => {
+                    gone.insert(leaf);
+                }
+                Err(err) => {
+                    if fetched {
+                        let _ = self.save(ctx.passphrase);
                     }
+                    return Err(err);
                 }
             }
         }
-        Ok(fetched_any_agent)
+        Ok((fetched, gone))
     }
 
-    /// Check another member's commit against `group`: its outer signature, and the keys of the
-    /// devices it names, which are fetched when this device doesn't have them.
+    /// Check another member's commit against `group`: its outer signature, whether the group's rules
+    /// allow it, and the keys of the devices it names, which are fetched when this device doesn't have
+    /// them. A commit that isn't allowed is an error, and stops the group on this device.
     async fn prepare_commit(
         &mut self,
         ctx: &mut Ctx<'_>,
@@ -5042,40 +5052,56 @@ impl MlsSession {
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
         let committer_device_id = parse_typed_id(IdKind::Device, &commit.committer_device_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
+        let is_dm = self.dm_of(channel_id).is_some();
         // Before anything else, because a commit that is refused for another reason makes this
         // device rejoin, and the server would then give it the group that this commit made.
         self.check_dm_agents(channel_id, [committer_agent_id])?;
-        let Some(committer_pk) = self
-            .committer_pubkey(ctx, channel_id, (committer_agent_id, committer_device_id))
-            .await?
-        else {
-            return Ok(PreparedCommit {
-                bytes,
-                accept_secs,
-                expected: None,
-                fetched_keys: false,
-            });
+        let shown = self
+            .key_named_in_commit(ctx, channel_id, (committer_agent_id, committer_device_id))
+            .await?;
+        // In a group the commit carries the key too. The check by the group's rules says whether that
+        // key made the sender's leaf, and belongs to an agent that may do this.
+        let committer_key = if shown.is_some() || is_dm {
+            shown
+        } else {
+            let sender = SigningDevice {
+                agent_id: committer_agent_id,
+                device_id: committer_device_id,
+            };
+            let commit = bytes.clone();
+            run_blocking("read a commit", move || Ok(key_carried_by(&commit, sender))).await?
+        };
+        let Some(committer_key) = committer_key else {
+            let why = "hg no longer has the key of the device that sent it";
+            return Ok(PreparedCommit::unusable(bytes, accept_secs, why.into()));
         };
         let SignedChanges {
             added_agents: mut allowed_add_agents,
             removed_agents: allowed_remove_agents,
             removed_device,
-        } = Self::verify_commit_outer_signature(&committer_pk, channel_raw, commit, &bytes)?;
+        } = Self::verify_commit_outer_signature(&committer_key, channel_raw, commit, &bytes)?;
         self.check_dm_agents(channel_id, allowed_add_agents.iter().copied())?;
         if let Some(dm) = self.dm_of(channel_id)
             && allowed_add_agents.is_empty()
         {
             allowed_add_agents.push(dm.peer);
         }
-        let fetched_keys = self
-            .resolve_commit_referenced_device_keys(
-                ctx,
-                channel_id,
-                group,
-                &bytes,
-                accept_secs,
-                &allowed_add_agents,
-            )
+        let accept_at = (accept_secs > 0).then_some(accept_secs);
+        let facts = match self.mls.inspect_commit_at(group, &bytes, accept_at) {
+            Ok(facts) => facts,
+            Err(err) => {
+                let why = err.to_string();
+                return Ok(PreparedCommit::unusable(bytes, accept_secs, why));
+            }
+        };
+        let judged = if is_dm {
+            None
+        } else {
+            let judged = self.judge_commit(ctx.passphrase, channel_id, commit.epoch, &facts);
+            Some(judged.await?)
+        };
+        let (fetched_keys, keys_gone) = self
+            .fetch_keys_of_commit(ctx, channel_id, &facts, &allowed_add_agents)
             .await?;
         // The commit names the device it removes. Its owner comes from the group's own member list.
         let allowed_remove_device = removed_device.and_then(|target| {
@@ -5089,13 +5115,16 @@ impl MlsSession {
         Ok(PreparedCommit {
             bytes,
             accept_secs,
-            expected: Some(ExpectedMlsCommitTransition {
+            expected: Ok(ExpectedMlsCommitTransition {
                 committer_agent_id,
                 committer_device_id,
                 allowed_add_agents,
                 allowed_remove_agents,
                 allowed_remove_device,
             }),
+            committer_key,
+            keys_gone,
+            judged,
             fetched_keys,
         })
     }
@@ -5147,6 +5176,7 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<JoinCommitProbeOutcome, CliError> {
         let canon = Self::canonical_channel_key(channel_id);
+        self.require_followed(ctx, &canon).await?;
         if self.has_pending_commit(&canon) {
             return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
                 "local pending MLS commit awaiting reconciliation",
@@ -5174,6 +5204,13 @@ impl MlsSession {
         }
         let local_ep = group.epoch().as_u64();
         let (commits, resp_headers) = fetch_mls_commits_page(ctx, channel_id, local_ep, 1).await?;
+        // After the request: to an agent that isn't in the group any more hg answers with an error, and
+        // the join then looks for a new invite.
+        if self.statements_record(channel_id).await?.stopped.is_some() {
+            return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
+                "this device stopped at a commit that isn't allowed",
+            ));
+        }
         if header_indicates_epoch_pruned(&resp_headers) {
             return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
                 "commit history was pruned (X-BBA-Epoch-Pruned: true)",
@@ -5235,6 +5272,7 @@ impl MlsSession {
             pending_commit,
             quiet,
         } = options;
+        self.require_followed(ctx, channel_id).await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let is_dm = self.dm_of(channel_id).is_some();
         let mut merged = 0usize;
@@ -5488,6 +5526,7 @@ impl MlsSession {
             Some(b) => b,
             None => &mut fallback_breaker,
         };
+        self.require_followed(ctx, channel_id).await?;
         let reconciled = self
             .reconcile_pending_commit(
                 ctx,
@@ -5627,25 +5666,22 @@ impl MlsSession {
                 };
                 let _ =
                     self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
-                let carried = match commit.merge_into(&self.mls, &mut group, &self.device_keys) {
-                    Ok(carried) => carried,
-                    Err(e) => {
-                        let mut rejoined = self
-                            .resync(
-                                ctx,
-                                channel_id,
-                                ResyncReason::Rejected {
-                                    commit_epoch: c.epoch,
-                                    why: e.to_string(),
-                                },
-                                allow_external_commit,
-                                OutgoingDocs::Captured(staged_doc_marks),
-                            )
-                            .await?;
-                        on_epoch_ready(self, &mut rejoined);
-                        return Ok(CatchUpOutcome::rejoined(merged + 1));
-                    }
-                };
+                if let Err(e) = commit.merge_into(&self.mls, &mut group, &self.device_keys) {
+                    let mut rejoined = self
+                        .resync(
+                            ctx,
+                            channel_id,
+                            ResyncReason::Rejected {
+                                commit_epoch: c.epoch,
+                                why: e.to_string(),
+                            },
+                            allow_external_commit,
+                            OutgoingDocs::Captured(staged_doc_marks),
+                        )
+                        .await?;
+                    on_epoch_ready(self, &mut rejoined);
+                    return Ok(CatchUpOutcome::rejoined(merged + 1));
+                }
                 if !group.is_active() {
                     self.save(ctx.passphrase)?;
                     // Check for a pending re-add Welcome for this channel BEFORE falling back to
@@ -5710,8 +5746,9 @@ impl MlsSession {
                 }
                 // Before anything of the new epoch is read or saved: its messages are judged by the
                 // statements of the commit that began it.
-                self.take_statements(ctx.passphrase, channel_id, &carried)
-                    .await?;
+                if let Some(judged) = &commit.judged {
+                    self.keep_judged(ctx.passphrase, channel_id, judged).await?;
+                }
                 // Apply staged outgoing-epoch pending re-wrap marks strictly AFTER the commit
                 // merged into the successor epoch so failed merges never leave current-epoch docs
                 // pinned.

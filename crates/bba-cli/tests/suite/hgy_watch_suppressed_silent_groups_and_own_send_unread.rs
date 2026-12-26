@@ -353,6 +353,7 @@ fn install_group_snapshots(
     loaded
         .persist_self_groups_locked(&gmap, passphrase.as_bytes(), now_unix_ms(), &lock)
         .map_err(|e| std::io::Error::other(format!("save mls groups: {}", e.message)))?;
+    crate::common::signed_group::keep_first_statements(&loaded.group_store, ks, gmap.keys());
     Ok(())
 }
 

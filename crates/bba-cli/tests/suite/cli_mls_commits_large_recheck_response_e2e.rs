@@ -216,7 +216,7 @@ async fn mls_commits_replay_rejection_rechecks_accept_over_four_mib_json_respons
     let ks_path = dir.path().join("keystore.json");
     let mls_path = dir.path().join("mls-state.enc");
     let dev_dir = device_groups_dir(&mls_path, &canon_alice_dev)?;
-    let (_ks, alice_signer) = make_enrolled_keystore(
+    let (alice_ks, alice_signer) = make_enrolled_keystore(
         &alice_id,
         &alice_dev,
         "alice_recheck",
@@ -247,6 +247,11 @@ async fn mls_commits_replay_rejection_rechecks_accept_over_four_mib_json_respons
         let mut gmap = BTreeMap::new();
         gmap.insert(chn_id.clone(), gid);
         loaded.persist_self_groups_locked(&gmap, pass, 10_000, &lock)?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            gmap.keys(),
+        );
 
         let staged = loaded.client.stage_add_members_from_key_package_bytes(
             &mut group,

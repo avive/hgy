@@ -374,6 +374,11 @@ impl TwoDeviceFixture {
                 now,
                 &lock,
             )?;
+            crate::common::signed_group::keep_first_statements(
+                &loaded.group_store,
+                &alice_ks,
+                gmap.keys(),
+            );
         }
 
         // Persist MLS state for Device B (completely independent of Device A!).
@@ -427,6 +432,11 @@ impl TwoDeviceFixture {
                 now,
                 &lock,
             )?;
+            crate::common::signed_group::keep_first_statements(
+                &loaded.group_store,
+                &alice_ks,
+                gmap.keys(),
+            );
         }
 
         // Initial shared `feeds` slot sealed to BOTH Device A and Device B.

@@ -341,6 +341,7 @@ async fn doc_put_emits_and_flushes_stdout_before_post_write_living_doc_reseal_fi
     loaded
         .persist_self_groups_locked(&chn_gids, pass.as_bytes(), now_ms, &lock)
         .map_err(std::io::Error::other)?;
+    crate::common::signed_group::keep_first_statements(&loaded.group_store, &ks, chn_gids.keys());
     drop(lock);
 
     let (reseal_started_tx, reseal_started_rx) = oneshot::channel::<()>();

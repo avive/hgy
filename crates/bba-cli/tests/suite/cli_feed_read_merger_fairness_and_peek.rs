@@ -857,6 +857,11 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
         let mut gmap = BTreeMap::new();
         gmap.insert(grp_id.clone(), bob_group.group_id().as_slice().to_vec());
         loaded.persist_groups_with_client_locked(&bob_mls, &gmap, pass.as_bytes(), now, &lock)?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            gmap.keys(),
+        );
     }
 
     let mut feed_doc = NamedFeedsDocV1::default();
@@ -1451,6 +1456,11 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
             now,
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            bob_gmap.keys(),
+        );
     }
 
     // Build 4 feeds in `feeds` slot: `f-h1`, `f-h2`, `f-h3`, `f-h4`.
@@ -2073,6 +2083,11 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
             now,
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            bob_gmap.keys(),
+        );
     }
 
     let mut feed_doc = NamedFeedsDocV1::default();
@@ -3009,6 +3024,11 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
             now,
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            bob_gmap.keys(),
+        );
     }
 
     let mut feed_doc = NamedFeedsDocV1::default();
@@ -4847,6 +4867,11 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
             now,
             &lock,
         )?;
+        crate::common::signed_group::keep_first_statements(
+            &loaded.group_store,
+            &alice_ks,
+            bob_gmap.keys(),
+        );
     }
 
     let mut feed_doc = NamedFeedsDocV1::default();

@@ -886,12 +886,14 @@ impl MlsSession {
     /// the device joins by External Commit and can't read what was written since the add.
     ///
     /// An answer that there is nothing to accept, or that the group wants a payment first, is no
-    /// failure: the join that follows gets the same answer and reports it.
+    /// failure: the join that follows gets the same answer and reports it. In a group that this device
+    /// stopped following nothing is accepted, and the invite stays open.
     pub(crate) async fn accept_open_invite(
         &self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<bool, CliError> {
+        self.require_not_stopped(channel_id).await?;
         let mut req = AcceptGroupInviteDto::default();
         sign_request_with_device(
             &ctx.ks,
@@ -946,6 +948,7 @@ impl MlsSession {
             expected_latest_msg_id,
             ..
         } = join;
+        self.require_not_stopped(channel_id).await?;
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
@@ -998,6 +1001,8 @@ impl MlsSession {
             let in_force = self
                 .statements_in_force_with(channel_id, &statements)
                 .await?;
+            self.require_roles(ctx, channel_id, in_force.roles.is_some())
+                .await?;
             let grant_parts = crate::community_grant_join::resolve_joiner_community_grant_parts(
                 ctx,
                 channel_id,
@@ -1021,11 +1026,8 @@ impl MlsSession {
                     in_force.group_info_parts(),
                 )
             } else {
-                let carried = build_member_commit_carried_parts(
-                    &ctx.ks,
-                    grant_parts,
-                    in_force.group_info_parts(),
-                );
+                // The group of a DM.
+                let carried = build_member_commit_carried_parts(&ctx.ks, Vec::new(), Vec::new());
                 self.mls.stage_external_commit_carrying(
                     &gi_bytes,
                     tree_bytes.as_deref(),
@@ -1105,7 +1107,7 @@ impl MlsSession {
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
-                    self.keep_statements(ctx.passphrase, channel_id, &in_force)
+                    self.keep_joined(ctx.passphrase, channel_id, &in_force, &member_devices)
                         .await?;
                     self.save(ctx.passphrase)?;
                     if !was_already_indexed {
@@ -1275,6 +1277,11 @@ impl MlsSession {
                     .await?;
                 (prepared.plan, prepared.staged_pending_marks)
             };
+            let names = if dm_peer_mode {
+                Vec::new()
+            } else {
+                self.names_of_added(group, &commit_add_raws)?
+            };
             let new_leaves = (existing_leaves.len() + pending_targets.len()) as u32;
             let kp_refs: Vec<(&[u8], &ExpectedMlsDeviceIdentity)> = pending_targets
                 .iter()
@@ -1285,7 +1292,7 @@ impl MlsSession {
                 &ctx.ks,
                 group,
                 &kp_refs,
-                Vec::new(),
+                names,
                 self.statements_for_group_info(channel_id, &[]).await?,
             )
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
@@ -1601,6 +1608,9 @@ impl MlsSession {
                 ),
             )
         })?;
+        if !dm_peer_mode {
+            self.refuse_waiting_right(ctx, channel_id, &[]).await?;
+        }
         let initial_epoch = group.epoch().as_u64();
 
         // Claim KeyPackages lazily per batch of at most `MAX_DEVICES_PER_ADD_COMMIT` (64) devices
@@ -2262,6 +2272,9 @@ impl MlsSession {
                 ),
             ))
         })?;
+        self.refuse_waiting_right(ctx, channel_id, statements)
+            .await
+            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
             let mut total_leaves = 0u32;
             let mut targets: Vec<(u64, u64)> = Vec::new();

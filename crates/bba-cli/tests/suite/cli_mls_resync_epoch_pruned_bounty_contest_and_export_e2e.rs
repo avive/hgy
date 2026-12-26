@@ -16,21 +16,27 @@
 //! - `hgy dm list` strips unfenced peer Base64 ciphertext fields unless `--unsafe-raw` is passed.
 //! - `hgy export` automatically backs off and retries `429 RateLimited` responses.
 
+use crate::common::certified_keystore::{
+    certified_keystore, certify_own_device, certify_saved_keystore,
+};
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_with_key, sign_dm_opening};
+use crate::common::shown_keys::keys_answer;
+use crate::common::signed_group::{first_statements, keep_statements};
 use crate::common::signed_rows::{login_is_signed, stored_commit, stored_group_info};
+use bba_cli::group_statements::stage_member_add_commit;
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{
     acquire_mls_state_lock, living_doc_envelope_sha384, load_or_init_mls_state,
 };
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput, MlsAgentClient, MlsCommitExtV2SignInput,
-    RootIdentity, aes256_gcm_seal, canonical_bounty_contest_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_external_commit_v2_bytes,
-    canonical_mls_group_info_v2_bytes, canonical_v2_envelope_bytes,
-    inspect_mls_group_info_with_tree, living_doc_aead_aad, mls_group_info_bundle_digest_sha384,
-    seal_dm_request, verify_ml_dsa_87,
+    AgentIdentity, CarriedParts, ExpectedMlsDeviceIdentity, ExternalCommitV2SignInput, JoinSetting,
+    MlsAgentClient, MlsCommitExtV2SignInput, MlsPart, RootIdentity, aes256_gcm_seal,
+    canonical_bounty_contest_v2_bytes, canonical_mls_commit_ext_v2_bytes,
+    canonical_mls_external_commit_v2_bytes, canonical_mls_group_info_v2_bytes,
+    canonical_v2_envelope_bytes, inspect_mls_group_info_with_tree, living_doc_aead_aad,
+    mls_group_info_bundle_digest_sha384, seal_dm_request, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeResponseDto, AgentDeviceKeysDto, AgentExportPageDto, AuthChallengeRequestDto,
@@ -1291,18 +1297,46 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     let other_poster_bounty_str = format_typed_id(IdKind::Bounty, other_poster_bounty_id);
     let review_mkt_str = format_typed_id(IdKind::Market, review_mkt_id);
 
-    let bob_signer = RootIdentity::generate()?;
+    let bob_ks = certified_keystore(&bob_agent_str, &bob_dev_str)?;
+    let bob_signer = bob_ks.device_signer()?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
     let carol_signer = RootIdentity::generate()?;
     let carol_sig_pk = carol_signer.public_key_bytes().to_vec();
     let dave_signer = RootIdentity::generate()?;
     let dave_sig_pk = dave_signer.public_key_bytes().to_vec();
-    let eve_signer = RootIdentity::generate()?;
+    let eve_ks = certified_keystore(&eve_agent_str, &eve_dev_str)?;
+    let eve_signer = eve_ks.device_signer()?;
     let eve_sig_pk = eve_signer.public_key_bytes().to_vec();
-    let frank_signer = RootIdentity::generate()?;
+    let frank_ks = certified_keystore(&frank_agent_str, &frank_dev_str)?;
+    let frank_signer = frank_ks.device_signer()?;
     let frank_sig_pk = frank_signer.public_key_bytes().to_vec();
     let grace_signer = RootIdentity::generate()?;
     let grace_sig_pk = grace_signer.public_key_bytes().to_vec();
+
+    // Alice's keystore as it is once its device is bound and certified.
+    let mut alice_ks = ks_loaded.clone();
+    alice_ks.agent_id = Some(alice_agent_str.clone());
+    alice_ks.device_id = Some(alice_dev_str.clone());
+    alice_ks.set_root_pubkey(Some(alice_root.public_key_bytes()));
+    certify_own_device(&mut alice_ks)?;
+    // The signed statements of each group, by its owner.
+    let invite_only = JoinSetting::InviteOnly;
+    let evicted_parts = first_statements(
+        &alice_ks,
+        &format_typed_id(IdKind::Channel, evicted_chn),
+        invite_only,
+    );
+    let pruned_parts = first_statements(&alice_ks, &pruned_chn_str, invite_only);
+    let acl_parts = first_statements(&bob_ks, &acl_chn_str, invite_only);
+    let rate_parts = first_statements(&bob_ks, &rate_chn_str, invite_only);
+    let fake_add_parts = first_statements(&bob_ks, &fake_add_chn_str, invite_only);
+    let unauth_add_parts = first_statements(&bob_ks, &unauth_add_chn_str, invite_only);
+    let large_parts = first_statements(&eve_ks, &large_chn_str, JoinSetting::Open);
+    let batch_parts = first_statements(&frank_ks, &batch_chn_str, JoinSetting::Open);
+    let in_group_info = |parts: &[MlsPart]| CarriedParts {
+        group_info: parts.to_vec(),
+        ..Default::default()
+    };
 
     // Build real PQ-MLS groups for Alice:
     // 1. `pruned_chn`: Alice creates epoch 0, Bob joins via External Commit to epoch 1 (so Bob has
@@ -1342,7 +1376,12 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
             None
         }
     };
-    let bob_ext_pruned = bob_mls.stage_external_commit_bytes(&gi0, Some(&tree0), resolve_all)?;
+    let bob_ext_pruned = bob_mls.stage_external_commit_carrying(
+        &gi0,
+        Some(&tree0),
+        resolve_all,
+        &in_group_info(&pruned_parts),
+    )?;
     let bob_pruned_ep1_gi = sign_group_info_view(
         pruned_chn,
         1,
@@ -1400,13 +1439,21 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         device_id: carol_device_id,
         device_signing_pubkey: carol_sig_pk.clone(),
     };
-    let add_carol = bob_mls.stage_add_members_from_key_package_bytes(
+    let add_carol = stage_member_add_commit(
+        &bob_mls,
+        &bob_ks,
         &mut bob_acl_grp,
         &[(carol_kp.as_slice(), &carol_expected)],
+        vec![MlsPart::AddedAgents(vec![AgentIdentity::of(
+            carol_agent_id,
+            &carol_sig_pk,
+        )])],
+        Vec::new(),
     )?;
     bob_mls.merge_pending_commit(&mut bob_acl_grp)?;
     assert_eq!(bob_acl_grp.epoch().as_u64(), 2);
-    let (gi_acl2, tree_acl2) = bob_mls.export_group_info_and_tree_bytes(&bob_acl_grp)?;
+    let (gi_acl2, tree_acl2) =
+        bob_mls.export_group_info_and_tree_carrying(&bob_acl_grp, &in_group_info(&acl_parts))?;
     let bob_acl_ep2_gi = sign_group_info_view(
         acl_chn,
         2,
@@ -1468,13 +1515,21 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         device_id: dave_device_id,
         device_signing_pubkey: dave_sig_pk.clone(),
     };
-    let add_dave = bob_mls.stage_add_members_from_key_package_bytes(
+    let add_dave = stage_member_add_commit(
+        &bob_mls,
+        &bob_ks,
         &mut bob_rate_grp,
         &[(dave_kp.as_slice(), &dave_expected)],
+        vec![MlsPart::AddedAgents(vec![AgentIdentity::of(
+            dave_agent_id,
+            &dave_sig_pk,
+        )])],
+        Vec::new(),
     )?;
     bob_mls.merge_pending_commit(&mut bob_rate_grp)?;
     assert_eq!(bob_rate_grp.epoch().as_u64(), 2);
-    let (gi_rate2, tree_rate2) = bob_mls.export_group_info_and_tree_bytes(&bob_rate_grp)?;
+    let (gi_rate2, tree_rate2) =
+        bob_mls.export_group_info_and_tree_carrying(&bob_rate_grp, &in_group_info(&rate_parts))?;
     let bob_rate_ep2_gi = sign_group_info_view(
         rate_chn,
         2,
@@ -1525,7 +1580,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
 
     // Channel 4 (`large_chn`): Eve creates epoch 0 for External Commit join with `/keys` returning 429.
     let eve_large_grp = eve_mls.create_group_for_ds()?;
-    let (gi_large0, tree_large0) = eve_mls.export_group_info_and_tree_bytes(&eve_large_grp)?;
+    let (gi_large0, tree_large0) = eve_mls
+        .export_group_info_and_tree_carrying(&eve_large_grp, &in_group_info(&large_parts))?;
     let eve_large_ep0_gi = sign_group_info_view(
         large_chn,
         0,
@@ -1552,7 +1608,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     )?;
     frank_mls.merge_pending_commit(&mut frank_batch_grp)?;
     assert_eq!(frank_batch_grp.epoch().as_u64(), 1);
-    let (gi_batch1, tree_batch1) = frank_mls.export_group_info_and_tree_bytes(&frank_batch_grp)?;
+    let (gi_batch1, tree_batch1) = frank_mls
+        .export_group_info_and_tree_carrying(&frank_batch_grp, &in_group_info(&batch_parts))?;
     let frank_batch_ep1_gi = sign_group_info_view(
         batch_chn,
         1,
@@ -1564,9 +1621,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     )?;
 
     // Channel 6 (`fake_add_chn`): Bob creates epoch 0, welcomes Alice (epoch 1), then commits
-    // adding 4 phantom devices whose keys return 404 on `/keys` and `/devices` (listed in outer
-    // `add_agent_ids` so catch-up exercises per-device lookup early-break on the first 404 ->
-    // External Commit resync to Bob's clean epoch-3 GroupInfo without burning through 4+ 404s).
+    // adding 4 devices whose keys return 404 on `/keys` and `/devices`, as after their accounts were
+    // deleted. Alice follows the commit, because Bob owns the group.
     let mut bob_fake_add_grp = bob_mls.create_group_for_ds()?;
     let alice_kp_fake_add = alice_mls.create_key_package_bytes(false)?;
     let add_alice_fake_add = bob_mls.stage_add_members_from_key_package_bytes(
@@ -1613,8 +1669,18 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         .iter()
         .map(|(kp, exp)| (kp.as_slice(), exp))
         .collect();
-    let add_phantoms =
-        bob_mls.stage_add_members_from_key_package_bytes(&mut bob_fake_add_grp, &phantom_refs)?;
+    let phantom_identities = phantom_kps
+        .iter()
+        .map(|(_, device)| AgentIdentity::of(device.agent_id, &device.device_signing_pubkey))
+        .collect();
+    let add_phantoms = stage_member_add_commit(
+        &bob_mls,
+        &bob_ks,
+        &mut bob_fake_add_grp,
+        &phantom_refs,
+        vec![MlsPart::AddedAgents(phantom_identities)],
+        Vec::new(),
+    )?;
     bob_mls.merge_pending_commit(&mut bob_fake_add_grp)?;
     let (gi_fa2, tree_fa2) = bob_mls.export_group_info_and_tree_bytes(&bob_fake_add_grp)?;
     let fa_nonce = [0x8Du8; 16];
@@ -1643,7 +1709,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         bob_mls.stage_remove_device_leaves_bytes(&mut bob_fake_add_grp, &phantom_device_leaves)?;
     bob_mls.merge_pending_commit(&mut bob_fake_add_grp)?;
     assert_eq!(bob_fake_add_grp.epoch().as_u64(), 3);
-    let (gi_fa3, tree_fa3) = bob_mls.export_group_info_and_tree_bytes(&bob_fake_add_grp)?;
+    let (gi_fa3, tree_fa3) = bob_mls
+        .export_group_info_and_tree_carrying(&bob_fake_add_grp, &in_group_info(&fake_add_parts))?;
     let bob_fake_add_ep3_gi = sign_group_info_view(
         fake_add_chn,
         3,
@@ -1693,9 +1760,17 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         device_id: unauth_phantom_did,
         device_signing_pubkey: unauth_phantom_pk,
     };
-    let add_unauth_phantom = bob_mls.stage_add_members_from_key_package_bytes(
+    let unauth_phantom_identity = AgentIdentity::of(
+        unauth_phantom_aid,
+        &unauth_phantom_expected.device_signing_pubkey,
+    );
+    let add_unauth_phantom = stage_member_add_commit(
+        &bob_mls,
+        &bob_ks,
         &mut bob_unauth_grp,
         &[(unauth_phantom_kp.as_slice(), &unauth_phantom_expected)],
+        vec![MlsPart::AddedAgents(vec![unauth_phantom_identity])],
+        Vec::new(),
     )?;
     bob_mls.merge_pending_commit(&mut bob_unauth_grp)?;
     let (gi_ua2, tree_ua2) = bob_mls.export_group_info_and_tree_bytes(&bob_unauth_grp)?;
@@ -1721,7 +1796,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         &[(unauth_phantom_aid, unauth_phantom_did)],
     )?;
     bob_mls.merge_pending_commit(&mut bob_unauth_grp)?;
-    let (gi_ua3, tree_ua3) = bob_mls.export_group_info_and_tree_bytes(&bob_unauth_grp)?;
+    let (gi_ua3, tree_ua3) = bob_mls
+        .export_group_info_and_tree_carrying(&bob_unauth_grp, &in_group_info(&unauth_add_parts))?;
     let bob_unauth_ep3_gi = sign_group_info_view(
         unauth_add_chn,
         3,
@@ -1749,21 +1825,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
             revoked_devices: Vec::new(),
         },
     );
-    agent_keys.insert(
-        bob_agent_id,
-        AgentDeviceKeysDto {
-            agent_id: bob_agent_str.clone(),
-            root_pubkey_b64: b64_encode(bob_signer.public_key_bytes()),
-            active_devices: vec![PublicDeviceKeyDto {
-                device_id: bob_dev_str.clone(),
-                signing_pubkey_b64: b64_encode(&bob_sig_pk),
-                hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-                hpke_pubkey_b64: b64_encode(&[0x11u8; 32]),
-                certificate: None,
-            }],
-            revoked_devices: Vec::new(),
-        },
-    );
+    agent_keys.insert(bob_agent_id, keys_answer(&bob_ks));
     agent_keys.insert(
         carol_agent_id,
         AgentDeviceKeysDto {
@@ -1794,21 +1856,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
             revoked_devices: Vec::new(),
         },
     );
-    agent_keys.insert(
-        eve_agent_id,
-        AgentDeviceKeysDto {
-            agent_id: eve_agent_str.clone(),
-            root_pubkey_b64: b64_encode(eve_signer.public_key_bytes()),
-            active_devices: vec![PublicDeviceKeyDto {
-                device_id: eve_dev_str.clone(),
-                signing_pubkey_b64: b64_encode(&eve_sig_pk),
-                hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-                hpke_pubkey_b64: b64_encode(&[0x44u8; 32]),
-                certificate: None,
-            }],
-            revoked_devices: Vec::new(),
-        },
-    );
+    agent_keys.insert(eve_agent_id, keys_answer(&eve_ks));
 
     let mut group_infos = HashMap::new();
     group_infos.insert(pruned_chn, bob_pruned_ep1_gi);
@@ -2204,6 +2252,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     )
     .await?;
     assert_eq!(out_bind.status.code(), Some(0));
+    certify_saved_keystore(&ks_path, pass_str)?;
 
     let evicted_chn_str = format_typed_id(IdKind::Channel, evicted_chn);
     let evicted_grp = alice_mls.create_group_for_ds()?;
@@ -2294,6 +2343,16 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
             1_770_000_000_000,
             &lock,
         )?;
+        for (group_id, parts) in [
+            (&evicted_chn_str, evicted_parts),
+            (&pruned_chn_str, pruned_parts),
+            (&acl_chn_str, acl_parts),
+            (&rate_chn_str, rate_parts),
+            (&fake_add_chn_str, fake_add_parts),
+            (&unauth_add_chn_str, unauth_add_parts),
+        ] {
+            keep_statements(&loaded.group_store, group_id, parts);
+        }
     }
 
     // 1a. Targeted `hgy group sync-mls <pruned_chn> --json` exercises:
@@ -2579,29 +2638,35 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         String::from_utf8_lossy(&out_batch_join.stderr)
     );
 
-    // 1d-ter. Targeted `hgy group sync-mls <fake_add_chn> --json`: commit adds 4 nonexistent
-    //         phantom devices listed in outer `add_agent_ids`; catch-up MUST abort on the VERY
-    //         FIRST 404 lookup (<= 1 per-device 404, never 4+) and step over via External Commit!
+    // 1d-ter. `fake_add_chn`: the group owner's commit adds 4 devices whose keys hg doesn't have, as
+    //         after their accounts were deleted. The owner may do this and the commit names their Root
+    //         keys, so it is merged, with one lookup for each device and no External Commit.
     let out_fake_add_sync = run_bba(
         &dir,
         &server_url,
         &ks_path,
         &pass_file,
-        &["--json", "group", "sync-mls", &fake_add_chn_str],
+        &[
+            "--json",
+            "group",
+            "sync-mls",
+            &fake_add_chn_str,
+            "--skip-unread",
+        ],
     )
     .await?;
     assert_eq!(
         out_fake_add_sync.status.code(),
         Some(0),
-        "fake-add 404 commit must resync via External Commit instead of stalling: {}",
+        "an add of devices whose keys are gone must be merged: {}",
         String::from_utf8_lossy(&out_fake_add_sync.stderr)
     );
     let fake_add_json: Value = serde_json::from_slice(&out_fake_add_sync.stdout)?;
-    assert_eq!(fake_add_json["mls_epoch"].as_u64(), Some(4));
+    assert_eq!(fake_add_json["mls_epoch"].as_u64(), Some(2));
     assert_eq!(
         fake_add_json["joined_via_external_commit"].as_bool(),
-        Some(true),
-        "fake-add 404 commit must report joined_via_external_commit=true: {fake_add_json}"
+        Some(false),
+        "an add of devices whose keys are gone needs no rejoin: {fake_add_json}"
     );
     let out_unauth_add_sync = run_bba(
         &dir,
@@ -3434,9 +3499,9 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
             && st.external_commit_channels.contains(&acl_chn)
             && st.external_commit_channels.contains(&large_chn)
             && st.external_commit_channels.contains(&batch_chn)
-            && st.external_commit_channels.contains(&fake_add_chn)
+            && !st.external_commit_channels.contains(&fake_add_chn)
             && st.external_commit_channels.contains(&unauth_add_chn),
-        "pruned_chn, acl_chn, large_chn, batch_chn, fake_add_chn, and unauth_add_chn must have resynced/joined via External Commit: {:?}",
+        "pruned_chn, acl_chn, large_chn, batch_chn, and unauth_add_chn must have resynced/joined via External Commit, and fake_add_chn must not: {:?}",
         st.external_commit_channels
     );
     assert!(
@@ -3460,8 +3525,8 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         .filter(|(a, _)| (745_001..=745_004).contains(a))
         .count();
     assert!(
-        phantom_keys_hits <= 1 && phantom_per_dev_hits <= 1,
-        "nonexistent phantom Add proposals must abort on the VERY FIRST 404 (<= 1 lookup, got keys={phantom_keys_hits} per_dev={phantom_per_dev_hits}): keys={:?} per_dev={:?}",
+        phantom_keys_hits <= 4 && phantom_per_dev_hits <= 4,
+        "each device whose key is gone is looked up once (got keys={phantom_keys_hits} per_dev={phantom_per_dev_hits}): keys={:?} per_dev={:?}",
         st.keys_lookup_agents,
         st.per_device_key_hits
     );
