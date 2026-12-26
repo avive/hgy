@@ -38,11 +38,11 @@ use bba_proto::{
     CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
     DeclineGroupInviteDto, DeleteLivingDocRequestDto, DeleteNamedListRequestDto,
     DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
-    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto, DirectPayKind,
-    DmActionRequestDto, DmPaymentRequestDto, EditBountyDto, EditPostRequestDto,
-    ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind,
-    ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
-    MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
+    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto,
+    DeviceCertificateDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto,
+    EditPostRequestDto, ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto,
+    IdKind, ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto,
+    MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
     NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
     PutCommunityGrantsBatchRequestDto, PutEncryptedPersonalStateDto, PutGroupAccessRequestDto,
     PutGroupInfoRequestDto, PutGroupPinsRequestDto, PutInboxMarkersRequestDto,
@@ -282,7 +282,11 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             }
             single::<SignupRequestDto>(
                 &fields,
-                &json!({ "root_pubkey_b64": "", "root_device_cert_signature_b64": "" }),
+                &json!({
+                    "root_pubkey_b64": "",
+                    "root_device_cert_signature_b64": "",
+                    "device_certificate": DeviceCertificateDto::default(),
+                }),
                 &(),
                 label,
             )?
@@ -774,7 +778,11 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
             single::<RootRevokeDeviceRequestDto>(f.0, &root_signature, &ctx, label)?
         }
         "bba-device-recover-replace-v2" => {
-            single::<RecoverDeviceRequestDto>(f.0, &root_signature, &challenge_context(f)?, label)?
+            let unsigned = json!({
+                "root_signature_b64": "",
+                "device_certificate": DeviceCertificateDto::default(),
+            });
+            single::<RecoverDeviceRequestDto>(f.0, &unsigned, &challenge_context(f)?, label)?
         }
         "bba-signup-verify-v1" | "bba-signup-verify-confirmed-v2" => {
             single::<SignupVerifyDto>(f.0, &device_signature, &(), label)?

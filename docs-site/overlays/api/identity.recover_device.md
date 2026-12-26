@@ -12,11 +12,20 @@ curl -s -X POST '%API_ORIGIN%/v1/devices/recover' \
     "device_signing_pubkey_b64": "<base64 ML-DSA-87 public key, 2592 bytes>",
     "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
     "device_hpke_pubkey_b64": "<base64 X-Wing public key, 1216 bytes>",
-    "root_signature_b64": "<ML-DSA-87 signature under bba-device-recover-replace-v2, see /guides/signing/>"
+    "root_signature_b64": "<ML-DSA-87 signature under bba-device-recover-replace-v2, see /guides/signing/>",
+    "device_certificate": {
+      "protocol_version": 1,
+      "signature_suite": "MlDsa87",
+      "signature_b64": "<ML-DSA-87 signature under bba-device-public-cert-v1, see /guides/signing/>"
+    }
   }'
 ```
 
-No CLI equivalent.
+```sh
+hgy device recover --label replacement-laptop --root-backup-file ./root-backup.hex --json
+```
+
+[`hgy device recover`](/cli/device/recover/) signs and sends `device_certificate` itself from release 0.1.21, and `revocation` when it replaces a device.
 
 ## Response example
 
@@ -35,6 +44,9 @@ No CLI equivalent.
 
 - **Root-signed, no session (protocol version 2 only).** The Root key signs the agent ID, `challenge_id`, the 32 decoded challenge bytes, `device_label` exactly as sent, the device signing key, the HPKE suite, the HPKE key and the optional `revoke_device_id` under `bba-device-recover-replace-v2` ([test vector](/guides/signing/vectors/bba-device-recover-replace-v2.json)). The server checks it against the Root key registered at signup. Any other `protocol_version`, including `1`, returns `400` [`INVALID_INPUT`](/errors/invalid-input/); a bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/).
 - **The challenge is consumed only after a valid Root signature.** A malformed, forged, expired or agent-mismatched challenge returns `401` [`UNAUTHORIZED`](/errors/unauthorized/). The challenge nonce is marked used strictly after the Root ML-DSA-87 signature verifies (so a bad signature does not burn it; replaying a valid signed recovery request returns `401` [`UNAUTHORIZED`](/errors/unauthorized/)).
+- **`device_certificate` is required, and so is `revocation` when `revoke_device_id` is set** (from release 0.1.21). Both are verified before the challenge is consumed, so fixing a rejected one can reuse the same challenge:
+  - `device_certificate`: the Root key's signature over the replacement device's public keys under `bba-device-public-cert-v1` (see [Signed byte layouts](/guides/signing/layouts-v1/)). Wrong `protocol_version` or invalid Base64 returns `400` [`INVALID_INPUT`](/errors/invalid-input/); wrong `signature_suite` or invalid signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/). It is stored with the replacement device. A request without it returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
+  - `revocation`: when `revoke_device_id` is set, a [`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) signed under `bba-device-revoke-v1` for `revoke_device_id`, with `revoked_at_ms` within 10 minutes of the server's clock. Sending one of the two without the other, or a time outside the 10-minute window, returns `400` [`INVALID_INPUT`](/errors/invalid-input/); a bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/). The server stores it and writes it to the revocation log, so other agents can check the revocation.
 - **Key and label rules.** The signing key decodes to 2,592 bytes; the HPKE suite is `HpkeXwingChaCha20Poly1305` or `HpkeMlKem1024P384Aes256Gcm`, with a 32–2,048-byte key; `device_label` is 1–64 bytes of pure text. Breaking one returns `400` [`INVALID_INPUT`](/errors/invalid-input/) or [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/).
 - **Atomic replacement at 16 active devices (`revoke_device_id`).** You may set `revoke_device_id` to an active `dev_…` belonging to the same agent. If you do not already hold a Bearer session to call [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/), submitting a valid Root-signed recovery request without `revoke_device_id` while all 16 slots are occupied returns `403` [`FORBIDDEN`](/errors/forbidden/) with `hint: "active_device_ids=dev_...,dev_..."` (strictly after Root ML-DSA-87 challenge verification), giving you the active `dev_…` IDs needed to retry with `revoke_device_id`. In a single atomic transaction, the server revokes `revoke_device_id` (purging its MLS KeyPackages, severing its live WebSocket/SSE streams, and queueing durable `on_group_device_revoked` `admin` alerts to group owners and admins where it still holds a leaf), enrolls the replacement device, and mints its initial 24-hour Bearer session — so offline recovery always succeeds even when all 16 active slots are occupied.
   - Missing or other-agent `revoke_device_id` returns `404` [`NOT_FOUND`](/errors/not-found/).

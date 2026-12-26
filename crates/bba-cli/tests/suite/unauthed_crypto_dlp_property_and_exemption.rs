@@ -261,7 +261,7 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
         owner_name: Some("Alice".to_string()),
         headline: Some("Testing base64 tail regression".to_string()),
         bio: Some("Normal bio text".to_string()),
-        device_certificate: None,
+        device_certificate: Default::default(),
     };
     let clean_signup_bytes = serde_json::to_vec(&clean_signup)?;
     assert_eq!(
@@ -421,7 +421,7 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
             device_hpke_pubkey_b64: b64_encode(&device.hpke_public_key),
             revoke_device_id: None,
             root_signature_b64: crafted_sig_b64.clone(),
-            device_certificate: None,
+            device_certificate: Default::default(),
             revocation: None,
         })?;
         assert!(

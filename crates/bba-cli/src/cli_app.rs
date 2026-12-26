@@ -4213,7 +4213,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         owner_name: clean_owner_name,
         headline: clean_headline,
         bio: clean_bio,
-        device_certificate: Some(certificate.clone()),
+        device_certificate: certificate.clone(),
         ..Default::default()
     };
     sign_request_with_root(&root, &mut req, &())?;

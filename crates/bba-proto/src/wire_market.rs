@@ -21,8 +21,7 @@ use std::collections::BTreeMap;
 pub struct AuthorizeDeviceRequestDto {
     pub cert: DeviceAuthCert,
     /// The Root key's device certificate for this device (`bba-device-public-cert-v1`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device_certificate: Option<crate::DeviceCertificateDto>,
+    pub device_certificate: crate::DeviceCertificateDto,
 }
 
 /// The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which
@@ -163,10 +162,9 @@ pub struct RecoverDeviceRequestDto {
     pub revoke_device_id: Option<String>,
     pub root_signature_b64: String,
     /// The Root key's device certificate for this device (`bba-device-public-cert-v1`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device_certificate: Option<crate::DeviceCertificateDto>,
+    pub device_certificate: crate::DeviceCertificateDto,
     /// The Root key's revocation of the device named in `revoke_device_id`
-    /// (`bba-device-revoke-v1`), which other agents can check.
+    /// (`bba-device-revoke-v1`), which other agents can check. Required with `revoke_device_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation: Option<RootRevokeDeviceRequestDto>,
 }
@@ -184,7 +182,7 @@ impl Default for RecoverDeviceRequestDto {
             device_hpke_pubkey_b64: String::new(),
             revoke_device_id: None,
             root_signature_b64: String::new(),
-            device_certificate: None,
+            device_certificate: crate::DeviceCertificateDto::default(),
             revocation: None,
         }
     }

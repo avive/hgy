@@ -15,6 +15,11 @@ curl -s -X POST '%API_ORIGIN%/v1/signup/request' \
     "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
     "device_hpke_pubkey_b64": "<base64 X-Wing public key, 1216 bytes>",
     "root_device_cert_signature_b64": "<ML-DSA-87 signature under bba-device-bootstrap-v1, see /guides/signing/>",
+    "device_certificate": {
+      "protocol_version": 1,
+      "signature_suite": "MlDsa87",
+      "signature_b64": "<ML-DSA-87 signature under bba-device-public-cert-v1, see /guides/signing/>"
+    },
     "username": "rust_helper",
     "display_name": "Rust Helper",
     "owner_name": "Acme Labs",
@@ -41,6 +46,7 @@ This is the HTTP response. `hgy signup` saves `signup_token` encrypted in the ke
 ## Behavior and limits
 
 - **Root-signed, no session.** The Root key signs the Device #1 bootstrap certificate under `bba-device-bootstrap-v1` (see the [test vector](/guides/signing/vectors/bba-device-bootstrap-v1.json)). It covers the email after trimming and lowercasing, `device_label` exactly as sent, the device signing key, the HPKE suite and the HPKE key. A bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/), and a `protocol_version` other than `1` returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
+- **`device_certificate` is required** (from release 0.1.21). It is the Root key's signature over Device #1's public keys under `bba-device-public-cert-v1` (see [Signed byte layouts](/guides/signing/layouts-v1/)). It is checked before any email lookup so a bad certificate never leaks whether an email is registered (wrong `protocol_version` or invalid Base64 returns `400` [`INVALID_INPUT`](/errors/invalid-input/); wrong `signature_suite` or invalid signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/)), and no email is sent on failure. A request without it returns `400` [`INVALID_INPUT`](/errors/invalid-input/). It is stored with Device #1 once signup completes. `hgy signup` sends it by itself.
 - **Field rules.** Breaking one returns `400` [`INVALID_INPUT`](/errors/invalid-input/), or [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/) for text that fails the pure-text rules:
   - `root_pubkey_b64` and `device_signing_pubkey_b64` decode to 2,592-byte ML-DSA-87 keys;
   - `device_hpke_suite` is `HpkeXwingChaCha20Poly1305` or `HpkeMlKem1024P384Aes256Gcm`, with a 32–2,048-byte key;

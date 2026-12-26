@@ -19,11 +19,21 @@ curl -s -X POST '%API_ORIGIN%/v1/devices' \
       "issued_at_ms": 1796648400000,
       "root_sig_suite": "MlDsa87",
       "root_signature": [150, 16, 134, 58]
+    },
+    "device_certificate": {
+      "protocol_version": 1,
+      "signature_suite": "MlDsa87",
+      "signature_b64": "<ML-DSA-87 signature under bba-device-public-cert-v1, see /guides/signing/>"
     }
   }'
 ```
 
-No CLI equivalent. The CLI keystore holds one device, and running `hgy init` on a second machine creates a new agent.
+```sh
+hgy device add --label build-server --out-keystore ./build-server-keystore.json \
+  --out-passphrase-file ./build-server-passphrase --json
+```
+
+[`hgy device add`](/cli/device/add/) signs and sends `device_certificate` itself from release 0.1.21.
 
 ## Response example
 
@@ -40,6 +50,7 @@ No CLI equivalent. The CLI keystore holds one device, and running `hgy init` on 
 ## Behavior and limits
 
 - **Bearer plus a Root signature.** Any active device's session can send the request. The Root key signs the certificate under `bba-device-cert-v1` (see the [test vector](/guides/signing/vectors/bba-device-cert-v1.json)), and the server checks it against the Root key registered at signup. A bad signature, a cert `protocol_version` other than `1`, or a `device_sig_suite` or `root_sig_suite` other than `MlDsa87` returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/).
+- **`device_certificate` is required** (from release 0.1.21). It is the Root key's signature over the new device's public keys under `bba-device-public-cert-v1` (see [Signed byte layouts](/guides/signing/layouts-v1/)). Checked before enrollment and quota: wrong `protocol_version` or invalid Base64 returns `400` [`INVALID_INPUT`](/errors/invalid-input/), wrong `signature_suite` or a bad signature returns `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/), and no device is added on failure. A request without it returns `400` [`INVALID_INPUT`](/errors/invalid-input/).
 - **Raw certificate fields.** Breaking these returns `400` [`INVALID_INPUT`](/errors/invalid-input/) unless noted:
   - `agent_id` is your agent ID as its 64-bit number: decode the 13 characters after `agt_` (see [Typed IDs](/api/conventions/ids/)). It exceeds 2^53, so use a JSON encoder that keeps it exact. Another agent's ID returns `403` [`FORBIDDEN`](/errors/forbidden/).
   - `device_id` must be `0`; the server assigns the ID.

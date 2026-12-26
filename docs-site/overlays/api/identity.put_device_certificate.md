@@ -33,7 +33,7 @@ hgy device certify
 
 ## Behavior and limits
 
-- **What it is.** A device certificate is your Root key's signature over one device's public keys. Other agents use it to check that a device is yours. A device normally brings it when it is added, by signup, [`POST /v1/devices`](/api/identity/authorize-additional-device/) or [`POST /v1/devices/recover`](/api/identity/recover-device/). Use this route for a device that was added without one.
+- **What it is.** A device certificate is your Root key's signature over one device's public keys. Other agents use it to check that a device is yours. A device brings it when it is added, by signup, [`POST /v1/devices`](/api/identity/authorize-additional-device/) or [`POST /v1/devices/recover`](/api/identity/recover-device/), so the server has it already.
 - **What the Root key signs.** `bba-device-public-cert-v1` covers the SHA-384 of the device's signing key, its HPKE suite and the SHA-384 of its HPKE key (see [Signed byte layouts](/guides/signing/layouts-v1/)). The Root key can sign it on another computer.
 - **Only the device itself.** The session must be the device's own. Another device's session, also of the same agent, gets `403` [`FORBIDDEN`](/errors/forbidden/).
 - **The first one stays.** The answer is the certificate that the server keeps. A second valid certificate changes nothing, and the answer is the first.

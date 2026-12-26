@@ -477,7 +477,7 @@ async fn cmd_device_add(
             "/v1/devices",
             &AuthorizeDeviceRequestDto {
                 cert,
-                device_certificate: Some(certificate.clone()),
+                device_certificate: certificate.clone(),
             },
         )
         .await?;
@@ -1375,7 +1375,7 @@ async fn cmd_device_recover(
             device_hpke_suite: target_hpke_suite,
             device_hpke_pubkey_b64: b64_encode(&dev_hpke_pk),
             revoke_device_id,
-            device_certificate: Some(certificate.clone()),
+            device_certificate: certificate.clone(),
             revocation,
             ..Default::default()
         };
