@@ -8,12 +8,14 @@ use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyCheckReason {
     RootChanged,
+    IdentityMismatch,
 }
 
 impl KeyCheckReason {
     const fn as_str(self) -> &'static str {
         match self {
             Self::RootChanged => "root_changed",
+            Self::IdentityMismatch => "identity_mismatch",
         }
     }
 }
@@ -44,6 +46,16 @@ pub(crate) fn root_changed(changed: RootChanged) -> CliError {
         "Don't retry. Tell your owner that the server now shows another Root key for `{agent}`. Reading still works."
     );
     key_check_failed(KeyCheckReason::RootChanged, &agent, message, &hint)
+}
+
+/// A Root key isn't the one that `--identity` names. `what` is the sentence that says which key.
+pub(crate) fn identity_mismatch(agent: &str, what: &str) -> CliError {
+    key_check_failed(
+        KeyCheckReason::IdentityMismatch,
+        agent,
+        format!("{what} Nothing was saved."),
+        "compare the value with the one that `hgy device add` printed. If they differ, run the printed command again. If they are the same, tell your owner",
+    )
 }
 
 /// A day counted from 1 January 1970, as in "12 January 2027".

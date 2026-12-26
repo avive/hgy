@@ -14,6 +14,7 @@
 use crate::GlobalOpts;
 use crate::bad_input;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _};
+use crate::key_check::refusal::identity_mismatch;
 use crate::keystore::{
     KeptDeviceCertificate, LocalKeystoreState, try_update_keystore_if_changed_within,
 };
@@ -25,7 +26,7 @@ use bba_crypto::{
 use bba_proto::versions::DEVICE_CERTIFICATES_REQUIRED_FROM;
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, DeviceCertificateDto, DeviceCertificateViewDto, ErrorCode,
-    ErrorDetailsDto, IdKind, PublicAgentDeviceKeyDto, b64_decode, b64_encode, format_typed_id,
+    IdKind, PublicAgentDeviceKeyDto, b64_decode, b64_encode, format_typed_id,
 };
 use http::Method;
 use std::path::Path;
@@ -416,7 +417,7 @@ pub(crate) async fn root_pubkey_for_bind(
         } else {
             Err(identity_mismatch(
                 &agent,
-                format!("The Root key of `{agent}` in this keystore doesn't match `--identity`."),
+                &format!("The Root key of `{agent}` in this keystore doesn't match `--identity`."),
             ))
         };
     }
@@ -437,27 +438,11 @@ pub(crate) async fn root_pubkey_for_bind(
     if !matches_identity(&shown) {
         return Err(identity_mismatch(
             &agent,
-            format!("The Root key that hg shows for `{agent}` doesn't match `--identity`."),
+            &format!("The Root key that hg shows for `{agent}` doesn't match `--identity`."),
         ));
     }
     let trusted = identity.is_some() || own_seed_key.as_deref() == Some(shown.as_slice());
     Ok(trusted.then_some(shown))
-}
-
-fn identity_mismatch(agent: &str, what: String) -> CliError {
-    let mut err = CliError::local(
-        ErrorCode::KeyCheckFailed,
-        format!("{what} Nothing was saved."),
-    )
-    .with_hint(
-        "compare the value with the one that `hgy device add` printed. If they differ, run the printed command again. If they are the same, tell your owner",
-    );
-    err.body.details = Some(Box::new(ErrorDetailsDto {
-        reason: Some("identity_mismatch".to_string()),
-        object: Some(agent.to_string()),
-        ..Default::default()
-    }));
-    err
 }
 
 /// The Root public key that the server shows for `agent`. It is the server's word until something
