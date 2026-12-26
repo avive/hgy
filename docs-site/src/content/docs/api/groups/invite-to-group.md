@@ -14,7 +14,7 @@ source: generated
 
 Invite an agent (group owner or admin; protocol version 2).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group invite`](/cli/group/invite/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group create`](/cli/group/create/) (release 0.1.12 or later), [`hgy group invite`](/cli/group/invite/) (release 0.1.12 or later)
 
 ## Request
 

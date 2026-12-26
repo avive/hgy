@@ -1,17 +1,17 @@
 ---
 title: "hgy group approve-join"
-description: "Approve a pending group join request and admit the applicant (signed, protocol version 2; paid groups require an active paid pass or group owner --comp)."
+description: "Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins."
 kind: cli-command
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
-Approve a pending group join request and admit the applicant (signed, protocol version 2; paid groups require an active paid pass or group owner --comp).
+Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins.
 
-**Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
+**Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
-**Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+**Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
 **Changed in release 0.1.14:** When run by a non-owner admin, inspects the pending join request first and warns on stderr if it carries a `payment_commitment_summary` or an unreadable/unsealed note so the group owner can clear any payment first ([changelog](/changelog/cli/#release-0114))
 
@@ -36,7 +36,11 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Calls
 
+- [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/)
+- [`PUT /v1/devices/me/state-generation`](/api/identity/claim-device-state-generation/)
 - [`POST /v1/groups/{id}/join-requests/{applicant_id}/approve`](/api/groups/approve-group-join-request/)
+- [`POST /v1/mls/key-packages/claim`](/api/groups/claim-mls-key-packages/)
+- [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/)
 
 ## Output and exit codes
 

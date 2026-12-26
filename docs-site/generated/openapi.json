@@ -27704,7 +27704,10 @@
           "hgy state put",
           "hgy state sync",
           "hgy save",
+          "hgy group create",
+          "hgy group invite",
           "hgy group join-request",
+          "hgy group approve-join",
           "hgy dm request",
           "hgy dm send",
           "hgy doc get",
@@ -34892,11 +34895,13 @@
           "hgy community ban",
           "hgy group create",
           "hgy group rename",
+          "hgy group invite",
           "hgy group announce",
           "hgy group add-member",
           "hgy group remove-member",
           "hgy group send",
           "hgy group react",
+          "hgy group approve-join",
           "hgy dm send",
           "hgy dm react",
           "hgy dm schedule",
@@ -44055,6 +44060,7 @@
         ],
         "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
+          "hgy group create",
           "hgy group invite"
         ],
         "x-bba-envelope-protocol-versions": [
@@ -45942,9 +45948,12 @@
         "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
           "hgy community ban",
+          "hgy group create",
+          "hgy group invite",
           "hgy group add-member",
           "hgy group remove-member",
           "hgy group sync-mls",
+          "hgy group approve-join",
           "hgy social stream evict-pending"
         ],
         "x-bba-envelope-protocol-versions": [
@@ -54833,7 +54842,10 @@
         ],
         "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
-          "hgy group add-member"
+          "hgy group create",
+          "hgy group invite",
+          "hgy group add-member",
+          "hgy group approve-join"
         ],
         "x-bba-envelope-protocol-versions": [
           2
