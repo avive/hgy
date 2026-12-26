@@ -717,10 +717,13 @@ enum CommitWireMode {
 /// (`PublicMessage` or `PrivateMessage` with `ContentType::Commit`) rejecting any smuggled
 /// `ratchet_tree` (`0x0002`) extension inside inline proposals or `UpdatePath.leaf_node` before
 /// `MlsMessageIn::tls_deserialize_exact` allocates.
+///
+/// Returns the authenticated data of a `PublicMessage`, and nothing for a `PrivateMessage`. OpenMLS
+/// shows it only for a commit that it could verify against its group.
 pub(crate) fn validate_commit_message_wire_bounds(
     raw: &[u8],
     require_external_commit: bool,
-) -> Result<(), CryptoError> {
+) -> Result<&[u8], CryptoError> {
     let mode = if require_external_commit {
         CommitWireMode::PublicExternal
     } else {
@@ -732,7 +735,7 @@ pub(crate) fn validate_commit_message_wire_bounds(
 fn validate_commit_message_wire_bounds_mode(
     raw: &[u8],
     mode: CommitWireMode,
-) -> Result<(), CryptoError> {
+) -> Result<&[u8], CryptoError> {
     let mut cur = WireCursor::new(raw);
     let wire_ver = cur.read_u16()?;
     if wire_ver != 0x0001 {
@@ -759,7 +762,7 @@ fn validate_commit_message_wire_bounds_mode(
         // recipient merge paths additionally decrypt and structurally bound the inner Commit body
         // before handing the message to `MlsGroup::process_message`.
         let _ = validate_private_message_envelope(raw, 3)?;
-        return Ok(());
+        return Ok(&[]);
     }
     if wire_fmt != 0x0001 {
         return Err(CryptoError::Mls(format!(
@@ -794,7 +797,7 @@ fn validate_commit_message_wire_bounds_mode(
         }
         _ => {}
     }
-    cur.skip_vec()?; // authenticated_data<V>
+    let authenticated_data = cur.read_vec()?;
     let content_type = cur.read_u8()?;
     if content_type != 3 {
         return Err(CryptoError::Mls(
@@ -813,7 +816,7 @@ fn validate_commit_message_wire_bounds_mode(
             "trailing bytes after TLS-serialized PublicMessage Commit".into(),
         ));
     }
-    Ok(())
+    Ok(authenticated_data)
 }
 
 /// Public RFC 9420 `KeyPackage` framing metadata inspected by the Delivery Service without
@@ -906,6 +909,9 @@ pub struct MlsCommitMessageMeta {
     pub group_id: Vec<u8>,
     pub epoch: u64,
     pub is_public: bool,
+    /// The parts that a `PublicMessage` carries, within the limits. Neither the commit's signature
+    /// nor what they say is verified. Empty for a `PrivateMessage`.
+    pub parts: MlsParts,
 }
 
 /// Result of full server-side cryptographic verification of an RFC 9420 External Commit against
@@ -1598,7 +1604,7 @@ pub fn inspect_mls_group_info_with_tree(
 }
 
 /// Inspect a TLS-serialized RFC 9420 Commit message (`PublicMessage` or `PrivateMessage` with
-/// `ContentType::Commit`), extracting its `group_id` and `epoch`.
+/// `ContentType::Commit`), extracting its `group_id`, its `epoch` and the parts that it carries.
 pub fn inspect_mls_commit_message(raw: &[u8]) -> Result<MlsCommitMessageMeta, CryptoError> {
     if raw.len() > MAX_MLS_GROUP_COMMIT_BYTES {
         return Err(CryptoError::Mls(format!(
@@ -1606,7 +1612,7 @@ pub fn inspect_mls_commit_message(raw: &[u8]) -> Result<MlsCommitMessageMeta, Cr
             raw.len()
         )));
     }
-    validate_commit_message_wire_bounds(raw, false)?;
+    let authenticated_data = validate_commit_message_wire_bounds(raw, false)?;
     let msg_in = MlsMessageIn::tls_deserialize_exact(raw)
         .map_err(|e| CryptoError::Mls(format!("invalid TLS-serialized MLS Commit: {e:?}")))?;
     match msg_in.extract() {
@@ -1620,6 +1626,7 @@ pub fn inspect_mls_commit_message(raw: &[u8]) -> Result<MlsCommitMessageMeta, Cr
                 group_id: pm.group_id().as_slice().to_vec(),
                 epoch: pm.epoch().as_u64(),
                 is_public: true,
+                parts: bounded_commit_parts(authenticated_data)?,
             })
         }
         MlsMessageBodyIn::PrivateMessage(pm) => {
@@ -1632,6 +1639,7 @@ pub fn inspect_mls_commit_message(raw: &[u8]) -> Result<MlsCommitMessageMeta, Cr
                 group_id: pm.group_id().as_slice().to_vec(),
                 epoch: pm.epoch().as_u64(),
                 is_public: false,
+                parts: MlsParts::default(),
             })
         }
         other => Err(CryptoError::Mls(format!(
