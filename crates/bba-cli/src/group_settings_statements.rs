@@ -17,7 +17,10 @@ use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::key_check::recipients::{check_agent, show_code_once};
 use crate::mls_statements::{ShownIn, StatementsCommit, print_change_waits};
 use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession};
-use bba_crypto::{AgentIdentity, MlsParts, encode_group_statements};
+use bba_crypto::{
+    AgentIdentity, GROUP_INVITE_SECRET_BYTES, GroupRoles, MAX_JOIN_RULE_LINKS, MlsParts,
+    derive_group_link_keypair, encode_group_statements,
+};
 use bba_proto::{ErrorCode, IdKind, WIRE_RIGHT_MANAGE_SPACES, b64_encode, format_typed_id};
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -33,10 +36,19 @@ pub(crate) async fn send_setting<T>(
     channel_raw: u64,
     shown_in: ShownIn,
     change: SettingsChange,
+    send: impl AsyncFnMut(&mut Ctx<'_>, Option<String>) -> Result<T, CliError>,
+) -> Result<(T, Option<SettingsStatements>), CliError> {
+    let statements = SettingsStatements::of_change(ctx, channel_raw, shown_in, change).await?;
+    send_with_statements(ctx, statements, send).await
+}
+
+/// [`send_setting`] for a command that has its statements already.
+pub(crate) async fn send_with_statements<T>(
+    ctx: &mut Ctx<'_>,
+    statements: Option<SettingsStatements>,
     mut send: impl AsyncFnMut(&mut Ctx<'_>, Option<String>) -> Result<T, CliError>,
 ) -> Result<(T, Option<SettingsStatements>), CliError> {
-    let Some(mut statements) = SettingsStatements::open(ctx, channel_raw, shown_in, change).await?
-    else {
+    let Some(mut statements) = statements else {
         return Ok((send(ctx, None).await?, None));
     };
     loop {
@@ -68,7 +80,7 @@ pub(crate) struct SettingsStatements {
 impl SettingsStatements {
     /// `None` when nothing in the change is in a statement, or when this device has no certificate:
     /// then its signature counts for nobody, and the setting goes without one.
-    async fn open(
+    pub(crate) async fn of_change(
         ctx: &Ctx<'_>,
         channel_raw: u64,
         shown_in: ShownIn,
@@ -77,10 +89,91 @@ impl SettingsStatements {
         if change == SettingsChange::default() {
             return Ok(None);
         }
+        match StatementSigner::of(&ctx.ks) {
+            Some(signer) => {
+                let opened = Self::open(ctx, signer, channel_raw, shown_in, change);
+                opened.await.map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// For a command that makes an invite link: `change`, and the hash of the key that comes from
+    /// the link's `secret`. The join rule names the link by that hash.
+    ///
+    /// Nothing is sent yet. It refuses each case in which the members would not take a join by the
+    /// link, and an unread message, which the commit of the join rule would make unreadable.
+    pub(crate) async fn of_new_link(
+        ctx: &mut Ctx<'_>,
+        channel_raw: u64,
+        change: SettingsChange,
+        secret: &[u8; GROUP_INVITE_SECRET_BYTES],
+    ) -> Result<(Self, [u8; 48]), CliError> {
+        let refuse = |code, why: String| CliError::local(code, format!("No link was made: {why}"));
         let Some(signer) = StatementSigner::of(&ctx.ks) else {
-            return Ok(None);
+            return Err(refuse(
+                ErrorCode::Forbidden,
+                "this device has no certificate, so the group's members would not take a join by the link. Run `hgy device certify` first.".to_owned(),
+            )
+            .with_hint("device_not_certified"));
         };
-        Ok(Some(Self {
+        let mut statements = Self::open(ctx, signer, channel_raw, ShownIn::Group, change).await?;
+        let group = &statements.channel_id;
+        let session = &statements.session;
+        if session.has_unread_group_messages(ctx, group).await? {
+            let read = statements.shown_in.read_command(group);
+            return Err(refuse(
+                ErrorCode::Conflict,
+                format!(
+                    "{group} has unread messages. Read them with `{read}`, then run this command again."
+                ),
+            )
+            .with_hint("unread_messages_first"));
+        }
+        let own = statements.signer.agent();
+        let newest = session
+            .newest_statements(ctx, group, statements.shown_in, &own)
+            .await?;
+        let may_sign = |roles: &GroupRoles| {
+            roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) == Some(&own)
+        };
+        let Some(roles) = newest
+            .roles
+            .as_ref()
+            .map(|held| &held.parsed)
+            .filter(|roles| may_sign(roles))
+        else {
+            return Err(refuse(
+                ErrorCode::Forbidden,
+                format!(
+                    "the signed roles of {group} don't give your agent the right to manage spaces. Its group owner gives that right."
+                ),
+            ));
+        };
+        let links = newest.join_rule.as_ref().map(|rule| &rule.parsed.links);
+        if links.is_some_and(|links| links.len() >= MAX_JOIN_RULE_LINKS) {
+            return Err(refuse(
+                ErrorCode::Conflict,
+                format!(
+                    "{group} has {MAX_JOIN_RULE_LINKS} invite links, the most that a group can have. End one with `hgy group update {group} --revoke-invite-link <evt_id>`, then run this command again."
+                ),
+            ));
+        }
+        let key = derive_group_link_keypair(secret, channel_raw, &roles.owner.identity_hash)
+            .internal_err()?;
+        let key_hash = *key.pubkey_sha384();
+        statements.change.new_link = Some(key_hash);
+        Ok((statements, key_hash))
+    }
+
+    async fn open(
+        ctx: &Ctx<'_>,
+        signer: StatementSigner,
+        channel_raw: u64,
+        shown_in: ShownIn,
+        change: SettingsChange,
+    ) -> Result<Self, CliError> {
+        Ok(Self {
             session: MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?,
             signer,
             channel_raw,
@@ -91,7 +184,7 @@ impl SettingsStatements {
             signed: SignedStatements::default(),
             newest: GroupStatementsInForce::default(),
             refusals: 0,
-        }))
+        })
     }
 
     /// The field `waiting_statements_b64` of the next request. `None` when no statement changes, and
@@ -169,34 +262,44 @@ impl SettingsStatements {
 
     /// Bring the signed statements into force, now that the server has the setting. The command has
     /// its result already. So nothing here fails it, and a line says what the change waits for.
-    pub(crate) async fn commit(mut self, ctx: &mut Ctx<'_>) {
+    ///
+    /// The command that sends the change, when it still waits.
+    pub(crate) async fn commit(mut self, ctx: &mut Ctx<'_>) -> Option<String> {
         self.show_codes_of_new_admins(ctx).await;
         if self.signed.parts().is_empty() {
-            return;
+            return None;
         }
         let committed = self.commit_signed(ctx).await;
         let group = &self.channel_id;
-        let next = match committed {
-            Ok(Some(StatementsCommit::InForce)) => return,
-            Ok(Some(StatementsCommit::LeftForUnread)) => {
-                let read = self.shown_in.read_command(group);
+        let read = self.shown_in.read_command(group);
+        let (next, command) = match committed {
+            Ok(Some(StatementsCommit::InForce)) => return None,
+            Ok(Some(StatementsCommit::LeftForUnread)) => (
                 format!(
                     "This group has unread messages, and a commit now would make them unreadable. Read them with `{read}`. That sends the change too."
+                ),
+                read,
+            ),
+            Ok(None) => {
+                let sync = format!("hgy group sync-mls {group}");
+                (
+                    format!(
+                        "This device keeps its state in a state bundle. Run `{sync}`, then pack the bundle."
+                    ),
+                    sync,
                 )
             }
-            Ok(None) => format!(
-                "This device keeps its state in a state bundle. Run `hgy group sync-mls {group}`, then pack the bundle."
-            ),
-            Err(err) => {
-                let read = self.shown_in.read_command(group);
+            Err(err) => (
                 format!(
                     "The commit failed ({}: {}). Your next `{read}` sends it.",
                     err.body.code.wire_name(),
                     err.body.message
-                )
-            }
+                ),
+                read,
+            ),
         };
         print_change_waits(group, &next);
+        Some(command)
     }
 
     /// `None` on a device that packs its state into a bundle after each commit: there only a command

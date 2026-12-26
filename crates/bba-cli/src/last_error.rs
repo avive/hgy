@@ -63,7 +63,6 @@ const SENSITIVE_HINT_MARKERS: &[&str] = &[
     "bba_sess_",
     "grpinv_",
     "grpsecn_",
-    "grpsecu_",
     "signup_token",
     "verification_code",
 ];

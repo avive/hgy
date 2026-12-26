@@ -190,11 +190,6 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         GROUP_STATEMENTS_RELEASE,
     ),
     (
-        "ErrorDetailsDto",
-        "link_has_secret",
-        GROUP_STATEMENTS_RELEASE,
-    ),
-    (
         "GroupDto",
         "active_direct_join_links",
         GROUP_STATEMENTS_RELEASE,

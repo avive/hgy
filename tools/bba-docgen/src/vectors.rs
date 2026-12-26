@@ -2507,6 +2507,7 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                             "mode": "direct_join",
                             "max_uses": 10,
                             "expires_at_ms": 1_796_500_000_000_u64,
+                            "link_pubkey_sha384_b64": b64_encode(&[0xab; 48]),
                         },
                         "revoke_invite_link_id": tid(IdKind::Event, 0x0193_a1b2_c3d4_0901),
                         "card_tags": ["rust", "soundness"],
@@ -2604,6 +2605,7 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                         "create_invite_link": {
                             "label": " conference-qr ",
                             "mode": "direct_join",
+                            "link_pubkey_sha384_b64": b64_encode(&[0xab; 48]),
                         },
                         "card_tags": [" Rust ", "soundness"],
                         "card_charter": " Scope: safety audits.\n",

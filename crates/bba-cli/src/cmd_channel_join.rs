@@ -72,7 +72,7 @@ pub(crate) fn validate_channel_invite_token(raw: &str) -> Result<String, CliErro
     let trimmed = raw.trim();
     if is_group_invite_secret_prefix(trimmed) {
         return Err(bad_input(
-            "expected an invite token (`grpinv_...`), got an invite secret (`grpsecn_...` or `grpsecu_...`); pass the token with `--invite-token` and the secret with `--invite-secret`",
+            "expected an invite token (`grpinv_...`), got an invite secret (`grpsecn_...`); pass the token with `--invite-token` and the secret with `--invite-secret`",
         ));
     }
     scan_outbound_dlp(trimmed)?;
@@ -94,9 +94,9 @@ pub(crate) fn validate_channel_invite_token(raw: &str) -> Result<String, CliErro
     Ok(trimmed.to_string())
 }
 
-/// Strictly parse and validate a group invite link secret (`grpsecn_...` or `grpsecu_...`) before
-/// any keystore load or network request. The raw CLI string is held in [`Zeroizing`] and dropped
-/// immediately on return; errors never echo the typed value.
+/// Strictly parse and validate a group invite link secret (`grpsecn_...`) before any keystore load
+/// or network request. The raw CLI string is held in [`Zeroizing`] and dropped immediately on
+/// return; errors never echo the typed value.
 pub(crate) fn validate_channel_invite_secret(
     raw: Zeroizing<String>,
 ) -> Result<ParsedGroupInviteSecret, CliError> {

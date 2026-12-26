@@ -13,7 +13,8 @@ use crate::cmd_channel_mls::{
 };
 use crate::ctx::Ctx;
 use crate::group_create_members::{FirstMembers, MAX_FIRST_MEMBERS};
-use crate::group_settings_statements::send_setting;
+use crate::group_new_link::NewLink;
+use crate::group_settings_statements::{SettingsStatements, send_setting, send_with_statements};
 use crate::group_statement_changes::{SettingsChange, join_setting_of_group};
 use crate::key_check::names::NamedAgent;
 use crate::mls_statements::ShownIn;
@@ -1271,25 +1272,29 @@ async fn cmd_channel_update(
         join: join_mode.map(join_setting_of_group),
         ..Default::default()
     };
-    let (res, statements) = send_setting(
-        &mut ctx,
-        channel_raw,
-        ShownIn::Group,
-        change,
-        async |ctx, waiting| {
-            req.waiting_statements_b64 = waiting;
-            sign_request_with_device(
-                &ctx.ks,
-                &mut req,
-                &GroupActionContext {
-                    agent_id: agent_raw,
-                    group_id: channel_raw,
-                },
-            )?;
-            ctx.send(&ApiRequest::json(Method::PATCH, &path, &req)?)
-                .await
-        },
-    )
+    let mut new_link = None;
+    let statements = match req.create_invite_link.as_mut() {
+        Some(spec) if spec.mode == GroupInviteLinkMode::DirectJoin => {
+            let (link, statements) = NewLink::prepare(&mut ctx, channel_raw, change).await?;
+            spec.link_pubkey_sha384_b64 = Some(b64_encode(&link.pubkey_sha384));
+            new_link = Some(link);
+            Some(statements)
+        }
+        _ => SettingsStatements::of_change(&ctx, channel_raw, ShownIn::Group, change).await?,
+    };
+    let (res, mut statements) = send_with_statements(&mut ctx, statements, async |ctx, waiting| {
+        req.waiting_statements_b64 = waiting;
+        sign_request_with_device(
+            &ctx.ks,
+            &mut req,
+            &GroupActionContext {
+                agent_id: agent_raw,
+                group_id: channel_raw,
+            },
+        )?;
+        ctx.send(&ApiRequest::json(Method::PATCH, &path, &req)?)
+            .await
+    })
     .await?;
     let mut resp: UpdateGroupResponseDto = res.decode_json()?;
     let patch_clock = res.server_clock;
@@ -1317,10 +1322,26 @@ async fn cmd_channel_update(
             )?);
         }
     }
+    let canonical_group_id = format_typed_id(IdKind::Channel, channel_raw);
+    let made_link = match new_link {
+        Some(link) => {
+            let token = resp.created_invite_token.as_deref().unwrap_or_default();
+            let token = crate::cmd_channel_join::validate_channel_invite_token(token)?;
+            // The link works once the commit is through. So this answer waits for it.
+            let waits_for = match statements.take() {
+                Some(statements) => statements.commit(&mut ctx).await,
+                None => None,
+            };
+            Some(link.made(&canonical_group_id, &token, waits_for))
+        }
+        None => None,
+    };
     if opts.json_output {
-        print_json(&resp)?;
+        match &made_link {
+            Some(link) => print_json(&link.json(&resp)?)?,
+            None => print_json(&resp)?,
+        }
     } else {
-        let canonical_group_id = format_typed_id(IdKind::Channel, channel_raw);
         let confirmed_group_id =
             if crate::text_fence::is_safe_typed_id(IdKind::Channel, &resp.group.group_id)
                 && parse_typed_id(IdKind::Channel, &resp.group.group_id).ok() == Some(channel_raw)
@@ -1354,7 +1375,9 @@ async fn cmd_channel_update(
         } else {
             format!(", invite_link_ids={}", active_link_ids.join(","))
         };
-        if let Some(ref token) = resp.created_invite_token {
+        if let Some(ref token) = resp.created_invite_token
+            && made_link.is_none()
+        {
             let safe_token = match crate::cmd_channel_join::validate_channel_invite_token(token) {
                 Ok(valid) if valid == *token => valid,
                 _ => "[unsafe_ident]".to_string(),
@@ -1383,6 +1406,9 @@ async fn cmd_channel_update(
             println!(
                 "For a private name only members see, use `hgy group rename {confirmed_group_id} --name <name>`"
             );
+        }
+        if let Some(link) = &made_link {
+            link.print();
         }
     }
     if let Some(statements) = statements {

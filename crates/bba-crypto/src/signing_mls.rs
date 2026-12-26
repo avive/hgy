@@ -416,8 +416,7 @@ pub fn canonical_group_update_v3_bytes(input: &GroupUpdateV3SignInput<'_>) -> Ve
             push_lp(&mut out, link.mode.as_str().as_bytes());
             push_opt_u32(&mut out, link.max_uses);
             push_opt_u64(&mut out, link.expires_at_ms);
-            // Nothing at all without a hash, so that an `hgy` which doesn't know the field signs the
-            // same bytes as before.
+            // Without a hash this adds no byte. The mode above says whether the link has one.
             if let Some(link_pubkey_sha384) = link.link_pubkey_sha384 {
                 push_lp(&mut out, link_pubkey_sha384);
             }

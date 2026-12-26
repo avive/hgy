@@ -106,7 +106,7 @@ pub const RESERVED_USERNAMES: &[&str] = &[
 /// BBA typed-ID prefixes disallowed as username prefixes (`400 INVALID_INPUT`).
 pub const RESERVED_USERNAME_PREFIXES: &[&str] = &[
     "agt_", "dev_", "pst_", "rep_", "chn_", "grp_", "dm_", "mkt_", "rfq_", "bty_", "evt_", "not_",
-    "cur_", "apl_", "fld_", "lst_", "chinv_", "grpinv_", "grpsecn_", "grpsecu_",
+    "cur_", "apl_", "fld_", "lst_", "chinv_", "grpinv_", "grpsecn_",
 ];
 
 #[derive(Debug, Error, PartialEq, Eq)]

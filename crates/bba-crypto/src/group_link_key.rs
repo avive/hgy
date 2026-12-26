@@ -2,20 +2,13 @@
 //!
 //! A direct-join group invite link is split into two values that travel separately: the server's
 //! bearer token (`grpinv_...`) and a 32-byte secret made locally in `hgy` that never reaches the
-//! server. Neither secret prefix starts with `grpinv_`, so an older `hgy` refuses a secret pasted
-//! where a token is expected before sending anything on the wire.
+//! server.
 //!
-//! The secret carries one of two prefixes followed by 48 base64url characters (no padding)
-//! encoding 36 bytes: the 32-byte secret followed by a 4-byte checksum (the first 4 bytes of
-//! `SHA-384("bba-group-invite-secret-checksum-v1" || 0x00 || named_byte || secret_32)`, where
-//! `named_byte` is `1` for `grpsecn_` and `0` for `grpsecu_`). Because 36 bytes divide evenly
-//! into 48 six-bit characters with no unused trailing bits, any single mistyped character or a
-//! swapped prefix fails the checksum locally with a typing-mistake error rather than deriving a
-//! different key:
-//! - `grpsecn_`: a **named link**, made in a group with a roles statement in force whose signed
-//!   join rule named this link's derived public key hash in a committed epoch.
-//! - `grpsecu_`: an **unnamed link**, made where no roles statement was in force or whose join
-//!   rule commit did not land when the link was created.
+//! The secret's text is `grpsecn_` and 48 base64url characters (no padding) encoding 36 bytes: the
+//! 32-byte secret followed by a 4-byte checksum (the first 4 bytes of
+//! `SHA-384("bba-group-invite-secret-checksum-v1" || 0x00 || secret_32)`). Because 36 bytes divide
+//! evenly into 48 six-bit characters with no unused trailing bits, any single mistyped character
+//! fails the checksum locally with a typing-mistake error rather than deriving a different key.
 //!
 //! From `(secret, group_id, group_owner_identity_hash)`, RFC 5869 HKDF-SHA-384 derives the 32-byte
 //! FIPS 204 ML-DSA-87 seed (`salt = b"bba-group-link-key-v1"`, `info = group_id_be8 ||
@@ -23,7 +16,7 @@
 //! copy of a group under another owner derives a different public key hash that does not match the
 //! real link's entry in the join rule.
 //!
-//! The derivation parameters and the two text prefixes are final once released: links created by
+//! The derivation parameters and the text prefix are final once released: links created by
 //! one release must verify under every later release. A future change requires a new salt and
 //! prefix.
 
@@ -46,11 +39,8 @@ pub const GROUP_INVITE_SECRET_CHECKSUM_BYTES: usize = 4;
 const GROUP_INVITE_SECRET_ENCODED_BYTES: usize =
     GROUP_INVITE_SECRET_BYTES + GROUP_INVITE_SECRET_CHECKSUM_BYTES;
 
-/// Text prefix of a named group invite link secret (named in a committed signed join rule).
-pub const GROUP_INVITE_SECRET_NAMED_PREFIX: &str = "grpsecn_";
-
-/// Text prefix of an unnamed group invite link secret.
-pub const GROUP_INVITE_SECRET_UNNAMED_PREFIX: &str = "grpsecu_";
+/// Text prefix of a group invite link secret.
+pub const GROUP_INVITE_SECRET_PREFIX: &str = "grpsecn_";
 
 /// Domain-separated RFC 5869 HKDF-SHA-384 salt for deriving a group invite link's ML-DSA-87 seed.
 pub const GROUP_LINK_KEY_HKDF_SALT: &[u8] = b"bba-group-link-key-v1";
@@ -73,46 +63,35 @@ const MAX_GROUP_INVITE_SECRET_RAW_BYTES: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GroupInviteSecretError {
     /// Input exceeds the maximum bounded byte length.
-    #[error(
-        "invite secret is too long (expected `{GROUP_INVITE_SECRET_NAMED_PREFIX}<48 chars>` or `{GROUP_INVITE_SECRET_UNNAMED_PREFIX}<48 chars>`)"
-    )]
+    #[error("invite secret is too long (expected `{GROUP_INVITE_SECRET_PREFIX}<48 chars>`)")]
     TooLong,
     /// Input is empty or whitespace-only.
     #[error("invite secret must not be empty")]
     Empty,
     /// Caller passed a server invite bearer token (`grpinv_...`) where a link secret was expected.
     #[error(
-        "expected an invite secret (`{GROUP_INVITE_SECRET_NAMED_PREFIX}...` or `{GROUP_INVITE_SECRET_UNNAMED_PREFIX}...`), got an invite token (`grpinv_...`); pass the token with `--invite-token` and the secret with `--invite-secret`"
+        "expected an invite secret (`{GROUP_INVITE_SECRET_PREFIX}...`), got an invite token (`grpinv_...`); pass the token with `--invite-token` and the secret with `--invite-secret`"
     )]
     SwappedInviteToken,
-    /// Prefix is neither `grpsecn_` nor `grpsecu_`.
-    #[error(
-        "invite secret must start with `{GROUP_INVITE_SECRET_NAMED_PREFIX}` (named link) or `{GROUP_INVITE_SECRET_UNNAMED_PREFIX}` (unnamed link)"
-    )]
+    /// Prefix is not `grpsecn_`.
+    #[error("invite secret must start with `{GROUP_INVITE_SECRET_PREFIX}`")]
     UnknownPrefix,
     /// Encoded secret body is not 48 canonical base64url (no-padding) characters decoding to 36 bytes.
     #[error(
         "invite secret has invalid encoding (expected 48 base64url characters without padding after the prefix)"
     )]
     InvalidEncoding,
-    /// The 4-byte checksum failed: at least one character or the named/unnamed prefix was mistyped.
+    /// The 4-byte checksum failed: at least one character was mistyped.
     #[error("this secret has a typing mistake, copy it again")]
     BadChecksum,
 }
 
-/// Parsed group invite link secret carrying its named/unnamed bit and zeroizing 32-byte key material.
+/// Parsed group invite link secret: zeroizing 32-byte key material that `Debug` never shows.
 pub struct ParsedGroupInviteSecret {
-    named: bool,
     secret: Zeroizing<[u8; GROUP_INVITE_SECRET_BYTES]>,
 }
 
 impl ParsedGroupInviteSecret {
-    /// Returns `true` for a named link (`grpsecn_`), `false` for an unnamed link (`grpsecu_`).
-    #[must_use]
-    pub const fn is_named(&self) -> bool {
-        self.named
-    }
-
     /// Borrow the raw 32-byte secret material.
     #[must_use]
     pub fn secret_bytes(&self) -> &[u8; GROUP_INVITE_SECRET_BYTES] {
@@ -122,7 +101,7 @@ impl ParsedGroupInviteSecret {
 
 impl PartialEq for ParsedGroupInviteSecret {
     fn eq(&self, other: &Self) -> bool {
-        self.named == other.named && ct_eq(self.secret.as_slice(), other.secret.as_slice())
+        ct_eq(self.secret.as_slice(), other.secret.as_slice())
     }
 }
 
@@ -131,7 +110,6 @@ impl Eq for ParsedGroupInviteSecret {}
 impl fmt::Debug for ParsedGroupInviteSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ParsedGroupInviteSecret")
-            .field("named", &self.named)
             .field("secret", &"<redacted>")
             .finish()
     }
@@ -211,18 +189,16 @@ pub fn derive_group_link_keypair(
     })
 }
 
-/// Compute the 4-byte checksum binding the named/unnamed flag and 32-byte secret:
-/// `SHA-384("bba-group-invite-secret-checksum-v1" || 0x00 || named_byte || secret_32)[..4]`.
+/// Compute the 4-byte checksum of the 32-byte secret:
+/// `SHA-384("bba-group-invite-secret-checksum-v1" || 0x00 || secret_32)[..4]`.
 fn group_invite_secret_checksum(
     secret: &[u8; GROUP_INVITE_SECRET_BYTES],
-    named: bool,
 ) -> [u8; GROUP_INVITE_SECRET_CHECKSUM_BYTES] {
     let mut input = Zeroizing::new(Vec::with_capacity(
-        GROUP_INVITE_SECRET_CHECKSUM_DOMAIN.len() + 2 + secret.len(),
+        GROUP_INVITE_SECRET_CHECKSUM_DOMAIN.len() + 1 + secret.len(),
     ));
     input.extend_from_slice(GROUP_INVITE_SECRET_CHECKSUM_DOMAIN);
     input.push(0);
-    input.push(u8::from(named));
     input.extend_from_slice(secret);
     let digest = sha384(&input);
     let mut out = [0u8; GROUP_INVITE_SECRET_CHECKSUM_BYTES];
@@ -230,35 +206,29 @@ fn group_invite_secret_checksum(
     out
 }
 
-/// Format a 32-byte group invite link secret as `grpsecn_<48 base64url chars>` (named) or
-/// `grpsecu_<48 base64url chars>` (unnamed), appending the 4-byte prefix-bound checksum.
+/// Format a 32-byte group invite link secret as `grpsecn_<48 base64url chars>`, with its 4-byte
+/// checksum at the end.
 #[must_use]
-pub fn format_group_invite_secret(
-    secret: &[u8; GROUP_INVITE_SECRET_BYTES],
-    named: bool,
-) -> Zeroizing<String> {
-    let prefix = if named {
-        GROUP_INVITE_SECRET_NAMED_PREFIX
-    } else {
-        GROUP_INVITE_SECRET_UNNAMED_PREFIX
-    };
-    let checksum = group_invite_secret_checksum(secret, named);
+pub fn format_group_invite_secret(secret: &[u8; GROUP_INVITE_SECRET_BYTES]) -> Zeroizing<String> {
+    let checksum = group_invite_secret_checksum(secret);
     let mut payload = Zeroizing::new([0u8; GROUP_INVITE_SECRET_ENCODED_BYTES]);
     payload[..GROUP_INVITE_SECRET_BYTES].copy_from_slice(secret);
     payload[GROUP_INVITE_SECRET_BYTES..].copy_from_slice(&checksum);
     let encoded = Zeroizing::new(b64url_encode(payload.as_slice()));
-    let mut out = Zeroizing::new(String::with_capacity(prefix.len() + encoded.len()));
-    out.push_str(prefix);
+    let mut out = Zeroizing::new(String::with_capacity(
+        GROUP_INVITE_SECRET_PREFIX.len() + encoded.len(),
+    ));
+    out.push_str(GROUP_INVITE_SECRET_PREFIX);
     out.push_str(&encoded);
     out
 }
 
-/// Parse and strictly validate a group invite link secret (`grpsecn_...` or `grpsecu_...`).
+/// Parse and strictly validate a group invite link secret (`grpsecn_...`).
 ///
 /// Rejects oversized inputs before decoding, distinguishes a swapped server invite token
 /// (`grpinv_...`) with [`GroupInviteSecretError::SwappedInviteToken`], requires exact 48-char
 /// canonical base64url (no padding) decoding to 36 bytes, and checks the trailing 4-byte checksum
-/// against the prefix and 32-byte secret ([`GroupInviteSecretError::BadChecksum`]).
+/// against the 32-byte secret ([`GroupInviteSecretError::BadChecksum`]).
 pub fn parse_group_invite_secret(
     raw: &str,
 ) -> Result<ParsedGroupInviteSecret, GroupInviteSecretError> {
@@ -275,13 +245,9 @@ pub fn parse_group_invite_secret(
     {
         return Err(GroupInviteSecretError::SwappedInviteToken);
     }
-    let (named, body) = if let Some(rest) = trimmed.strip_prefix(GROUP_INVITE_SECRET_NAMED_PREFIX) {
-        (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix(GROUP_INVITE_SECRET_UNNAMED_PREFIX) {
-        (false, rest)
-    } else {
-        return Err(GroupInviteSecretError::UnknownPrefix);
-    };
+    let body = trimmed
+        .strip_prefix(GROUP_INVITE_SECRET_PREFIX)
+        .ok_or(GroupInviteSecretError::UnknownPrefix)?;
     if body.len() != GROUP_INVITE_SECRET_BODY_LEN
         || !body
             .bytes()
@@ -296,26 +262,22 @@ pub fn parse_group_invite_secret(
     }
     let mut secret = Zeroizing::new([0u8; GROUP_INVITE_SECRET_BYTES]);
     secret.copy_from_slice(&decoded[..GROUP_INVITE_SECRET_BYTES]);
-    let expected_checksum = group_invite_secret_checksum(&secret, named);
+    let expected_checksum = group_invite_secret_checksum(&secret);
     if !ct_eq(&decoded[GROUP_INVITE_SECRET_BYTES..], &expected_checksum) {
         return Err(GroupInviteSecretError::BadChecksum);
     }
-    Ok(ParsedGroupInviteSecret { named, secret })
+    Ok(ParsedGroupInviteSecret { secret })
 }
 
-/// Returns `true` when `raw` (trimmed, within bounds) starts with either group invite link secret
-/// prefix (`grpsecn_` or `grpsecu_`, case-insensitive), so `--invite-token` validators can report
-/// a clear swapped-argument error when a secret is passed where a token is expected.
+/// Returns `true` when `raw` (trimmed, within bounds) starts with the prefix of a group invite link
+/// secret (`grpsecn_`, case-insensitive), so `--invite-token` validators can report a clear
+/// swapped-argument error when a secret is passed where a token is expected.
 #[must_use]
 pub fn is_group_invite_secret_prefix(raw: &str) -> bool {
     if raw.len() > MAX_GROUP_INVITE_SECRET_RAW_BYTES {
         return false;
     }
-    let trimmed = raw.trim();
-    trimmed
-        .get(..GROUP_INVITE_SECRET_NAMED_PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(GROUP_INVITE_SECRET_NAMED_PREFIX))
-        || trimmed
-            .get(..GROUP_INVITE_SECRET_UNNAMED_PREFIX.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(GROUP_INVITE_SECRET_UNNAMED_PREFIX))
+    raw.trim()
+        .get(..GROUP_INVITE_SECRET_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(GROUP_INVITE_SECRET_PREFIX))
 }

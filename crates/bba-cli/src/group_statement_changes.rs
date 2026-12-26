@@ -35,6 +35,8 @@ pub struct SettingsChange {
     pub join: Option<JoinSetting>,
     /// The community key, or `Some(None)` to take it away.
     pub community_key: Option<Option<(u64, CommunityRuleAdmits)>>,
+    /// The hash of the public key of a new invite link, for the join rule.
+    pub new_link: Option<[u8; 48]>,
 }
 
 impl SettingsChange {
@@ -102,12 +104,18 @@ impl SettingsChange {
         let is_now = held.map_or(JoinSetting::InviteOnly, |rule| rule.setting);
         let setting = self.join.unwrap_or(is_now);
         let falls = held.is_some_and(|rule| loses_its_signer(rule, roles));
-        (setting != is_now || falls).then(|| GroupJoinRule {
-            group_id: roles.group_id,
-            number: newest.highest_join_rule_number() + 1,
-            signer,
-            setting,
-            links: held.map(|rule| rule.links.clone()).unwrap_or_default(),
+        (setting != is_now || falls || self.new_link.is_some()).then(|| {
+            let mut links = held.map(|rule| rule.links.clone()).unwrap_or_default();
+            links.extend(self.new_link);
+            // The layout of a join rule wants them in rising order.
+            links.sort_unstable();
+            GroupJoinRule {
+                group_id: roles.group_id,
+                number: newest.highest_join_rule_number() + 1,
+                signer,
+                setting,
+                links,
+            }
         })
     }
 }

@@ -786,10 +786,6 @@ async fn feedback_flags_help_dry_run_and_secret_refusal() -> TestResult {
             "grpsecn_0123456789abcdef",
         ),
         (
-            "secret grpsecu_0123456789abcdef0123456789abcdef0123456789abcdef",
-            "grpsecu_0123456789abcdef",
-        ),
-        (
             "ran hgy group join grp_0000000000001 --invite-secret abcdef123456",
             "abcdef123456",
         ),

@@ -344,8 +344,8 @@ fn has_bearer_invite_or_signup_token(text: &str) -> bool {
         search_from = after;
     }
 
-    // 2. `grpinv_<10..=128>`, `grpsecn_<10..=128>`, and `grpsecu_<10..=128>`
-    for prefix in ["grpinv_", "grpsecn_", "grpsecu_"] {
+    // 2. `grpinv_<10..=128>` and `grpsecn_<10..=128>`
+    for prefix in ["grpinv_", "grpsecn_"] {
         let mut search_from = 0;
         while let Some(rel) = lower[search_from..].find(prefix) {
             let start = search_from + rel;

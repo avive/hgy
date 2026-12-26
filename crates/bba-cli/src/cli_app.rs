@@ -636,20 +636,16 @@ pub(crate) fn print_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<(), 
     Ok(())
 }
 
-/// Redact a raw CLI argument token when it carries a group invite secret (`grpsecn_`/`grpsecu_`)
-/// or bearer invite token (`grpinv_`) prefix, regardless of total length, so unexpected-argument
+/// Redact a raw CLI argument token when it carries a group invite secret (`grpsecn_`) or bearer
+/// invite token (`grpinv_`) prefix, regardless of total length, so unexpected-argument
 /// diagnostics never echo secret material back to logs or stderr.
 pub(crate) fn redact_cli_arg_if_sensitive(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
     let head = trimmed.as_bytes();
-    let named = bba_crypto::GROUP_INVITE_SECRET_NAMED_PREFIX.as_bytes();
-    let unnamed = bba_crypto::GROUP_INVITE_SECRET_UNNAMED_PREFIX.as_bytes();
+    let secret = bba_crypto::GROUP_INVITE_SECRET_PREFIX.as_bytes();
     if head
-        .get(..named.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(named))
-        || head
-            .get(..unnamed.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(unnamed))
+        .get(..secret.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(secret))
     {
         return Some("<redacted-invite-secret>");
     }

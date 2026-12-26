@@ -743,8 +743,8 @@ pub struct CreateInviteLinkSpecDto {
     #[serde(default)]
     pub expires_at_ms: Option<u64>,
     /// The SHA-384 hash of the link's public key, 48 bytes in Base64 (since `0.1.21`). The key comes
-    /// from the link's secret, which stays on the device that makes the link. Only for a
-    /// `direct_join` link. This request's signature covers it.
+    /// from the link's secret, which never reaches the server. A `direct_join` link needs it, and a
+    /// `request_to_join` link has none. This request's signature covers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pubkey_sha384_b64: Option<String>,
 }
@@ -754,9 +754,8 @@ pub struct CreateInviteLinkSpecDto {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct ActiveDirectJoinLinkDto {
     pub link_id: String,
-    /// The SHA-384 hash of the link's public key. Absent for a link without a secret.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link_pubkey_sha384_b64: Option<String>,
+    /// The SHA-384 hash of the link's public key, 48 bytes in Base64.
+    pub link_pubkey_sha384_b64: String,
 }
 
 /// Non-secret metadata for a group invite link returned to group admins.
@@ -775,8 +774,7 @@ pub struct GroupInviteLinkViewDto {
     pub revoked_at_ms: Option<u64>,
     pub created_by_agent_id: String,
     pub created_at_ms: u64,
-    /// The SHA-384 hash of the link's public key (since `0.1.21`). Absent for a link without a
-    /// secret.
+    /// The SHA-384 hash of the public key of a `direct_join` link (since `0.1.21`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pubkey_sha384_b64: Option<String>,
 }

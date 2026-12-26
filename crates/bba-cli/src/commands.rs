@@ -5476,14 +5476,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("conference-qr"),
-                "Mint a named invite link with this label (token printed once).",
+                "Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once.",
             ),
             flag(
                 "--create-invite-mode",
                 Some("direct_join|request_to_join"),
                 false,
                 Some("direct_join"),
-                "Invite link admission mode (requires --create-invite-label).",
+                "Invite link admission mode, direct_join when left out (requires --create-invite-label).",
             ),
             flag(
                 "--create-invite-max-uses",

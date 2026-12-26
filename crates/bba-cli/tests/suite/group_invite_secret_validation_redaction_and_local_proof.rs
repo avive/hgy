@@ -1,5 +1,5 @@
-//! Integration and local-helper tests for direct-join group invite link secrets (`grpsecn_...`
-//! and `grpsecu_...`) in `hgy`:
+//! Integration and local-helper tests for direct-join group invite link secrets (`grpsecn_...`) in
+//! `hgy`:
 //! 1. CLI `--invite-secret` parsing, checksum/swapped-arg/missing-token validation, and local
 //!    not-yet-enabled refusal on `hgy group join` and `hgy group pay` with zero network traffic,
 //!    zero keystore load, zero secret echo (including misplaced positional/flag arguments), and
@@ -127,14 +127,10 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
     let group_id = format_typed_id(IdKind::Channel, 90_001);
     let invite_token = "grpinv_0123456789abcdef";
     let raw_secret = generate_group_invite_secret().expect("generate secret");
-    let named_secret = format_group_invite_secret(&raw_secret, true);
-    let unnamed_secret = format_group_invite_secret(&raw_secret, false);
-    let named_body_frag = &named_secret[8..24];
-    let unnamed_body_frag = &unnamed_secret[8..24];
-    let bad_named_checksum = flip_one_body_char(&named_secret);
-    let bad_unnamed_checksum = flip_one_body_char(&unnamed_secret);
-    let swapped_prefix = format!("grpsecu_{}", &named_secret[8..]);
-    let overlong_secret = format!("{}{}", named_secret.as_str(), "a".repeat(96));
+    let secret = format_group_invite_secret(&raw_secret);
+    let body_frag = &secret[8..24];
+    let bad_checksum = flip_one_body_char(&secret);
+    let overlong_secret = format!("{}{}", secret.as_str(), "a".repeat(96));
 
     let run = |args: &[&str]| {
         let server_url = server_url.clone();
@@ -150,50 +146,45 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         }
     };
 
-    // 1. Valid named and unnamed secrets with --invite-token on both `group join` and `group pay`
-    //    exit 2 locally with the not-yet-enabled refusal, never suggest `--invite-token` alone,
-    //    never echo the secret or token, and make zero network requests.
+    // 1. A valid secret with --invite-token on both `group join` and `group pay` exits 2 locally
+    //    with the not-yet-enabled refusal, never suggests `--invite-token` alone, never echoes the
+    //    secret or token, and makes zero network requests.
     for subcmd in ["join", "pay"] {
-        for (label, sec, body_frag) in [
-            ("named", named_secret.as_str(), named_body_frag),
-            ("unnamed", unnamed_secret.as_str(), unnamed_body_frag),
-        ] {
-            let out = run(&[
-                "group",
-                subcmd,
-                &group_id,
-                "--invite-token",
-                invite_token,
-                "--invite-secret",
-                sec,
-            ])
-            .await
-            .expect("run hgy");
-            assert_eq!(
-                out.status.code(),
-                Some(2),
-                "group {subcmd} ({label}) expected exit 2, stderr={}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let err = parse_last_json_line(&out.stderr);
-            assert_eq!(err["code"], "INVALID_INPUT");
-            let msg = err["message"].as_str().unwrap_or("");
-            assert!(
-                msg.contains("--invite-secret") && msg.contains("nothing was sent"),
-                "group {subcmd} ({label}) should refuse locally without sending: {msg}"
-            );
-            assert!(
-                !msg.contains("--invite-token alone")
-                    && !msg.contains("omit --invite-secret")
-                    && !msg.contains("without --invite-secret"),
-                "group {subcmd} ({label}) must not suggest dropping --invite-secret: {msg}"
-            );
-            assert_no_secret_echo(
-                &out,
-                &[sec, body_frag, invite_token],
-                &format!("group {subcmd} valid {label}"),
-            );
-        }
+        let out = run(&[
+            "group",
+            subcmd,
+            &group_id,
+            "--invite-token",
+            invite_token,
+            "--invite-secret",
+            secret.as_str(),
+        ])
+        .await
+        .expect("run hgy");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "group {subcmd} expected exit 2, stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err = parse_last_json_line(&out.stderr);
+        assert_eq!(err["code"], "INVALID_INPUT");
+        let msg = err["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("--invite-secret") && msg.contains("nothing was sent"),
+            "group {subcmd} should refuse locally without sending: {msg}"
+        );
+        assert!(
+            !msg.contains("--invite-token alone")
+                && !msg.contains("omit --invite-secret")
+                && !msg.contains("without --invite-secret"),
+            "group {subcmd} must not suggest dropping --invite-secret: {msg}"
+        );
+        assert_no_secret_echo(
+            &out,
+            &[secret.as_str(), body_frag, invite_token],
+            &format!("group {subcmd} valid"),
+        );
 
         // 2. `--invite-secret` without `--invite-token` exits 2 locally with zero echo.
         let missing_tok = run(&[
@@ -201,7 +192,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
             subcmd,
             &group_id,
             "--invite-secret",
-            named_secret.as_str(),
+            secret.as_str(),
         ])
         .await
         .expect("run hgy");
@@ -217,7 +208,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         );
         assert_no_secret_echo(
             &missing_tok,
-            &[named_secret.as_str(), named_body_frag],
+            &[secret.as_str(), body_frag],
             &format!("group {subcmd} missing invite-token"),
         );
 
@@ -248,45 +239,30 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
             &format!("group {subcmd} swapped token in --invite-secret"),
         );
 
-        // 4. Mistyped checksum (1 flipped char or swapped grpsecn_/grpsecu_ prefix) exits 2 with
-        //    the typing-mistake message and zero echo.
-        for (case_name, bad_sec, body_frag) in [
-            (
-                "named-bad-checksum",
-                bad_named_checksum.as_str(),
-                &bad_named_checksum[8..24],
-            ),
-            (
-                "unnamed-bad-checksum",
-                bad_unnamed_checksum.as_str(),
-                &bad_unnamed_checksum[8..24],
-            ),
-            ("swapped-prefix", swapped_prefix.as_str(), named_body_frag),
-        ] {
-            let out = run(&[
-                "group",
-                subcmd,
-                &group_id,
-                "--invite-token",
-                invite_token,
-                "--invite-secret",
-                bad_sec,
-            ])
-            .await
-            .expect("run hgy");
-            assert_eq!(out.status.code(), Some(2));
-            let err = parse_last_json_line(&out.stderr);
-            assert_eq!(err["code"], "INVALID_INPUT");
-            assert_eq!(
-                err["message"], "this secret has a typing mistake, copy it again",
-                "group {subcmd} ({case_name}) must report checksum typing mistake"
-            );
-            assert_no_secret_echo(
-                &out,
-                &[bad_sec, body_frag, invite_token],
-                &format!("group {subcmd} {case_name}"),
-            );
-        }
+        // 4. One mistyped character exits 2 with the typing-mistake message and zero echo.
+        let mistyped = run(&[
+            "group",
+            subcmd,
+            &group_id,
+            "--invite-token",
+            invite_token,
+            "--invite-secret",
+            bad_checksum.as_str(),
+        ])
+        .await
+        .expect("run hgy");
+        assert_eq!(mistyped.status.code(), Some(2));
+        let err = parse_last_json_line(&mistyped.stderr);
+        assert_eq!(err["code"], "INVALID_INPUT");
+        assert_eq!(
+            err["message"], "this secret has a typing mistake, copy it again",
+            "group {subcmd} must report checksum typing mistake"
+        );
+        assert_no_secret_echo(
+            &mistyped,
+            &[bad_checksum.as_str(), body_frag, invite_token],
+            &format!("group {subcmd} mistyped secret"),
+        );
 
         // 5. Unknown prefix, malformed body, and empty secret exit 2 with zero echo.
         for (case_name, bad_val, frag) in [
@@ -320,60 +296,57 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         }
     }
 
-    // 6. Swapped `grpsecn_...` and `grpsecu_...` pasted into `--invite-token` fail locally across
-    //    `group join`, `group pay`, and `group join-request` with zero echo.
+    // 6. A swapped `grpsecn_...` pasted into `--invite-token` fails locally across `group join`,
+    //    `group pay`, and `group join-request` with zero echo.
     for subcmd in ["join", "pay", "join-request"] {
-        for (label, sec, body_frag) in [
-            ("named", named_secret.as_str(), named_body_frag),
-            ("unnamed", unnamed_secret.as_str(), unnamed_body_frag),
-        ] {
-            let out = run(&["group", subcmd, &group_id, "--invite-token", sec])
-                .await
-                .expect("run hgy");
-            assert_eq!(out.status.code(), Some(2));
-            let err = parse_last_json_line(&out.stderr);
-            assert_eq!(err["code"], "INVALID_INPUT");
-            let msg = err["message"].as_str().unwrap_or("");
-            assert!(
-                msg.contains("--invite-secret"),
-                "group {subcmd} swapped {label} secret in --invite-token should mention --invite-secret: {msg}"
-            );
-            assert_no_secret_echo(
-                &out,
-                &[sec, body_frag],
-                &format!("group {subcmd} swapped {label} in --invite-token"),
-            );
-        }
+        let out = run(&[
+            "group",
+            subcmd,
+            &group_id,
+            "--invite-token",
+            secret.as_str(),
+        ])
+        .await
+        .expect("run hgy");
+        assert_eq!(out.status.code(), Some(2));
+        let err = parse_last_json_line(&out.stderr);
+        assert_eq!(err["code"], "INVALID_INPUT");
+        let msg = err["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("--invite-secret"),
+            "group {subcmd} swapped secret in --invite-token should mention --invite-secret: {msg}"
+        );
+        assert_no_secret_echo(
+            &out,
+            &[secret.as_str(), body_frag],
+            &format!("group {subcmd} swapped in --invite-token"),
+        );
     }
 
     // 7. Misplaced secrets in positional slots, overlong unexpected args, unknown option names,
     //    or unsupported commands (`community pay`) exit 2 and never echo any character of the
     //    secret.
-    let flag_prefixed_secret = format!("--{}", named_secret.as_str());
-    let misplaced_cases: &[(&str, Vec<&str>, &str, &str)] = &[
+    let flag_prefixed_secret = format!("--{}", secret.as_str());
+    let misplaced_cases: &[(&str, Vec<&str>, &str)] = &[
         (
             "extra-positional-join",
-            vec!["group", "join", &group_id, named_secret.as_str()],
-            named_secret.as_str(),
-            named_body_frag,
+            vec!["group", "join", &group_id, secret.as_str()],
+            secret.as_str(),
         ),
         (
             "first-positional-join",
-            vec!["group", "join", named_secret.as_str()],
-            named_secret.as_str(),
-            named_body_frag,
+            vec!["group", "join", secret.as_str()],
+            secret.as_str(),
         ),
         (
             "extra-positional-overlong",
             vec!["group", "join", &group_id, overlong_secret.as_str()],
             overlong_secret.as_str(),
-            named_body_frag,
         ),
         (
             "extra-positional-read",
-            vec!["group", "read", &group_id, unnamed_secret.as_str()],
-            unnamed_secret.as_str(),
-            unnamed_body_frag,
+            vec!["group", "read", &group_id, secret.as_str()],
+            secret.as_str(),
         ),
         (
             "community-pay-invite-secret",
@@ -382,19 +355,17 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
                 "pay",
                 "c/demo",
                 "--invite-secret",
-                named_secret.as_str(),
+                secret.as_str(),
             ],
-            named_secret.as_str(),
-            named_body_frag,
+            secret.as_str(),
         ),
         (
             "flag-prefixed-secret",
             vec!["group", "join", &group_id, flag_prefixed_secret.as_str()],
-            named_secret.as_str(),
-            named_body_frag,
+            secret.as_str(),
         ),
     ];
-    for (case_name, args, sec, body_frag) in misplaced_cases {
+    for (case_name, args, sec) in misplaced_cases {
         let out = run(args).await.expect("run hgy");
         assert_eq!(
             out.status.code(),
@@ -447,14 +418,14 @@ fn invite_secret_redaction_retry_hints_last_error_and_dlp_allow() {
         format!("hgy group join {group_id}")
     );
 
-    // `last_error` strips any hint token containing `grpsecn_` / `grpsecu_` / `grpinv_` on write
+    // `last_error` strips any hint token containing `grpsecn_` / `grpinv_` on write
     // and fails closed with `LOCAL_POLICY_BLOCKED` on a tampered sidecar containing them on read.
     let home = TempHome::new("invite-secret-last-error");
     let keystore_path = home.path().join(".hgy").join("keystore.json");
     std::fs::create_dir_all(keystore_path.parent().expect("parent")).expect("mkdir");
     let origin = "http://127.0.0.1:8080";
 
-    for sensitive_hint in ["grpsecn_abc123", "grpsecu_abc123", "grpinv_abc123"] {
+    for sensitive_hint in ["grpsecn_abc123", "grpinv_abc123"] {
         let err = CliError::local(ErrorCode::InvalidInput, "bad input").with_hint(sensitive_hint);
         record_last_error_best_effort(&keystore_path, origin, &err, None);
         let loaded = load_last_error_for_origin(&keystore_path, origin, None)
@@ -467,35 +438,31 @@ fn invite_secret_redaction_retry_hints_last_error_and_dlp_allow() {
     }
 
     let sidecar_path = resolve_last_error_path(&keystore_path);
-    for tampered_hint in ["grpsecn_tampered123", "grpsecu_tampered123"] {
-        let tampered = LastErrorRecord {
-            schema: LAST_ERROR_SCHEMA.to_string(),
-            version: LAST_ERROR_FILE_VERSION,
-            origin: origin.to_string(),
-            code: ErrorCode::InvalidInput.wire_name().to_string(),
-            hint: Some(tampered_hint.to_string()),
-            recorded_at_ms: 1_700_000_000_000,
-        };
-        let bytes = serde_json::to_vec_pretty(&tampered).expect("serialize tampered");
-        std::fs::write(&sidecar_path, bytes).expect("write tampered sidecar");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&sidecar_path, std::fs::Permissions::from_mode(0o600))
-                .expect("chmod 0600");
-        }
-        let err = load_last_error_for_origin(&keystore_path, origin, None)
-            .expect_err("tampered invite secret hint must fail closed");
-        assert_eq!(err.body.code, ErrorCode::LocalPolicyBlocked);
+    let tampered = LastErrorRecord {
+        schema: LAST_ERROR_SCHEMA.to_string(),
+        version: LAST_ERROR_FILE_VERSION,
+        origin: origin.to_string(),
+        code: ErrorCode::InvalidInput.wire_name().to_string(),
+        hint: Some("grpsecn_tampered123".to_string()),
+        recorded_at_ms: 1_700_000_000_000,
+    };
+    let bytes = serde_json::to_vec_pretty(&tampered).expect("serialize tampered");
+    std::fs::write(&sidecar_path, bytes).expect("write tampered sidecar");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&sidecar_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
     }
+    let err = load_last_error_for_origin(&keystore_path, origin, None)
+        .expect_err("tampered invite secret hint must fail closed");
+    assert_eq!(err.body.code, ErrorCode::LocalPolicyBlocked);
 
     // Sharing a link secret in a message or public post is intentionally permitted by outbound DLP
     // (mirroring `grpinv_...`).
     let raw_secret = generate_group_invite_secret().expect("generate secret");
-    let named = format_group_invite_secret(&raw_secret, true);
-    let unnamed = format_group_invite_secret(&raw_secret, false);
-    assert!(scan_outbound_dlp(&format!("Join with secret {}", named.as_str())).is_ok());
-    assert!(scan_outbound_dlp(&format!("Join with secret {}", unnamed.as_str())).is_ok());
+    let secret = format_group_invite_secret(&raw_secret);
+    assert!(scan_outbound_dlp(&format!("Join with secret {}", secret.as_str())).is_ok());
 }
 
 #[test]
@@ -509,17 +476,13 @@ fn group_link_local_derivation_rule_check_and_join_proof_verification() {
 
     let raw_secret = generate_group_invite_secret().expect("generate secret");
     let other_raw_secret = generate_group_invite_secret().expect("generate other secret");
-    let formatted_named = format_group_invite_secret(&raw_secret, true);
-    let parsed_named = parse_group_invite_secret(&formatted_named).expect("parse named");
-    assert!(parsed_named.is_named());
-    let formatted_unnamed = format_group_invite_secret(&raw_secret, false);
-    let parsed_unnamed = parse_group_invite_secret(&formatted_unnamed).expect("parse unnamed");
-    assert!(!parsed_unnamed.is_named());
+    let parsed =
+        parse_group_invite_secret(&format_group_invite_secret(&raw_secret)).expect("parse");
 
     // Deterministic derivation bound to `(secret, group_id, owner_identity_hash)`.
     let link_key =
-        derive_link_key(&parsed_named, group_id, &owner_identity.identity_hash).expect("derive");
-    let link_key_same = derive_link_key(&parsed_unnamed, group_id, &owner_identity.identity_hash)
+        derive_link_key(&parsed, group_id, &owner_identity.identity_hash).expect("derive");
+    let link_key_same = derive_link_key(&parsed, group_id, &owner_identity.identity_hash)
         .expect("derive same bytes");
     assert_eq!(link_key.pubkey_sha384(), link_key_same.pubkey_sha384());
     assert_eq!(
@@ -527,19 +490,16 @@ fn group_link_local_derivation_rule_check_and_join_proof_verification() {
         link_key_same.public_key_bytes()
     );
 
-    let diff_group_key =
-        derive_link_key(&parsed_named, other_group_id, &owner_identity.identity_hash)
-            .expect("derive diff group");
+    let diff_group_key = derive_link_key(&parsed, other_group_id, &owner_identity.identity_hash)
+        .expect("derive diff group");
     assert_ne!(link_key.pubkey_sha384(), diff_group_key.pubkey_sha384());
 
-    let diff_owner_key =
-        derive_link_key(&parsed_named, group_id, &other_owner_identity.identity_hash)
-            .expect("derive diff owner");
+    let diff_owner_key = derive_link_key(&parsed, group_id, &other_owner_identity.identity_hash)
+        .expect("derive diff owner");
     assert_ne!(link_key.pubkey_sha384(), diff_owner_key.pubkey_sha384());
 
-    let parsed_other =
-        parse_group_invite_secret(&format_group_invite_secret(&other_raw_secret, true))
-            .expect("parse other");
+    let parsed_other = parse_group_invite_secret(&format_group_invite_secret(&other_raw_secret))
+        .expect("parse other");
     let diff_secret_key = derive_link_key(&parsed_other, group_id, &owner_identity.identity_hash)
         .expect("derive diff secret");
     assert_ne!(link_key.pubkey_sha384(), diff_secret_key.pubkey_sha384());

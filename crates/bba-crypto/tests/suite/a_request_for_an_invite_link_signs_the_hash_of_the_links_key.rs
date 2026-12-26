@@ -1,6 +1,5 @@
 //! `PATCH /v1/groups/{id}` signs the hash of a new link's public key, right after the link's expiry.
-//! A link without a hash signs what it signed before the field was there, so an older `hgy` still
-//! verifies.
+//! A link that only opens a join request has none, and adds no byte.
 
 use bba_crypto::{GroupActionContext, SignedRequest, SigningInputProblem};
 use bba_proto::{

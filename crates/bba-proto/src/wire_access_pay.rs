@@ -523,7 +523,7 @@ pub struct PendingBuyerDto {
     pub agent_id: String,
     /// The `evt_...` ID of the link, which may have ended since.
     pub link_id: String,
-    /// The SHA-384 hash of the link's public key. Absent for a link without a secret.
+    /// The SHA-384 hash of the link's public key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pubkey_sha384_b64: Option<String>,
     pub payment_state: BuyerPaymentState,
