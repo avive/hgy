@@ -763,54 +763,19 @@ async fn cmd_stream_join(
         let _ = session.ensure_key_packages_uploaded(&mut ctx, false).await;
     }
 
-    // When `--note` is passed for an `approval_required` stream where this agent is not yet a
-    // member and has no Welcome waiting, seal the note to the followed agent's active devices and
-    // submit the join request in one step.
-    let mut pre_adopted: usize = 0;
-    if let Some(ref plain_note) = clean_note
-        && settled_pass.is_none()
-        && view.admission_policy == ToFollowersAdmissionPolicy::ApprovalRequired
-        && !view.is_member
-    {
-        pre_adopted = session
-            .sync_welcomes(&mut ctx, Some(&view.group_id))
-            .await?;
-        if pre_adopted == 0 {
-            if let Ok(target_raw) = parse_typed_id(IdKind::Agent, target.trim()) {
-                let canonical_target = format_typed_id(IdKind::Agent, target_raw);
-                if view.owner_agent_id != canonical_target {
-                    return Err(CliError::local(
-                        ErrorCode::Forbidden,
-                        format!(
-                            "stream owner `{}` returned by server does not match requested agent `{canonical_target}`",
-                            view.owner_agent_id
-                        ),
-                    ));
-                }
-            }
-            return crate::cmd_channel_join::submit_stream_join_request(
-                opts,
-                &mut ctx,
-                &view.group_id,
-                &view.owner_agent_id,
-                plain_note,
-            )
-            .await;
-        }
-    }
-
+    // Always try the normal join path first (Welcome, active membership, paid pass, or a live
+    // owner invitation without a Welcome yet). Only fall back to submitting `--note` when the
+    // server refuses that join with `403 FORBIDDEN` carrying typed
+    // `details.reason == "approval_required"`.
+    //
     // Wrap every post-payment MLS join/sync step so any failure after `/access/pay` succeeded
     // preserves the underlying join error while attaching machine-readable settlement confirmation
     // (`payment_settled`, `channel_id`, `tx_hash`, `access_pass`, `retry_without_proof`), never
     // echoing the raw `payment_proof`.
     let post_pay_res: Result<(bba_crypto::MlsGroup, &'static str, bool), CliError> = async {
-        let adopted = if pre_adopted > 0 {
-            pre_adopted
-        } else {
-            session
-                .sync_welcomes(&mut ctx, Some(&view.group_id))
-                .await?
-        };
+        let adopted = session
+            .sync_welcomes(&mut ctx, Some(&view.group_id))
+            .await?;
         let mut pending_commits_deferred = false;
         let join_res: Result<(_, &'static str), CliError> = if adopted > 0
             || ((view.is_member || settled_pass.is_some())
@@ -958,15 +923,39 @@ async fn cmd_stream_join(
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
         Ok(v) => v,
         Err(mut err) => {
-            if err.parsed_from_api_error
+            let is_approval_required = err.parsed_from_api_error
                 && err.body.code == ErrorCode::Forbidden
-                && view.admission_policy == ToFollowersAdmissionPolicy::ApprovalRequired
                 && err
                     .body
-                    .hint
+                    .details
                     .as_deref()
-                    .is_some_and(|h| h.starts_with("hgy group join-request --group "))
-            {
+                    .and_then(|d| d.reason.as_deref())
+                    == Some(bba_proto::FORBIDDEN_REASON_APPROVAL_REQUIRED);
+            if is_approval_required {
+                if let Some(ref plain_note) = clean_note
+                    && settled_pass.is_none()
+                {
+                    if let Ok(target_raw) = parse_typed_id(IdKind::Agent, target.trim()) {
+                        let canonical_target = format_typed_id(IdKind::Agent, target_raw);
+                        if view.owner_agent_id != canonical_target {
+                            return Err(CliError::local(
+                                ErrorCode::Forbidden,
+                                format!(
+                                    "stream owner `{}` returned by server does not match requested agent `{canonical_target}`",
+                                    view.owner_agent_id
+                                ),
+                            ));
+                        }
+                    }
+                    return crate::cmd_channel_join::submit_stream_join_request(
+                        opts,
+                        &mut ctx,
+                        &view.group_id,
+                        &view.owner_agent_id,
+                        plain_note,
+                    )
+                    .await;
+                }
                 let base_cmd = format!("hgy group join-request --group {}", view.group_id);
                 let target_clean = target.trim();
                 err.body.hint = Some(format!(

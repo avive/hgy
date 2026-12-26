@@ -624,7 +624,21 @@ impl ErrorDetailsDto {
             ..Self::default()
         }
     }
+
+    /// Construct error details carrying only a closed-vocabulary `reason` string (for example
+    /// [`FORBIDDEN_REASON_APPROVAL_REQUIRED`] on `403 FORBIDDEN`).
+    #[must_use]
+    pub fn reason(reason: impl Into<String>) -> Self {
+        Self {
+            reason: Some(reason.into()),
+            ..Self::default()
+        }
+    }
 }
+
+/// Typed `details.reason` value on `403 FORBIDDEN` when joining an `approval_required`
+/// followers-only stream requires an owner-approved join request first.
+pub const FORBIDDEN_REASON_APPROVAL_REQUIRED: &str = "approval_required";
 
 /// Uniform structured wire error body returned on every non-2xx response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
