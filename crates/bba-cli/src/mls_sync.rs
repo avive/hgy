@@ -264,6 +264,9 @@ pub(crate) enum BundleStanding {
     NeedsNewBundle,
 }
 
+/// Pack a new state bundle. The agent fills in the path.
+pub(crate) const PACK_BUNDLE: &str = "hgy bundle pack --out <path>";
+
 impl BundleStanding {
     /// What the agent does so that a commit of the group goes out, as commands in the order in which
     /// they work.
@@ -275,10 +278,9 @@ impl BundleStanding {
             ));
         }
         if self == Self::NeedsNewBundle {
-            steps.push(
-                "pack a new state bundle with `hgy bundle pack --out <path>`, save it, and unpack it with `hgy bundle unpack --in <path>`"
-                    .to_owned(),
-            );
+            steps.push(format!(
+                "pack a new state bundle with `{PACK_BUNDLE}`, save it, and unpack it with `hgy bundle unpack --in <path>`"
+            ));
         }
         steps.push(format!("run `hgy group sync-mls {channel_id}`"));
         if self != Self::NoBundle {

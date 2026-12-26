@@ -16,7 +16,7 @@ use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::key_check::recipients::{check_agent, show_code_once};
 use crate::mls_statements::{ShownIn, StatementsCommit, print_change_waits};
-use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession};
+use crate::mls_sync::{BundleStanding, MAX_MLS_CONFLICT_RETRIES, MlsSession, PACK_BUNDLE};
 use bba_crypto::{
     AgentIdentity, GROUP_INVITE_SECRET_BYTES, GroupRoles, MAX_JOIN_RULE_LINKS, MlsParts,
     derive_group_link_keypair, encode_group_statements,
@@ -57,6 +57,23 @@ pub(crate) async fn send_with_statements<T>(
             Ok(answer) => return Ok((answer, Some(statements))),
             Err(err) if statements.number_was_taken(&err) => {}
             Err(err) => return Err(err),
+        }
+    }
+}
+
+/// What the agent does so that a signed change that still waits goes out.
+pub(crate) struct WaitsFor {
+    /// The command to run first.
+    pub(crate) command: String,
+    /// All steps in their order, when that command alone doesn't send the change.
+    pub(crate) steps: Option<String>,
+}
+
+impl From<String> for WaitsFor {
+    fn from(command: String) -> Self {
+        Self {
+            command,
+            steps: None,
         }
     }
 }
@@ -285,8 +302,8 @@ impl SettingsStatements {
     /// Bring the signed statements into force, now that the server has the setting. The command has
     /// its result already. So nothing here fails it, and a line says what the change waits for.
     ///
-    /// The command that sends the change, when it still waits.
-    pub(crate) async fn commit(mut self, ctx: &mut Ctx<'_>) -> Option<String> {
+    /// What sends the change, when it still waits.
+    pub(crate) async fn commit(mut self, ctx: &mut Ctx<'_>) -> Option<WaitsFor> {
         self.show_codes_of_new_admins(ctx).await;
         if self.signed.parts().is_empty() {
             return None;
@@ -299,25 +316,36 @@ impl SettingsStatements {
                 "This device is not in the encrypted group yet. `{sync}` lets it in and sends the change."
             );
             print_change_waits(group, &next);
-            return Some(sync);
+            return Some(sync.into());
         }
         let committed = self.commit_signed(ctx).await;
         let group = &self.channel_id;
         let read = self.shown_in.read_command(group);
-        let (next, command) = match committed {
+        let (next, waits_for) = match committed {
             Ok(Some(StatementsCommit::InForce)) => return None,
             Ok(Some(StatementsCommit::LeftForUnread)) => (
                 format!(
                     "This group has unread messages, and a commit now would make them unreadable. Read them with `{read}`. That sends the change too."
                 ),
-                read,
+                read.into(),
             ),
             Ok(None) => {
-                let next = match self.session.bundle_standing(group).await {
-                    Ok(bundle) => bundle.steps_to_commit(group, false),
-                    Err(err) => err.body.message,
-                };
-                (next, format!("hgy group sync-mls {group}"))
+                let sync = format!("hgy group sync-mls {group}");
+                match self.session.bundle_standing(group).await {
+                    Ok(bundle) => {
+                        let steps = bundle.steps_to_commit(group, false);
+                        let waits_for = if bundle == BundleStanding::NeedsNewBundle {
+                            WaitsFor {
+                                command: PACK_BUNDLE.to_owned(),
+                                steps: Some(steps.clone()),
+                            }
+                        } else {
+                            sync.into()
+                        };
+                        (steps, waits_for)
+                    }
+                    Err(err) => (err.body.message, sync.into()),
+                }
             }
             Err(err) => (
                 format!(
@@ -325,11 +353,11 @@ impl SettingsStatements {
                     err.body.code.wire_name(),
                     err.body.message
                 ),
-                read,
+                read.into(),
             ),
         };
         print_change_waits(group, &next);
-        Some(command)
+        Some(waits_for)
     }
 
     /// `None` on a device that packs its state into a bundle after each commit: there only a command

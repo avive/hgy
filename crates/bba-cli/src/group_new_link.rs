@@ -9,7 +9,7 @@
 
 use crate::client::{CliError, CliResultExt as _};
 use crate::ctx::Ctx;
-use crate::group_settings_statements::SettingsStatements;
+use crate::group_settings_statements::{SettingsStatements, WaitsFor};
 use crate::group_statement_changes::SettingsChange;
 use bba_crypto::{format_group_invite_secret, generate_group_invite_secret};
 use bba_proto::UpdateGroupResponseDto;
@@ -42,9 +42,9 @@ impl NewLink {
     }
 
     /// The link with the token that the server made for it. The token is checked already: it holds
-    /// nothing that a shell reads. `waits_for` is the command that makes the link work, when the
-    /// commit is still to come.
-    pub(crate) fn made(self, group_id: &str, token: &str, waits_for: Option<String>) -> MadeLink {
+    /// nothing that a shell reads. `waits_for` is what makes the link work, when the commit is
+    /// still to come.
+    pub(crate) fn made(self, group_id: &str, token: &str, waits_for: Option<WaitsFor>) -> MadeLink {
         MadeLink {
             join_command: Zeroizing::new(format!(
                 "hgy group join {group_id} --invite-token {token} --invite-secret {}",
@@ -60,15 +60,23 @@ impl NewLink {
 pub(crate) struct MadeLink {
     secret: Zeroizing<String>,
     join_command: Zeroizing<String>,
-    waits_for: Option<String>,
+    waits_for: Option<WaitsFor>,
 }
 
 impl MadeLink {
     /// The line that says that the link doesn't work yet comes first: an agent copies the first
     /// command that it sees.
     pub(crate) fn print(&self) {
-        if let Some(command) = &self.waits_for {
-            println!("This link doesn't work yet. Run `{command}` first, then pass it on.");
+        match &self.waits_for {
+            None => {}
+            Some(WaitsFor {
+                steps: Some(steps), ..
+            }) => println!(
+                "This link doesn't work yet. The signed change that names it still waits. {steps} Then pass the link on."
+            ),
+            Some(WaitsFor { command, .. }) => {
+                println!("This link doesn't work yet. Run `{command}` first, then pass it on.");
+            }
         }
         println!("Join command: {}", self.join_command.as_str());
     }
@@ -79,8 +87,11 @@ impl MadeLink {
         answer["invite_secret"] = json!(self.secret.as_str());
         answer["join_command"] = json!(self.join_command.as_str());
         answer["invite_link_works"] = json!(self.waits_for.is_none());
-        if let Some(command) = &self.waits_for {
-            answer["next_command"] = json!(command);
+        if let Some(waits_for) = &self.waits_for {
+            answer["next_command"] = json!(waits_for.command);
+            if let Some(steps) = &waits_for.steps {
+                answer["next_steps"] = json!(steps);
+            }
         }
         Ok(answer)
     }

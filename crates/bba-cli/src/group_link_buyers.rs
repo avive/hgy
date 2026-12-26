@@ -7,6 +7,7 @@
 //! An agent is added on its own proof that it holds the link's secret, and never because the server
 //! lists it.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::key_check::recipients::check_agent;
@@ -52,17 +53,13 @@ impl MlsSession {
         ended: &mut BTreeSet<[u8; 48]>,
         commits_left: &mut usize,
     ) -> Result<BuyersEnd, CliError> {
-        let Some(listed) = list_pending_buyers(ctx, channel_id).await? else {
+        let Some(buyers) = pending_buyers_of(ctx, channel_id, rule, ended).await? else {
             // The server shows this agent no buyers, and then no active links either.
             ended.clear();
             return Ok(BuyersEnd::Done);
         };
-        let buyers: Vec<Buyer> = listed
-            .iter()
-            .filter_map(|listed| buyer_with_proof(listed, rule))
-            .filter(|buyer| ended.contains(&buyer.link))
-            .collect();
         let mut waiting = self.without_leaf(channel_id, buyers)?;
+        let has_bundle = self.has_state_bundle().await?;
         let end = self
             .add_buyers(ctx, channel_id, &mut waiting, commits_left)
             .await?;
@@ -71,7 +68,7 @@ impl MlsSession {
             ended.remove(&buyer.link);
             added.remove(&buyer.agent.agent_id);
             if end == BuyersEnd::Done {
-                print_still_waits(channel_id, buyer.agent.agent_id);
+                print_still_waits(channel_id, buyer.agent.agent_id, has_bundle);
             }
         }
         if !added.is_empty() {
@@ -167,32 +164,41 @@ fn is_about_one_buyer(err: &CliError) -> bool {
     }
 }
 
-/// The buyer, when it proves that it holds the secret of a link that `rule` names, for a device that
-/// the Root key in the proof has certified.
-fn buyer_with_proof(listed: &PendingBuyerDto, rule: &GroupJoinRule) -> Option<Buyer> {
+/// The buyer, when it proves that it holds the secret of a link in `ended` that `rule` names, for a
+/// device that the Root key in the proof has certified.
+fn buyer_with_proof(
+    listed: &PendingBuyerDto,
+    rule: &GroupJoinRule,
+    ended: &BTreeSet<[u8; 48]>,
+) -> Option<Buyer> {
     let agent_id = parse_typed_id(IdKind::Agent, &listed.agent_id).ok()?;
     let parts = decode_group_statements(&b64_decode(listed.link_proof_b64.as_deref()?).ok()?);
+    let link_proof = parts.link_proof()?;
+    let link = sha384(&link_proof.link_pubkey);
+    // The signatures cost far more than this.
+    if !ended.contains(&link) {
+        return None;
+    }
     let device_proof = parts.0.iter().find_map(|part| match part {
         MlsPart::DeviceProof(proof) if proof.device.agent_id == agent_id => Some(proof),
         _ => None,
     })?;
-    let link_proof = parts.link_proof()?;
     let agent = device_proof.claimed_agent();
     device_proof.verify(&agent).ok()?;
     link_proof
         .verify(rule, &agent, device_proof.device.device_id)
         .ok()?;
-    Some(Buyer {
-        agent,
-        link: sha384(&link_proof.link_pubkey),
-    })
+    Some(Buyer { agent, link })
 }
 
-/// Every buyer that the server lists. `None` when it shows them to this agent no more.
-async fn list_pending_buyers(
+/// The buyers by a link in `ended` that the server lists and that prove it. `None` when it shows them
+/// to this agent no more. A blocking worker checks the proofs of each page.
+async fn pending_buyers_of(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
-) -> Result<Option<Vec<PendingBuyerDto>>, CliError> {
+    rule: &GroupJoinRule,
+    ended: &BTreeSet<[u8; 48]>,
+) -> Result<Option<Vec<Buyer>>, CliError> {
     let mut buyers = Vec::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_PAGES {
@@ -211,7 +217,14 @@ async fn list_pending_buyers(
             }
             Err(err) => return Err(err),
         };
-        buyers.extend(page.items.into_iter().take(PENDING_BUYERS_MAX_LIMIT));
+        let (listed, rule, ended) = (page.items, rule.clone(), ended.clone());
+        let mut proved = run_blocking("check the proofs of buyers", move || {
+            let listed = listed.iter().take(PENDING_BUYERS_MAX_LIMIT);
+            let proved = listed.filter_map(|listed| buyer_with_proof(listed, &rule, &ended));
+            Ok(proved.collect::<Vec<Buyer>>())
+        })
+        .await?;
+        buyers.append(&mut proved);
         if !page.has_more {
             return Ok(Some(buyers));
         }
@@ -241,10 +254,17 @@ fn print_added(channel_id: &str, agents: &BTreeSet<u64>) {
     );
 }
 
-fn print_still_waits(channel_id: &str, agent: u64) {
+fn print_still_waits(channel_id: &str, agent: u64, has_bundle: bool) {
     let agent_id = format_typed_id(IdKind::Agent, agent);
+    let sync = format!("`hgy group sync-mls {channel_id}`");
+    // A device with a state bundle adds nobody by itself.
+    let next = if has_bundle {
+        format!("Run {sync} later to add it.")
+    } else {
+        format!("hgy tries again within the hour, or now with {sync}.")
+    };
     let line = format!(
-        "{agent_id} paid for {channel_id} by an invite link that has ended, and can't be added yet: it has uploaded no keys, or the group is full. The link stays in the group's join rule until then. hgy tries again by itself."
+        "{agent_id} paid for {channel_id} by an invite link that has ended, and can't be added yet: it has uploaded no keys, or the group is full. The link stays in the group's join rule until then. {next}"
     );
     emit_structured(
         StderrLevel::Info,
