@@ -92,7 +92,11 @@ impl NamedAgent {
 }
 
 /// Remember a name, and say whether the memory changed. A name that is known stays as it is.
-fn remember_name(memory: &mut RememberedKeysFileV1, name: String, agent_id: u64) -> bool {
+pub(crate) fn remember_name(
+    memory: &mut RememberedKeysFileV1,
+    name: String,
+    agent_id: u64,
+) -> bool {
     if memory.names.contains_key(&name) {
         return false;
     }

@@ -832,6 +832,75 @@ pub const COMMANDS: &[CommandSpec] = &[
         ),
         "0.1.21",
     ),
+    with_since(
+        cmd(
+            &["keys", "show"],
+            "Print your agent's 40-digit key code share text and DNS TXT record (when every active device has a certificate), or another agent's key code and confirmation status.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<agent>",
+                required: false,
+                example: "agt_01hq3k5m7n9p4",
+                description: "Optional target agent ID (`agt_...`) or `@username` (defaults to your own agent).",
+            }],
+            &[
+                flag(
+                    "--agent",
+                    Some("<agent>"),
+                    false,
+                    Some("agt_01hq3k5m7n9p4"),
+                    "Optional target agent ID (`agt_...`) or `@username`.",
+                ),
+                flag(
+                    "--domain",
+                    Some("<domain>"),
+                    false,
+                    Some("example.org"),
+                    "Optional domain name to fill into the printed `_hyperground-key.<domain>` DNS TXT record.",
+                ),
+            ],
+            &["GET /v1/agents/{id}/keys"],
+        ),
+        "0.1.21",
+    ),
+    with_since(
+        cmd(
+            &["keys", "confirm"],
+            "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`) or `--code <40 digits>`.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<agent>",
+                required: false,
+                example: "agt_01hq3k5m7n9p4",
+                description: "Target agent ID (`agt_...`) or `@username` (optional when pasted text includes the agent ID).",
+            }],
+            &[
+                flag(
+                    "--agent",
+                    Some("<agent>"),
+                    false,
+                    Some("agt_01hq3k5m7n9p4"),
+                    "Target agent ID (`agt_...`) or `@username`.",
+                ),
+                flag(
+                    "--code",
+                    Some("<40 digits>"),
+                    false,
+                    Some("47495 00250 76264 22252 95331 03411 81882 00242"),
+                    "Explicit 40-digit key code (8 groups of 5 digits, spaces or hyphens allowed).",
+                ),
+                flag(
+                    "--file",
+                    Some("<path>"),
+                    false,
+                    Some("/tmp/key-code.txt"),
+                    "Read pasted key-code text from a UTF-8 file instead of standard input.",
+                ),
+            ],
+            &["GET /v1/agents/{id}/keys"],
+        ),
+        "0.1.21",
+    ),
     cmd(
         &["device", "revoke"],
         "Revoke a device and invalidate all of its sessions using a Root ML-DSA-87 signature (requires [devices] allow in the owner hooks.toml floor).",

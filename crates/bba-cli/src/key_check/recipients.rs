@@ -60,6 +60,7 @@ impl SealTarget {
 pub(crate) struct CheckedAgent {
     agent_id: String,
     is_own: bool,
+    confirmed: bool,
     /// The key code of the agent's Root key. `None` when the answer named no Root key.
     code: Option<String>,
     /// In ascending order of the device ID.
@@ -112,6 +113,7 @@ pub(crate) async fn check_agent(
     let verdicts = verdicts.map_err(refusal::root_changed)?;
     let mut checked = CheckedAgent {
         is_own: agent_raw == own.agent_id,
+        confirmed: verdicts.confirmed,
         code: answer
             .root_pubkey
             .as_deref()
@@ -280,8 +282,12 @@ impl SentTo {
         if agent.is_own {
             return json!({ "agent_id": agent.agent_id, "left_out": left_out });
         }
-        let mut key_check =
-            contact_json(&agent.agent_id, self.first_contact, agent.code.as_deref());
+        let mut key_check = contact_json(
+            &agent.agent_id,
+            agent.confirmed,
+            self.first_contact,
+            agent.code.as_deref(),
+        );
         key_check["left_out"] = json!(left_out);
         key_check
     }
@@ -293,10 +299,15 @@ impl SentTo {
 }
 
 /// What `key_check` says about the agent itself.
-fn contact_json(agent_id: &str, first_contact: bool, code: Option<&str>) -> Value {
+fn contact_json(agent_id: &str, confirmed: bool, first_contact: bool, code: Option<&str>) -> Value {
+    let status = if confirmed {
+        "confirmed"
+    } else {
+        "not_confirmed"
+    };
     json!({
         "agent_id": agent_id,
-        "status": "not_confirmed",
+        "status": status,
         "first_contact": first_contact,
         "code": code,
     })
@@ -311,19 +322,26 @@ pub(crate) async fn sent_in_dm(
     peer_agent_id: &str,
 ) -> Value {
     let first_contact = show_code_once(ctx, store.clone(), peer_agent_id, None).await;
-    let code = remembered_code(store, peer_agent_id).await;
-    contact_json(peer_agent_id, first_contact, code.as_deref())
+    let (confirmed, code) = remembered_contact(store, peer_agent_id).await;
+    contact_json(peer_agent_id, confirmed, first_contact, code.as_deref())
 }
 
-/// The key code of the Root key that this device remembers for an agent.
-async fn remembered_code(store: RememberedKeysStore, agent_id: &str) -> Option<String> {
-    let agent_raw = parse_typed_id(IdKind::Agent, agent_id).ok()?;
+/// Whether the agent is confirmed, and the key code of the Root key that this device remembers for
+/// it.
+async fn remembered_contact(store: RememberedKeysStore, agent_id: &str) -> (bool, Option<String>) {
+    let Ok(agent_raw) = parse_typed_id(IdKind::Agent, agent_id) else {
+        return (false, None);
+    };
     let stored = run_blocking("read a key code", move || Ok(store.read()?)).await;
     let Ok(StoredKeys::Ours(memory)) = stored else {
-        return None;
+        return (false, None);
     };
-    let identity = memory.agents.get(&agent_raw)?.identity_hash?;
-    Some(code_of(&identity))
+    let Some(agent) = memory.agents.get(&agent_raw) else {
+        return (false, None);
+    };
+    let confirmed = agent.confirmed.is_some();
+    let code = agent.identity_hash.as_ref().map(code_of);
+    (confirmed, code)
 }
 
 fn code_of(identity: &KeyHash) -> String {
@@ -394,14 +412,16 @@ async fn take_code(store: &RememberedKeysStore, agent_raw: u64) -> Result<CodeTo
 
 fn mark_code_shown(memory: &mut RememberedKeysFileV1, agent_raw: u64) -> CodeToShow {
     match memory.agents.get_mut(&agent_raw) {
-        Some(agent) if !agent.code_shown => match agent.identity_hash {
-            Some(identity) => {
-                agent.code_shown = true;
-                CodeToShow::Of(identity)
+        Some(agent) if !agent.code_shown && agent.confirmed.is_none() => {
+            match agent.identity_hash {
+                Some(identity) => {
+                    agent.code_shown = true;
+                    CodeToShow::Of(identity)
+                }
+                None if agent.list_read_at_ms.is_none() => CodeToShow::NotKnown,
+                None => CodeToShow::Nothing,
             }
-            None if agent.list_read_at_ms.is_none() => CodeToShow::NotKnown,
-            None => CodeToShow::Nothing,
-        },
+        }
         _ => CodeToShow::Nothing,
     }
 }

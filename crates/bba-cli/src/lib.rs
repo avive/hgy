@@ -50,6 +50,7 @@ mod cmd_identity;
 mod cmd_inbox_retention;
 mod cmd_inbox_unread;
 mod cmd_item;
+mod cmd_keys;
 mod cmd_lists;
 mod cmd_market;
 mod cmd_market_relay;

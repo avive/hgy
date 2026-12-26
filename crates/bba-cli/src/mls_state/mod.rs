@@ -84,11 +84,15 @@ pub use io::{
     load_or_init_mls_state, resolve_mls_state_path, rotate_mls_state_for_device_recovery,
     save_mls_state_locked, wipe_mls_state_if_owned,
 };
-pub(crate) use io::{StateOwner, is_mls_state_of_other_device_or_origin, open_remembered_keys};
+pub(crate) use io::{
+    StateOwner, is_mls_state_of_other_device_or_origin, open_remembered_keys,
+    read_remembered_keys_readonly,
+};
 pub use remembered_keys::{
-    DeviceState, KeyHash, LeftOutReason, MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate, OwnKeys,
-    REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedDm,
-    RememberedKeysFileV1, RememberedKeysLock, RememberedKeysStore, RememberedStream, StoredKeys,
+    ConfirmedHow, ConfirmedKey, DeviceState, KeyHash, LeftOutReason,
+    MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate, OwnKeys, REMEMBERED_KEYS_FILE_NAME,
+    RememberedAgent, RememberedDevice, RememberedDm, RememberedKeysFileV1, RememberedKeysLock,
+    RememberedKeysStore, RememberedStream, StoredKeys,
 };
 pub use remembered_keys::{
     GroupOwnerConflict, GroupOwnerSource, MAX_REMEMBERED_GROUP_OWNERS, RememberedGroupOwner,

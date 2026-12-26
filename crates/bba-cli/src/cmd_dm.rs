@@ -843,6 +843,14 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         cur_before = Some(nc.clone());
     }
 
+    // Read confirmation status before `changed_dms` so an unreadable or damaged
+    // `remembered-keys.enc` is reported as unavailable (status omitted) rather than freshly
+    // replaced with an empty file and mislabeled `not_confirmed`.
+    let confirmed_agents = if !all_dms.is_empty() {
+        crate::cmd_keys::read_confirmed_agent_ids(ctx.opts, &ctx.ks, ctx.passphrase).await
+    } else {
+        Some(std::collections::HashSet::new())
+    };
     let shown = all_dms
         .iter()
         .filter_map(|(dm, _, _)| shown_dm(dm).ok())
@@ -878,15 +886,43 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     )
     .ok()
     .unwrap_or_default();
+    let own_agent_raw = ctx
+        .ks
+        .agent_id
+        .as_deref()
+        .and_then(|id| parse_typed_id(IdKind::Agent, id).ok());
+    let dm_peer_confirmed = |dm: &DmViewDto| -> Option<bool> {
+        let set = confirmed_agents.as_ref()?;
+        let own = own_agent_raw?;
+        let init_raw = parse_typed_id(IdKind::Agent, &dm.initiator_agent_id).ok()?;
+        let recip_raw = parse_typed_id(IdKind::Agent, &dm.recipient_agent_id).ok()?;
+        let peer = if init_raw == own { recip_raw } else { init_raw };
+        Some(set.contains(&peer))
+    };
     if opts.json_output {
         let mut out_items: Vec<(Option<u64>, Value)> = Vec::with_capacity(all_dms.len());
         for (dm, is_archived, is_muted) in all_dms {
+            let is_confirmed = dm_peer_confirmed(&dm);
             let dm = frame_dm_view(dm, opts.unsafe_raw)?;
             let mut val = serde_json::to_value(&dm).unwrap_or_else(|_| json!({}));
-            if changed.contains(&dm.dm_id)
-                && let Some(obj) = val.as_object_mut()
-            {
-                obj.insert("key_check".to_string(), refusal::agent_changed_json());
+            if let Some(obj) = val.as_object_mut() {
+                let status = is_confirmed.map(|c| if c { "confirmed" } else { "not_confirmed" });
+                match (changed.contains(&dm.dm_id), status) {
+                    (true, Some(status)) => {
+                        let mut kc = refusal::agent_changed_json();
+                        if let Some(kc_obj) = kc.as_object_mut() {
+                            kc_obj.insert("status".to_string(), Value::String(status.to_string()));
+                        }
+                        obj.insert("key_check".to_string(), kc);
+                    }
+                    (true, None) => {
+                        obj.insert("key_check".to_string(), refusal::agent_changed_json());
+                    }
+                    (false, Some(status)) => {
+                        obj.insert("key_check".to_string(), json!({ "status": status }));
+                    }
+                    (false, None) => {}
+                }
             }
             if (is_archived || is_muted)
                 && let Some(obj) = val.as_object_mut()
@@ -1118,6 +1154,11 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         (true, false) => h.lit(" | archived"),
                         (false, true) => h.lit(" | muted"),
                         (false, false) => h.lit(""),
+                    };
+                    match dm_peer_confirmed(dm) {
+                        Some(true) => h.lit(" | confirmed"),
+                        Some(false) => h.lit(" | not confirmed"),
+                        None => h.lit(""),
                     };
                     h.lit(" | updated=").ts(dm.updated_at_ms).finish();
                 }

@@ -139,3 +139,73 @@ fn another_root_key_is_refused_and_changes_nothing() {
     assert_eq!(changed.since_day, Some(before.agents[&2].since_day));
     assert_eq!(memory.file, before);
 }
+
+#[test]
+fn confirming_an_agent_drops_known_devices_keeps_revoked_and_survives_the_agent_cap() {
+    let bob = TestAgent::new(2);
+    let (certified_dev, known_dev, revoked_dev) =
+        (TestDevice::new(), TestDevice::new(), TestDevice::new());
+    let mut memory = Memory::new();
+
+    // First look: certified_dev (Certified), known_dev (Known), revoked_dev (signed Revoked).
+    let list = bob.full_list(vec![
+        certified_dev.certified(10, &bob),
+        known_dev.active(11),
+        revoked_dev.revoked(12, 1_000, Some(bob.revoke(12, 1_000))),
+    ]);
+    let initial = memory.see(&list).expect("first look");
+    assert_eq!(initial.devices[&10], Accepted(Certified));
+    assert_eq!(initial.devices[&11], Accepted(Known));
+    assert!(matches!(
+        initial.devices[&12],
+        bba_cli::key_check::judge::LeafVerdict::Revoked { signed: true, .. }
+    ));
+
+    // Confirm Bob: Known device 11 is removed, Certified 10 and Revoked 12 stay.
+    let own = bba_cli::key_check::judge::OwnDevice {
+        agent_id: 1,
+        device_id: 1,
+    };
+    let bob_hash = KeyHash::of_identity(2, bob.root.public_key_bytes());
+    let changed = bba_cli::key_check::judge::confirm_agent(
+        &mut memory.file,
+        own,
+        2,
+        bob_hash,
+        bba_cli::mls_state::ConfirmedHow::Code,
+        2_000,
+    );
+    assert!(changed);
+    let bob_entry = &memory.file.agents[&2];
+    assert!(bob_entry.confirmed.is_some());
+    assert!(bob_entry.seen_here);
+    assert!(bob_entry.devices.contains_key(&10));
+    assert!(!bob_entry.devices.contains_key(&11));
+    assert!(bob_entry.devices.contains_key(&12));
+
+    // Re-checking the same list refuses uncertified device 11 with NoCertificate.
+    let after = memory.see(&list).expect("after confirm");
+    assert!(after.confirmed);
+    assert_eq!(after.devices[&10], Accepted(Certified));
+    assert_eq!(after.devices[&11], Refused(NoCertificate));
+    assert!(!after.seal_to.contains(&11));
+
+    // Filling above MAX_REMEMBERED_AGENTS never forgets confirmed Bob (even with the oldest seen_day).
+    memory.file.agents.get_mut(&2).expect("bob").seen_day = 0;
+    let filler_root = bob.root.public_key_bytes().to_vec();
+    let filler_dev = certified_dev.active(1);
+    let filler_count = bba_cli::key_check::judge::MAX_REMEMBERED_AGENTS + 5;
+    for id in 100..(100 + filler_count as u64) {
+        let ans = bba_cli::key_check::judge::KeysAnswer {
+            agent_id: id,
+            root_pubkey: Some(filler_root.clone()),
+            full_list: false,
+            devices: vec![filler_dev.clone()],
+        };
+        let _ = bba_cli::key_check::judge::judge(&mut memory.file, own, &ans, 86_400_000 * 5);
+    }
+    assert!(
+        memory.file.agents.contains_key(&2),
+        "confirmed agent must never be evicted above MAX_REMEMBERED_AGENTS"
+    );
+}

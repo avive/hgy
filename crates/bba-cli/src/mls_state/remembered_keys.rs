@@ -136,6 +136,23 @@ pub struct OwnCertificate {
     pub on_server: bool,
 }
 
+/// How an agent's Root key was confirmed out of band.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfirmedHow {
+    /// Confirmed by comparing the 40-digit key code (`hgy keys confirm`).
+    Code,
+    /// Confirmed through DNS TXT records (`hgy keys confirm --domain`).
+    Domain(String),
+}
+
+/// Out-of-band confirmation record for an agent's remembered Root key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmedKey {
+    pub how: ConfirmedHow,
+    /// UTC day counted from 1 January 1970.
+    pub day: u32,
+}
+
 /// What this device remembers of one agent. Days are counted from 1 January 1970, UTC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RememberedAgent {
@@ -157,6 +174,9 @@ pub struct RememberedAgent {
     pub list_read_at_ms: Option<u64>,
     /// By device ID.
     pub devices: BTreeMap<u64, RememberedDevice>,
+    /// Set once the agent's Root key has been confirmed out of band. Confirmed agents accept only
+    /// certified devices (no `Known` keys) and are never forgotten above the agent cap.
+    pub confirmed: Option<ConfirmedKey>,
 }
 
 /// One device of an agent. The keys of an entry never change: a device keeps its keys for life.

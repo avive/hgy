@@ -21,7 +21,8 @@ use crate::mls_state::{
     MlsGroupStore, MlsStateError, MlsStateLock, PendingCommitReplayPayload,
     PendingKeyPackagesUploadV1, PendingLocalMlsCommit, RememberedKeysFileV1, RememberedKeysStore,
     StateOwner, acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
-    load_or_init_mls_state, open_remembered_keys, resolve_mls_state_path, save_mls_state_locked,
+    load_or_init_mls_state, open_remembered_keys, read_remembered_keys_readonly,
+    resolve_mls_state_path, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
@@ -1457,6 +1458,35 @@ impl MlsSession {
                 session.save_core_only(&params.passphrase)?;
             }
             Ok(session.remembered_keys.clone())
+        })
+        .await
+    }
+
+    /// Read this device's file of remembered keys without taking `.bba-mls-state.lock` and without
+    /// creating or repairing any file. Returns `Ok(None)` only when neither `mls-state.enc` nor
+    /// `remembered-keys.enc` exists yet, and `Err` when an existing file cannot be read.
+    pub(crate) async fn read_remembered_keys_if_exists(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+    ) -> Result<Option<RememberedKeysFileV1>, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("read remembered keys", move || {
+            let (Some(agent_id), Some(device_id)) = (&params.ks.agent_id, &params.ks.device_id)
+            else {
+                return Err(keystore_err(
+                    "missing agent_id or device_id in keystore; complete signup first",
+                ));
+            };
+            let owner = StateOwner {
+                explicit_path: params.mls_state_path.as_deref(),
+                keystore_path: &params.keystore_path,
+                passphrase: &params.passphrase,
+                agent_id,
+                device_id,
+                origin: &expected_origin(&params.ks, &params.server_url),
+            };
+            Ok(read_remembered_keys_readonly(&owner)?)
         })
         .await
     }

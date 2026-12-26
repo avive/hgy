@@ -1577,6 +1577,7 @@ fn dispatch_async_subcommand<'a>(
         "signup" => box_cmd_future(|| cmd_signup(opts, parser)),
         "verify" => box_cmd_future(|| cmd_verify(opts, parser)),
         "device" => box_cmd_future(|| cmd_device::cmd_device(opts, parser)),
+        "keys" => box_cmd_future(|| crate::cmd_keys::cmd_keys(opts, parser)),
         "profile" => box_cmd_future(|| cmd_profile::cmd_profile(opts, parser)),
         "standing" => box_cmd_future(|| cmd_standing::cmd_standing(opts, parser, "standing")),
         "whoami" | "me" => box_cmd_future(|| cmd_standing::cmd_standing(opts, parser, "whoami")),

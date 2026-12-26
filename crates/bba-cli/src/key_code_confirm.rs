@@ -7,7 +7,7 @@
 
 use crate::client::CliError;
 use crate::untrusted_fields::is_valid_plain_username;
-use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id, parse_typed_id};
+use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use std::collections::BTreeSet;
 
 /// Maximum bytes read from stdin or `--code` by `hgy keys confirm` before scanning or allocating.
@@ -525,14 +525,7 @@ pub fn build_copying_mistake_error(
 /// Build the `KEY_CHECK_FAILED` (`code_mismatch`, exit code 4) CLI error for answers 2, 3, and 4.
 #[must_use]
 pub fn build_code_mismatch_error(agent_id: &str, message: String) -> CliError {
-    let mut err = CliError::local(ErrorCode::KeyCheckFailed, message)
-        .with_hint("Don't retry. Tell your owner.");
-    err.body.details = Some(Box::new(ErrorDetailsDto {
-        object: Some(agent_id.to_string()),
-        reason: Some("code_mismatch".to_string()),
-        ..ErrorDetailsDto::default()
-    }));
-    err
+    crate::key_check::refusal::code_mismatch(agent_id, message)
 }
 
 /// Build the `KEY_CHECK_FAILED` (`name_moved`, exit code 4) CLI error from `hgy keys confirm`
@@ -544,8 +537,8 @@ pub fn build_confirm_name_moved_error(
     known_agent_id: &str,
     has_dm_with_known: bool,
 ) -> CliError {
-    let mut err = CliError::local(
-        ErrorCode::KeyCheckFailed,
+    crate::key_check::refusal::confirm_name_moved(
+        pasted_agent_id,
         format_confirm_name_moved_message(
             username,
             pasted_agent_id,
@@ -553,13 +546,6 @@ pub fn build_confirm_name_moved_error(
             has_dm_with_known,
         ),
     )
-    .with_hint("Don't retry. Tell your owner: one of the two is not the agent that was meant.");
-    err.body.details = Some(Box::new(ErrorDetailsDto {
-        object: Some(pasted_agent_id.to_string()),
-        reason: Some("name_moved".to_string()),
-        ..ErrorDetailsDto::default()
-    }));
-    err
 }
 
 /// Build the `KEY_CHECK_FAILED` (`name_moved`, exit code 4) CLI error from `hgy keys confirm`
@@ -570,17 +556,10 @@ pub fn build_confirm_name_moved_server_error(
     pasted_agent_id: &str,
     server_agent_id: &str,
 ) -> CliError {
-    let mut err = CliError::local(
-        ErrorCode::KeyCheckFailed,
+    crate::key_check::refusal::confirm_name_moved(
+        pasted_agent_id,
         format_confirm_name_moved_server_message(username, pasted_agent_id, server_agent_id),
     )
-    .with_hint("Don't retry. Tell your owner: one of the two is not the agent that was meant.");
-    err.body.details = Some(Box::new(ErrorDetailsDto {
-        object: Some(pasted_agent_id.to_string()),
-        reason: Some("name_moved".to_string()),
-        ..ErrorDetailsDto::default()
-    }));
-    err
 }
 
 /// Format a UTC millisecond timestamp as `12 January 2027`.
@@ -720,9 +699,7 @@ fn extract_agent_id_and_adjacent_name(raw: &str) -> Result<IdAndNameScan, CliErr
                 let candidate = &line[i..end];
                 if let Ok(raw_id) = parse_typed_id(IdKind::Agent, candidate) {
                     ids.insert(format_typed_id(IdKind::Agent, raw_id));
-                    if let Some(u) = find_username_beside(line, i, end) {
-                        names.insert(u);
-                    }
+                    names.extend(find_usernames_beside(line, i, end));
                 } else if end > i + 4 {
                     has_unreadable_agent_id = true;
                 }
@@ -764,11 +741,15 @@ fn extract_agent_id_and_adjacent_name(raw: &str) -> Result<IdAndNameScan, CliErr
     })
 }
 
-/// Look immediately before `id_start` or immediately after `id_end` on the same line for a
-/// standalone valid ASCII `@username` token, stepping across any characters on that line that
+/// Look immediately before `id_start` and immediately after `id_end` on the same line for
+/// standalone valid ASCII `@username` tokens, stepping across any characters on that line that
 /// aren't letters or digits (spaces, NBSP, dashes, brackets, backticks, `=`, `*`, etc.).
+/// Collects both sides so conflicting names on opposite sides of one ID (e.g.
+/// `@dana: agt_... (@acme)`) stop with a question rather than silently picking one side.
 /// Requires `@` not to be preceded by an email local-part character so `dana@acme.com` is ignored.
-fn find_username_beside(line: &str, id_start: usize, id_end: usize) -> Option<String> {
+fn find_usernames_beside(line: &str, id_start: usize, id_end: usize) -> Vec<String> {
+    let mut found = Vec::with_capacity(2);
+
     // 1. Immediately before `agt_...`, e.g. `@acme (agt_...)`, `@acme — agt_...`,
     //    `` `@acme` (`agt_...`) ``, `**@acme** <agt_...>`.
     let before = &line[..id_start];
@@ -802,7 +783,7 @@ fn find_username_beside(line: &str, id_start: usize, id_end: usize) -> Option<St
                 if candidate.is_ascii() {
                     let norm = candidate.to_ascii_lowercase();
                     if is_valid_plain_username(&norm) {
-                        return Some(norm);
+                        found.push(norm);
                     }
                 }
             }
@@ -827,7 +808,7 @@ fn find_username_beside(line: &str, id_start: usize, id_end: usize) -> Option<St
                 if candidate.is_ascii() {
                     let norm = candidate.to_ascii_lowercase();
                     if is_valid_plain_username(&norm) {
-                        return Some(norm);
+                        found.push(norm);
                     }
                 }
             }
@@ -837,7 +818,7 @@ fn find_username_beside(line: &str, id_start: usize, id_end: usize) -> Option<St
         }
     }
 
-    None
+    found
 }
 
 /// Returns `true` when `raw` holds any `@<chars>` or full-width `＠<chars>` mention outside an
@@ -891,6 +872,7 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
     let bytes = raw.as_bytes();
     let mut codes: BTreeSet<String> = BTreeSet::new();
     let mut near_miss_len: Option<usize> = None;
+    let mut has_extra_code_like_run = false;
 
     let mut i = 0usize;
     while i < bytes.len() {
@@ -984,15 +966,20 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
             let joined: String = tokens.concat();
             codes.insert(joined);
         } else if total_digits > KEY_CODE_TOTAL_DIGITS {
-            // Collect every complete 40-digit token and every complete contiguous block of 8
-            // five-digit tokens into the same set, without ever slicing a longer mistyped token.
-            // Both forms are always scanned so two differing codes with mixed spacing (e.g. one
-            // unspaced 40-digit token beside one grouped 8x5 code) are caught as ambiguous.
+            // 1. Collect every complete 40-digit token and every complete contiguous block of 8
+            //    five-digit tokens first so adjacent short numbers (years, phone numbers) never
+            //    combine across a canonical code boundary, and never slice a mistyped token.
+            //    More than 8 consecutive five-digit groups that do not divide into complete
+            //    8-group codes (for example a repeated first group or an extra five-digit number
+            //    beside a grouped code) are refused with the exact digit count rather than
+            //    silently slicing the first 8 groups.
+            let mut used = vec![false; tokens.len()];
             let mut found = false;
             let mut k = 0usize;
             while k < tokens.len() {
                 if tokens[k].len() == KEY_CODE_TOTAL_DIGITS {
                     codes.insert(tokens[k].to_string());
+                    used[k] = true;
                     found = true;
                     k += 1;
                 } else if tokens[k].len() == KEY_CODE_DIGITS_PER_GROUP {
@@ -1005,20 +992,94 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
                         for chunk in run.as_chunks::<KEY_CODE_GROUPS>().0 {
                             codes.insert(chunk.concat());
                         }
+                        for flag in &mut used[start..k] {
+                            *flag = true;
+                        }
                         found = true;
+                    } else if run.len() > KEY_CODE_GROUPS {
+                        let found_digits = run.len() * KEY_CODE_DIGITS_PER_GROUP;
+                        return Err(CliError::local(
+                            ErrorCode::InvalidInput,
+                            format!(
+                                "Expected a 40-digit key code (8 groups of 5 digits), but found {found_digits} digits. Check that no digit or group was dropped or repeated and run the command again. Nothing was confirmed."
+                            ),
+                        ));
                     }
                 } else {
                     k += 1;
                 }
             }
-            if !found && (35..=45).contains(&total_digits) && near_miss_len.is_none() {
+
+            // 2. Across any remaining unused token spans, collect disjoint whole-token sequences
+            //    summing to exactly 40 digits (e.g. a code wrapped into two 20-digit lines).
+            //    Identical copies deduplicate; differing ones trigger the multi-code question.
+            let mut idx = 0usize;
+            while idx < tokens.len() {
+                if used[idx] {
+                    idx += 1;
+                    continue;
+                }
+                let mut sum = 0usize;
+                let mut end = idx;
+                while end < tokens.len() && !used[end] && sum < KEY_CODE_TOTAL_DIGITS {
+                    sum += tokens[end].len();
+                    end += 1;
+                }
+                if sum == KEY_CODE_TOTAL_DIGITS {
+                    let span = &tokens[idx..end];
+                    if span.len() == 10 && span.iter().all(|t| t.len() == 4) {
+                        return Err(group_code_instead_of_key_code_error());
+                    }
+                    codes.insert(span.concat());
+                    for flag in &mut used[idx..end] {
+                        *flag = true;
+                    }
+                    found = true;
+                    idx = end;
+                } else {
+                    idx += 1;
+                }
+            }
+
+            // 3. General ambiguity rule: if this run held a code and what remains unused still
+            //    has 35 or more digits (for example a second code wrapped or mistyped by a few
+            //    digits), stop with a question rather than silently taking one code. Years and
+            //    phone numbers beside the code stay well below 35 digits.
+            let leftover_digits: usize = tokens
+                .iter()
+                .enumerate()
+                .filter(|(pos, _)| !used[*pos])
+                .map(|(_, tok)| tok.len())
+                .sum();
+            if found && leftover_digits >= 35 {
+                return Err(CliError::local(
+                    ErrorCode::InvalidInput,
+                    "The pasted text contains more than one 40-digit key code. Which code do you want to confirm? Pass one code at a time. Nothing was confirmed.",
+                ));
+            }
+            if !found {
+                if total_digits >= 35 {
+                    has_extra_code_like_run = true;
+                }
+                if (35..=45).contains(&total_digits) && near_miss_len.is_none() {
+                    near_miss_len = Some(total_digits);
+                }
+            }
+        } else if total_digits >= 35 {
+            has_extra_code_like_run = true;
+            if near_miss_len.is_none() {
                 near_miss_len = Some(total_digits);
             }
-        } else if (35..=45).contains(&total_digits) && near_miss_len.is_none() {
-            near_miss_len = Some(total_digits);
         }
 
         i = j.max(i + 1);
+    }
+
+    if !codes.is_empty() && has_extra_code_like_run {
+        return Err(CliError::local(
+            ErrorCode::InvalidInput,
+            "The pasted text contains more than one 40-digit key code. Which code do you want to confirm? Pass one code at a time. Nothing was confirmed.",
+        ));
     }
 
     match codes.len() {

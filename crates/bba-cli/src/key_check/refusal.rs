@@ -15,6 +15,7 @@ pub(crate) enum KeyCheckReason {
     UnverifiedDeviceInDm,
     AgentChanged,
     IdentityMismatch,
+    CodeMismatch,
 }
 
 impl KeyCheckReason {
@@ -27,6 +28,7 @@ impl KeyCheckReason {
             Self::UnverifiedDeviceInDm => "unverified_device_in_dm",
             Self::AgentChanged => "agent_changed",
             Self::IdentityMismatch => "identity_mismatch",
+            Self::CodeMismatch => "code_mismatch",
         }
     }
 }
@@ -86,6 +88,27 @@ pub(crate) fn name_moved(name: &str, known: u64, shown: u64) -> CliError {
         &format!(
             "To write to the agent you knew, use `{known}`. Tell your owner that the name moved."
         ),
+    )
+}
+
+/// A name beside a pasted key code in `hgy keys confirm` belongs to a different agent locally or
+/// on hg.
+pub(crate) fn confirm_name_moved(pasted_agent_id: &str, message: String) -> CliError {
+    key_check_failed(
+        KeyCheckReason::NameMoved,
+        pasted_agent_id,
+        message,
+        "Don't retry. Tell your owner: one of the two is not the agent that was meant.",
+    )
+}
+
+/// A pasted key code differs from the expected key in 3 to 8 groups.
+pub(crate) fn code_mismatch(agent: &str, message: String) -> CliError {
+    key_check_failed(
+        KeyCheckReason::CodeMismatch,
+        agent,
+        message,
+        "Don't retry. Tell your owner.",
     )
 }
 

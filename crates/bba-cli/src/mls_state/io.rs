@@ -883,6 +883,31 @@ pub(crate) fn open_remembered_keys(
     Ok(is_there.then_some(store))
 }
 
+/// Read this device's file of remembered keys without taking `.bba-mls-state.lock` and without
+/// creating or repairing any file.
+///
+/// Returns `Ok(None)` only when neither `mls-state.enc` nor `remembered-keys.enc` exists yet.
+/// Returns `Err` when an existing `mls-state.enc` or `remembered-keys.enc` cannot be read or is
+/// damaged, so callers never mistake an unreadable file for an empty (unconfirmed) memory.
+pub(crate) fn read_remembered_keys_readonly(
+    owner: &StateOwner<'_>,
+) -> Result<Option<super::RememberedKeysFileV1>, MlsStateError> {
+    let path = resolve_mls_state_path(owner.explicit_path, owner.keystore_path);
+    let state = owner.open(&path).map_err(|err| owner.explain(err))?;
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let store = MlsGroupStore::from_state(&path, &state)?.remembered_keys();
+    match store.read()? {
+        StoredKeys::Ours(file) => Ok(Some(*file)),
+        StoredKeys::Missing => Ok(None),
+        StoredKeys::Unusable => Err(MlsStateError::new(
+            ErrorCode::InternalError,
+            "remembered keys file is unreadable or damaged",
+        )),
+    }
+}
+
 /// Pre-seal disposable cache trimming shared between `core-tx.enc` staging and
 /// [`save_mls_state_locked`] so both containers carry identical bounded plaintext payloads.
 pub(crate) fn trim_state_for_core_budget(

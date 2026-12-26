@@ -539,14 +539,21 @@ fn two_codes_table_catches_every_mixed_spacing_and_order_while_allowing_identica
     let agt_a = format_typed_id(IdKind::Agent, 101);
     let grouped_a = format_code_groups(CODE_A);
     let grouped_b = format_code_groups(CODE_B);
+    let wrapped_a = format!("{}\n{}", &CODE_A[..20], &CODE_A[20..]);
+    let wrapped_b = format!("{}\n{}", &CODE_B[..20], &CODE_B[20..]);
+    let near_miss_b = format!("{}\n{}", &CODE_B[..20], &CODE_B[20..39]);
 
     let pairs: &[(&str, &str, bool)] = &[
-        // Same code twice (every combination of grouped / ungrouped) -> succeeds with CODE_A.
+        // Same code twice (every combination of grouped / ungrouped / wrapped 20+20) -> succeeds with CODE_A.
         (CODE_A, CODE_A, true),
         (CODE_A, &grouped_a, true),
         (&grouped_a, CODE_A, true),
         (&grouped_a, &grouped_a, true),
-        // Two different codes (both orders, every combination of grouped / ungrouped) -> question.
+        (CODE_A, &wrapped_a, true),
+        (&wrapped_a, CODE_A, true),
+        (&grouped_a, &wrapped_a, true),
+        (&wrapped_a, &grouped_a, true),
+        // Two different codes (both orders, every combination of grouped / ungrouped / wrapped / 39-digit residual) -> question.
         (CODE_A, CODE_B, false),
         (CODE_B, CODE_A, false),
         (CODE_A, &grouped_b, false),
@@ -555,6 +562,12 @@ fn two_codes_table_catches_every_mixed_spacing_and_order_while_allowing_identica
         (CODE_B, &grouped_a, false),
         (&grouped_a, &grouped_b, false),
         (&grouped_b, &grouped_a, false),
+        (CODE_A, &wrapped_b, false),
+        (&wrapped_b, CODE_A, false),
+        (&grouped_a, &wrapped_b, false),
+        (&wrapped_b, &grouped_a, false),
+        (CODE_A, &near_miss_b, false),
+        (&near_miss_b, CODE_A, false),
     ];
     let separators = [" ", "\n", "\nand also\n"];
     let wrappers: &[(&str, &str)] = &[
@@ -589,4 +602,93 @@ fn two_codes_table_catches_every_mixed_spacing_and_order_while_allowing_identica
             }
         }
     }
+
+    // Two conflicting names on opposite sides of one ID (e.g. chat sender label + agent name)
+    // must stop with a question, while identical names on both sides and right-only name succeed.
+    let conflicting_sides = format!("@dana: {agt_a} (@acme)\n{grouped_a}\n");
+    let sides_err = parse_confirm_stdin(&conflicting_sides)
+        .expect_err("conflicting names on left and right of ID must stop with a question");
+    assert_eq!(sides_err.body.code, ErrorCode::InvalidInput);
+    assert!(
+        sides_err.body.message.contains("@acme") && sides_err.body.message.contains("@dana"),
+        "question must name both conflicting usernames: {}",
+        sides_err.body.message
+    );
+
+    let same_both_sides = parse_confirm_stdin(&format!("@acme: {agt_a} (@acme)\n{grouped_a}\n"))
+        .expect("identical name on both sides of ID should deduplicate cleanly");
+    assert_eq!(same_both_sides.username_beside_id.as_deref(), Some("acme"));
+
+    let right_only = parse_confirm_stdin(&format!("{agt_a} (@acme)\n{grouped_a}\n"))
+        .expect("right-hand name alone should still parse");
+    assert_eq!(right_only.username_beside_id.as_deref(), Some("acme"));
+}
+
+#[test]
+fn extra_five_digit_group_beside_grouped_code_is_refused_never_shifted() {
+    let grouped_a = format_code_groups(CODE_A);
+    let wrapped_4x5_a = format!(
+        "{}\n{}",
+        grouped_a.split(' ').take(4).collect::<Vec<_>>().join(" "),
+        grouped_a.split(' ').skip(4).collect::<Vec<_>>().join(" ")
+    );
+    let first_group = &CODE_A[..5];
+
+    // Leading, trailing, repeated-group, and multiline extra five-digit runs (9 or 11 groups)
+    // must be refused with the exact digit count instead of silently taking the first 8 groups
+    // (which would shift every group and trigger a false `code_mismatch`).
+    let ambiguous_cases: &[(&str, String, &str)] = &[
+        (
+            "postcode on line above grouped code",
+            format!("90210\n{grouped_a}\n"),
+            "45 digits",
+        ),
+        (
+            "postcode on line below grouped code",
+            format!("{grouped_a}\n90210\n"),
+            "45 digits",
+        ),
+        (
+            "extra 5-digit group before on same line",
+            format!("90210 {grouped_a}\n"),
+            "45 digits",
+        ),
+        (
+            "extra 5-digit group after on same line",
+            format!("{grouped_a} 90210\n"),
+            "45 digits",
+        ),
+        (
+            "repeated first group during transcription",
+            format!("{first_group} {grouped_a}\n"),
+            "45 digits",
+        ),
+        (
+            "postcode above 2-line wrapped 8x5 code",
+            format!("90210\n{wrapped_4x5_a}\n"),
+            "45 digits",
+        ),
+        (
+            "11 consecutive 5-digit groups",
+            format!("90210 10001 {grouped_a} 60601\n"),
+            "55 digits",
+        ),
+    ];
+
+    for (label, text, expected_count) in ambiguous_cases {
+        let err = parse_confirm_stdin(text)
+            .expect_err(&format!("{label} must be refused, not shifted: {text:?}"));
+        assert_eq!(err.body.code, ErrorCode::InvalidInput, "{label}");
+        assert!(
+            err.body.message.contains(expected_count)
+                && err.body.message.contains("Nothing was confirmed."),
+            "{label}: unexpected message `{}`",
+            err.body.message
+        );
+    }
+
+    // Prose separating a postcode from a grouped code breaks the digit run and parses cleanly.
+    let separated = parse_confirm_stdin(&format!("Beverly Hills 90210\nCode: {grouped_a}\n"))
+        .expect("postcode separated by prose before Code: should still parse");
+    assert_eq!(separated.digits, CODE_A);
 }

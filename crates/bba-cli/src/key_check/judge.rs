@@ -20,7 +20,8 @@
 //!   certify the public key of somebody else's device and then revoke it.
 
 use crate::mls_state::{
-    DeviceState, KeyHash, LeftOutReason, RememberedAgent, RememberedDevice, RememberedKeysFileV1,
+    ConfirmedHow, ConfirmedKey, DeviceState, KeyHash, LeftOutReason, RememberedAgent,
+    RememberedDevice, RememberedKeysFileV1,
 };
 use bba_crypto::{
     DeviceKeyHashes, canonical_device_revoke_bytes, verify_device_certificate, verify_ml_dsa_87,
@@ -103,6 +104,8 @@ impl LeafVerdict {
 /// keys come from its keystore.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JudgedAgent {
+    /// The agent's Root key has been confirmed out of band.
+    pub confirmed: bool,
     pub devices: BTreeMap<u64, LeafVerdict>,
     /// The accepted devices whose HPKE key in this answer is the remembered one. A device that was
     /// met only in a group's member list isn't among them.
@@ -163,7 +166,8 @@ pub fn judge(
     let mut look = Look {
         agent_id: answer.agent_id,
         root: own_root.or(answer.root_pubkey.as_deref()),
-        open: never_met || (answer.full_list && !agent.look_finished),
+        open: agent.confirmed.is_none()
+            && (never_met || (answer.full_list && !agent.look_finished)),
         full_list: answer.full_list,
         now_ms,
         agent: &mut agent,
@@ -210,11 +214,19 @@ pub fn judge(
     // The leaves of a deleted account name no Root key.
     let teaches = agent.identity_hash.is_some() || !agent.devices.is_empty();
     let changed = teaches && remembered != Some(&agent);
+    let confirmed = agent.confirmed.is_some();
     if changed {
         memory.agents.insert(answer.agent_id, agent);
         limit_agents(memory, own, answer.agent_id);
     }
-    (Ok(JudgedAgent { devices, seal_to }), changed)
+    (
+        Ok(JudgedAgent {
+            confirmed,
+            devices,
+            seal_to,
+        }),
+        changed,
+    )
 }
 
 /// The verdict that this device remembers for a device, without an answer of the server. It is about
@@ -259,6 +271,45 @@ pub(super) fn remember_known(
     limit_agents(memory, own, agent_id);
 }
 
+/// Mark an agent's Root key as confirmed out of band, set `seen_here`, and remove any uncertified
+/// `Known` device entries (leaving `Certified`, `Revoked`, and `Refused` entries intact). From
+/// this point on, only certified devices of this agent are accepted and the agent is never
+/// forgotten above [`MAX_REMEMBERED_AGENTS`].
+pub fn confirm_agent(
+    memory: &mut RememberedKeysFileV1,
+    own: OwnDevice,
+    agent_id: u64,
+    identity_hash: KeyHash,
+    how: ConfirmedHow,
+    now_ms: u64,
+) -> bool {
+    let today = day_of(now_ms);
+    let before = memory.agents.get(&agent_id).cloned();
+    let mut agent = before.clone().unwrap_or_else(|| met_on(today));
+    agent.identity_hash = Some(identity_hash);
+    agent.seen_here = true;
+    agent.seen_day = today;
+    let keep_day = agent
+        .confirmed
+        .as_ref()
+        .filter(|existing| existing.how == how)
+        .map(|existing| existing.day);
+    agent.confirmed = Some(ConfirmedKey {
+        how,
+        day: keep_day.unwrap_or(today),
+    });
+    agent
+        .devices
+        .retain(|_, device| device.state != DeviceState::Known);
+    limit_devices(&mut agent);
+    let changed = before.as_ref() != Some(&agent);
+    if changed {
+        memory.agents.insert(agent_id, agent);
+        limit_agents(memory, own, agent_id);
+    }
+    changed
+}
+
 fn met_on(today: u32) -> RememberedAgent {
     RememberedAgent {
         identity_hash: None,
@@ -269,6 +320,7 @@ fn met_on(today: u32) -> RememberedAgent {
         look_finished: false,
         list_read_at_ms: None,
         devices: BTreeMap::new(),
+        confirmed: None,
     }
 }
 
@@ -410,6 +462,9 @@ impl Look<'_> {
             ),
             Certificate::Invalid => LeafVerdict::Refused(LeftOutReason::BadCertificate),
             Certificate::None => {
+                if self.agent.confirmed.is_some() {
+                    return LeafVerdict::Refused(LeftOutReason::NoCertificate);
+                }
                 let first_list = self.open && self.full_list;
                 let taken = hpke.filter(|key| first_list && !self.is_revoked_hpke(*key));
                 let hpke_sha384 = entry.hpke_sha384.or(taken);
@@ -564,13 +619,16 @@ fn limit_devices(agent: &mut RememberedAgent) {
 }
 
 /// Forget agents above the limit, the longest unseen first. A forgotten agent is a first contact
-/// again. The agent of a DM or a stream, or one with a remembered name, is never forgotten.
+/// again. The agent of a DM or a stream, one with a remembered name, or a confirmed agent is never
+/// forgotten.
 fn limit_agents(memory: &mut RememberedKeysFileV1, own: OwnDevice, just_judged: u64) {
     while memory.agents.len() > MAX_REMEMBERED_AGENTS {
         let longest_unseen = memory
             .agents
             .iter()
-            .filter(|(id, _)| **id != own.agent_id && **id != just_judged)
+            .filter(|(id, agent)| {
+                **id != own.agent_id && **id != just_judged && agent.confirmed.is_none()
+            })
             .filter(|(id, _)| !super::places::keeps(memory, **id))
             .filter(|(id, _)| !super::names::keeps(memory, **id))
             .min_by_key(|(id, agent)| (agent.seen_day, **id))
