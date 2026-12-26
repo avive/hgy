@@ -790,11 +790,8 @@ async fn execute_mls_payload_send_inner(
             session.register_dm_channel_mapping(channel_id, dm_id);
         }
         session.use_dm_target(pass, target).await?;
+        session.settle_staged_removal(&mut ctx, channel_id).await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
-        let dm_peer_raw = match target.dm_peer() {
-            Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
-            None => None,
-        };
 
         let next_read_cmd = next_read_command_for_target(target);
         let preflight = BundleWritePreflight {
@@ -807,38 +804,15 @@ async fn execute_mls_payload_send_inner(
             pause_after_new_epoch_bootstrap: true,
             non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
         };
-        let (mut group, bundle_managed) = session
-            .prepare_channel_group_for_write(
-                &mut ctx, channel_id, &preflight, None,
-            )
+        let (group, bundle_managed) = session
+            .prepare_channel_group_for_write(&mut ctx, channel_id, &preflight, None)
+            .await?;
+        let group = session
+            .dm_ready_to_send(&mut ctx, channel_id, group)
             .await?;
 
-        // For 1:1 DMs, NEVER encrypt or post into a sender-only group: require a verified
-        // counterparty leaf in the live MLS group (attempting Add+Welcome first if missing).
-        if let (Some(peer_str), Some(peer_raw)) = (target.dm_peer(), dm_peer_raw)
-            && !MlsSession::group_has_agent_leaf(&group, peer_raw)
-        {
-            let _ = session
-                .commit_add_agents(
-                    &mut ctx,
-                    channel_id,
-                    &[peer_str.to_string()],
-                    true,
-                )
-                .await?;
-            group = session.load_channel_group(channel_id)?.ok_or_else(|| {
-                CliError::local(ErrorCode::InternalError, "missing DM group after peer add")
-            })?;
-            if !MlsSession::group_has_agent_leaf(&group, peer_raw) {
-                return Err(CliError::local(
-                    ErrorCode::Conflict,
-                    "cannot send encrypted DM without a verified counterparty device leaf in the MLS group",
-                ));
-            }
-        }
-
-        // Final pre-encrypt invariant check on state-bundle-managed devices (also catches any
-        // `commit_add_agents` run directly above for a missing DM counterparty leaf).
+        // Final pre-encrypt invariant check on state-bundle-managed devices (also catches an epoch
+        // that `dm_ready_to_send` just made).
         if bundle_managed {
             session.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
         }
@@ -855,7 +829,6 @@ async fn execute_mls_payload_send_inner(
             roster,
             session,
             chn_raw,
-            dm_peer_raw,
             group,
             bundle_managed,
             notify_clean,
@@ -863,25 +836,16 @@ async fn execute_mls_payload_send_inner(
     }
     .await;
 
-    let (
-        pass,
-        mut ctx,
-        roster,
-        mut session,
-        chn_raw,
-        dm_peer_raw,
-        mut group,
-        bundle_managed,
-        notify_clean,
-    ) = match prep_result {
-        Ok(v) => v,
-        Err(err) => {
-            if let Some(ref mut resv) = pre_pay_resv {
-                resv.release_not_dispatched();
+    let (pass, mut ctx, roster, mut session, chn_raw, mut group, bundle_managed, notify_clean) =
+        match prep_result {
+            Ok(v) => v,
+            Err(err) => {
+                if let Some(ref mut resv) = pre_pay_resv {
+                    resv.release_not_dispatched();
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
-    };
+        };
     let channel_id = target.channel_id();
     let post_path = match target {
         MlsChatTarget::Dm { dm_id, .. } => {
@@ -895,14 +859,6 @@ async fn execute_mls_payload_send_inner(
     for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
         let pre_post_result: Result<_, CliError> = (|| {
             session.refuse_if_unsettled_removal_commit(channel_id, verb)?;
-            if let Some(peer_raw) = dm_peer_raw
-                && !MlsSession::group_has_agent_leaf(&group, peer_raw)
-            {
-                return Err(CliError::local(
-                    ErrorCode::Conflict,
-                    "cannot send encrypted DM without a verified counterparty device leaf in the MLS group",
-                ));
-            }
             let cur_epoch = group.epoch().as_u64();
             let ct = session
                 .mls
@@ -1327,32 +1283,13 @@ async fn execute_mls_payload_send_inner(
                 if let Some(ref mut resv) = pre_pay_resv {
                     resv.note_attempt_error(&err);
                 }
-                let catch_up_res = session
-                    .catch_up_commits(&mut ctx, channel_id, CatchUpOptions::default())
-                    .await;
-                if let Err(catch_err) = catch_up_res {
-                    if let Some(ref mut resv) = pre_pay_resv {
-                        resv.release_not_dispatched();
-                    }
-                    return Err(catch_err);
-                }
-                group = match session.load_channel_group(channel_id) {
-                    Ok(Some(g)) => g,
-                    Ok(None) => {
-                        let missing = CliError::local(
-                            ErrorCode::InternalError,
-                            "missing group after epoch catch-up",
-                        );
+                group = match session.catch_up_for_next_try(&mut ctx, channel_id).await {
+                    Ok(ready) => ready,
+                    Err(not_ready) => {
                         if let Some(ref mut resv) = pre_pay_resv {
                             resv.release_not_dispatched();
                         }
-                        return Err(missing);
-                    }
-                    Err(load_err) => {
-                        if let Some(ref mut resv) = pre_pay_resv {
-                            resv.release_not_dispatched();
-                        }
-                        return Err(load_err);
+                        return Err(not_ready);
                     }
                 };
                 continue;

@@ -479,6 +479,15 @@ pub(crate) fn describe_staged_removal(
     }
 }
 
+/// Whether the server's commits remove every agent that a staged commit was to remove.
+fn members_are_removed(payload: &PendingCommitReplayPayload, commits: &[MlsCommitViewDto]) -> bool {
+    payload.remove_agent_ids.iter().all(|agent_id| {
+        commits
+            .iter()
+            .any(|commit| commit.remove_agent_ids.contains(agent_id))
+    })
+}
+
 /// Suggested CLI command to re-apply a staged removal that was not committed.
 pub(crate) fn format_removal_rerun_command(
     channel_id: &str,
@@ -494,10 +503,8 @@ pub(crate) fn format_removal_rerun_command(
             .collect::<Vec<_>>()
             .join(" ");
         format!("hgy group remove-member --group {channel_id} {agent_flags}")
-    } else if let Some(p) = payload
-        && let Some(ref dev) = p.remove_device_id
-    {
-        format!("hgy group sync-mls {channel_id} (or re-evict device {dev})")
+    } else if payload.is_some_and(|p| p.remove_device_id.is_some()) {
+        format!("hgy group sync-mls {channel_id}")
     } else {
         format!("hgy group remove-member --group {channel_id} --agent <agt_id>")
     }
@@ -2590,7 +2597,7 @@ impl MlsSession {
     /// Re-sign a persisted [`PendingCommitReplayPayload`] with a fresh v2 timestamp and nonce so
     /// an undecided staged commit can be replayed safely without losing OpenMLS's private staged
     /// state.
-    fn build_replay_commit_request(
+    pub(crate) fn build_replay_commit_request(
         ks: &LocalKeystoreState,
         channel_id: &str,
         expected_epoch: u64,
@@ -2707,6 +2714,12 @@ impl MlsSession {
         }
     }
 
+    /// Whether a staged commit that removes somebody has an unknown outcome in `channel_id`.
+    pub(crate) fn has_unsettled_removal_commit(&self, channel_id: &str) -> bool {
+        self.inspect_unsettled_staged_commit_removal(channel_id)
+            .is_some()
+    }
+
     /// Refuse send-class operations (`channel send`, `channel react`, `dm send`, `dm react`,
     /// `dm schedule`, `doc put`, `doc policy-put`, `doc rollback`, `social stream post`) while a
     /// staged commit carrying member or device removals remains unsettled on `channel_id`.
@@ -2751,7 +2764,10 @@ impl MlsSession {
             return err;
         };
         let note = if is_removal {
-            let staged_payload = self.load_pending_commit_payload(channel_id);
+            // Not by the header, which can name an older commit than the staged one.
+            let staged_payload = self
+                .inspect_unsettled_staged_commit_removal(channel_id)
+                .and_then(|(_, _, payload)| payload);
             let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload.as_ref());
             format!(
                 "staged member-removal MLS commit for {channel_id} at epoch {} is still unsettled; sends and living-doc writes are refused until settled — re-run `{rerun_cmd}` (replays, verifies, and re-stages if a rival commit won) or run `hgy group sync-mls {channel_id}`",
@@ -2777,12 +2793,15 @@ impl MlsSession {
     ///    `index.enc` and `mls-state.enc` SECOND.
     /// 3. Unlink `<grp>.pending.enc` (+ dir `fsync`) THIRD.
     ///
-    /// When the cleared commit carried member or device removals (or lacked a replay payload,
-    /// failing closed), always emits a stderr warning naming the target(s) and fails the observing
+    /// When the cleared commit carried member removals (or lacked a replay payload, failing
+    /// closed), always emits a stderr warning naming the target(s) and fails the observing
     /// command ONCE with retryable `ErrorCode::Conflict` (or attaches a dropped-removal hint to
-    /// `underlying_err`), UNLESS the caller is `remove-member` already re-staging all dropped
-    /// removal targets (returning `Ok(false)` so `remove-member` catches up and re-stages in one
-    /// shot).
+    /// `underlying_err`), UNLESS the caller is a read, which seals nothing, or `remove-member`
+    /// already re-staging all dropped removal targets (returning `Ok(false)` so `remove-member`
+    /// catches up and re-stages in one shot).
+    ///
+    /// Nothing is said when `server_commits` already hold the removals, because somebody else made
+    /// them first, nor about the removal of one device: the next send into its DM looks again.
     #[allow(
         clippy::too_many_arguments,
         reason = "clears staged commit state and surfaces dropped-removal warnings/errors cleanly"
@@ -2795,6 +2814,7 @@ impl MlsSession {
         target_epoch: u64,
         passphrase: &[u8],
         options: PendingCommitReconcileOptions<'_>,
+        server_commits: &[MlsCommitViewDto],
         reason: &str,
         underlying_err: Option<CliError>,
         staged_payload: Option<&PendingCommitReplayPayload>,
@@ -2812,7 +2832,9 @@ impl MlsSession {
         // Step (c): unlink `.pending.enc` (+ dir `fsync`) THIRD.
         let _ = self.group_store.unlink_pending_commit(&canon)?;
 
-        if let Some(rem_desc) = describe_staged_removal(staged_payload) {
+        let nothing_is_owed =
+            staged_payload.is_some_and(|p| members_are_removed(p, server_commits));
+        if !nothing_is_owed && let Some(rem_desc) = describe_staged_removal(staged_payload) {
             let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload);
             crate::cli_eprintln!(
                 "hgy mls: warning: staged removal of {rem_desc} on {channel_id} (epoch {expected_epoch} -> {target_epoch}) was NOT applied ({reason}); re-run `{rerun_cmd}`"
@@ -2824,7 +2846,11 @@ impl MlsSession {
                         && p.remove_agent_ids.iter().all(|id| targets.contains(id))
                 })
             });
-            if caller_restages_all && underlying_err.is_none() {
+            let is_read = matches!(
+                options.unread,
+                UnreadOnLeave::Read | UnreadOnLeave::KeepForWatch
+            );
+            if (caller_restages_all || is_read) && underlying_err.is_none() {
                 return Ok(false);
             }
             if let Some(mut err) = underlying_err {
@@ -3151,6 +3177,7 @@ impl MlsSession {
                     pending_ref.target_epoch,
                     ctx.passphrase,
                     options,
+                    &commits,
                     "a rival commit occupied the target epoch",
                     None,
                     staged_payload_opt.as_ref(),
@@ -3165,6 +3192,7 @@ impl MlsSession {
                         pending_ref.target_epoch,
                         ctx.passphrase,
                         options,
+                        &commits,
                         "target epoch was pruned or superseded on the server",
                         None,
                         staged_payload_opt.as_ref(),
@@ -3250,6 +3278,7 @@ impl MlsSession {
                         next_ep,
                         ctx.passphrase,
                         options,
+                        &commits,
                         "a rival commit occupied the target epoch",
                         None,
                         None,
@@ -3265,6 +3294,7 @@ impl MlsSession {
                         next_ep,
                         ctx.passphrase,
                         options,
+                        &commits,
                         "target epoch was pruned or superseded on the server",
                         None,
                         None,
@@ -3282,6 +3312,7 @@ impl MlsSession {
                         next_ep,
                         ctx.passphrase,
                         options,
+                        &commits,
                         "cleared orphan staged commit without pending_commits header or replay file (target epoch is empty on the server)",
                         None,
                         None,
@@ -3362,6 +3393,7 @@ impl MlsSession {
                     pending.target_epoch,
                     ctx.passphrase,
                     options,
+                    &commits,
                     "a rival commit occupied the target epoch",
                     None,
                     Some(&verified_payload),
@@ -3378,6 +3410,7 @@ impl MlsSession {
                     pending.target_epoch,
                     ctx.passphrase,
                     options,
+                    &commits,
                     "target epoch was pruned or superseded on the server",
                     None,
                     Some(&verified_payload),
@@ -3395,6 +3428,7 @@ impl MlsSession {
                     pending.target_epoch,
                     ctx.passphrase,
                     options,
+                    &commits,
                     "cleared orphan staged commit without pending_commits header (target epoch is empty on the server)",
                     None,
                     Some(&verified_payload),
@@ -3466,6 +3500,7 @@ impl MlsSession {
                         pending.target_epoch,
                         ctx.passphrase,
                         options,
+                        &recheck,
                         "a rival commit occupied the target epoch",
                         None,
                         Some(&replay_payload),
@@ -3480,6 +3515,7 @@ impl MlsSession {
                             pending.target_epoch,
                             ctx.passphrase,
                             options,
+                            &recheck,
                             "target epoch was pruned or superseded on the server",
                             None,
                             Some(&replay_payload),
@@ -3519,6 +3555,7 @@ impl MlsSession {
                                 pending.target_epoch,
                                 ctx.passphrase,
                                 options,
+                                &recheck,
                                 "a rival commit occupied the target epoch",
                                 None,
                                 Some(&replay_payload),
@@ -3534,6 +3571,7 @@ impl MlsSession {
                                 pending.target_epoch,
                                 ctx.passphrase,
                                 options,
+                                &recheck,
                                 "target epoch was pruned or superseded on the server",
                                 None,
                                 Some(&replay_payload),
@@ -3547,6 +3585,7 @@ impl MlsSession {
                                 pending.target_epoch,
                                 ctx.passphrase,
                                 options,
+                                &recheck,
                                 "server refused commit replay",
                                 Some(err),
                                 Some(&replay_payload),
@@ -3564,6 +3603,7 @@ impl MlsSession {
                                 pending.target_epoch,
                                 ctx.passphrase,
                                 options,
+                                &[],
                                 "server refused commit replay",
                                 Some(err),
                                 Some(&replay_payload),

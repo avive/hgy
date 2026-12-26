@@ -12013,10 +12013,11 @@ async fn c2_deleted_mls_state_same_device_rejoins_via_external_commit_e2e()
 /// idempotency):
 /// - An ambiguous `503` failure during `hgy group remove-member` leaves the staged removal on
 ///   disk and attaches an explicit `hgy group sync-mls <chn>` hint to stderr.
-/// - While that staged removal is unsettled, send-class commands (`channel send`, `channel react`,
-///   `doc put`) FAIL CLOSED with retryable exit `1` naming `hgy group sync-mls <chn>` without
-///   encrypting at the pre-removal epoch or transmitting any message/doc bytes, while `channel read`
-///   stays observe-only and succeeds without replaying `POST /mls/commit`.
+/// - `group send` and `group react` first send that staged removal again. While the server still
+///   fails it, they and `doc put`, which only looks, FAIL CLOSED with retryable exit `1` naming
+///   `hgy group sync-mls <chn>`, without encrypting at the pre-removal epoch or transmitting any
+///   message/doc bytes. `group read` stays observe-only and succeeds without replaying
+///   `POST /mls/commit`.
 /// - A `429 RATE_LIMITED` response during `sync-mls` replay preserves the staged removal intact
 ///   instead of dropping it while the original POST may still hold the in-flight slot.
 /// - Once the server recovers, re-running `hgy group remove-member` promotes the staged removal
@@ -12284,7 +12285,8 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
         );
     }
 
-    // Verify server received ZERO new messages, ZERO docs, and ZERO extra commit POSTs.
+    // Verify server received ZERO new messages and ZERO docs. The removal was sent once by
+    // `remove-member`, and once more by each of `group send` and `group react`.
     let (tx, rx) = oneshot::channel();
     cmd_tx
         .send(ServerCmd::Inspect {
@@ -12312,8 +12314,8 @@ async fn r1_unsettled_staged_removal_refuses_sends_preserves_429_and_recovers_cl
     );
     assert_eq!(
         snap["commit_hits"].as_u64(),
-        Some(1),
-        "refused sends must not replay POST /mls/commit"
+        Some(3),
+        "`group send` and `group react` must each send the staged removal again, `doc put` must not"
     );
 
     // 4. `channel read` MUST remain observe-only, succeed cleanly, and decrypt epoch-1 messages

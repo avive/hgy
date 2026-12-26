@@ -12,6 +12,7 @@ pub(crate) enum KeyCheckReason {
     NoCertifiedDevice,
     NameMoved,
     ThirdAgentInDm,
+    UnverifiedDeviceInDm,
     AgentChanged,
     IdentityMismatch,
 }
@@ -23,6 +24,7 @@ impl KeyCheckReason {
             Self::NoCertifiedDevice => "no_certified_device",
             Self::NameMoved => "name_moved",
             Self::ThirdAgentInDm => "third_agent_in_dm",
+            Self::UnverifiedDeviceInDm => "unverified_device_in_dm",
             Self::AgentChanged => "agent_changed",
             Self::IdentityMismatch => "identity_mismatch",
         }
@@ -109,6 +111,22 @@ pub(crate) fn third_agent_in_dm(third: u64, dm: DmPlace) -> CliError {
         &format_typed_id(IdKind::Dm, dm.dm_id),
         message,
         "Don't retry. Tell your owner that a third agent was added to this DM.",
+    )
+}
+
+/// A device of one of the DM's two agents is in its group, and this `hgy` doesn't accept it.
+pub(crate) fn unverified_device_in_dm((agent_id, device_id): (u64, u64)) -> CliError {
+    let agent = format_typed_id(IdKind::Agent, agent_id);
+    let device = format_typed_id(IdKind::Device, device_id);
+    key_check_failed(
+        KeyCheckReason::UnverifiedDeviceInDm,
+        &device,
+        format!(
+            "`{device}`, shown as a device of `{agent}`, has no valid certificate and holds keys in this DM. Nothing was sent."
+        ),
+        &format!(
+            "Tell your owner. The DM sends again when `{agent}` certifies or revokes that device. Reading still works."
+        ),
     )
 }
 

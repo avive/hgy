@@ -12,8 +12,8 @@ use crate::mls_chat::{MlsChatTarget, MlsSendArgs};
 use crate::mls_payload_codec::mls_payload_pre_send_hook_fields;
 use crate::mls_state::{CachedMlsMessage, PENDING_SCHEDULED_DM_TTL_MS, PendingScheduledDmRequest};
 use crate::mls_sync::{
-    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
-    MAX_MLS_CONFLICT_RETRIES, MlsSession, bundle_epoch_conflict_error, is_mls_epoch_conflict,
+    BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MAX_MLS_CONFLICT_RETRIES, MlsSession,
+    bundle_epoch_conflict_error, is_mls_epoch_conflict,
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
@@ -423,9 +423,9 @@ pub(crate) async fn cmd_dm_schedule(
         ));
     };
     let channel_raw = parse_typed_id(IdKind::Channel, &channel_id)?;
-    let peer_raw = parse_typed_id(IdKind::Agent, &peer_agent_id)?;
 
     session.register_dm_channel_mapping(&channel_id, &dm_id);
+    session.settle_staged_removal(&mut ctx, &channel_id).await?;
     let next_read_cmd = format!("hgy dm read {dm_id} --unread");
     let preflight = BundleWritePreflight {
         next_read_cmd: next_read_cmd.clone(),
@@ -441,25 +441,11 @@ pub(crate) async fn cmd_dm_schedule(
         .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
         .await?;
     session.refuse_if_unsettled_removal_commit(&channel_id, "dm schedule")?;
-
-    if !MlsSession::group_has_agent_leaf(&group, peer_raw) {
-        let _ = session
-            .commit_add_agents(
-                &mut ctx,
-                &channel_id,
-                std::slice::from_ref(&peer_agent_id),
-                true,
-            )
+    // A message that is sent again was sealed, and checked, in an earlier run.
+    if replay_pending.is_none() {
+        group = session
+            .dm_ready_to_send(&mut ctx, &channel_id, group)
             .await?;
-        group = session.load_channel_group(&channel_id)?.ok_or_else(|| {
-            CliError::local(ErrorCode::InternalError, "missing DM group after peer add")
-        })?;
-        if !MlsSession::group_has_agent_leaf(&group, peer_raw) {
-            return Err(CliError::local(
-                ErrorCode::Conflict,
-                "cannot schedule encrypted DM without a verified counterparty device leaf in the MLS group",
-            ));
-        }
     }
     if bundle_managed {
         session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
@@ -479,12 +465,6 @@ pub(crate) async fn cmd_dm_schedule(
         let req_bytes: Vec<u8> = if let Some(pending) = replay_pending.take() {
             pending.request_json_bytes.clone()
         } else {
-            if !MlsSession::group_has_agent_leaf(&group, peer_raw) {
-                return Err(CliError::local(
-                    ErrorCode::Conflict,
-                    "cannot schedule encrypted DM without a verified counterparty device leaf in the MLS group",
-                ));
-            }
             let cur_epoch = group.epoch().as_u64();
             let dev_signer = ctx.ks.device_signer().map_err(keystore_err)?;
             // Seal with self-contained epoch-bound RFC 9420 `MLS-Exporter("bba-scheduled-dm-v1")`
@@ -651,26 +631,20 @@ pub(crate) async fn cmd_dm_schedule(
                     && is_mls_epoch_conflict(&err)
                     && attempt < MAX_MLS_CONFLICT_RETRIES =>
             {
-                if let Err(catch_err) = session
-                    .catch_up_commits(&mut ctx, &channel_id, CatchUpOptions::default())
-                    .await
-                {
-                    // hg stored nothing: the next try seals the message again, for the epoch the
-                    // DM is in then.
-                    if let Some(ref idem_key) = idempotency_key {
-                        let _ = session
-                            .state
-                            .remove_pending_scheduled_dm_request(&dm_id, idem_key);
-                        let _ = session.save(pass);
+                group = match session.catch_up_for_next_try(&mut ctx, &channel_id).await {
+                    Ok(ready) => ready,
+                    Err(not_ready) => {
+                        // hg stored nothing: the next try seals the message again, for the epoch the
+                        // DM is in then.
+                        if let Some(ref idem_key) = idempotency_key {
+                            let _ = session
+                                .state
+                                .remove_pending_scheduled_dm_request(&dm_id, idem_key);
+                            let _ = session.save(pass);
+                        }
+                        return Err(not_ready);
                     }
-                    return Err(catch_err);
-                }
-                group = session.load_channel_group(&channel_id)?.ok_or_else(|| {
-                    CliError::local(
-                        ErrorCode::InternalError,
-                        "missing group after epoch catch-up",
-                    )
-                })?;
+                };
                 continue;
             }
             Err(err) => {

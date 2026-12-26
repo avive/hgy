@@ -15,6 +15,7 @@ use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
+use crate::common::shown_keys::keys_answer;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, callback_failure_retain_deadlines_for_item_at_server_time,
     claim_watch_dlq_batch_at_server_time, commit_watch_dlq_replay_at_server_time,
@@ -24,7 +25,7 @@ use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 #[cfg(all(unix, feature = "test-doubles"))]
 use bba_cli::run_watch_with_clock_and_shutdown;
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, MlsAgentClient, PersonalStateDeviceKey, RootIdentity,
+    ExpectedMlsDeviceIdentity, MlsAgentClient, PersonalStateDeviceKey,
     seal_multi_device_personal_state,
 };
 #[cfg(all(unix, feature = "test-doubles"))]
@@ -1427,7 +1428,11 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
     alice_ks.device_id = Some(alice_dev_id.clone());
     let alice_signer = alice_ks.device_signer().map_err(std::io::Error::other)?;
 
-    let bob_signer = RootIdentity::generate()?;
+    let mut bob_ks =
+        LocalKeystoreState::generate("bob-sched-delay-dev").map_err(std::io::Error::other)?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(format_typed_id(IdKind::Device, bob_dev_raw));
+    let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
     let mut alice_mls = MlsAgentClient::new_bound(alice_raw, alice_dev_raw, &alice_signer)?;
     let bob_mls = MlsAgentClient::new_bound(bob_raw, bob_dev_raw, &bob_signer)?;
@@ -1528,6 +1533,14 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
         created_at_ms: start_now,
     })?;
 
+    let keys_bodies = [
+        (
+            alice_id.clone(),
+            serde_json::to_vec(&keys_answer(&alice_ks))?,
+        ),
+        (bob_id.clone(), serde_json::to_vec(&keys_answer(&bob_ks))?),
+    ];
+
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
@@ -1585,6 +1598,11 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
                     }
                     let (status, body): (u16, Vec<u8>) = if path_no_query == "/v1/dms" {
                         (200, dms_list_body.clone())
+                    } else if let Some((_, keys)) = keys_bodies
+                        .iter()
+                        .find(|(id, _)| path_no_query == format!("/v1/agents/{id}/keys"))
+                    {
+                        (200, keys.clone())
                     } else if path_no_query == "/v1/mls/welcomes"
                         || (path_no_query.starts_with("/v1/groups/")
                             && path_no_query.ends_with("/mls/commits"))

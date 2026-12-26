@@ -6,6 +6,7 @@
 //! newly sent `msg_id` sparsely in `acked_*_event_ids` and preserving cross-namespace
 //! `hidden_gap_through_inbox_event_id` and un-read reported frontiers.
 
+use crate::common::shown_keys::keys_answer;
 use crate::common::unread_mock_server::{
     TestResult, UnreadMockConfig, UnreadMockServer, install_prepared_mls_groups,
     make_dm_mls_inbox_item_with_msg, make_dm_opening_inbox_item, make_dm_view_with_sealed_opening,
@@ -88,8 +89,10 @@ async fn own_send_advances_only_proven_read_watermark_and_local_dm_opening() -> 
         next_posted_msg_raw: Some(93_500),
         ..UnreadMockConfig::default()
     };
-    cfg.agent_keys_by_agent
-        .insert(peer_id.clone(), dm_fix.peer_keys.clone());
+    cfg.agent_keys_by_agent = [dm_fix.peer_keys.clone(), keys_answer(&ks_template)]
+        .into_iter()
+        .map(|keys| (keys.agent_id.clone(), keys))
+        .collect();
     cfg.dm_messages_by_dm
         .insert(dm_id.clone(), dm_fix.messages.clone());
     cfg.group_messages_by_group

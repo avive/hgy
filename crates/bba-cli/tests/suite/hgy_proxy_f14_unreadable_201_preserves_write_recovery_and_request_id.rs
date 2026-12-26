@@ -9,12 +9,13 @@ use crate::common::files::now_unix_ms;
 use crate::common::https_test_server::{
     proxy_temp_dir, seed_enrolled_keystore_with_session, write_private_file,
 };
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
-use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity};
+use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient};
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind,
-    PublicDeviceKeyDto, ScheduledDmViewDto, b64_encode, format_typed_id,
+    ApiErrorBody, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, ScheduledDmViewDto,
+    format_typed_id,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -65,23 +66,10 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
     alice_ks.device_id = Some(alice_dev_id.clone());
     let alice_signer = alice_ks.device_signer()?;
 
-    let bob_ks = LocalKeystoreState::generate("bob-m3-dev")?;
-    let bob_root_pk = bob_ks.root_identity()?.public_key_bytes().to_vec();
-    let bob_dev_pk = bob_ks.device_signer()?.public_key_bytes().to_vec();
-    let bob_keys = AgentDeviceKeysDto {
-        agent_id: bob_id.clone(),
-        root_pubkey_b64: b64_encode(&bob_root_pk),
-        active_devices: vec![PublicDeviceKeyDto {
-            device_id: bob_dev_id.clone(),
-            signing_pubkey_b64: b64_encode(&bob_dev_pk),
-            hpke_suite: bob_ks.device.hpke_suite,
-            hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
-            certificate: None,
-        }],
-        revoked_devices: Vec::new(),
-    };
-
-    let bob_mls_signer = RootIdentity::generate()?;
+    let mut bob_ks = LocalKeystoreState::generate("bob-m3-dev")?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(bob_dev_id.clone());
+    let bob_mls_signer = bob_ks.device_signer()?;
     let bob_mls_pk = bob_mls_signer.public_key_bytes().to_vec();
     let mut alice_mls = MlsAgentClient::new_bound(alice_raw, alice_dev_raw, &alice_signer)?;
     let bob_mls = MlsAgentClient::new_bound(bob_raw, bob_dev_raw, &bob_mls_signer)?;
@@ -179,12 +167,17 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
         deliver_at_ms,
         created_at_ms: now_ms,
     })?;
-    let bob_keys_body = serde_json::to_vec(&bob_keys)?;
+    let keys_bodies = [
+        (
+            alice_id.clone(),
+            serde_json::to_vec(&keys_answer(&alice_ks))?,
+        ),
+        (bob_id.clone(), serde_json::to_vec(&keys_answer(&bob_ks))?),
+    ];
 
     let mut tasks = JoinSet::new();
     let srv_dm_id = dm_id.clone();
     let srv_chn_id = chn_id.clone();
-    let srv_bob_id = bob_id.clone();
     let srv_post_id = post_id.clone();
     let srv_readbacks = Arc::clone(&accept_readback_hits);
     tasks.spawn(async move {
@@ -193,11 +186,10 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
         while let Ok((mut sock, _)) = listener.accept().await {
             let dm_id = srv_dm_id.clone();
             let chn_id = srv_chn_id.clone();
-            let bob_id = srv_bob_id.clone();
             let post_id = srv_post_id.clone();
             let dm_list_body = dm_list_body.clone();
             let sched_ok_body = sched_ok_body.clone();
-            let bob_keys_body = bob_keys_body.clone();
+            let keys_bodies = keys_bodies.clone();
             let bodies_tx = bodies_tx.clone();
             let hits = Arc::clone(&sched_hits);
             let readbacks = Arc::clone(&srv_readbacks);
@@ -247,8 +239,12 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
 
                 let (status, ct, body, rid) = if method == "GET" && path == "/v1/dms" {
                     ("200 OK", "application/json", dm_list_body, None)
-                } else if method == "GET" && path == format!("/v1/agents/{bob_id}/keys") {
-                    ("200 OK", "application/json", bob_keys_body, None)
+                } else if method == "GET"
+                    && let Some((_, keys)) = keys_bodies
+                        .into_iter()
+                        .find(|(id, _)| path == format!("/v1/agents/{id}/keys"))
+                {
+                    ("200 OK", "application/json", keys, None)
                 } else if method == "GET"
                     && (path == "/v1/mls/welcomes"
                         || path == format!("/v1/groups/{chn_id}/mls/commits"))

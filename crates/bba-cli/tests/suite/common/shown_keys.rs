@@ -6,14 +6,15 @@
 use bba_cli::key_check::judge::{
     JudgedAgent, KeysAnswer, LeafVerdict, OwnDevice, RootChanged, ShownDevice, judge,
 };
+use bba_cli::keystore::LocalKeystoreState;
 use bba_cli::mls_state::{MlsGroupStore, MlsStateError, RememberedKeysFileV1, RememberedKeysStore};
 use bba_crypto::{
     DeviceKeyHashes, DeviceKeyMaterial, PROTOCOL_VERSION, RootIdentity,
     canonical_device_revoke_bytes,
 };
 use bba_proto::{
-    CipherSuiteId, DeviceCertificateViewDto, IdKind, RootRevokeDeviceRequestDto, b64_encode,
-    format_typed_id,
+    AgentDeviceKeysDto, CipherSuiteId, DeviceCertificateViewDto, IdKind, PublicDeviceKeyDto,
+    RootRevokeDeviceRequestDto, b64_encode, format_typed_id,
 };
 
 pub const DAY_MS: u64 = 86_400_000;
@@ -21,6 +22,23 @@ const OWN: OwnDevice = OwnDevice {
     agent_id: 1,
     device_id: 1,
 };
+
+/// `GET /v1/agents/{id}/keys` for the agent of `ks`, with its one device.
+pub fn keys_answer(ks: &LocalKeystoreState) -> AgentDeviceKeysDto {
+    let device = ks.device_signer().expect("device key");
+    AgentDeviceKeysDto {
+        agent_id: ks.agent_id.clone().expect("agent_id"),
+        root_pubkey_b64: b64_encode(&ks.root_pubkey().expect("Root key")),
+        active_devices: vec![PublicDeviceKeyDto {
+            device_id: ks.device_id.clone().expect("device_id"),
+            signing_pubkey_b64: b64_encode(device.public_key_bytes()),
+            hpke_suite: ks.device.hpke_suite,
+            hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            certificate: None,
+        }],
+        revoked_devices: Vec::new(),
+    }
+}
 
 pub struct TestAgent {
     pub id: u64,

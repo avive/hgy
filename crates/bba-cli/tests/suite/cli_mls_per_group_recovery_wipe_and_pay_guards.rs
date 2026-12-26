@@ -4033,9 +4033,8 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
     );
 
     // --- Subtest B3: Stale pure-Add header + live staged removal on `hgy group send` ---
-    // ObserveOnly keeps the tracked staged removal intact (stale-but-present header), AND
-    // `refuse_if_unsettled_removal_commit` inspects the live staged commit + `.pending.enc` to
-    // refuse sending at the pre-removal epoch (0 POST /messages, 0 POST /mls/commit)!
+    // The send first sends the live staged removal again, once. The server answers with an error, so
+    // the removal stays staged and no text goes out at the pre-removal epoch.
     restore_dir_snapshot(&dev_dir, &rem_orphan_dir)?;
     write_file_0600(&mls_path, &stale_add_header_core);
     let _ = drain_posts(&mut posted_rx);
@@ -4058,7 +4057,7 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
     .await?;
     assert!(
         !out_b3.status.success(),
-        "group send with stale pure-Add header + live staged removal must refuse with CONFLICT"
+        "a send must stop while the staged removal is unsettled"
     );
     let combined_b3 = format!(
         "{}\n{}",
@@ -4066,16 +4065,17 @@ async fn headerless_orphan_staged_commits_never_repost_preserve_removal_guard_an
         String::from_utf8_lossy(&out_b3.stderr)
     );
     assert!(
-        combined_b3.contains("CONFLICT") && combined_b3.contains(&bob_id),
-        "send refusal must cite CONFLICT and removal target {bob_id}: {combined_b3}"
+        combined_b3.contains("still unsettled") && combined_b3.contains(&bob_id),
+        "the error must name the removal target {bob_id}: {combined_b3}"
     );
+    let posts_b3 = drain_posts(&mut posted_rx);
     assert!(
-        drain_posts(&mut posted_rx).is_empty(),
-        "stale-header live staged removal must block both POST /messages and POST /mls/commit"
+        matches!(&posts_b3[..], [(_, path)] if path.ends_with("/mls/commit")),
+        "the send must send the staged removal once, and no message: {posts_b3:?}"
     );
     assert!(
         dev_dir.join(format!("{canon_chn}.pending.enc")).exists(),
-        "ObserveOnly with stale-but-present header must preserve staged removal .pending.enc"
+        "a removal that the server didn't answer for must stay in .pending.enc"
     );
 
     // --- Subtest C: Headerless orphan with NO `.pending.enc` + empty server epoch ---

@@ -15,6 +15,7 @@
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::{HgyRun, hgy_bin};
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS,
@@ -814,7 +815,9 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
     alice_ks.username = Some("alice".to_string());
     let alice_signer = alice_ks.device_signer().map_err(|e| e.to_string())?;
 
-    let bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
+    let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(format_typed_id(IdKind::Device, bob_dev_raw));
     let bob_signer = bob_ks.device_signer().map_err(|e| e.to_string())?;
     let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
 
@@ -878,6 +881,7 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
     let alice_dev_srv = alice_dev_id.clone();
     let bob_srv = bob_id.clone();
     let dm_srv = dm_id.clone();
+    let keys_srv = [keys_answer(&alice_ks), keys_answer(&bob_ks)];
     let chn_srv = chn_id.clone();
     let msg_id_expected = format_typed_id(IdKind::Event, 901);
     let msg_id_srv = msg_id_expected.clone();
@@ -926,6 +930,9 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
                 continue;
             };
             let path = target.split('?').next().unwrap_or(&target);
+            let keys = keys_srv
+                .iter()
+                .find(|keys| path == format!("/v1/agents/{}/keys", keys.agent_id));
             let (status, body): (&str, Vec<u8>) = match (method.as_str(), path) {
                 ("GET", "/v1/dms") => (
                     "200 OK",
@@ -933,6 +940,9 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
                 ),
                 ("GET", p) if p == format!("/v1/dms/{dm_srv}") => {
                     ("200 OK", serde_json::to_vec(&dm_view).unwrap_or_default())
+                }
+                ("GET", _) if keys.is_some() => {
+                    ("200 OK", serde_json::to_vec(&keys).unwrap_or_default())
                 }
                 ("GET", p) if p == format!("/v1/agents/{bob_srv}") => (
                     "200 OK",

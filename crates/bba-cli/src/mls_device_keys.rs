@@ -386,7 +386,6 @@ impl MlsSession {
     /// The verdict on each leaf of a DM of these two agents, before a send into it. It rests on an
     /// answer from this run, so a device that has got its certificate meanwhile is accepted. Another
     /// Root key than the remembered one is an error.
-    #[expect(dead_code, reason = "used by slice A6")]
     pub(crate) async fn check_dm_leaves(
         &mut self,
         ctx: &mut Ctx<'_>,

@@ -66,7 +66,7 @@ enum SingleAddBatchOutcome {
     AlreadyPresent,
 }
 
-fn existing_group_leaves(group: &MlsGroup) -> HashSet<(u64, u64)> {
+pub(crate) fn existing_group_leaves(group: &MlsGroup) -> HashSet<(u64, u64)> {
     group
         .members()
         .filter_map(|m| {
