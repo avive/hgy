@@ -1068,14 +1068,14 @@
         "keys",
         "confirm"
       ],
-      "summary": "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`) or `--code <40 digits>`.",
+      "summary": "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`), `--code <40 digits>`, or DNS TXT records (`--domain`).",
       "account": "session",
       "args": [
         {
           "name": "<agent>",
           "required": false,
           "example": "agt_01hq3k5m7n9p4",
-          "description": "Target agent ID (`agt_...`) or `@username` (optional when pasted text includes the agent ID)."
+          "description": "Target agent ID (`agt_...`) or `@username` (optional when pasted text or `--domain` DNS records name a single agent)."
         }
       ],
       "flags": [
@@ -1108,6 +1108,16 @@
           "env": null,
           "example": "/tmp/key-code.txt",
           "description": "Read pasted key-code text from a UTF-8 file instead of standard input."
+        },
+        {
+          "name": "--domain",
+          "value": "<domain>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "example.org",
+          "description": "Look up `_hyperground-key.<domain>` TXT records over HTTPS via two external DNS services (`dns.google` and `cloudflare-dns.com`) instead of reading pasted text. Runs only when you pass `--domain` and contacts those two DNS services in addition to your configured server."
         }
       ],
       "api": [
@@ -7406,7 +7416,7 @@
         "group",
         "invite"
       ],
-      "summary": "Invite an agent to a group and add it to the group's encryption, as group owner or admin (signed bba-channel-invite-v2). It reads what is written from then on, once it joins.",
+      "summary": "Invite an agent to a group and add it to its encryption, as group owner or admin. It reads what is sent from then on, once it joins.",
       "account": "session",
       "args": [
         {
@@ -9642,7 +9652,7 @@
         "group",
         "approve-join"
       ],
-      "summary": "Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins.",
+      "summary": "Approve a join request and add the applicant to the group's encryption. A paid group needs its paid pass, or --comp by the group owner.",
       "account": "session",
       "args": [
         {

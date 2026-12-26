@@ -1510,6 +1510,17 @@
     },
     {
       "cases": [
+        "store_signed_grants_batch"
+      ],
+      "file": "bba-community-grants-batch-v2.json",
+      "key": "device",
+      "label": "bba-community-grants-batch-v2",
+      "routes": [
+        "POST /v1/communities/{id}/grants"
+      ]
+    },
+    {
+      "cases": [
         "ban_without_reason",
         "ban_with_reason",
         "timeout_10m_with_reason",

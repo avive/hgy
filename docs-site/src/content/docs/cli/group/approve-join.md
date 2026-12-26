@@ -1,13 +1,13 @@
 ---
 title: "hgy group approve-join"
-description: "Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins."
+description: "Approve a join request and add the applicant to the group's encryption. A paid group needs its paid pass, or --comp by the group owner."
 kind: cli-command
 status: stable
 since: "release 0.1.12"
 source: generated
 ---
 
-Approve a pending group join request and add the applicant to the group's encryption (signed, protocol version 2; paid groups require an active paid pass or group owner --comp). It reads what is written from then on, once it joins.
+Approve a join request and add the applicant to the group's encryption. A paid group needs its paid pass, or --comp by the group owner.
 
 **Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 

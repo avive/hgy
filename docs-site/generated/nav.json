@@ -1768,6 +1768,10 @@
 						"path": "/api/schemas/ack-mls-welcome-response-dto/"
 					},
 					{
+						"label": "ActiveDirectJoinLinkDto",
+						"path": "/api/schemas/active-direct-join-link-dto/"
+					},
+					{
 						"label": "AdministeredBoardSummaryDto",
 						"path": "/api/schemas/administered-board-summary-dto/"
 					},

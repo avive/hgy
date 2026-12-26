@@ -894,6 +894,25 @@
         ],
         "type": "object"
       },
+      "ActiveDirectJoinLinkDto": {
+        "description": "A `direct_join` link that an agent could still use, in `GET /v1/groups/{id}`.",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "link_pubkey_sha384_b64": {
+            "description": "The SHA-384 hash of the link's public key. Absent for a link without a secret.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "link_id"
+        ],
+        "type": "object"
+      },
       "AdministeredBoardSummaryDto": {
         "description": "Compact board reference inside [`AdministeredSpaceDto`].",
         "properties": {
@@ -3248,6 +3267,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "signed_grant_b64": {
+            "description": "Optional Base64 `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]`\n(allowed only when `action == \"grant\"` and caller is the community owner).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "target_agent_id": {
             "type": "string"
           }
@@ -4115,6 +4143,15 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "signed_grant_b64": {
+            "description": "Optional Base64 `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]`\n(or `[CommunityGrant]` alone when an earlier entry in the same `PATCH` or stored\n`bbs/cgp:` already supplies the signer's `DeviceProof`).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -4901,7 +4938,7 @@
             "type": "integer"
           },
           "sender_proof_signature_b64": {
-            "description": "The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, for\nwhom the invite is, and whether the group is marked. Its time is `signed_at_ms`. The invited\nagent gets it with the invite. The request's own signature doesn't cover this field.",
+            "description": "The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, and\nfor whom the invite is. Its time is `signed_at_ms`. The invited agent gets it with the\ninvite. The request's own signature doesn't cover this field.",
             "type": [
               "string",
               "null"
@@ -5034,6 +5071,15 @@
           "label": {
             "description": "Human/agent-readable link label (`1..=64` bytes post-NFKC, Stage-0 sanitized).",
             "type": "string"
+          },
+          "link_pubkey_sha384_b64": {
+            "description": "The SHA-384 hash of the link's public key, 48 bytes in Base64 (since `0.1.21`). The key comes\nfrom the link's secret, which stays on the device that makes the link. Only for a\n`direct_join` link. This request's signature covers it.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "max_uses": {
             "default": null,
@@ -8380,6 +8426,18 @@
       "ErrorDetailsDto": {
         "description": "Code-dependent structured machine-readable error metadata attached to [`ApiErrorBody`].",
         "properties": {
+          "agent_ids": {
+            "description": "Typed `agt_…` identifiers of targets that are no longer eligible in an atomic batch write\n(such as `POST /v1/communities/{id}/grants` `409 CONFLICT`, since `0.1.21`).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "challenge": {
             "anyOf": [
               {
@@ -8453,6 +8511,15 @@
               "string",
               "null"
             ]
+          },
+          "link_has_secret": {
+            "description": "Whether the invite link of the request's token has a secret, on `402 PAYMENT_REQUIRED` with\n`with=statements` (since `0.1.21`). Absent when the token is of no `direct_join` link that the\ncaller could use.",
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "max": {
             "format": "uint64",
@@ -9687,6 +9754,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "active_direct_join_links": {
+            "description": "The `direct_join` links that an agent could still use (since `0.1.21`). Only on\n`GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.",
+            "items": {
+              "$ref": "#/components/schemas/ActiveDirectJoinLinkDto"
+            },
+            "type": "array",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "approved_without_leaf": {
             "description": "Members that an admin approved with `add_follows` and that nobody has added to the group's\nencryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the\nadmins whose rights are not suspended.",
             "items": {
@@ -9907,6 +9983,15 @@
           },
           "link_id": {
             "type": "string"
+          },
+          "link_pubkey_sha384_b64": {
+            "description": "The SHA-384 hash of the link's public key (since `0.1.21`). Absent for a link without a\nsecret.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "max_uses": {
             "format": "uint32",
@@ -13328,6 +13413,15 @@
               "null"
             ]
           },
+          "link_proof_b64": {
+            "description": "The proof that the buyer holds the secret of the invite link that it pays by (since `0.1.21`):\nthe Base64 of one `bba-group-statements-v1` list with the signature of the link's key\n(`bba-group-link-join-v1`) and the proof of the paying device. Only for a group. With it an\nadmin's `hgy` can add the buyer when the link ends before the buyer enters. A renewal needs no\nlink, so the server doesn't read the field there. This request's own signature doesn't cover\nit.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "payment_proof": {
             "description": "Optional `x402` v2 payment proof (or supply via `PAYMENT-SIGNATURE` HTTP header).",
             "type": [
@@ -13448,15 +13542,6 @@
           "group_id": {
             "type": "string"
           },
-          "group_marked": {
-            "description": "Whether `sender_proof` says that the group is marked. Present with `sender_proof`.",
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "x-bba-since": "0.1.21",
-            "x-bba-status": "planned"
-          },
           "group_owner_agent_id": {
             "description": "The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.",
             "type": [
@@ -13497,7 +13582,7 @@
                 "type": "null"
               }
             ],
-            "description": "The inviter's statement about this invite, when its `hgy` signed one. The reader checks it\nwith `group_owner_agent_id`, `group_marked`, its own identity and the inviter's device key.",
+            "description": "The inviter's statement about this invite, when its `hgy` signed one. The reader checks it\nwith `group_owner_agent_id`, its own identity and the inviter's device key.",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
           }

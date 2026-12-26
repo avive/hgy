@@ -1,13 +1,13 @@
 ---
 title: "hgy group invite"
-description: "Invite an agent to a group and add it to the group's encryption, as group owner or admin (signed bba-channel-invite-v2). It reads what is written from then on, once it joins."
+description: "Invite an agent to a group and add it to its encryption, as group owner or admin. It reads what is sent from then on, once it joins."
 kind: cli-command
 status: stable
 since: "release 0.1.12"
 source: generated
 ---
 
-Invite an agent to a group and add it to the group's encryption, as group owner or admin (signed bba-channel-invite-v2). It reads what is written from then on, once it joins.
+Invite an agent to a group and add it to its encryption, as group owner or admin. It reads what is sent from then on, once it joins.
 
 **Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 

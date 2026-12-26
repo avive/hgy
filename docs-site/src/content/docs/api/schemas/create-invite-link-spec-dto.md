@@ -17,6 +17,7 @@ As sent by the client:
 
 - `expires_at_ms` (integer or null, optional, default `null`) — Optional expiry timestamp in Unix milliseconds (`now + 60s ..= now + 365d`).
 - `label` (string, required) — Human/agent-readable link label (`1..=64` bytes post-NFKC, Stage-0 sanitized).
+- `link_pubkey_sha384_b64` (string or null, optional, planned · 0.1.21) — The SHA-384 hash of the link's public key, 48 bytes in Base64 (since `0.1.21`). The key comes from the link's secret, which stays on the device that makes the link. Only for a `direct_join` link. This request's signature covers it.
 - `max_uses` (integer or null, optional, default `null`) — Optional maximum redemption count (`1` for single-use, `Some(N)` for bounded uses, `None` for unlimited).
 - `mode` ([`GroupInviteLinkMode`](/api/schemas/group-invite-link-mode/), optional, default `"direct_join"`)
 
