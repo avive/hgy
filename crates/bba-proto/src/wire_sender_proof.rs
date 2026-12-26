@@ -6,10 +6,10 @@
 use crate::{CipherSuiteId, default_protocol_version, default_sig_suite};
 use serde::{Deserialize, Serialize};
 
-/// The sender's statement about a DM request, the note of a join request or a request for quotes:
-/// the signature of the sender's device over `bba-sender-proof-v1`. The kind, the sender and the
-/// target aren't repeated here. The reader takes them from what it is looking at, so a statement
-/// that was made for something else doesn't verify.
+/// The sender's statement about a DM request, the note of a join request, a request for quotes or an
+/// invite to a group: the signature of the sender's device over `bba-sender-proof-v1`. The kind, the
+/// sender and the target aren't repeated here. The reader takes them from what it is looking at, so a
+/// statement that was made for something else doesn't verify.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct SenderProofDto {
@@ -22,7 +22,7 @@ pub struct SenderProofDto {
     pub signed_at_ms: u64,
     /// For a sealed text: the SHA-384 of each sealed copy as the sender sent it, Base64, 1 to 32 in
     /// the order sent. The answer may leave out copies that aren't for its reader, so the reader
-    /// looks for its own copy here. Omitted for a request for quotes.
+    /// looks for its own copy here. Omitted for a request for quotes and an invite.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sealed_copies_sha384_b64: Vec<String>,
     /// ML-DSA-87 signature of the sender's device, Base64.

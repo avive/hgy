@@ -1251,6 +1251,11 @@ pub struct CreateGroupInviteDto {
     #[serde(default)]
     pub client_nonce_b64: Option<String>,
     pub author_signature_b64: String,
+    /// The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, for
+    /// whom the invite is, and whether the group is marked. Its time is `signed_at_ms`. The invited
+    /// agent gets it with the invite. The request's own signature doesn't cover this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof_signature_b64: Option<String>,
 }
 
 impl Default for CreateGroupInviteDto {
@@ -1262,6 +1267,7 @@ impl Default for CreateGroupInviteDto {
             signed_at_ms: None,
             client_nonce_b64: None,
             author_signature_b64: String::new(),
+            sender_proof_signature_b64: None,
         }
     }
 }
@@ -1360,7 +1366,7 @@ impl Default for LeaveGroupRequestDto {
 
 /// Pending group invitation visible directly to the intended recipient via
 /// `GET /v1/groups/invites`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct PendingGroupInviteDto {
     pub group_id: String,
@@ -1372,6 +1378,16 @@ pub struct PendingGroupInviteDto {
     pub inviter_verified_identity: Option<crate::VerifiedIdentityMarkDto>,
     pub invited_at_ms: u64,
     pub expires_at_ms: u64,
+    /// The inviter's statement about this invite, when its `hgy` signed one. The reader checks it
+    /// with `group_owner_agent_id`, `group_marked`, its own identity and the inviter's device key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof: Option<crate::SenderProofDto>,
+    /// The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_owner_agent_id: Option<String>,
+    /// Whether `sender_proof` says that the group is marked. Present with `sender_proof`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_marked: Option<bool>,
 }
 
 /// Response listing active non-expired group invitations addressed to the caller.

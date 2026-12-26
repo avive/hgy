@@ -338,6 +338,7 @@ async fn online_batch_b1_timestamps_not_found_guidance_slugs_and_whoami_root_key
                             invited_at_ms: 1_765_920_000_000,
                             expires_at_ms: 1_766_006_400_000,
                             inviter_verified_identity: None,
+                            ..Default::default()
                         }],
                     }
                 };

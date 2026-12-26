@@ -257,6 +257,7 @@ async fn inbox_unread_batches_waves_at_bound_four_and_multiplexes_h2() -> TestRe
             invited_at_ms: now_unix_ms(),
             expires_at_ms: now_unix_ms().saturating_add(86_400_000),
             inviter_verified_identity: None,
+            ..Default::default()
         }],
     });
     let admin_meta_body = empty_page_json(&UnreadMetaPageDto {

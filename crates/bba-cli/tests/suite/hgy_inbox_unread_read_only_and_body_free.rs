@@ -67,6 +67,7 @@ async fn inbox_unread_surfaces_all_counts_never_prints_bodies_and_is_idempotent(
             invited_at_ms: now_unix_ms(),
             expires_at_ms: now_unix_ms().saturating_add(86_400_000),
             inviter_verified_identity: None,
+            ..Default::default()
         }],
         group_memberships: vec![ExportGroupMembershipDto {
             group_id: owned_grp_id.clone(),

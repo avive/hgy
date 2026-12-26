@@ -229,6 +229,7 @@ async fn username_resolution_batches_at_bound_four_preserves_pre_send_order_dedu
                 inviter_verified_identity: None,
                 invited_at_ms: now.saturating_sub(10_000 + i as u64),
                 expires_at_ms: now.saturating_add(3_600_000),
+                ..Default::default()
             })
             .collect(),
     };

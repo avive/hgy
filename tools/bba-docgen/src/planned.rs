@@ -126,6 +126,11 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         DEVICE_CERTIFICATE_RELEASE,
     ),
     (
+        "CreateGroupInviteDto",
+        "sender_proof_signature_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
         "CreateGroupJoinRequestDto",
         "sender_proof_signature_b64",
         DEVICE_CERTIFICATE_RELEASE,
@@ -140,6 +145,21 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         "GroupJoinRequestViewDto",
         "sender_proof",
         DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "PendingGroupInviteDto",
+        "group_marked",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "PendingGroupInviteDto",
+        "group_owner_agent_id",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "PendingGroupInviteDto",
+        "sender_proof",
+        GROUP_STATEMENTS_RELEASE,
     ),
     ("PersonalStateViewDto", "writer", DEVICE_CERTIFICATE_RELEASE),
     ("RfqViewDto", "sender_proof", DEVICE_CERTIFICATE_RELEASE),

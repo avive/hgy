@@ -1543,6 +1543,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                             inviter_verified_identity: Some(domain_mark("acme.com")),
                             invited_at_ms: now_ms,
                             expires_at_ms: now_ms + 86_400_000,
+                            ..Default::default()
                         },
                         // Unknown inviter: even if a hostile server injects a mark, CLI must
                         // strip/omit it and never attribute a group owner or bystander.
@@ -1552,6 +1553,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                             inviter_verified_identity: Some(domain_mark("spoofed-owner.example")),
                             invited_at_ms: now_ms,
                             expires_at_ms: now_ms + 86_400_000,
+                            ..Default::default()
                         },
                         // Known inviter with malformed mark -> must fence in `--json` & omit in text.
                         PendingGroupInviteDto {
@@ -1560,6 +1562,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                             inviter_verified_identity: Some(hostile_mark()),
                             invited_at_ms: now_ms,
                             expires_at_ms: now_ms + 86_400_000,
+                            ..Default::default()
                         },
                         // Non-conforming `group_id` trying to smuggle verified-by-hg prose ->
                         // replaced with `[unsafe_id]` and actionable invite commands omitted.
@@ -1569,6 +1572,7 @@ async fn slice2_dm_list_dm_read_pending_and_active_dm_accept_and_group_surfaces(
                             inviter_verified_identity: None,
                             invited_at_ms: now_ms,
                             expires_at_ms: now_ms + 86_400_000,
+                            ..Default::default()
                         },
                     ],
                 };
@@ -1862,6 +1866,7 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
                 inviter_verified_identity: Some(domain_mark("acme.com")),
                 invited_at_ms: now_ms,
                 expires_at_ms: now_ms + 86_400_000,
+                ..Default::default()
             },
             PendingGroupInviteDto {
                 group_id: inv_unknown.clone(),
@@ -1869,6 +1874,7 @@ async fn slice2_inbox_unread_pending_dms_and_group_invites_mark_and_fencing() ->
                 inviter_verified_identity: Some(domain_mark("spoofed-owner.example")),
                 invited_at_ms: now_ms,
                 expires_at_ms: now_ms + 86_400_000,
+                ..Default::default()
             },
         ],
         ..UnreadMockConfig::default()

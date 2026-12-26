@@ -620,6 +620,7 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         inviter_verified_identity: None,
         invited_at_ms: 1,
         expires_at_ms: 2,
+        ..Default::default()
     };
     assert!(
         serde_json::to_value(&inv)
