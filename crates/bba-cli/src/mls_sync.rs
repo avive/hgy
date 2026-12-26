@@ -36,11 +36,11 @@ use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_reque
 use bba_crypto::{
     CarriedParts, CommitFacts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
     GroupTargetContext, JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput,
-    MlsDeviceBindingCredential, MlsGroup, MlsParts, MlsTreeLeafCredential, SigningDevice,
-    WelcomeAckContext, WelcomeJoinOutcome, canonical_mls_commit_expiry_cleanup_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
-    inspect_mls_commit_message, inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch,
-    sha384, verify_ml_dsa_87,
+    MlsDeviceBindingCredential, MlsGroup, MlsParts, MlsTreeLeafCredential, ReceivedWelcome,
+    SigningDevice, WelcomeAckContext, WelcomeJoinOutcome, WelcomeStage,
+    canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
+    canonical_mls_group_info_v2_bytes, inspect_mls_commit_message,
+    inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, CipherSuiteId,
@@ -4635,16 +4635,20 @@ impl MlsSession {
                     }
                     Err(err) => return Err(err),
                 };
-                let in_force = self
-                    .statements_in_force_with(&w.group_id, &statements)
-                    .await?;
-                if let Err(err) = self
-                    .require_roles(ctx, &w.group_id, in_force.roles.is_some())
-                    .await
-                {
+                // Without signed roles only a DM goes on, and its members were checked above.
+                let has_roles = statements.roles().is_some();
+                if let Err(err) = self.require_roles(ctx, &w.group_id, has_roles).await {
                     paused_channels.entry(w.group_id.clone()).or_insert(err);
                     continue;
                 }
+                let held = self.statements_in_force(&w.group_id).await?;
+                let known_owner = match self.known_group_owner(&w.group_id, &held).await {
+                    Ok(known) => known,
+                    Err(err) => {
+                        paused_channels.entry(w.group_id.clone()).or_insert(err);
+                        continue;
+                    }
+                };
                 if let Err(err) =
                     self.ensure_group_id_not_bound_to_other_channel(&w.group_id, &verified_gid)
                 {
@@ -4682,23 +4686,48 @@ impl MlsSession {
                     )?;
                 }
                 let allow_newer_rejoin = existing_older_group.is_some();
-                let keys_snapshot = self.device_keys.clone();
-                let join_res = if allow_newer_rejoin {
-                    self.mls.rejoin_from_welcome_bytes_for_group_at(
-                        &welcome_bytes,
-                        tree_bytes.as_deref(),
-                        &verified_gid,
-                        welcome_ts_secs,
-                        |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                    )
-                } else {
-                    self.mls.join_from_welcome_bytes_for_group_at(
-                        &welcome_bytes,
-                        tree_bytes.as_deref(),
-                        &verified_gid,
-                        welcome_ts_secs,
-                        |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                    )
+                let mut in_force = held.clone();
+                let stage_res = self.mls.stage_welcome(
+                    &ReceivedWelcome {
+                        welcome_bytes: &welcome_bytes,
+                        ratchet_tree_bytes: tree_bytes.as_deref(),
+                        expected_group_id: Some(&verified_gid),
+                        created_at_secs: welcome_ts_secs,
+                        replaces_older_state: allow_newer_rejoin,
+                    },
+                    |aid, did| self.device_keys.get(&(aid, did)).cloned(),
+                );
+                let join_res = match stage_res {
+                    Ok(WelcomeStage::Staged(join)) => {
+                        if has_roles {
+                            let facts = join.facts.clone();
+                            match self
+                                .check_welcome(&w.group_id, facts, held, known_owner)
+                                .await
+                            {
+                                Ok(from_now_on) => in_force = from_now_on,
+                                // It stays on the server, and this device joins the group in no
+                                // other way.
+                                Err(refused) => {
+                                    paused_channels.entry(w.group_id.clone()).or_insert(refused);
+                                    continue;
+                                }
+                            }
+                        }
+                        self.mls
+                            .enter_from_welcome(*join)
+                            .map(WelcomeJoinOutcome::Joined)
+                    }
+                    Ok(WelcomeStage::AlreadyJoined {
+                        group_id,
+                        welcome_epoch,
+                        current_epoch,
+                    }) => Ok(WelcomeJoinOutcome::AlreadyJoined {
+                        group_id,
+                        welcome_epoch,
+                        current_epoch,
+                    }),
+                    Err(err) => Err(err),
                 };
                 let outcome = match join_res {
                     Ok(o) => o,
@@ -4804,6 +4833,9 @@ impl MlsSession {
                             ctx.passphrase,
                         )?;
                         self.keep_joined(ctx, &w.group_id, &in_force, &member_devices, None)
+                            .await?;
+                        self.ensure_remembered_keys_file(ctx.passphrase)?;
+                        self.remember_owner_of_joined(&w.group_id, &in_force)
                             .await?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(ctx.passphrase)?;

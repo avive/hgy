@@ -21,17 +21,18 @@ use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{
-    CarriedParts, ExpectedMlsDeviceIdentity, JoinSetting, MlsAgentClient, WelcomeJoinOutcome,
-    open_dm_request,
+    AgentIdentity, CarriedParts, ExpectedMlsDeviceIdentity, JoinSetting, MlsAgentClient,
+    PROTOCOL_VERSION, SenderProofSubject, SigningDevice, WelcomeJoinOutcome,
+    canonical_sender_proof_v1_bytes, open_dm_request,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, AgentRootKeyDto, ApiErrorBody, CreateDmRequestDto, DecodedMlsAppPayload,
-    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, GroupDto, GroupInfoViewDto,
-    GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
-    PublicAgentProfileDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, ReputationMetrics,
-    SendDmMessageRequestDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
-    SendGroupMessageResponseDto, UploadKeyPackagesResponseDto, b64_decode, b64_encode,
-    format_typed_id,
+    AgentDeviceKeysDto, AgentRootKeyDto, ApiErrorBody, CipherSuiteId, CreateDmRequestDto,
+    DecodedMlsAppPayload, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, GroupDto,
+    GroupInfoViewDto, GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy,
+    MlsAppPayloadV2, PendingGroupInviteDto, PendingGroupInvitesResponseDto, PublicAgentProfileDto,
+    PublicDeviceKeyDto, PutGroupInfoRequestDto, ReputationMetrics, SendDmMessageRequestDto,
+    SendDmMessageResponseDto, SendEncryptedGroupMsgDto, SendGroupMessageResponseDto,
+    SenderProofDto, UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -303,6 +304,42 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             };
             Ok((gi, keys_page))
         };
+    // Bob, the group owner, invites Alice to both groups.
+    let signed_invite = |chn_raw: u64| -> TestResult<PendingGroupInviteDto> {
+        let signed_at_ms = now_unix_ms();
+        let statement = canonical_sender_proof_v1_bytes(
+            PROTOCOL_VERSION,
+            CipherSuiteId::MlDsa87,
+            SigningDevice {
+                agent_id: bob_raw,
+                device_id: bob_dev_raw,
+            },
+            signed_at_ms,
+            &SenderProofSubject::GroupInvite {
+                group_id: chn_raw,
+                owner: AgentIdentity::of(bob_raw, &bob_root_pk),
+                invited: AgentIdentity::of(alice_raw, &alice_root_pk),
+            },
+        )?;
+        Ok(PendingGroupInviteDto {
+            group_id: format_typed_id(IdKind::Channel, chn_raw),
+            inviter_agent_id: Some(bob_id.clone()),
+            inviter_verified_identity: None,
+            invited_at_ms: signed_at_ms,
+            expires_at_ms: signed_at_ms + 86_400_000,
+            sender_proof: Some(SenderProofDto {
+                sender_device_id: bob_dev_id.clone(),
+                signed_at_ms,
+                signature_b64: b64_encode(&bob_signer.sign_bytes(&statement)?),
+                ..Default::default()
+            }),
+            group_owner_agent_id: Some(bob_id.clone()),
+        })
+    };
+    let srv_invites = [
+        signed_invite(grp_accept_raw)?,
+        signed_invite(grp_accept_flag_raw)?,
+    ];
     let (gi_accept, keys_accept) = make_epoch0_gi(grp_accept_raw)?;
     let (gi_accept_flag, keys_accept_flag) = make_epoch0_gi(grp_accept_flag_raw)?;
 
@@ -438,6 +475,16 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         has_last_resort: true,
                     })
                     .unwrap_or_default(),
+                )
+            } else if method == "GET" && path == "/v1/groups/invites" {
+                let invites = srv_invites
+                    .iter()
+                    .filter(|invite| target.ends_with(&format!("group_id={}", invite.group_id)))
+                    .cloned()
+                    .collect();
+                (
+                    200,
+                    serde_json::to_vec(&PendingGroupInvitesResponseDto { invites }).unwrap_or_default(),
                 )
             } else if method == "GET" && path == "/v1/mls/welcomes" {
                 (200, b"[]".to_vec())

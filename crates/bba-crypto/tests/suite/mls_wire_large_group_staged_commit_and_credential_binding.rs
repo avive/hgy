@@ -11,12 +11,12 @@
 
 use bba_crypto::{
     ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity, MAX_MLS_GROUP_COMMIT_BYTES,
-    MAX_MLS_MEMBER_COMMIT_BYTES, MlsAgentClient, RootIdentity, inspect_and_verify_external_commit,
-    inspect_and_verify_member_commit, inspect_mls_commit_message, inspect_mls_external_commit,
-    inspect_mls_group_info, inspect_mls_group_info_context_sha384,
-    inspect_mls_group_info_state_sha384, inspect_mls_group_info_with_tree, inspect_mls_key_package,
-    inspect_mls_key_packages_batch, mls_group_info_state_sha384,
-    verify_mls_tree_leaves_credentials,
+    MAX_MLS_MEMBER_COMMIT_BYTES, MlsAgentClient, ReceivedWelcome, RootIdentity,
+    inspect_and_verify_external_commit, inspect_and_verify_member_commit,
+    inspect_mls_commit_message, inspect_mls_external_commit, inspect_mls_group_info,
+    inspect_mls_group_info_context_sha384, inspect_mls_group_info_state_sha384,
+    inspect_mls_group_info_with_tree, inspect_mls_key_package, inspect_mls_key_packages_batch,
+    mls_group_info_state_sha384, verify_mls_tree_leaves_credentials,
 };
 use openmls::prelude::RatchetTreeIn;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _, Size as _};
@@ -3055,7 +3055,7 @@ fn welcome_expected_group_id_mismatch_refuses_before_join_or_key_package_burn() 
         "Welcome receipt fast path must reject mismatched expected_group_id"
     );
 
-    // 4. `rejoin_from_welcome_bytes_for_group_at` MUST also refuse mismatched `expected_group_id`
+    // 4. A join that replaces an older state MUST also refuse mismatched `expected_group_id`
     //    before mutating or replacing Bob's live `group_a` state.
     let bob_kp_2 = bob.create_key_package_bytes(false).unwrap();
     let mut group_c = alice.create_group_for_ds().unwrap();
@@ -3064,16 +3064,19 @@ fn welcome_expected_group_id_mismatch_refuses_before_join_or_key_package_burn() 
         .stage_add_members_from_key_package_bytes(&mut group_c, &[(&bob_kp_2, &bob_expected)])
         .unwrap();
     alice.merge_pending_commit(&mut group_c).unwrap();
-    let rejoin_mismatch = bob.rejoin_from_welcome_bytes_for_group_at(
-        &staged_c.welcome_bytes,
-        Some(&staged_c.ratchet_tree_bytes),
-        &gid_a,
-        None,
+    let rejoin_mismatch = bob.stage_welcome(
+        &ReceivedWelcome {
+            welcome_bytes: &staged_c.welcome_bytes,
+            ratchet_tree_bytes: Some(&staged_c.ratchet_tree_bytes),
+            expected_group_id: Some(&gid_a),
+            replaces_older_state: true,
+            ..Default::default()
+        },
         resolve,
     );
     assert!(
         rejoin_mismatch.is_err(),
-        "rejoin_from_welcome_bytes_for_group_at must reject mismatched expected_group_id"
+        "a join that replaces an older state must reject mismatched expected_group_id"
     );
     assert!(
         bob.load_group(&gid_c).unwrap().is_none(),

@@ -373,7 +373,7 @@ impl MlsSession {
     }
 }
 
-const fn named(agent_id: u64, key: KeyHash) -> AgentIdentity {
+pub(crate) const fn named(agent_id: u64, key: KeyHash) -> AgentIdentity {
     AgentIdentity {
         agent_id,
         identity_hash: key.0,

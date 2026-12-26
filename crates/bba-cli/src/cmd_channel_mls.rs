@@ -6,6 +6,7 @@ use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::ctx::Ctx;
 use crate::group_add::Added;
+use crate::group_invite_check::{InviteUse, check_open_invite};
 use crate::group_upkeep::{Upkeep, print_commit_waits};
 use crate::invite_link::{InviteLinkFlags, say_that_a_payment_holds};
 use crate::keystore::load_keystore;
@@ -573,6 +574,10 @@ pub(crate) async fn cmd_channel_join(
                 session
                     .validate_local_group_before_fresh_pay(&channel_id)
                     .await?;
+                if link.is_none() {
+                    session.lend_remembered_keys(&mut ctx)?;
+                    check_open_invite(&mut ctx, &channel_id, InviteUse::PayAndJoin).await?;
+                }
                 let link_proof = crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                     &mut ctx,
                     &channel_id,

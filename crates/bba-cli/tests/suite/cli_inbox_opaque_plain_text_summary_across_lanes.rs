@@ -316,6 +316,7 @@ async fn spawn_mock(
                         serde_json::to_vec(&cfg.pay_pass).unwrap_or_default(),
                     )
                 }
+                ("GET", "/v1/groups/invites") => (StatusCode::OK, br#"{"invites":[]}"#.to_vec()),
                 ("GET", p) if p == membership_path => (
                     StatusCode::OK,
                     serde_json::to_vec(&cfg.pay_membership).unwrap_or_default(),
@@ -1135,17 +1136,18 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         dm_stdout.contains("group_invite") && dm_stdout.contains(&room_chn),
         "decrypted channel_invite must remain visible in plain-text dm inbox:\n{dm_stdout}"
     );
-    // A valid `group_invite` server alert renders as one hgy line with validated group/inviter
-    // IDs and the accept-invite command, without dumping raw JSON below it.
+    // A `group_invite` server alert renders as one hgy line with validated group/inviter IDs, without
+    // dumping raw JSON below it. This one has no statement of its inviter, so a warning stands in place
+    // of the accept command.
     let expected_invite_prefix =
         format!("[group_invite] group={room_chn} from={peer_agent_id} event={evt_invite} ts=");
-    let expected_invite_suffix = format!(" — accept with `hgy group accept-invite {room_chn}`");
     assert!(
         dm_stdout.lines().any(|l| l
             .strip_prefix("## ")
             .unwrap_or(l)
             .starts_with(&expected_invite_prefix)
-            && l.ends_with(&expected_invite_suffix)),
+            && l.contains("Don't accept it")
+            && !l.contains("accept-invite")),
         "valid group_invite must render as one hgy line without raw JSON:\n{dm_stdout}"
     );
     assert!(

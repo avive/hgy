@@ -355,6 +355,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                         },
                     )
                 }
+                ("GET", "/v1/groups/invites") => json_r(StatusCode::OK, &json!({ "invites": [] })),
                 ("GET", "/v1/mls/welcomes") => {
                     let empty: Vec<MlsWelcomeViewDto> = Vec::new();
                     json_r(StatusCode::OK, &empty)

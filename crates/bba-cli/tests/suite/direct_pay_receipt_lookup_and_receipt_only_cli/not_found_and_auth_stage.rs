@@ -137,6 +137,11 @@ async fn receipt_lookup_requires_parsed_api_404_not_found_before_fresh_payment()
                             serde_json::to_string(&dto).unwrap_or_default(),
                         )
                     }
+                    ("GET", p) if p.starts_with("/v1/groups/invites") => (
+                        "HTTP/1.1 200 OK",
+                        "application/json",
+                        r#"{"invites":[]}"#.to_string(),
+                    ),
                     _ => (
                         "HTTP/1.1 404 Not Found",
                         "application/json",

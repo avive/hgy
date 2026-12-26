@@ -219,6 +219,7 @@ async fn spawn_channel_mock(
                     .unwrap_or_default(),
                 ),
                 ("GET", "/v1/mls/welcomes") => (StatusCode::OK, b"[]".to_vec()),
+                ("GET", "/v1/groups/invites") => (StatusCode::OK, br#"{"invites":[]}"#.to_vec()),
                 ("GET", p) if p == format!("/v1/agents/{}/keys", cfg.member_agent_id) => (
                     StatusCode::OK,
                     serde_json::to_vec(&cfg.member_keys).unwrap_or_default(),

@@ -392,6 +392,7 @@ fn handle_mock_http_inner(
                 },
             )
         }
+        ("GET", "/v1/groups/invites") => json_r(StatusCode::OK, &json!({ "invites": [] })),
         ("GET", "/v1/mls/welcomes") => {
             let (_, did) = caller.ok_or_else(|| "unauthorized".to_string())?;
             let list = st.welcomes_by_device.get(&did).cloned().unwrap_or_default();

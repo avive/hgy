@@ -491,6 +491,8 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
                             created_at_ms: now_ms,
                         };
                         (201, serde_json::to_vec(&dto).unwrap_or_default())
+                    } else if method == "GET" && path_no_query == "/v1/groups/invites" {
+                        (200, br#"{"invites":[]}"#.to_vec())
                     } else if method == "POST"
                         && path_no_query == format!("/v1/groups/{srv_grp}/access/pay")
                     {

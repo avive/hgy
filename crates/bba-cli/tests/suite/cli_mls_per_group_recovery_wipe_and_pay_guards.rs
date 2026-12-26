@@ -1000,6 +1000,10 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
                             serde_json::to_string(&dto).unwrap_or_default(),
                         )
                     }
+                    ("GET", p) if p.starts_with("/v1/groups/invites") => (
+                        "HTTP/1.1 200 OK",
+                        r#"{"invites":[]}"#.to_string(),
+                    ),
                     ("GET", p) if p.contains("/mls/group-info") => {
                         let req_chn = p
                             .strip_prefix("/v1/groups/")

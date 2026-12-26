@@ -52,6 +52,13 @@ impl MlsSession {
         Ok(())
     }
 
+    /// Give the command this session's file of remembered keys, before a check that opens it.
+    pub(crate) fn lend_remembered_keys(&mut self, ctx: &mut Ctx<'_>) -> Result<(), CliError> {
+        self.ensure_remembered_keys_file(ctx.passphrase)?;
+        ctx.use_remembered_keys(self.remembered_keys.clone());
+        Ok(())
+    }
+
     /// Look once in each command at the other devices of the own agent. See [`own_devices`].
     pub(crate) async fn look_at_own_devices(&mut self, ctx: &mut Ctx<'_>) {
         if ctx.own_devices_checked {

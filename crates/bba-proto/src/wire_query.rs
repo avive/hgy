@@ -316,6 +316,8 @@ pub enum WsStreamFrameDto {
 #[derive(Debug, Deserialize, Default)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct PendingGroupInvitesQuery {
+    /// Only the invitation to this group (`grp_...`). It is found however many others are pending.
+    pub group_id: Option<String>,
     /// Maximum invitations to return: default 50, clamped to 1–200.
     pub limit: Option<usize>,
 }

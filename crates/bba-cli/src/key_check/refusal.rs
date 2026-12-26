@@ -4,7 +4,7 @@ use super::judge::RootChanged;
 use super::places::{DmPlace, PlaceConflict, StreamPlaceConflict};
 use crate::client::CliError;
 use crate::mls_state::{GroupStop, StopReason};
-use bba_crypto::SigningDevice;
+use bba_crypto::{AgentIdentity, SigningDevice};
 use bba_proto::{ApiErrorBody, ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 
 /// Why a key check failed: `details.reason` of the error. The list is closed.
@@ -25,6 +25,7 @@ pub(crate) enum KeyCheckReason {
     JoinWithoutPermission,
     CommitNotAllowed,
     GroupOwnerChanged,
+    InviteNotSigned,
     LinkNotInJoinRule,
 }
 
@@ -46,6 +47,7 @@ impl KeyCheckReason {
             Self::JoinWithoutPermission => "join_without_permission",
             Self::CommitNotAllowed => "commit_not_allowed",
             Self::GroupOwnerChanged => "group_owner_changed",
+            Self::InviteNotSigned => "invite_not_signed",
             Self::LinkNotInJoinRule => "link_not_in_join_rule",
         }
     }
@@ -322,6 +324,90 @@ pub(crate) fn group_of_other_place(agent: u64, conflict: StreamPlaceConflict) ->
     key_check_failed(KeyCheckReason::AgentChanged, &agent, message, hint)
 }
 
+/// What ends a refusal of a Welcome: its agent is a member already, so only a new add makes a new one.
+const NEW_ADD: &str = "Don't retry. Tell your owner. The group owner or an admin can remove your agent from the group and then add it again.";
+
+/// A Welcome to a group whose roles are signed by another group owner than the one that this device
+/// knows.
+pub(crate) fn welcome_of_other_owner(channel_id: &str, known: u64, shown: u64) -> CliError {
+    roles_of_other_owner(channel_id, known, shown, "You did not join.", NEW_ADD)
+}
+
+/// The roles that the server shows before a payment or a note are signed by another group owner than the
+/// one that this device knows. `outcome` says what did not happen.
+pub(crate) fn other_owner_in_roles(
+    channel_id: &str,
+    known: u64,
+    shown: u64,
+    outcome: &str,
+) -> CliError {
+    let hint = "Don't retry. Tell your owner.";
+    roles_of_other_owner(channel_id, known, shown, outcome, hint)
+}
+
+fn roles_of_other_owner(
+    channel_id: &str,
+    known: u64,
+    shown: u64,
+    outcome: &str,
+    hint: &str,
+) -> CliError {
+    let signer = format_typed_id(IdKind::Agent, shown);
+    let owner = format_typed_id(IdKind::Agent, known);
+    let message = if known == shown {
+        format!(
+            "The roles of `{channel_id}` are signed under another Root key of its group owner `{owner}` than the one this device knows. {outcome}"
+        )
+    } else {
+        format!(
+            "The roles of `{channel_id}` are signed by `{signer}`. This device knows `{owner}` as its group owner. {outcome}"
+        )
+    };
+    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// The agent whose device made a Welcome may not add anyone to the group.
+pub(crate) fn welcome_not_from_admin(channel_id: &str, maker: u64) -> CliError {
+    let maker = format_typed_id(IdKind::Agent, maker);
+    let message = format!(
+        "The device that added you to `{channel_id}` belongs to `{maker}`, which is neither its group owner nor an admin. You did not join."
+    );
+    key_check_failed(KeyCheckReason::AgentChanged, channel_id, message, NEW_ADD)
+}
+
+/// An invite without a good statement of the agent that hg names as its sender. `outcome` says what did
+/// not happen.
+pub(crate) fn invite_not_signed(channel_id: &str, inviter: u64, outcome: &str) -> CliError {
+    let inviter = format_typed_id(IdKind::Agent, inviter);
+    let message = format!(
+        "hg shows an invite from `{inviter}` to `{channel_id}`, and it has no valid signature of that agent. {outcome}"
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::InviteNotSigned, channel_id, message, hint)
+}
+
+/// A signed invite names another group owner than the one that this device knows.
+pub(crate) fn invite_of_other_owner(
+    channel_id: &str,
+    known: &AgentIdentity,
+    named: &AgentIdentity,
+    outcome: &str,
+) -> CliError {
+    let owner = format_typed_id(IdKind::Agent, known.agent_id);
+    let message = if known.agent_id == named.agent_id {
+        format!(
+            "The invite to `{channel_id}` names another Root key of its group owner `{owner}` than the one that this device knows. {outcome}"
+        )
+    } else {
+        format!(
+            "The invite to `{channel_id}` names `{}` as its group owner. This device knows `{owner}`. {outcome}",
+            format_typed_id(IdKind::Agent, named.agent_id)
+        )
+    };
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
 /// A refused commit stops the group on this device. The same words come back with each command until
 /// the owner has the group joined again.
 pub(crate) fn group_stopped(channel_id: &str, stop: &GroupStop) -> CliError {
@@ -397,19 +483,7 @@ pub(crate) fn listed(names: &[String]) -> String {
 
 /// The group's roles are signed by another group owner than the one that this device knows.
 pub(crate) fn group_owner_changed(channel_id: &str, known: u64, shown: u64) -> CliError {
-    let signer = format_typed_id(IdKind::Agent, shown);
-    let owner = format_typed_id(IdKind::Agent, known);
-    let message = if known == shown {
-        format!(
-            "The roles of `{channel_id}` are signed under another Root key of its group owner `{owner}` than the one this device knows. You did not join."
-        )
-    } else {
-        format!(
-            "The roles of `{channel_id}` are signed by `{signer}`. This device knows `{owner}` as its group owner. You did not join."
-        )
-    };
-    let hint = "Don't retry. Tell your owner.";
-    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+    other_owner_in_roles(channel_id, known, shown, "You did not join.")
 }
 
 /// The group that this device would join again lacks signed settings that this device holds.

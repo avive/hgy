@@ -355,6 +355,9 @@ fn handle_mock(
             }
             err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "device key missing")
         }
+        ("GET", "/v1/groups/invites") => {
+            json_resp(StatusCode::OK, Vec::new(), &json!({ "invites": [] }))
+        }
         ("GET", "/v1/mls/welcomes") => {
             if !authed {
                 return err_resp(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "missing session");

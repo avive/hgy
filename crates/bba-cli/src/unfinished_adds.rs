@@ -22,7 +22,7 @@ const MAX_UNFINISHED_ADDS: usize = 256;
 /// How the adds of one run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwedAdds {
-    /// Nothing is left, or what is left waits for its agent or for the device's own agent.
+    /// Nothing is left, or what is left waits for the device's own agent.
     Done,
     /// Messages have to be read first.
     LeftForUnread,
@@ -126,6 +126,7 @@ impl MlsSession {
             Some(_) => [owed].into(),
             None => owed.into_iter().map(|agent| vec![agent]).collect(),
         };
+        let mut ended = OwedAdds::Done;
         while *commits_left > 0
             && let Some(batch) = batches.pop_front()
         {
@@ -152,14 +153,18 @@ impl MlsSession {
                 batches.extend(missing.into_iter().map(|agent| vec![agent]));
                 continue;
             }
-            let ended = self
+            let this_one = self
                 .report_stopped_add(ctx.passphrase, channel_id, missing, error)
                 .await?;
-            if ended == OwedAdds::Failed {
-                return Ok(OwedAdds::Failed);
+            if this_one == OwedAdds::Failed {
+                ended = OwedAdds::Failed;
+                // Only the agent without KeyPackages has to wait, and not the ones after it.
+                if error.body.code != ErrorCode::NotFound {
+                    break;
+                }
             }
         }
-        Ok(OwedAdds::Done)
+        Ok(ended)
     }
 
     async fn report_stopped_add(
@@ -195,8 +200,7 @@ impl MlsSession {
             reason(error)
         );
         tell(StderrLevel::Warn, "unfinished_add_failed", &line);
-        // An agent without KeyPackages publishes them when it next runs `hgy`.
-        Ok(if is_final || code == ErrorCode::NotFound {
+        Ok(if is_final {
             OwedAdds::Done
         } else {
             OwedAdds::Failed

@@ -15,9 +15,13 @@ use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
 use crate::ctx::Ctx;
 use crate::group_add::{AddAfterRequest, with_wait_hint};
+use crate::group_invite_check::{
+    InviteChecks, InviteState, InviteUse, check_open_invite, no_open_invite,
+};
 use crate::group_upkeep::keep_up_after;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
+use crate::key_check::recipients::show_code_once;
 use crate::mls_sync::MlsSession;
 use crate::mls_sync_commits::{ExternalJoin, waits_for_an_add};
 use crate::sender_statement;
@@ -28,7 +32,7 @@ use bba_proto::{
     DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
     PendingGroupInvitesResponseDto, format_typed_id, parse_typed_id,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// `hgy group invites [--limit <1..=200>] [--json]`
 pub(crate) async fn cmd_channel_invites(
@@ -51,6 +55,7 @@ pub(crate) async fn cmd_channel_invites(
 
     let mut ctx = Ctx::open(opts)?;
     let mut resp: PendingGroupInvitesResponseDto = ctx.get_json(&path).await?;
+    let mut checks = InviteChecks::default();
 
     let has_known_inviter = |inv: &bba_proto::PendingGroupInviteDto| {
         inv.inviter_agent_id
@@ -72,7 +77,13 @@ pub(crate) async fn cmd_channel_invites(
                 }
             }
         }
-        print_json(&resp)?;
+        let mut shown = serde_json::to_value(&resp).internal_err()?;
+        for invite in shown["invites"].as_array_mut().into_iter().flatten() {
+            if let Some(invite) = invite.as_object_mut() {
+                checks.replace_statement(&mut ctx, invite).await?;
+            }
+        }
+        print_json(&shown)?;
     } else if resp.invites.is_empty() {
         println!("No pending group invitations.");
     } else {
@@ -111,7 +122,15 @@ pub(crate) async fn cmd_channel_invites(
             let group_id_ok = crate::text_fence::is_safe_typed_id(IdKind::Channel, &inv.group_id);
             let invited = crate::http_date::format_iso8601_utc_ms(inv.invited_at_ms);
             let expires = crate::http_date::format_iso8601_utc_ms(inv.expires_at_ms);
-            let actions = if group_id_ok {
+            let not_good = match serde_json::to_value(inv).internal_err()? {
+                Value::Object(mut invite) => {
+                    checks.replace_statement(&mut ctx, &mut invite).await?
+                }
+                _ => None,
+            };
+            let actions = if let Some(line) = not_good {
+                format!(" — {line}")
+            } else if group_id_ok {
                 format!(
                     " — accept with `hgy group accept-invite {}` or decline with `hgy group decline-invite {}`",
                     inv.group_id, inv.group_id
@@ -319,25 +338,34 @@ pub(crate) async fn cmd_channel_accept_invite(
     let mut ctx = Ctx::open(opts)?;
     let _ = ctx.ensure_session_token().await?;
 
-    // Before the request: in a group that this device stopped following, the invite stays open.
-    let session = MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None).await;
-    if let Ok(Some(session)) = &session {
+    // Before the request: in a group that this device stopped following, the invite stays open. So does
+    // one that isn't good.
+    let mut session = MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None).await;
+    if let Ok(Some(session)) = &mut session {
         session.require_not_stopped(&channel).await?;
+        session.lend_remembered_keys(&mut ctx)?;
     }
+    let invite = check_open_invite(&mut ctx, &channel, InviteUse::Join).await?;
 
-    let mut req = AcceptGroupInviteDto::default();
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &GroupTargetContext {
-            channel_id: channel_raw,
-        },
-    )?;
-
-    let accept_res = ctx.post_json::<_, GroupDto>(&target_path, &req).await;
+    let accept_res = if invite == InviteState::NothingToAccept {
+        Err(no_open_invite(&channel))
+    } else {
+        let mut req = AcceptGroupInviteDto::default();
+        sign_request_with_device(
+            &ctx.ks,
+            &mut req,
+            &GroupTargetContext {
+                channel_id: channel_raw,
+            },
+        )?;
+        ctx.post_json::<_, GroupDto>(&target_path, &req).await
+    };
     let (resp, already_member) = match accept_res {
         Ok(resp) => (resp, false),
-        Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => {
+        Err(err)
+            if err.body.code == ErrorCode::NotFound
+                && (err.parsed_from_api_error || invite == InviteState::NothingToAccept) =>
+        {
             // An agent already in the group (for example after an earlier accept-invite or a
             // wake-run auto-accept) has no pending invite row, so `POST /v1/groups/{id}/invites/accept`
             // returns uniform `404 NOT_FOUND`. Probe read-only `GET /v1/groups/{id}` — which
@@ -370,6 +398,12 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
         Err(err) => return Err(err),
     };
+
+    if let InviteState::Good { inviter } = invite {
+        let store = ctx.remembered_keys().await?;
+        let inviter = format_typed_id(IdKind::Agent, inviter);
+        show_code_once(&mut ctx, store, &inviter, None).await;
+    }
 
     let resp = crate::cmd_channel::frame_private_channel_dto(resp, opts.unsafe_raw)?;
     // Join the group's encrypted MLS group at once: until this device holds a leaf,

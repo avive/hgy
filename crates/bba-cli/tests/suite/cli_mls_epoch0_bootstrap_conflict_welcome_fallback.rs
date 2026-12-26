@@ -451,6 +451,7 @@ async fn spawn_timing3_mock(
                         .unwrap_or_default(),
                     )
                 }
+                ("GET", "/v1/groups/invites") => (StatusCode::OK, br#"{"invites":[]}"#.to_vec()),
                 ("GET", "/v1/mls/welcomes") => {
                     stats.welcome_list_hits += 1;
                     let list: Vec<MlsWelcomeViewDto> =

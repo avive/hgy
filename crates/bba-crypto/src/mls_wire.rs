@@ -9,8 +9,8 @@ use crate::{
     GROUP_STATEMENTS_EXTENSION_TYPE, GroupStatementNames, MAX_WELCOME_RECEIPTS,
     ML_DSA_87_SIGNATURE_BYTES, MlsAgentClient, MlsDeviceBindingCredential, MlsPart, MlsParts,
     RootIdentity, SigningDevice, WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal,
-    decode_commit_parts, encode_commit_parts, encode_group_statements, inspect_ratchet_tree,
-    sha384, verify_bound_mls_credential, verify_ml_dsa_87,
+    decode_commit_parts, decode_group_statements, encode_commit_parts, encode_group_statements,
+    inspect_ratchet_tree, sha384, verify_bound_mls_credential, verify_ml_dsa_87,
 };
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
@@ -197,6 +197,52 @@ pub struct StagedExternalCommit {
     pub ratchet_tree_bytes: Vec<u8>,
     group: MlsGroup,
     staging_provider: BbaMlsProvider,
+}
+
+/// A Welcome as the server hands it out, with what the caller knows about it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReceivedWelcome<'a> {
+    pub welcome_bytes: &'a [u8],
+    pub ratchet_tree_bytes: Option<&'a [u8]>,
+    /// The MLS group that it must be for.
+    pub expected_group_id: Option<&'a [u8]>,
+    /// When it was made: this device's KeyPackage must have been valid then. The current time counts
+    /// without one.
+    pub created_at_secs: Option<u64>,
+    /// Whether it may take the place of this device's older state of the same group.
+    pub replaces_older_state: bool,
+}
+
+/// What a Welcome says about its group, before this device enters it. The device that made it signed
+/// both.
+#[derive(Debug, Clone)]
+pub struct WelcomeFacts {
+    /// The device that made it, a member whose leaf was verified.
+    pub maker: SigningDevice,
+    /// The group's signed statements in its GroupInfo. They are not checked here.
+    pub statements: MlsParts,
+}
+
+/// A Welcome that this device opened and verified, before it enters the group. To drop it changes
+/// nothing: the KeyPackage and an older state of the group are as before.
+pub struct StagedWelcomeJoin {
+    pub facts: WelcomeFacts,
+    staged: StagedWelcome,
+    provider: BbaMlsProvider,
+    key_package: KeyPackageRef,
+    is_last_resort: bool,
+    welcome_sha384: [u8; 48],
+}
+
+/// What [`MlsAgentClient::stage_welcome`] found.
+pub enum WelcomeStage {
+    Staged(Box<StagedWelcomeJoin>),
+    /// As [`WelcomeJoinOutcome::AlreadyJoined`].
+    AlreadyJoined {
+        group_id: Vec<u8>,
+        welcome_epoch: u64,
+        current_epoch: u64,
+    },
 }
 
 /// Outcome of processing an RFC 9420 `Welcome` message on [`MlsAgentClient`].
@@ -694,12 +740,12 @@ impl MlsAgentClient {
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
         self.join_from_welcome_bytes_inner(
-            welcome_bytes,
-            ratchet_tree_bytes,
+            &ReceivedWelcome {
+                welcome_bytes,
+                ratchet_tree_bytes,
+                ..ReceivedWelcome::default()
+            },
             resolve_device_pk,
-            false,
-            None,
-            None,
         )
     }
 
@@ -719,12 +765,13 @@ impl MlsAgentClient {
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
         self.join_from_welcome_bytes_inner(
-            welcome_bytes,
-            ratchet_tree_bytes,
+            &ReceivedWelcome {
+                welcome_bytes,
+                ratchet_tree_bytes,
+                created_at_secs: welcome_created_at_secs,
+                ..ReceivedWelcome::default()
+            },
             resolve_device_pk,
-            false,
-            welcome_created_at_secs,
-            None,
         )
     }
 
@@ -744,12 +791,14 @@ impl MlsAgentClient {
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
         self.join_from_welcome_bytes_inner(
-            welcome_bytes,
-            ratchet_tree_bytes,
+            &ReceivedWelcome {
+                welcome_bytes,
+                ratchet_tree_bytes,
+                expected_group_id: Some(expected_group_id),
+                created_at_secs: welcome_created_at_secs,
+                ..ReceivedWelcome::default()
+            },
             resolve_device_pk,
-            false,
-            welcome_created_at_secs,
-            Some(expected_group_id),
         )
     }
 
@@ -769,36 +818,13 @@ impl MlsAgentClient {
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
         self.join_from_welcome_bytes_inner(
-            welcome_bytes,
-            ratchet_tree_bytes,
+            &ReceivedWelcome {
+                welcome_bytes,
+                ratchet_tree_bytes,
+                replaces_older_state: true,
+                ..ReceivedWelcome::default()
+            },
             resolve_device_pk,
-            true,
-            None,
-            None,
-        )
-    }
-
-    /// Explicitly authorized newer-epoch rejoin from a TLS-serialized RFC 9420 `Welcome` bound to
-    /// `expected_group_id`, verifying `staged.group_context().group_id() == expected_group_id`
-    /// strictly BEFORE `into_group`, KeyPackage consumption, or replacing `self.group_providers`.
-    pub fn rejoin_from_welcome_bytes_for_group_at<F>(
-        &mut self,
-        welcome_bytes: &[u8],
-        ratchet_tree_bytes: Option<&[u8]>,
-        expected_group_id: &[u8],
-        welcome_created_at_secs: Option<u64>,
-        resolve_device_pk: F,
-    ) -> Result<WelcomeJoinOutcome, CryptoError>
-    where
-        F: Fn(u64, u64) -> Option<Vec<u8>>,
-    {
-        self.join_from_welcome_bytes_inner(
-            welcome_bytes,
-            ratchet_tree_bytes,
-            resolve_device_pk,
-            true,
-            welcome_created_at_secs,
-            Some(expected_group_id),
         )
     }
 
@@ -822,16 +848,46 @@ impl MlsAgentClient {
 
     fn join_from_welcome_bytes_inner<F>(
         &mut self,
-        welcome_bytes: &[u8],
-        ratchet_tree_bytes: Option<&[u8]>,
+        welcome: &ReceivedWelcome<'_>,
         resolve_device_pk: F,
-        allow_newer_rejoin: bool,
-        welcome_created_at_secs: Option<u64>,
-        expected_group_id: Option<&[u8]>,
     ) -> Result<WelcomeJoinOutcome, CryptoError>
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
+        match self.stage_welcome(welcome, resolve_device_pk)? {
+            WelcomeStage::Staged(join) => {
+                Ok(WelcomeJoinOutcome::Joined(self.enter_from_welcome(*join)?))
+            }
+            WelcomeStage::AlreadyJoined {
+                group_id,
+                welcome_epoch,
+                current_epoch,
+            } => Ok(WelcomeJoinOutcome::AlreadyJoined {
+                group_id,
+                welcome_epoch,
+                current_epoch,
+            }),
+        }
+    }
+
+    /// Open a Welcome and verify every leaf of its group, without entering it. So a caller can check
+    /// what the Welcome says about the group ([`StagedWelcomeJoin::facts`]) before
+    /// [`Self::enter_from_welcome`].
+    pub fn stage_welcome<F>(
+        &mut self,
+        welcome: &ReceivedWelcome<'_>,
+        resolve_device_pk: F,
+    ) -> Result<WelcomeStage, CryptoError>
+    where
+        F: Fn(u64, u64) -> Option<Vec<u8>>,
+    {
+        let ReceivedWelcome {
+            welcome_bytes,
+            ratchet_tree_bytes,
+            expected_group_id,
+            created_at_secs: welcome_created_at_secs,
+            replaces_older_state: allow_newer_rejoin,
+        } = *welcome;
         let welcome_sha384 = sha384(welcome_bytes);
         if let Some(receipt) = self
             .welcome_receipts
@@ -861,7 +917,7 @@ impl MlsAgentClient {
             if let Some(ctx) = existing_ctx
                 && ctx.epoch().as_u64() >= receipt.epoch
             {
-                return Ok(WelcomeJoinOutcome::AlreadyJoined {
+                return Ok(WelcomeStage::AlreadyJoined {
                     group_id: receipt.group_id,
                     welcome_epoch: receipt.epoch,
                     current_epoch: ctx.epoch().as_u64(),
@@ -944,6 +1000,14 @@ impl MlsAgentClient {
                 "Welcome GroupInfo must not carry an inline ratchet_tree extension (BBA delivers ratchet trees out-of-band)".into(),
             ));
         }
+        // `build` verifies the signature over the GroupInfo that this comes from.
+        let statements = join_builder
+            .processed_welcome()
+            .unverified_group_info()
+            .extensions()
+            .unknown(GROUP_STATEMENTS_EXTENSION_TYPE)
+            .map(|extension| decode_group_statements(&extension.0))
+            .unwrap_or_default();
         join_builder = join_builder.skip_lifetime_validation();
         if let Some(tree) = tree_in {
             join_builder = join_builder.with_ratchet_tree(tree);
@@ -1015,7 +1079,7 @@ impl MlsAgentClient {
                     // handle that could fork sender generations against the live handle.
                     let ep = welcome_epoch.as_u64();
                     self.record_welcome_receipt(welcome_sha384, gid.clone(), ep);
-                    return Ok(WelcomeJoinOutcome::AlreadyJoined {
+                    return Ok(WelcomeStage::AlreadyJoined {
                         group_id: gid,
                         welcome_epoch: ep,
                         current_epoch: existing_ctx.epoch().as_u64(),
@@ -1039,6 +1103,40 @@ impl MlsAgentClient {
             }
         }
 
+        let maker = staged
+            .welcome_sender()
+            .map_err(|e| CryptoError::Mls(format!("Welcome names no maker: {e:?}")))?;
+        let maker =
+            MlsDeviceBindingCredential::from_bytes(maker.credential().serialized_content())?;
+        let facts = WelcomeFacts {
+            maker: SigningDevice {
+                agent_id: maker.agent_id,
+                device_id: maker.device_id,
+            },
+            statements,
+        };
+        Ok(WelcomeStage::Staged(Box::new(StagedWelcomeJoin {
+            facts,
+            staged,
+            provider: grp_provider,
+            key_package: matched_ref,
+            is_last_resort,
+            welcome_sha384,
+        })))
+    }
+
+    /// Enter the group of a staged Welcome. A KeyPackage for one use is then used up.
+    pub fn enter_from_welcome(&mut self, join: StagedWelcomeJoin) -> Result<MlsGroup, CryptoError> {
+        let StagedWelcomeJoin {
+            facts: _,
+            staged,
+            provider: grp_provider,
+            key_package: matched_ref,
+            is_last_resort,
+            welcome_sha384,
+        } = join;
+        let gid = staged.group_context().group_id().as_slice().to_vec();
+        let welcome_epoch = staged.group_context().epoch();
         let group = staged
             .into_group(&grp_provider)
             .map_err(|e| CryptoError::Mls(format!("enter group from Welcome failed: {e:?}")))?;
@@ -1062,7 +1160,7 @@ impl MlsAgentClient {
         }
         self.group_providers.insert(gid.clone(), grp_provider);
         self.record_welcome_receipt(welcome_sha384, gid, welcome_epoch.as_u64());
-        Ok(WelcomeJoinOutcome::Joined(group))
+        Ok(group)
     }
 
     /// Stage an offline-admin RFC 9420 External Commit inside an isolated ephemeral

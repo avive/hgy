@@ -308,6 +308,9 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
     let payer_c = payer_id.clone();
     let owner_c = owner_id.clone();
     let grp_c = grp_id.clone();
+    // Signed once: every answer has to name the group owner under the same Root key.
+    let statements_c =
+        crate::common::owned_group::mock_open_group_statements_b64(&owner_id, &grp_id);
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         let mut conns = JoinSet::new();
@@ -317,6 +320,7 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
             let payer = payer_c.clone();
             let owner = owner_c.clone();
             let grp = grp_c.clone();
+            let statements = statements_c.clone();
             conns.spawn(async move {
                 let Some((method, path, body)) = read_http_req(&mut stream).await else {
                     return;
@@ -392,11 +396,7 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
                                     reply_within_hours: None,
                                 },
                             );
-                            details.statements_b64 = Some(
-                                crate::common::owned_group::mock_open_group_statements_b64(
-                                    &owner, &grp,
-                                ),
-                            );
+                            details.statements_b64 = Some(statements);
                             let err =
                                 ApiErrorBody::new(ErrorCode::PaymentRequired, "payment required")
                                     .with_details(details);
@@ -493,6 +493,9 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
                                 serde_json::to_string(&dto).unwrap_or_default(),
                             )
                         }
+                    }
+                    ("GET", p) if p.starts_with("/v1/groups/invites") => {
+                        ("HTTP/1.1 200 OK", r#"{"invites":[]}"#.to_string())
                     }
                     _ => (
                         "HTTP/1.1 404 Not Found",
@@ -604,7 +607,8 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
         "{}",
         String::from_utf8_lossy(&out_disc.stderr)
     );
-    assert_eq!(drain(&mut req_rx).len(), 1);
+    // The price, and the open invite that this payment could be for.
+    assert_eq!(drain(&mut req_rx).len(), 2);
     let q_path = resolve_pay_quotes_path(&ks_path);
     assert!(q_path.exists(), "discovery 402 must write pay-quotes.json");
 

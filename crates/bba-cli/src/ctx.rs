@@ -95,6 +95,12 @@ impl<'a> Ctx<'a> {
         Ok(store)
     }
 
+    /// Use the file that this command's open session has. Opening it a second time would wait for the
+    /// lock of the session.
+    pub(crate) fn use_remembered_keys(&mut self, store: RememberedKeysStore) {
+        self.remembered_keys = Some(store);
+    }
+
     /// [`Self::remembered_keys`] for a command that makes no local state. `None` while this device has
     /// no such file.
     pub(crate) async fn existing_remembered_keys(

@@ -471,6 +471,9 @@ fn handle_mock_request(
                 }),
             )
         }
+        ("GET", "/v1/groups/invites") => {
+            json_resp(StatusCode::OK, Vec::new(), &json!({ "invites": [] }))
+        }
         ("GET", "/v1/mls/welcomes") => {
             if !authed {
                 return err_resp(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "missing session");
@@ -1662,6 +1665,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                         },
                     )
                 }
+                ("GET", "/v1/groups/invites") => json_r(StatusCode::OK, &json!({ "invites": [] })),
                 ("GET", "/v1/mls/welcomes") => {
                     let empty: Vec<MlsWelcomeViewDto> = Vec::new();
                     json_r(StatusCode::OK, &empty)

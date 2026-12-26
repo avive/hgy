@@ -92,6 +92,7 @@ mod group_add;
 pub mod group_announcements;
 mod group_commit_judge;
 mod group_create_members;
+mod group_invite_check;
 mod group_join_check;
 pub mod group_link;
 mod group_link_buyers;

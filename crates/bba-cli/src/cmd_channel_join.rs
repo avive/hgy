@@ -8,6 +8,7 @@ use crate::cmd_channel::set_channel_arg;
 use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
 use crate::group_add::{AddAfterRequest, with_wait_hint};
+use crate::group_invite_check::{remember_owner_of_requested, require_remembered_owner};
 use crate::join_note::JoinNote;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
 use crate::key_check::refusal;
@@ -276,6 +277,13 @@ pub(crate) async fn cmd_channel_join_request(
                 &canonical_channel,
             ));
         };
+        require_remembered_owner(
+            &mut ctx,
+            &canonical_channel,
+            &roles.parsed.owner,
+            "Nothing was sent.",
+        )
+        .await?;
         let roles_owner_id = format_typed_id(IdKind::Agent, roles.parsed.owner.agent_id);
         let mut admin_recipients: Vec<(String, Option<[u8; 48]>)> = vec![(
             roles_owner_id.clone(),
@@ -379,7 +387,10 @@ pub(crate) async fn cmd_channel_join_request(
 
     let resp: Value = match ctx
         .post_json(
-            &format!("/v1/groups/{}/join-requests", percent_encode(&channel)),
+            &format!(
+                "/v1/groups/{}/join-requests?with=statements",
+                percent_encode(&channel)
+            ),
             &req,
         )
         .await
@@ -402,6 +413,7 @@ pub(crate) async fn cmd_channel_join_request(
             "price unknown: group directory card does not show a price; the group owner will check your commitment amount before executing it"
         );
     }
+    remember_owner_of_requested(&mut ctx, channel_raw, resp["statements_b64"].as_str()).await;
     let key_check = note.sent(&mut ctx).await;
     emit_join_request_response(opts, &channel, &canonical_channel, resp, key_check)
 }
@@ -588,9 +600,10 @@ fn emit_join_request_response(
     key_check: Option<Value>,
 ) -> Result<(), CliError> {
     if opts.json_output {
-        // This device signed it, and 6 KB of Base64 says nothing to the agent.
+        // Signed bytes in Base64 say nothing to the agent.
         if let Some(answer) = resp.as_object_mut() {
             answer.remove("sender_proof");
+            answer.remove("statements_b64");
         }
         if let Some(key_check) = key_check {
             resp["key_check"] = key_check;

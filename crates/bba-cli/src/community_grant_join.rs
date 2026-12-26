@@ -5,6 +5,9 @@
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::group_invite_check::{
+    InviteUse, remember_owner_before_payment, require_remembered_owner,
+};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements, local_device_proof};
 use crate::key_check::refusal::{self, StoppedCommand};
 use crate::mls_sync::MAX_GROUP_INFO_RESPONSE_BYTES;
@@ -196,6 +199,15 @@ impl JoinCheckSurface {
         matches!(self, Self::PaidJoin | Self::GroupPay)
     }
 
+    /// What a refusal before the payment says did not happen. `None` without a payment.
+    const fn pays(self) -> Option<InviteUse> {
+        match self {
+            Self::FreeJoin => None,
+            Self::PaidJoin => Some(InviteUse::PayAndJoin),
+            Self::GroupPay => Some(InviteUse::Pay),
+        }
+    }
+
     pub(crate) const fn stop(self) -> StoppedCommand {
         match self {
             Self::FreeJoin => StoppedCommand::Group,
@@ -303,6 +315,15 @@ pub(crate) async fn check_community_grant_join_eligibility(
             StatementCheckSource::DirectoryCardAfter404 => Ok(()),
         };
     };
+    if let Some(used_for) = surface.pays() {
+        let (owner, outcome) = (roles.parsed.owner, used_for.did_not_happen());
+        if surface == JoinCheckSurface::GroupPay {
+            remember_owner_before_payment(ctx, channel_id, owner, outcome).await?;
+        } else {
+            // The join that follows the payment remembers it.
+            require_remembered_owner(ctx, channel_id, &owner, outcome).await?;
+        }
+    }
     if roles.parsed.holder_of(self_agent_raw, 0).is_some()
         || in_force
             .effective_join_rule()

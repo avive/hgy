@@ -21,6 +21,7 @@ use crate::cmd_community::{normalize_community_target, now_unix_ms};
 use crate::cmd_social_stream::own_stream;
 use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
+use crate::group_invite_check::{InviteUse, check_open_invite};
 use crate::group_settings_statements::send_setting;
 use crate::group_statement_changes::SettingsChange;
 use crate::invite_link::{InviteLinkFlags, check_before_payment};
@@ -685,6 +686,7 @@ pub(crate) async fn cmd_access_pay(
                         && (err.server_http_status == Some(402)
                             || err.body.code == ErrorCode::PaymentRequired)
                     {
+                        check_open_invite(&mut ctx, &target_id, InviteUse::Pay).await?;
                         let statements_b64 = err
                             .body
                             .details
@@ -813,6 +815,7 @@ pub(crate) async fn cmd_access_pay(
             }
         }
         if !already_settled && needs_a_grant {
+            check_open_invite(&mut ctx, &quote.target_id, InviteUse::Pay).await?;
             crate::community_grant_join::check_group_pay_community_grant_via_group_info(
                 &mut ctx,
                 &quote.target_id,

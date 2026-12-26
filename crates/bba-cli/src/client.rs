@@ -770,10 +770,17 @@ impl CliError {
     /// payment confirmation and retry-without-proof guidance (never including `payment_proof`).
     pub fn with_settled_access_pass(mut self, ctx: SettledAccessPassContext) -> Self {
         crate::key_check::refusal::say_that_the_payment_holds(&mut self.body);
-        let pay_note = format!(
-            "payment_settled=true; channel_id={}; tx_hash={}; retry without --payment-proof: `{}`",
-            ctx.channel_id, ctx.tx_hash, ctx.retry_without_proof
+        let mut pay_note = format!(
+            "payment_settled=true; channel_id={}; tx_hash={}",
+            ctx.channel_id, ctx.tx_hash
         );
+        // After a failed check another try gives the same refusal, and its hint says so.
+        if self.body.code != ErrorCode::KeyCheckFailed {
+            pay_note.push_str(&format!(
+                "; retry without --payment-proof: `{}`",
+                ctx.retry_without_proof
+            ));
+        }
         self.body.hint = Some(match self.body.hint.take() {
             Some(existing) if !existing.trim().is_empty() => format!("{existing}; {pay_note}"),
             _ => pay_note,

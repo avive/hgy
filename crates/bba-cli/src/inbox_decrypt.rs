@@ -5,6 +5,7 @@
 use crate::GlobalOpts;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::group_invite_check::InviteChecks;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::hooks_runtime::{apply_post_decrypt_hook, now_unix_ms, resolve_watch_route_name};
 use crate::hooks_state::SenderMarks;
@@ -273,6 +274,7 @@ pub struct InboxDecryptContext {
     dm_participants_cache: DmParticipantsCache,
     cache_sender_keys: bool,
     signers: Signers,
+    invite_checks: InviteChecks,
     sender_username_cache: HashMap<String, Option<String>>,
     /// Cached best-effort lookup of this agent's published `payable_x402_address`
     /// (`None` = not fetched yet; `Some(None)` = lookup failed/unavailable; `Some(Some(opt))` = resolved).
@@ -477,6 +479,7 @@ impl InboxDecryptContext {
             },
             cache_sender_keys: false,
             signers: Signers::default(),
+            invite_checks: InviteChecks::default(),
             sender_username_cache: HashMap::new(),
             self_payable_x402_address: None,
             export_strip_commitments: false,
@@ -950,7 +953,10 @@ impl InboxDecryptContext {
                         ) {
                             sender_verified = Some(false);
                         }
-                        String::from_utf8_lossy(&plain).into_owned()
+                        match self.checked_group_invite(ctx, item, &plain).await? {
+                            Some(alert) => alert,
+                            None => String::from_utf8_lossy(&plain).into_owned(),
+                        }
                     };
                     // Run Stage-0 pure-text sanitization BEFORE local prompt-injection scanning
                     // so invisible zero-width/bidi/tag characters cannot evade detection.
@@ -1046,6 +1052,32 @@ impl InboxDecryptContext {
             off_platform,
             agent_changed,
         })
+    }
+
+    /// The alert of an invite to a group, with the result of the check in place of the inviter's
+    /// statement. `None` for every other text.
+    async fn checked_group_invite(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        item: &SealedInboxItemDto,
+        plain: &[u8],
+    ) -> Result<Option<String>, CliError> {
+        if item.envelope_kind.as_deref() != Some("inbox_alert") {
+            return Ok(None);
+        }
+        let Ok(Value::Object(mut alert)) = serde_json::from_slice(plain) else {
+            return Ok(None);
+        };
+        if alert.get("event").and_then(Value::as_str) != Some("group_invite") {
+            return Ok(None);
+        }
+        if !self.cache_sender_keys {
+            self.invite_checks = InviteChecks::default();
+        }
+        self.invite_checks
+            .replace_statement(ctx, &mut alert)
+            .await?;
+        Ok(Some(Value::Object(alert).to_string()))
     }
 
     /// Check the statement of a DM request's sender about the copy that this device opened.
@@ -1822,8 +1854,13 @@ impl InboxDecryptContext {
                         Some(_) => None,
                     };
                     if let Some(inviter_part) = inviter_part {
+                        // `hint` is the line of an invite that isn't good.
+                        let next = match val.get("hint").and_then(Value::as_str) {
+                            Some(line) => line.to_string(),
+                            None => format!("accept with `hgy group accept-invite {group_id}`"),
+                        };
                         return format!(
-                            "[group_invite] group={group_id}{inviter_part} event={event_id} ts={ts}{pi_suffix} — accept with `hgy group accept-invite {group_id}`"
+                            "[group_invite] group={group_id}{inviter_part} event={event_id} ts={ts}{pi_suffix} — {next}"
                         );
                     }
                 }

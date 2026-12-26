@@ -7,6 +7,7 @@ use crate::client::{
 };
 use crate::community_grant_join::{JoinCheckSurface, joins_without_permission};
 use crate::ctx::Ctx;
+use crate::group_invite_check::{InviteState, InviteUse, check_open_invite};
 use crate::group_join_check::{JoinedByItself, agents_with};
 use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
@@ -926,13 +927,19 @@ impl MlsSession {
     ///
     /// An answer that there is nothing to accept, or that the group wants a payment first, is no
     /// failure: the join that follows gets the same answer and reports it. In a group that this device
-    /// stopped following nothing is accepted, and the invite stays open.
+    /// stopped following nothing is accepted, and the invite stays open. So does one that isn't good.
     pub(crate) async fn accept_open_invite(
-        &self,
+        &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<bool, CliError> {
         self.require_not_stopped(channel_id).await?;
+        self.lend_remembered_keys(ctx)?;
+        if check_open_invite(ctx, channel_id, InviteUse::Join).await?
+            == InviteState::NothingToAccept
+        {
+            return Ok(false);
+        }
         let mut req = AcceptGroupInviteDto::default();
         sign_request_with_device(
             &ctx.ks,
