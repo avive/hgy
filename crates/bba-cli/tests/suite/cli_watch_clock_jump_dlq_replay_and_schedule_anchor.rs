@@ -30,12 +30,12 @@ use bba_cli::run_watch_with_clock_and_shutdown;
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient};
 #[cfg(all(unix, feature = "test-doubles"))]
 use bba_crypto::{HpkePublicKey, PqHpkeBox};
-#[cfg(all(unix, feature = "test-doubles"))]
-use bba_proto::SealedInboxItemDto;
 use bba_proto::{
     ApiErrorBody, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, PersonalMutesStateV1,
-    PersonalStateViewDto, ScheduledDmViewDto, b64_encode, format_typed_id,
+    PersonalStateViewDto, ScheduledDmViewDto, format_typed_id,
 };
+#[cfg(all(unix, feature = "test-doubles"))]
+use bba_proto::{SealedInboxItemDto, b64_encode};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
