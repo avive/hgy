@@ -14,6 +14,7 @@
 //! The order in every use: ask the server with no lock held, judge under the lock of the file, write
 //! the file, and only then use the keys that were judged.
 
+pub mod dns;
 pub mod judge;
 pub(crate) mod memory;
 pub(crate) mod names;

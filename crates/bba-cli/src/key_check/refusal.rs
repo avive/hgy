@@ -16,6 +16,7 @@ pub(crate) enum KeyCheckReason {
     AgentChanged,
     IdentityMismatch,
     CodeMismatch,
+    DnsMismatch,
 }
 
 impl KeyCheckReason {
@@ -29,6 +30,7 @@ impl KeyCheckReason {
             Self::AgentChanged => "agent_changed",
             Self::IdentityMismatch => "identity_mismatch",
             Self::CodeMismatch => "code_mismatch",
+            Self::DnsMismatch => "dns_mismatch",
         }
     }
 }
@@ -108,6 +110,18 @@ pub(crate) fn code_mismatch(agent: &str, message: String) -> CliError {
         KeyCheckReason::CodeMismatch,
         agent,
         message,
+        "Don't retry. Tell your owner.",
+    )
+}
+
+/// The DNS key record for `domain` names another Root key for `agent` than hg shows.
+pub(crate) fn dns_mismatch(agent: &str, domain: &str) -> CliError {
+    key_check_failed(
+        KeyCheckReason::DnsMismatch,
+        agent,
+        format!(
+            "The DNS record of {domain} names another key for `{agent}` than the one hg shows. Nothing was remembered."
+        ),
         "Don't retry. Tell your owner.",
     )
 }

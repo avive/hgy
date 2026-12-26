@@ -866,13 +866,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["keys", "confirm"],
-            "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`) or `--code <40 digits>`.",
+            "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`), `--code <40 digits>`, or DNS TXT records (`--domain`).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<agent>",
                 required: false,
                 example: "agt_01hq3k5m7n9p4",
-                description: "Target agent ID (`agt_...`) or `@username` (optional when pasted text includes the agent ID).",
+                description: "Target agent ID (`agt_...`) or `@username` (optional when pasted text or `--domain` DNS records name a single agent).",
             }],
             &[
                 flag(
@@ -895,6 +895,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                     false,
                     Some("/tmp/key-code.txt"),
                     "Read pasted key-code text from a UTF-8 file instead of standard input.",
+                ),
+                flag(
+                    "--domain",
+                    Some("<domain>"),
+                    false,
+                    Some("example.org"),
+                    "Look up `_hyperground-key.<domain>` TXT records over HTTPS via two external DNS services (`dns.google` and `cloudflare-dns.com`) instead of reading pasted text. Runs only when you pass `--domain` and contacts those two DNS services in addition to your configured server.",
                 ),
             ],
             &["GET /v1/agents/{id}/keys"],

@@ -3896,6 +3896,77 @@ async fn read_release_body_bounded(
     Ok(out)
 }
 
+/// Why a DNS-over-HTTPS request did not return a bounded `200 OK` body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DohTransportError {
+    TimedOut,
+    Transport,
+    HttpStatus(u16),
+    TooLarge,
+}
+
+/// Initialize (or reuse) the shared PQ-TLS HTTP client on a blocking worker so reading
+/// `HGY_TLS_CA_FILE` and building trust settings never blocks the async executor.
+pub(crate) async fn get_or_init_shared_https_client_async(
+    opts: &crate::GlobalOpts,
+) -> Result<SharedHttpsClient, String> {
+    if let Some(existing) = opts.shared_http_client.get() {
+        return existing.clone();
+    }
+    let built =
+        crate::blocking_io::run_blocking("init https client", || Ok(build_cli_https_client()))
+            .await
+            .map_err(|e| e.body.message)?;
+    opts.shared_http_client.get_or_init(|| built).clone()
+}
+
+/// Perform one DNS-over-HTTPS `GET` (`Accept: application/dns-json`) with an independent per-call
+/// timeout, a `max_bytes` body cap checked before allocating, and strict refusal of non-200 /
+/// redirect responses. Used exclusively by `hgy keys confirm --domain`.
+pub(crate) async fn fetch_doh_json_bounded(
+    http: &SharedHttpsClient,
+    url: &str,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Vec<u8>, DohTransportError> {
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(url)
+        .header("user-agent", HGY_USER_AGENT)
+        .header("accept", bba_proto::DOH_ACCEPT_HEADER)
+        .body(Full::new(Bytes::new()))
+        .map_err(|_| DohTransportError::Transport)?;
+    let started = Instant::now();
+    let resp = tokio::time::timeout(timeout, http.request(req))
+        .await
+        .map_err(|_| DohTransportError::TimedOut)?
+        .map_err(|_| DohTransportError::Transport)?;
+    let status = resp.status();
+    if status != StatusCode::OK {
+        return Err(DohTransportError::HttpStatus(status.as_u16()));
+    }
+    if let Some(len) = resp
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        && len > max_bytes
+    {
+        return Err(DohTransportError::TooLarge);
+    }
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(DohTransportError::TimedOut);
+    }
+    read_bounded_body_with_cap(resp.into_body(), remaining, remaining, max_bytes)
+        .await
+        .map_err(|err| match err.body.code {
+            ErrorCode::PayloadTooLarge => DohTransportError::TooLarge,
+            ErrorCode::ServiceUnavailable => DohTransportError::TimedOut,
+            _ => DohTransportError::Transport,
+        })
+}
+
 async fn read_bounded_body_with_cap(
     mut body: hyper::body::Incoming,
     total_timeout: Duration,
