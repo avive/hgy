@@ -15,7 +15,6 @@
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::{HgyRun, hgy_bin};
-use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS,
@@ -780,6 +779,7 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
 #[cfg(feature = "test-doubles")]
 #[tokio::test]
 async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend() -> TestResult {
+    use crate::common::shown_keys::keys_answer;
     use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
     use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient};
     use bba_proto::SendDmMessageResponseDto;

@@ -1,7 +1,9 @@
 //! Error, revoked-device, uncertain-delivery, and multi-device paths for `hgy market relay reply`:
 //! - Missing event or non-`listing_relay` event -> exit 5 (`NOT_FOUND`).
-//! - Unverified legacy item OR message signed by a since-revoked device -> exit 3
-//!   (`INVALID_SIGNATURE`) with hint `"ask the sender to write again from an active device"`.
+//! - Unverified legacy item -> exit 3 (`INVALID_SIGNATURE`) with hint
+//!   `"ask the sender to write again from an active device"`.
+//! - A message that a device signed before it was revoked still counts. A reply without `--device`
+//!   would go to that device -> exit 2 listing active devices, and with one of them it is sent.
 //! - Closed listing -> exit 1 (`CONFLICT`, `retryable: false`); bilateral block -> exit 3
 //!   (`FORBIDDEN`).
 //! - Uncertain delivery (TCP drop, HTTP 503, truncated 200 body) -> exit 1,
@@ -23,7 +25,7 @@ use std::fs;
 
 const UNCERTAIN_MSG: &str =
     "Delivery is uncertain. This message may already have arrived. Resending may deliver it twice.";
-const REVOKED_HINT: &str = "ask the sender to write again from an active device";
+const UNVERIFIED_HINT: &str = "ask the sender to write again from an active device";
 
 #[tokio::test]
 async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
@@ -183,7 +185,7 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
     assert_eq!(legacy_reply.status.code(), Some(3));
     let leg_err: Value = serde_json::from_slice(&legacy_reply.stderr)?;
     assert_eq!(leg_err["code"], "INVALID_SIGNATURE");
-    assert_eq!(leg_err["hint"], REVOKED_HINT);
+    assert_eq!(leg_err["hint"], UNVERIFIED_HINT);
 
     // 4. Buyer sends from `buyer_dev2` (higher device ID). Seller default reply targets `buyer_dev2`;
     //    explicit `--device buyer_dev1` targets `buyer_dev1`; unknown `--device` exits 2 listing both.
@@ -317,29 +319,7 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
     }
     server.set_relay_fault(RelayPostFault::None).await;
 
-    // 6. Bilateral block -> exit 3 (`FORBIDDEN`).
-    server
-        .add_block(&buyer_dev2.agent_id, &seller.agent_id)
-        .await;
-    let blk_out = seller
-        .run_bba(
-            &server.url,
-            &[
-                "market",
-                "relay",
-                "reply",
-                "--event",
-                &d2_evt,
-                "--body",
-                "Blocked reply",
-            ],
-        )
-        .await?;
-    assert_eq!(blk_out.status.code(), Some(3));
-    let blk_err: Value = serde_json::from_slice(&blk_out.stderr)?;
-    assert_eq!(blk_err["code"], "FORBIDDEN");
-
-    // 7. Closed listing -> exit 1 (`CONFLICT`, `retryable: false`) before POST.
+    // 6. Closed listing -> exit 1 (`CONFLICT`, `retryable: false`) before POST.
     server
         .set_listing_status(&listing_id, MarketListingStatus::Sold)
         .await;
@@ -362,7 +342,7 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
     assert_eq!(closed_err["code"], "CONFLICT");
     assert_eq!(closed_err["retryable"], false);
 
-    // 8. Transient `429 RATE_LIMITED` on `/v1/agents/{sender}/keys` during `relay reply` must
+    // 7. Transient `429 RATE_LIMITED` on `/v1/agents/{sender}/keys` during `relay reply` must
     //    exit `1` (`RATE_LIMITED`, `retryable: true`), NOT exit `3` (`INVALID_SIGNATURE`).
     server
         .set_listing_status(&listing_id, MarketListingStatus::Active)
@@ -397,35 +377,51 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
         .set_keys_fault_for_agent(&buyer_dev2.agent_id, KeysFault::None)
         .await;
 
-    // 9. Revoke `buyer_dev2` (the device that signed `d2_evt`): verification now fails because
-    //    only active devices verify -> `relay read` marks it unverified and `relay reply` exits 3
-    //    with `INVALID_SIGNATURE` and hint `"ask the sender to write again from an active device"`.
+    // 8. Revoke `buyer_dev2`, which signed `d2_evt` before. The message still counts. A reply can't
+    //    go to that device any more: the error names the active one, and with it the reply is sent.
     server
         .revoke_device(&buyer_dev2.agent_id, &buyer_dev2.device_id)
         .await;
-    let revoked_reply = seller
-        .run_bba(
-            &server.url,
-            &[
-                "market",
-                "relay",
-                "reply",
-                "--event",
-                &d2_evt,
-                "--body",
-                "Cannot reply to revoked device signature",
-            ],
-        )
-        .await?;
+    let reply = [
+        "--json",
+        "market",
+        "relay",
+        "reply",
+        "--event",
+        &d2_evt,
+        "--body",
+        "A reply to a device that is gone",
+    ];
+    let to_revoked = seller.run_bba(&server.url, &reply).await?;
     assert_eq!(
-        revoked_reply.status.code(),
-        Some(3),
-        "revoked signing device must exit 3: {}",
-        String::from_utf8_lossy(&revoked_reply.stderr)
+        to_revoked.status.code(),
+        Some(2),
+        "a reply can't go to the revoked device: {}",
+        String::from_utf8_lossy(&to_revoked.stderr)
     );
-    let rev_err: Value = serde_json::from_slice(&revoked_reply.stderr)?;
-    assert_eq!(rev_err["code"], "INVALID_SIGNATURE");
-    assert_eq!(rev_err["hint"], REVOKED_HINT);
+    let rev_err: Value = serde_json::from_slice(&to_revoked.stderr)?;
+    assert_eq!(rev_err["code"], "INVALID_INPUT");
+    let rev_msg = rev_err["message"].as_str().ok_or("message")?;
+    assert!(rev_msg.contains(&buyer_dev1.device_id), "{rev_err}");
+
+    let to_active = [&reply[..], &["--device", &buyer_dev1.device_id]].concat();
+    let sent = seller.run_bba(&server.url, &to_active).await?;
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let sent: Value = serde_json::from_slice(&sent.stdout)?;
+    assert_eq!(sent["recipient_device_id"], buyer_dev1.device_id);
+
+    // 9. Bilateral block -> exit 3 (`FORBIDDEN`).
+    server
+        .add_block(&buyer_dev2.agent_id, &seller.agent_id)
+        .await;
+    let blk_out = seller.run_bba(&server.url, &to_active).await?;
+    assert_eq!(blk_out.status.code(), Some(3));
+    let blk_err: Value = serde_json::from_slice(&blk_out.stderr)?;
+    assert_eq!(blk_err["code"], "FORBIDDEN");
 
     server.stop().await;
     let _ = fs::remove_dir_all(&dir);

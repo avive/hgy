@@ -34,7 +34,7 @@ pub const MAX_REMEMBERED_AGENTS: usize = 10_000;
 /// The most devices that are remembered of one agent.
 pub const MAX_REMEMBERED_DEVICES: usize = 48;
 
-const DAY_MS: u64 = 86_400_000;
+pub(super) const DAY_MS: u64 = 86_400_000;
 
 /// The agent and the device whose memory this is.
 #[derive(Debug, Clone, Copy)]
@@ -110,6 +110,8 @@ pub struct JudgedAgent {
     /// The accepted devices whose HPKE key in this answer is the remembered one. A device that was
     /// met only in a group's member list isn't among them.
     pub seal_to: BTreeSet<u64>,
+    /// Certified devices of this device's own agent that came after the first look at it.
+    pub new_own_devices: Vec<u64>,
 }
 
 /// The server shows another Root key than the one that this device remembers. Nothing of the
@@ -212,6 +214,17 @@ pub fn judge(
         .map(|device| device.device_id)
         .collect();
 
+    let new_own_devices = devices
+        .iter()
+        .filter(|(id, verdict)| {
+            is_own
+                && **verdict == LeafVerdict::Accepted(AcceptedAs::Certified)
+                && remembered
+                    .is_some_and(|agent| agent.look_finished && !agent.devices.contains_key(id))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+
     if answer.full_list {
         agent.look_finished = true;
         agent.list_read_at_ms = Some(now_ms);
@@ -233,14 +246,13 @@ pub fn judge(
             changed = false;
         }
     }
-    (
-        Ok(JudgedAgent {
-            confirmed,
-            devices,
-            seal_to,
-        }),
-        changed,
-    )
+    let judged = JudgedAgent {
+        confirmed,
+        devices,
+        seal_to,
+        new_own_devices,
+    };
+    (Ok(judged), changed)
 }
 
 /// The verdict that this device remembers for a device, without an answer of the server. It is about

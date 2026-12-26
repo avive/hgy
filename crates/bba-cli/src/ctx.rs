@@ -20,6 +20,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) opts: &'a GlobalOpts,
     pub(crate) passphrase: &'a [u8],
     remembered_keys: Option<RememberedKeysStore>,
+    /// This command has looked at the agent's own devices.
+    pub(crate) own_devices_checked: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -38,6 +40,7 @@ impl<'a> Ctx<'a> {
             opts,
             passphrase,
             remembered_keys: None,
+            own_devices_checked: false,
         })
     }
 
@@ -56,6 +59,7 @@ impl<'a> Ctx<'a> {
             opts,
             passphrase,
             remembered_keys: None,
+            own_devices_checked: false,
         })
     }
 
@@ -175,6 +179,7 @@ impl<'a> Ctx<'a> {
             opts,
             passphrase,
             remembered_keys: None,
+            own_devices_checked: false,
         }
     }
 
@@ -189,6 +194,7 @@ impl<'a> Ctx<'a> {
             opts,
             passphrase,
             remembered_keys: None,
+            own_devices_checked: false,
         })
     }
 
@@ -206,6 +212,7 @@ impl<'a> Ctx<'a> {
             opts,
             passphrase,
             remembered_keys: None,
+            own_devices_checked: false,
         }
     }
 

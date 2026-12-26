@@ -473,7 +473,13 @@ pub(crate) fn print_left_out(agent_id: &str, device: u64, reason: LeftOutReason)
 /// Why a device of an agent gets nothing, and what ends it.
 fn left_out_line(agent_id: &str, device: u64, reason: LeftOutReason) -> String {
     let device = format_typed_id(IdKind::Device, device);
-    let why = match reason {
+    let why = why_not_accepted(agent_id, reason);
+    format!("`{device}` of `{agent_id}` was left out: {why}")
+}
+
+/// Why this device doesn't accept a device of the agent, and what ends it.
+pub(super) fn why_not_accepted(agent_id: &str, reason: LeftOutReason) -> String {
+    match reason {
         LeftOutReason::NoCertificate => format!(
             "it has no certificate from `{agent_id}`'s Root key. It is used again when `{agent_id}` certifies it."
         ),
@@ -486,6 +492,5 @@ fn left_out_line(agent_id: &str, device: u64, reason: LeftOutReason) -> String {
             format_typed_id(IdKind::Device, holder)
         ),
         LeftOutReason::Revoked => "it is revoked.".to_string(),
-    };
-    format!("`{device}` of `{agent_id}` was left out: {why}")
+    }
 }

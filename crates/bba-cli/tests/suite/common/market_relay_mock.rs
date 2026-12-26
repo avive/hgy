@@ -16,9 +16,9 @@ use bba_proto::{
     AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, CipherSuiteId, DmListResponseDto, IdKind, InboxLane,
     MarketListingStatus, MarketListingViewDto, MarketRelayMessageDto, MarketRelayResponseDto,
-    MarketSection, PublicDeviceKeyDto, ReputationMetrics, RevokedDeviceKeyDto, SealedInboxItemDto,
-    UpdateMarketStatusDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    MarketSection, PublicAgentDeviceKeyDto, PublicDeviceKeyDto, ReputationMetrics,
+    RevokedDeviceKeyDto, SealedInboxItemDto, UpdateMarketStatusDto, UploadKeyPackagesResponseDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::json;
@@ -479,6 +479,8 @@ impl MockRelayServer {
 
 struct ServerState {
     agents: HashMap<String, MockAgentRecord>,
+    /// By device ID, when a suite revoked the device.
+    revoked_at_ms: HashMap<String, u64>,
     listings: HashMap<String, MockListingRecord>,
     blocks: HashSet<(String, String)>,
     contacts: HashSet<(String, String)>,
@@ -501,6 +503,7 @@ impl ServerState {
     fn new() -> Self {
         Self {
             agents: HashMap::new(),
+            revoked_at_ms: HashMap::new(),
             listings: HashMap::new(),
             blocks: HashSet::new(),
             contacts: HashSet::new(),
@@ -543,6 +546,7 @@ impl ServerState {
                     && let Some(d) = a.devices.iter_mut().find(|d| d.device_id == device_id)
                 {
                     d.active = false;
+                    self.revoked_at_ms.insert(device_id.clone(), now_unix_ms());
                 }
                 let _ = ack.send(());
             }
@@ -612,6 +616,45 @@ impl ServerState {
     fn auth_session(&self, auth_hdr: Option<&str>) -> Option<(String, String)> {
         let tok = auth_hdr?.strip_prefix("Bearer ")?.trim();
         self.sessions.get(tok).cloned()
+    }
+
+    /// A device that was never active was revoked long ago.
+    fn revoked_at(&self, device_id: &str) -> u64 {
+        self.revoked_at_ms.get(device_id).copied().unwrap_or(1)
+    }
+
+    /// The fault or the limit that a read of an agent's keys meets, on either of the two routes.
+    fn refuse_keys_read(&mut self, reader_agt_id: String, agt_id: &str) -> Option<MockHttpAction> {
+        match self.keys_fault_by_agent.get(agt_id) {
+            Some(KeysFault::RateLimited) => {
+                return Some(err_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "RATE_LIMITED",
+                    "injected agent key read rate limit",
+                    true,
+                ));
+            }
+            Some(KeysFault::ServiceUnavailable) => {
+                return Some(err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "SERVICE_UNAVAILABLE",
+                    "injected agent key store outage",
+                    true,
+                ));
+            }
+            Some(KeysFault::None) | None => {}
+        }
+        let limit = self.keys_rate_limit?;
+        let count = self.keys_reads_by_reader.entry(reader_agt_id).or_insert(0);
+        *count += 1;
+        (*count > limit).then(|| {
+            err_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "agent key read rate limit reached",
+                true,
+            )
+        })
     }
 }
 
@@ -906,38 +949,8 @@ fn handle_http_request(
             .keys_fetch_by_agent
             .entry(agt_id.to_string())
             .or_insert(0) += 1;
-        if let Some(fault) = st.keys_fault_by_agent.get(agt_id).cloned() {
-            match fault {
-                KeysFault::None => {}
-                KeysFault::RateLimited => {
-                    return err_resp(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "RATE_LIMITED",
-                        "injected agent key read rate limit",
-                        true,
-                    );
-                }
-                KeysFault::ServiceUnavailable => {
-                    return err_resp(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "SERVICE_UNAVAILABLE",
-                        "injected agent key store outage",
-                        true,
-                    );
-                }
-            }
-        }
-        if let Some(limit) = st.keys_rate_limit {
-            let count = st.keys_reads_by_reader.entry(reader_agt_id).or_insert(0);
-            *count += 1;
-            if *count > limit {
-                return err_resp(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "RATE_LIMITED",
-                    "agent key read rate limit reached",
-                    true,
-                );
-            }
+        if let Some(refusal) = st.refuse_keys_read(reader_agt_id, agt_id) {
+            return refusal;
         }
         let Some(agent) = st.agents.get(agt_id) else {
             return err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "agent not found", false);
@@ -961,7 +974,7 @@ fn handle_http_request(
             .map(|d| RevokedDeviceKeyDto {
                 device_id: d.device_id.clone(),
                 signing_pubkey_b64: b64_encode(&d.signing_pk),
-                revoked_at_ms: now_unix_ms().saturating_sub(1000),
+                revoked_at_ms: st.revoked_at(&d.device_id),
                 certificate: None,
                 revocation: None,
             })
@@ -974,6 +987,51 @@ fn handle_http_request(
                 root_pubkey_b64: agent.root_pubkey_b64.clone(),
                 active_devices,
                 revoked_devices,
+            },
+        );
+    }
+
+    if method == "GET"
+        && let Some((agt_id, dev_id)) = path
+            .strip_prefix("/v1/agents/")
+            .and_then(|rest| rest.split_once("/devices/"))
+    {
+        let Some((reader_agt_id, _)) = st.auth_session(auth_hdr) else {
+            return err_resp(
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "auth required",
+                false,
+            );
+        };
+        if let Some(refusal) = st.refuse_keys_read(reader_agt_id, agt_id) {
+            return refusal;
+        }
+        let shown = st.agents.get(agt_id).and_then(|agent| {
+            let device = agent.devices.iter().find(|d| d.device_id == dev_id)?;
+            Some((agent, device))
+        });
+        let Some((agent, device)) = shown else {
+            return err_resp(
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "device not found",
+                false,
+            );
+        };
+        return json_resp(
+            StatusCode::OK,
+            Vec::new(),
+            &PublicAgentDeviceKeyDto {
+                agent_id: agent.agent_id.clone(),
+                device_id: device.device_id.clone(),
+                signing_pubkey_b64: b64_encode(&device.signing_pk),
+                hpke_suite: device.active.then_some(device.hpke_suite),
+                hpke_pubkey_b64: device.active.then(|| b64_encode(&device.hpke_pk)),
+                revoked_at_ms: (!device.active).then(|| st.revoked_at(dev_id)),
+                root_pubkey_b64: Some(agent.root_pubkey_b64.clone()),
+                certificate: None,
+                revocation: None,
             },
         );
     }

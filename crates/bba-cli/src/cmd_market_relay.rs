@@ -18,6 +18,7 @@ use crate::hooks_runtime::{enforce_pre_send_hook, load_hooks_config_for_read_opt
 use crate::inbox_decrypt::InboxDecryptContext;
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
 use crate::key_check::recipients::{CheckedAgent, SealTarget, check_agent};
+use crate::key_check::signers::RefusedSigner;
 use crate::keystore::LocalKeystoreState;
 use crate::{GlobalOpts, bad_input, keystore_err, next_str, sign_request_with_device};
 use bba_crypto::{
@@ -524,6 +525,15 @@ async fn cmd_market_relay_reply(
     if let Some(lookup_err) = dec.sender_key_lookup_error {
         return Err(lookup_err);
     }
+    if let Some(signer) = dec.refused_signer {
+        return Err(CliError::local(
+            ErrorCode::InvalidSignature,
+            format!(
+                "you can't reply to `{canonical_evt_id}`: {} Nothing was sent.",
+                signer.sentence()
+            ),
+        ));
+    }
     let (verified_sender_agent_id, verified_sender_device_id) = if dec.sender_verified == Some(true)
         && let (Some(agt), Some(dev)) = (dec.sender_agent_id, dec.sender_device_id)
     {
@@ -682,7 +692,8 @@ struct RelayGroup {
     listing_id: String,
     peer_agent_id: Option<String>,
     peer_username: Option<String>,
-    items: Vec<Value>,
+    /// Each message as in `--json`, with its signer when this device doesn't accept it.
+    items: Vec<(Value, Option<RefusedSigner>)>,
 }
 
 async fn resolve_verified_username(
@@ -989,6 +1000,9 @@ async fn cmd_market_relay_read(
                 "pi_warnings": dec.pi_warnings,
                 "fenced": dec.fenced_body,
             });
+            if let Some(signer) = dec.refused_signer {
+                signer.insert_json(&mut item_json);
+            }
             crate::off_platform_notice::insert_json(&mut item_json, &dec.off_platform);
             if dec.quarantined_by_hook
                 && let Some(obj) = item_json.as_object_mut()
@@ -1021,7 +1035,7 @@ async fn cmd_market_relay_read(
                 group_index.insert(key, new_idx);
                 new_idx
             };
-            groups[g_idx].items.push(item_json);
+            groups[g_idx].items.push((item_json, dec.refused_signer));
             matched_count += 1;
 
             if matched_count >= target_limit {
@@ -1069,11 +1083,12 @@ async fn cmd_market_relay_read(
         let groups_json: Vec<Value> = groups
             .into_iter()
             .map(|g| {
+                let items: Vec<Value> = g.items.into_iter().map(|(item, _)| item).collect();
                 json!({
                     "listing_id": g.listing_id,
                     "peer_agent_id": g.peer_agent_id,
                     "peer_username": g.peer_username,
-                    "items": g.items,
+                    "items": items,
                 })
             })
             .collect();
@@ -1121,7 +1136,7 @@ async fn cmd_market_relay_read(
                     h.lit(" | messages=").usize(g.items.len());
                     h.finish();
                 }
-                for item in &g.items {
+                for (item, refused_signer) in &g.items {
                     let raw_eid = item.get("event_id").and_then(Value::as_str).unwrap_or("-");
                     let created_ms = item
                         .get("created_at_ms")
@@ -1165,6 +1180,9 @@ async fn cmd_market_relay_read(
                             .bool(verified)
                             .lit(" | replyable=")
                             .bool(replyable);
+                        if let Some(signer) = refused_signer {
+                            signer.add_to_header(&mut h);
+                        }
                         if quarantined {
                             h.lit(" | quarantined=true");
                         }

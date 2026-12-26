@@ -8,7 +8,9 @@
 //! - `memory` opens the file of remembered keys, [`crate::mls_state::RememberedKeysFileV1`].
 //! - [`places`] is the rule for DMs and streams: which agent each belongs to.
 //! - `names` compares the agent that a `@name` stands for with the one from before.
+//! - `own_devices` names the agent's own devices without a certificate, and new ones.
 //! - `recipients` checks an agent that a private text goes to, and says whom to seal it to.
+//! - `signers` checks the device that signed a text which is shown.
 //! - `refusal` makes the error `KEY_CHECK_FAILED`.
 //!
 //! The order in every use: ask the server with no lock held, judge under the lock of the file, write
@@ -18,10 +20,12 @@ pub mod dns;
 pub mod judge;
 pub(crate) mod memory;
 pub(crate) mod names;
+pub(crate) mod own_devices;
 pub mod places;
 pub(crate) mod recipients;
 pub(crate) mod refusal;
 pub mod shared;
+pub(crate) mod signers;
 
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
@@ -41,23 +45,33 @@ pub(crate) async fn judge_and_remember(
     answers: Vec<KeysAnswer>,
 ) -> Result<Vec<(KeysAnswer, Result<JudgedAgent, RootChanged>)>, CliError> {
     let store = store.clone();
-    run_blocking("check device keys", move || {
-        let now_ms = crate::hooks_runtime::now_unix_ms();
-        let judged = store.update(|memory| {
-            let mut changed = false;
-            let judged = answers
-                .into_iter()
-                .map(|answer| {
-                    let (verdicts, learned) = judge(memory, own, &answer, now_ms);
-                    changed |= learned;
-                    (answer, verdicts)
-                })
-                .collect();
-            (judged, changed)
-        })?;
-        Ok(judged)
-    })
-    .await
+    let judged: Vec<(KeysAnswer, Result<JudgedAgent, RootChanged>)> =
+        run_blocking("check device keys", move || {
+            let now_ms = crate::hooks_runtime::now_unix_ms();
+            let judged = store.update(|memory| {
+                let mut changed = false;
+                let judged = answers
+                    .into_iter()
+                    .map(|answer| {
+                        let (verdicts, learned) = judge(memory, own, &answer, now_ms);
+                        changed |= learned;
+                        (answer, verdicts)
+                    })
+                    .collect();
+                (judged, changed)
+            })?;
+            Ok(judged)
+        })
+        .await?;
+    for (_, verdicts) in &judged {
+        for device in verdicts
+            .iter()
+            .flat_map(|verdicts| &verdicts.new_own_devices)
+        {
+            own_devices::print_new_device(*device);
+        }
+    }
+    Ok(judged)
 }
 
 /// `GET /v1/agents/{id}/keys`: all active devices, and the devices that were revoked last. A device

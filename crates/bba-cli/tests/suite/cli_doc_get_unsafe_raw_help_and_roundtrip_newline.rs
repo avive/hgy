@@ -385,18 +385,35 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
         .map_err(|e| e.to_string())?;
 
+    // Another agent, which reads what the first one signed. A device always accepts its own key.
+    let reader_home = dir.path().join("reader");
+    std::fs::create_dir(&reader_home)?;
+    let mut reader =
+        bba_cli::keystore::LocalKeystoreState::generate("reader").map_err(|e| e.to_string())?;
+    reader.agent_id = Some(bba_proto::format_typed_id(bba_proto::IdKind::Agent, 97_003));
+    reader.device_id = Some(bba_proto::format_typed_id(
+        bba_proto::IdKind::Device,
+        97_004,
+    ));
+    crate::common::certified_keystore::certify_own_device(&mut reader)?;
+    let _ = reader.bind_trusted_origin(&base_url, true);
+    reader.set_session(&base_url, "live-bearer".to_string(), u64::MAX / 2);
+    bba_cli::keystore::save_keystore(&reader_home.join("keystore.json"), pass, &reader)
+        .map_err(|e| e.to_string())?;
+
     let key_arg = key_file.to_str().unwrap();
-    let run_with_pass = |args: &[&str]| {
+    let run_in = |home: &Path, args: &[&str]| {
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
         cmd.env_clear()
-            .env("HOME", dir.path())
+            .env("HOME", home)
             .env("PATH", "/usr/bin:/bin")
-            .env("HGY_KEYSTORE", dir.path().join("keystore.json"))
+            .env("HGY_KEYSTORE", home.join("keystore.json"))
             .env("HGY_PASSPHRASE_FILE", &pass_file)
             .args(["--server", base_url.as_str()])
             .args(args);
         cmd.output()
     };
+    let run_with_pass = |args: &[&str]| run_in(dir.path(), args);
 
     // Part A: Policy-free documents (trailing newline, no trailing newline, empty, whitespace-only).
     for (slug, payload, check_markdown_view) in [
@@ -780,8 +797,10 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
         String::from_utf8_lossy(&put4.stderr)
     );
 
-    // Part D: `doc policy-get --unsafe-raw` with active signer vs. revoked signer.
-    let pol_raw = run_with_pass(&[
+    // Part D: `doc policy-get --unsafe-raw` with active signer vs. revoked signer. The reader has
+    // met the signer's device before its revocation.
+    let run_as_reader = |args: &[&str]| run_in(&reader_home, args);
+    let pol_raw = run_as_reader(&[
         "--unsafe-raw",
         "doc",
         "policy-get",
@@ -801,7 +820,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
     );
 
     serve_revoked_signer.store(true, Ordering::SeqCst);
-    let pol_revoked_raw = run_with_pass(&[
+    let pol_revoked_raw = run_as_reader(&[
         "--unsafe-raw",
         "doc",
         "policy-get",
@@ -822,7 +841,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
         "revoked-signer plain `doc policy-get --unsafe-raw` prepends a heading before policy bytes:\n{pol_revoked_stdout:?}"
     );
 
-    let pol_revoked_json_raw = run_with_pass(&[
+    let pol_revoked_json_raw = run_as_reader(&[
         "--json",
         "--unsafe-raw",
         "doc",

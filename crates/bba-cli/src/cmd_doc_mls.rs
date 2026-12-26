@@ -123,6 +123,8 @@ pub(crate) async fn resolve_doc_key_and_session(
         .derive_living_doc_key(&group, channel_raw, doc_name)
         .internal_err()?;
     let cur_epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());
+    // The caller checks who signed the document's policy while this session is open.
+    session.ensure_remembered_keys_file(ctx.passphrase)?;
     Ok(ResolvedDocKey {
         key: Zeroizing::new(derived),
         mls_epoch: cur_epoch,

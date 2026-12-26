@@ -9,7 +9,7 @@ use crate::ctx::Ctx;
 use crate::key_check::judge::{AcceptedAs, KeysAnswer, LeafVerdict, OwnDevice};
 use crate::key_check::recipients::{left_out_entry, print_left_out};
 use crate::key_check::{
-    answer_of_agent, answer_of_device, answers_of_members, judge_and_remember, refusal,
+    answer_of_agent, answer_of_device, answers_of_members, judge_and_remember, own_devices, refusal,
 };
 use crate::mls_state::LeftOutReason;
 use crate::mls_sync::MlsSession;
@@ -37,6 +37,29 @@ impl MlsSession {
         }
     }
 
+    /// Put the file of remembered keys on disk when this session made it. A command that opens the file
+    /// while this session holds the lock of the state would wait for that lock otherwise.
+    pub(crate) fn ensure_remembered_keys_file(
+        &mut self,
+        passphrase: &[u8],
+    ) -> Result<(), CliError> {
+        if self.new_remembered_keys.is_some() {
+            self.save_core_only(passphrase)?;
+        }
+        Ok(())
+    }
+
+    /// Look once in each command at the other devices of the own agent. See [`own_devices`].
+    pub(crate) async fn look_at_own_devices(&mut self, ctx: &mut Ctx<'_>) {
+        if ctx.own_devices_checked {
+            return;
+        }
+        ctx.own_devices_checked = true;
+        if self.ensure_remembered_keys_file(ctx.passphrase).is_ok() {
+            own_devices::check(ctx, &self.remembered_keys, self.own_device()).await;
+        }
+    }
+
     /// Check what the server answered about device keys, and take the keys into this session. Says
     /// whether one of them is new to it.
     ///
@@ -48,9 +71,7 @@ impl MlsSession {
         answers: Vec<KeysAnswer>,
         route: &str,
     ) -> Result<bool, CliError> {
-        if self.new_remembered_keys.is_some() {
-            self.save_core_only(ctx.passphrase)?;
-        }
+        self.ensure_remembered_keys_file(ctx.passphrase)?;
         let own = self.own_device();
         let judged = judge_and_remember(&self.remembered_keys, own, answers).await?;
         let mut any_new = false;

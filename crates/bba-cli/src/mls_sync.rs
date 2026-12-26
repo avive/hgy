@@ -3830,6 +3830,7 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         force: bool,
     ) -> Result<usize, CliError> {
+        self.look_at_own_devices(ctx).await;
         let now_ms = now_unix_ms();
         let now_secs = now_ms / 1_000;
 

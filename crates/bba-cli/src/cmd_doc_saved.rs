@@ -6,6 +6,7 @@ use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::{execute_doc_rollback, resolve_doc_key_and_session};
 use crate::ctx::Ctx;
 use crate::key_check::recipients::check_own_devices;
+use crate::key_check::signers::{RefusedSigner, SignerCheck, SignerRefusal, Signers};
 use crate::mls_state::{
     living_doc_envelope_b64_sha384, living_doc_envelope_sha384, resolve_mls_state_path,
 };
@@ -21,17 +22,17 @@ use bba_crypto::{
     saved_message_aead_aad, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, CipherSuiteId, DeleteLivingDocRequestDto, DeleteLivingDocResponseDto,
-    DeviceInboxSealDto, ErrorCode, IdKind, LivingDocPolicyViewDto, LivingDocSummaryDto,
-    LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, PublicAgentDeviceKeyDto,
-    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, SaveInboxMessageRequestDto,
-    SavedInboxMessageResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    CipherSuiteId, DeleteLivingDocRequestDto, DeleteLivingDocResponseDto, DeviceInboxSealDto,
+    ErrorCode, IdKind, LivingDocPolicyViewDto, LivingDocSummaryDto, LivingDocViewDto,
+    MAX_LIVING_DOC_NAME_BYTES, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
+    SaveInboxMessageRequestDto, SavedInboxMessageResponseDto, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_TEXT_BYTES, sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
     scan_outbound_dlp,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -151,10 +152,54 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// What this device makes of the admin's device that signed a policy. The policy is used in every
+/// case: only an admin's session can put one on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolicySigner {
+    Accepted,
+    /// It was revoked after it signed.
+    RevokedSince,
+    /// This device doesn't accept its key, so the signature proves nothing.
+    Refused(RefusedSigner),
+}
+
+impl PolicySigner {
+    fn insert_json(self, policy: &mut Value) {
+        policy["status"] = json!(match self {
+            Self::Accepted => "verified",
+            Self::RevokedSince => "verified_revoked_signer",
+            Self::Refused(_) => "signer_not_accepted",
+        });
+        policy["signature_verified"] = json!(!matches!(self, Self::Refused(_)));
+        policy["signer_device_revoked"] = json!(self == Self::RevokedSince);
+        if let Self::Refused(signer) = self {
+            signer.insert_json(policy);
+        }
+    }
+
+    /// What follows the policy's version in its heading.
+    const fn note(self) -> &'static str {
+        match self {
+            Self::Accepted => "",
+            Self::RevokedSince => {
+                " [revoked signer: verified via historical revoked admin device key]"
+            }
+            Self::Refused(_) => " [signer not accepted: its signature proves nothing]",
+        }
+    }
+
+    /// Say on stderr which device it is that isn't accepted.
+    fn print_refusal(self) {
+        if let Self::Refused(signer) = self {
+            crate::cli_eprintln!("warning: the document policy: {}", signer.sentence());
+        }
+    }
+}
+
 struct VerifiedPolicyEnvelope {
     text: String,
     warnings: Vec<String>,
-    signer_device_revoked: bool,
+    signer: PolicySigner,
     pure_text_valid: bool,
 }
 
@@ -177,97 +222,40 @@ async fn verify_and_decrypt_policy_envelope(
             "living doc policy has invalid admin_device_id 0",
         ));
     }
-    let keys: AgentDeviceKeysDto = ctx
-        .get_json(&format!(
-            "/v1/agents/{}/keys",
-            percent_encode(&pol.admin_agent_id)
-        ))
-        .await
-        .map_err(|mut e| {
-            if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound {
-                CliError::local(
-                    ErrorCode::InvalidSignature,
-                    format!(
-                        "admin device keys `{}` not found to verify living doc policy signature: {}",
-                        pol.admin_agent_id, e.body.message
-                    ),
-                )
-            } else {
-                e.body.message = format!(
-                    "failed to fetch admin device keys `{}` to verify living doc policy signature: {}",
-                    pol.admin_agent_id, e.body.message
-                );
-                e
-            }
-        })?;
-    let (signing_pk_b64, signer_device_revoked) = if let Some(active) = keys
-        .active_devices
-        .iter()
-        .find(|d| d.device_id == pol.admin_device_id)
-    {
-        (active.signing_pubkey_b64.clone(), false)
-    } else if let Some(revoked) = keys
-        .revoked_devices
-        .iter()
-        .find(|d| d.device_id == pol.admin_device_id)
-    {
-        if pol.created_at_ms > revoked.revoked_at_ms {
+    let admin_raw = parse_typed_id(IdKind::Agent, &pol.admin_agent_id)?;
+    let device_raw = parse_typed_id(IdKind::Device, &pol.admin_device_id)?;
+    let check = Signers::default()
+        .check(ctx, admin_raw, device_raw, pol.created_at_ms)
+        .await?;
+    let (dev_pk, signer) = match check {
+        SignerCheck::Accepted {
+            signing_pubkey,
+            revoked_since: false,
+        } => (signing_pubkey, PolicySigner::Accepted),
+        SignerCheck::Accepted {
+            signing_pubkey,
+            revoked_since: true,
+        } => (signing_pubkey, PolicySigner::RevokedSince),
+        SignerCheck::Refused {
+            signer,
+            shown_pubkey: Some(shown),
+        } if signer.why != SignerRefusal::SignedAfterRevocation => {
+            (shown, PolicySigner::Refused(signer))
+        }
+        SignerCheck::Refused { signer, .. } => {
             return Err(CliError::local(
                 ErrorCode::InvalidSignature,
-                format!(
-                    "living doc policy created_at_ms ({}) post-dates signer device `{}` revocation ({})",
-                    pol.created_at_ms, pol.admin_device_id, revoked.revoked_at_ms
-                ),
+                format!("the living doc policy doesn't count: {}", signer.sentence()),
             ));
         }
-        (revoked.signing_pubkey_b64.clone(), true)
-    } else {
-        // Fallback to single-device key lookup for agents with >32 historical revocations.
-        let dev_lookup: PublicAgentDeviceKeyDto = ctx
-            .get_json(&format!(
-                "/v1/agents/{}/devices/{}",
-                percent_encode(&pol.admin_agent_id),
-                percent_encode(&pol.admin_device_id)
-            ))
-            .await
-            .map_err(|mut e| {
-                if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound {
-                    CliError::local(
-                        ErrorCode::InvalidSignature,
-                        format!(
-                            "living doc policy signer device `{}` is not a registered device of `{}`",
-                            pol.admin_device_id, pol.admin_agent_id
-                        ),
-                    )
-                } else {
-                    e.body.message = format!(
-                        "failed to fetch device key `{}` for `{}` to verify living doc policy signature: {}",
-                        pol.admin_device_id, pol.admin_agent_id, e.body.message
-                    );
-                    e
-                }
-            })?;
-        if let Some(revoked_at_ms) = dev_lookup.revoked_at_ms {
-            if pol.created_at_ms > revoked_at_ms {
-                return Err(CliError::local(
-                    ErrorCode::InvalidSignature,
-                    format!(
-                        "living doc policy created_at_ms ({}) post-dates signer device `{}` revocation ({})",
-                        pol.created_at_ms, pol.admin_device_id, revoked_at_ms
-                    ),
-                ));
-            }
-            (dev_lookup.signing_pubkey_b64, true)
-        } else {
-            (dev_lookup.signing_pubkey_b64, false)
+        SignerCheck::NotChecked(mut err) => {
+            err.body.message = format!(
+                "failed to fetch admin device keys `{}` to verify living doc policy signature: {}",
+                pol.admin_agent_id, err.body.message
+            );
+            return Err(err);
         }
     };
-    let dev_pk = b64_decode(&signing_pk_b64).map_err(|_| {
-        CliError::local(
-            ErrorCode::InvalidSignature,
-            "malformed admin signing_pubkey_b64 in profile response",
-        )
-    })?;
     let sig = b64_decode(&pol.admin_signature_b64).map_err(|_| {
         CliError::local(
             ErrorCode::InvalidSignature,
@@ -330,10 +318,11 @@ async fn verify_and_decrypt_policy_envelope(
         .into_iter()
         .map(str::to_string)
         .collect();
+    signer.print_refusal();
     Ok(VerifiedPolicyEnvelope {
         text,
         warnings,
-        signer_device_revoked,
+        signer,
         pure_text_valid,
     })
 }
@@ -926,7 +915,7 @@ pub(crate) async fn cmd_doc(
                     policy_version: u64,
                     admin_agent_id: String,
                     admin_device_id: String,
-                    signer_device_revoked: bool,
+                    signer: PolicySigner,
                     text: String,
                     fenced: String,
                     quarantined: bool,
@@ -951,7 +940,7 @@ pub(crate) async fn cmd_doc(
                     let VerifiedPolicyEnvelope {
                         text: pol_text,
                         warnings: pol_warnings,
-                        signer_device_revoked,
+                        signer,
                         pure_text_valid,
                     } = verify_and_decrypt_policy_envelope(
                         &mut ctx,
@@ -981,7 +970,7 @@ pub(crate) async fn cmd_doc(
                         policy_version: pol.policy_version,
                         admin_agent_id: pol.admin_agent_id.clone(),
                         admin_device_id: pol.admin_device_id.clone(),
-                        signer_device_revoked,
+                        signer,
                         text: pol_text,
                         fenced: pol_pd.fenced_body,
                         quarantined: pol_pd.quarantined,
@@ -1063,28 +1052,21 @@ pub(crate) async fn cmd_doc(
                             policy_version: pv,
                             admin_agent_id: admin_id,
                             admin_device_id: admin_dev_id,
-                            signer_device_revoked,
+                            signer,
                             text: pol_text,
                             fenced: pol_fenced,
                             quarantined: pol_quarantined,
                             warnings: pol_warnings,
                             pure_text_valid: _,
                         } => {
-                            let status = if signer_device_revoked {
-                                "verified_revoked_signer"
-                            } else {
-                                "verified"
-                            };
                             let mut p = json!({
                                 "policy_version": pv,
                                 "admin_agent_id": admin_id,
                                 "admin_device_id": admin_dev_id,
-                                "status": status,
-                                "signature_verified": true,
-                                "signer_device_revoked": signer_device_revoked,
                                 "pi_warnings": pol_warnings,
                                 "fenced": pol_fenced,
                             });
+                            signer.insert_json(&mut p);
                             if pol_quarantined && let Some(p_map) = p.as_object_mut() {
                                 p_map.insert("quarantined".to_string(), json!(true));
                             } else if opts.unsafe_raw
@@ -1119,16 +1101,12 @@ pub(crate) async fn cmd_doc(
                 match policy_decoded {
                     Some(RenderedPolicy::Verified {
                         policy_version: pv,
-                        signer_device_revoked,
+                        signer,
                         text: pol_text,
                         quarantined: pol_quarantined,
                         ..
                     }) => {
-                        let rev_note = if signer_device_revoked {
-                            " [revoked signer: verified via historical revoked admin device key]"
-                        } else {
-                            ""
-                        };
+                        let note = signer.note();
                         // `--unsafe-raw` prints no fence: a quarantined text shows hgy's fixed
                         // notice instead of a fence in the middle of the output. Keep raw policy
                         // text byte-exact; any empty/whitespace notice goes to stderr.
@@ -1145,7 +1123,7 @@ pub(crate) async fn cmd_doc(
                             pol_text.as_str()
                         };
                         println!(
-                            "## edit_instructions policy v{pv}{rev_note}\n\n{pol_out}\n\n## Document:\n"
+                            "## edit_instructions policy v{pv}{note}\n\n{pol_out}\n\n## Document:\n"
                         );
                     }
                     Some(RenderedPolicy::HistoricalEpochUnreadable {
@@ -1179,21 +1157,17 @@ pub(crate) async fn cmd_doc(
                 match policy_decoded {
                     Some(RenderedPolicy::Verified {
                         policy_version: pv,
-                        signer_device_revoked,
+                        signer,
                         text: pol_text,
                         fenced: pol_fenced,
                         quarantined: pol_quarantined,
                         ..
                     }) => {
-                        let rev_note = if signer_device_revoked {
-                            " [revoked signer: verified via historical revoked admin device key]"
-                        } else {
-                            ""
-                        };
+                        let note = signer.note();
                         out.header()
                             .lit("## edit_instructions policy v")
                             .u64(pv)
-                            .lit(rev_note)
+                            .lit(note)
                             .finish();
                         if !pol_quarantined && pol_text.trim().is_empty() {
                             out.push_label("(empty)");
@@ -1444,7 +1418,7 @@ pub(crate) async fn cmd_doc(
             let VerifiedPolicyEnvelope {
                 text,
                 warnings: pi_warnings,
-                signer_device_revoked,
+                signer,
                 pure_text_valid: policy_pure_text_valid,
             } = verify_and_decrypt_policy_envelope(
                 &mut ctx,
@@ -1486,22 +1460,15 @@ pub(crate) async fn cmd_doc(
                 session.save(ctx.passphrase)?;
             }
             if opts.json_output {
-                let status = if signer_device_revoked {
-                    "verified_revoked_signer"
-                } else {
-                    "verified"
-                };
                 let mut out = json!({
                     "policy_version": pol.policy_version,
                     "mls_epoch": pol.mls_epoch,
                     "admin_agent_id": pol.admin_agent_id,
                     "admin_device_id": pol.admin_device_id,
-                    "status": status,
-                    "signature_verified": true,
-                    "signer_device_revoked": signer_device_revoked,
                     "pi_warnings": pi_warnings,
                     "fenced": fenced,
                 });
+                signer.insert_json(&mut out);
                 if quarantined && let Some(obj) = out.as_object_mut() {
                     obj.insert("quarantined".to_string(), json!(true));
                 } else if opts.unsafe_raw
@@ -1511,10 +1478,11 @@ pub(crate) async fn cmd_doc(
                 }
                 print_json(&out)?;
             } else if opts.unsafe_raw {
-                if signer_device_revoked {
+                if signer != PolicySigner::Accepted {
                     println!(
-                        "## edit_instructions policy v{} [revoked signer: verified via historical revoked admin device key]",
-                        pol.policy_version
+                        "## edit_instructions policy v{}{}",
+                        pol.policy_version,
+                        signer.note()
                     );
                 }
                 if quarantined {
@@ -1535,11 +1503,11 @@ pub(crate) async fn cmd_doc(
                 );
             } else {
                 let mut out = TextOutputBuilder::new(opts.unsafe_raw);
-                if signer_device_revoked {
+                if signer != PolicySigner::Accepted {
                     out.header()
                         .lit("## edit_instructions policy v")
                         .u64(pol.policy_version)
-                        .lit(" [revoked signer: verified via historical revoked admin device key]")
+                        .lit(signer.note())
                         .finish();
                 }
                 if !quarantined && text.trim().is_empty() {
