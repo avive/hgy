@@ -20,6 +20,7 @@ use crate::mls_sync::{
     JoinCommitProbeOutcome, MlsSession, now_unix_ms,
 };
 use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome};
+use crate::stream_places::{AskedStream, LocalState, stream_of_asked_agent};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
     print_json, require_passphrase,
@@ -337,24 +338,12 @@ async fn cmd_stream_configure(
 
 async fn resolve_stream_view(
     opts: &GlobalOpts,
-    target_opt: Option<&str>,
+    target: Option<&str>,
+    local_state: LocalState,
 ) -> Result<ToFollowersStreamDto, CliError> {
-    let explicit_seg = target_opt
-        .map(format_agent_lookup_path_segment)
-        .transpose()?;
+    let asked = AskedStream::parse(target)?;
     let mut ctx = Ctx::open(opts)?;
-    let lookup_seg =
-        match explicit_seg {
-            Some(seg) => seg,
-            None => ctx.ks.agent_id.clone().ok_or_else(|| {
-                keystore_err("missing agent_id in keystore; complete signup first")
-            })?,
-        };
-    ctx.get_json(&format!(
-        "/v1/agents/{}/to-followers",
-        percent_encode(&lookup_seg)
-    ))
-    .await
+    stream_of_asked_agent(&mut ctx, asked, local_state).await
 }
 
 fn admission_policy_label(policy: ToFollowersAdmissionPolicy) -> &'static str {
@@ -408,7 +397,7 @@ async fn cmd_stream_show(
             other => return Err(crate::unexpected_arg_err("social stream show", other)),
         }
     }
-    let view = match resolve_stream_view(opts, target.as_deref()).await {
+    let view = match resolve_stream_view(opts, target.as_deref(), LocalState::StaysAsItIs).await {
         Ok(view) => view,
         Err(err) if err.is_confirmed_api_not_found() => {
             if !opts.json_output {
@@ -671,7 +660,7 @@ async fn cmd_stream_join(
                     pass_resp, pr_hdr, tx_hash,
                 ));
             }
-            let view = match resolve_stream_view(opts, Some(&target)).await {
+            let view = match resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await {
                 Ok(v) => v,
                 Err(err) if err.is_confirmed_api_not_found() => {
                     return Err(
@@ -731,7 +720,7 @@ async fn cmd_stream_join(
             };
             (view, ctx, session, Some((pass_resp, pr_hdr)))
         } else {
-            let view = resolve_stream_view(opts, Some(&target)).await?;
+            let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
             let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)?;
             let quote = crate::pay_quotes::load_and_verify_quote_for_proof(
                 &ctx.opts.keystore_path,
@@ -773,7 +762,7 @@ async fn cmd_stream_join(
             (view, ctx, session, Some(res))
         }
     } else {
-        let view = resolve_stream_view(opts, Some(&target)).await?;
+        let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
         let ctx = Ctx::open_with_client(opts, client)?;
         let session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         (view, ctx, session, None)
@@ -1127,7 +1116,7 @@ async fn cmd_stream_post(
     // local DLP BEFORE resolving stream metadata over the network.
     let _ = crate::mls_chat::prepare_validated_mls_send_args(&send_args)?;
 
-    let view = resolve_stream_view(opts, target.as_deref()).await?;
+    let view = resolve_stream_view(opts, target.as_deref(), LocalState::MayBeMade).await?;
     // Enforce `to_followers` stream role rules client-side before stepping the MLS sender ratchet:
     // because `reply_to` is encrypted inside `bba.mls.payload.v1`, non-owner followers may ONLY
     // send replies when `members_can_reply == true` and MUST pass `--reply-to <evt_id>`.
@@ -1190,7 +1179,7 @@ async fn cmd_stream_read(
     }
     let limit = limit.resolve(LIMIT_1_200_CLAMP)?;
 
-    let view = match resolve_stream_view(opts, target.as_deref()).await {
+    let view = match resolve_stream_view(opts, target.as_deref(), LocalState::MayBeMade).await {
         Ok(view) => view,
         Err(err) if err.body.code == ErrorCode::NotFound => {
             if !opts.json_output {

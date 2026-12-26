@@ -19,6 +19,7 @@ use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::stderr_out::{StderrLevel, emit_structured};
+use crate::stream_places::learn_streams;
 use bba_proto::{
     AgentExportPageDto, DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto,
     ExportGroupMembershipDto, GroupJoinRequestsResponseDto, IdKind, MAX_UNREAD_META_LIMIT,
@@ -679,6 +680,7 @@ pub(crate) async fn run_unread_scan(
     if group_inventory_truncated {
         truncated_sources.insert("groups_inventory".to_string());
     }
+    learn_streams(ctx, &memberships).await;
     let mut active_group_ids: BTreeSet<String> = BTreeSet::new();
     let mut group_roles: HashMap<String, String> = HashMap::new();
     let mut non_stream_groups: Vec<ExportGroupMembershipDto> = Vec::new();

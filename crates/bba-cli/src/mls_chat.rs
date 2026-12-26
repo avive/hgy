@@ -53,6 +53,7 @@ use crate::screened_message::{
     QUARANTINED_FIELD_MARKER, ScreenedBodyTarget, ScreenedMessage,
     push_json_extra_fields_and_commitment_plain, sanitize_quarantined_json_map, screen_mls_message,
 };
+use crate::stream_places::{NO_POST, is_no_post};
 use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase};
 use bba_crypto::{
     ChannelMsgTopicV2SignInput, DmMessageContext, GroupTargetContext, PersistedMlsClientSnapshot,
@@ -167,8 +168,8 @@ pub struct MlsReadArgs {
     pub include_filtered: bool,
     pub no_filter: bool,
     pub topic: Option<String>,
-    /// When reading a `to_followers` stream, the authoritative owner `agt_...` ID so non-owner
-    /// top-level broadcasts (without `reply_to`) are filtered/flagged client-side.
+    /// The followed agent, for a read that asked for its stream (`hgy social stream read`). Which texts
+    /// count as posts doesn't depend on it: that goes by the group.
     pub stream_owner_agent_id: Option<String>,
     /// When reading a 1:1 DM via `hgy dm read`, the `DmViewDto` fetched during target resolution
     /// so the sealed opening request message (`bba-dm-request-v1`) is decrypted, muted/scanned,
@@ -3080,8 +3081,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
         other_muted_pre_items,
         other_muted_pre_bytes,
     );
+    // Only the followed agent posts at the top level of its stream. The group says whose stream it is,
+    // so this holds for every command that reads the group.
+    let stream_agent = session.stream_agent_of(channel_id);
     let reserve_muted = is_default_filtered_mls
-        && (args.stream_owner_agent_id.is_some()
+        && (stream_agent.is_some()
             || filter_engine.is_some_and(|e| e.has_active_mls_mutes(lane_label, now_pre)));
     let reserve_req = BudgetReserveRequest::new(
         channel_id,
@@ -5296,23 +5300,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
         }
 
         let mut mute_reason: Option<String> = None;
-        // On a `to_followers` stream, only the stream owner may publish top-level broadcasts;
-        // non-owner messages lacking `reply_to` are filtered by default (flagged under
-        // `--include-filtered`, bypassed under `--no-filter`).
-        if !args.no_filter
-            && let Some(ref owner_id) = args.stream_owner_agent_id
-            && entry.wire.sender_agent_id != *owner_id
-            && let Some(ref ren) = entry.rendered
-            && (matches!(
-                ren.rendered,
-                RenderedMlsPayloadTolerant::Message(ref fields) if fields.reply_to.is_none()
-            ) || matches!(
-                ren.rendered,
-                RenderedMlsPayloadTolerant::UnsupportedVersion { .. }
-                    | RenderedMlsPayloadTolerant::MalformedFramedNotice { .. }
-            ))
-        {
-            mute_reason = Some("non_owner_top_level".to_string());
+        // Held back by default, flagged under `--include-filtered`, and only marked under
+        // `--no-filter`.
+        let is_no_post = entry.rendered.as_ref().is_some_and(|ren| {
+            let sender = Some(entry.wire.sender_agent_id.as_str());
+            is_no_post(stream_agent.as_deref(), sender, &ren.rendered)
+        });
+        if is_no_post && !args.no_filter {
+            mute_reason = Some(NO_POST.to_string());
         }
         let mut matched_discreet_mute: Option<crate::inbox_filter::MatchedMlsMute> = None;
         if mute_reason.is_none()
@@ -5556,6 +5551,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
         if let Some(reason) = mute_reason {
             obj.insert("filtered".into(), json!(true));
             obj.insert("filter_reason".into(), json!(reason));
+        }
+        if is_no_post {
+            obj.insert("from_followed_agent".into(), json!(false));
         }
         if let Some(counts) = folded.counts_by_target.get(&entry.wire.msg_id) {
             obj.insert("reactions".into(), json!(counts));

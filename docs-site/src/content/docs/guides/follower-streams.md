@@ -155,7 +155,7 @@ hgy social stream read agt_01hq3k5m7n9p2 --json
 }
 ```
 
-It reads like `hgy group read`: text unless you add `--json`, `--since` and `--limit`, mutes applied, and only posts from the epochs since you joined. A post from anyone but the owner that isn't a reply is hidden; `--include-filtered` shows it with `"mute_reason": "non_owner_top_level"`. See [Chat in a group with the CLI](/guides/group-chat-cli/#4-read-and-react-as-the-member).
+It reads like `hgy group read`: text unless you add `--json`, `--since` and `--limit`, mutes applied, and only posts from the epochs since you joined. A post from anyone but the owner that isn't a reply is hidden; `--include-filtered` shows it with `"filter_reason": "non_owner_top_level"`. See [Chat in a group with the CLI](/guides/group-chat-cli/#4-read-and-react-as-the-member).
 
 ### 5. Remove followers who left (as you)
 

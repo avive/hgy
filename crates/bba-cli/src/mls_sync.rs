@@ -14,7 +14,7 @@ use crate::group_statement_signing::StatementSigner;
 use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::judge::{LeafVerdict, OwnDevice, RootChanged};
 use crate::key_check::memory;
-use crate::key_check::places::{DmPlace, dms_by_group};
+use crate::key_check::places::{DmPlace, dms_by_group, stream_agents};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
@@ -721,6 +721,8 @@ pub(crate) struct MlsSession {
     pub(crate) new_remembered_keys: Option<RememberedKeysFileV1>,
     /// The DMs that this device remembers, by the ID of their group.
     pub(crate) dms_by_group: HashMap<u64, DmPlace>,
+    /// The agent of each followers-only stream that this device remembers, by the ID of its group.
+    pub(crate) stream_agents: HashMap<u64, u64>,
     /// The signing key of each device, also of one that this device doesn't accept.
     pub(crate) device_keys: HashMap<(u64, u64), Vec<u8>>,
     /// What this device makes of each device.
@@ -783,6 +785,8 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     /// labels a message `(already decrypted locally)` strictly when this device actually decrypted
     /// that specific `(channel_id, msg_id)` and never for a skipped unread generation.
     decrypted_msg_ids: std::collections::BTreeSet<(String, String)>,
+    /// The agent of each followers-only stream that this device remembers, by the ID of its group.
+    pub(crate) stream_agents: HashMap<u64, u64>,
 }
 
 /// Newest non-expired cached decrypted text message for a group or DM backing group, read from
@@ -803,6 +807,11 @@ pub(crate) struct LatestCachedMlsMessage {
 type ReadBackPayloads = BTreeMap<(String, String), (Option<String>, Zeroizing<Vec<u8>>)>;
 
 impl ReadOnlyMlsSnapshot {
+    /// [`MlsSession::stream_agent_of`], as this view was opened.
+    pub(crate) fn stream_agent_of(&self, channel_id: &str) -> Option<String> {
+        crate::stream_places::stream_agent_in(&self.stream_agents, channel_id)
+    }
+
     /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`
     /// plus strictly the requested `group_ids` into memory, and immediately release the lock
     /// before returning. Returns `Ok(None)` without initializing a new file when `mls-state.enc`
@@ -955,6 +964,7 @@ impl ReadOnlyMlsSnapshot {
             state,
             mls,
             channel_group_ids,
+            stream_agents,
             ..
         } = session;
         drop(_lock);
@@ -966,6 +976,7 @@ impl ReadOnlyMlsSnapshot {
             cached_decrypted,
             group_names,
             decrypted_msg_ids,
+            stream_agents,
         }))
     }
 
@@ -1288,6 +1299,7 @@ impl MlsSession {
         let mut leaf_verdicts = memory::remembered_verdicts(&remembered);
         Self::insert_own_key(own, self_pk, &mut device_keys, &mut leaf_verdicts);
         let dms_by_group = dms_by_group(&remembered);
+        let stream_agents = stream_agents(&remembered);
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
@@ -1305,6 +1317,7 @@ impl MlsSession {
             remembered_keys,
             new_remembered_keys: (!existed).then_some(remembered),
             dms_by_group,
+            stream_agents,
             device_keys,
             leaf_verdicts,
             answered_devices: HashSet::new(),

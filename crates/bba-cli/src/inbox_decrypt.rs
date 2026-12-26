@@ -19,6 +19,7 @@ use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::screened_message::{
     ScreenedBodyTarget, ScreenedMessage, ScreenedOutcome, screen_mls_message,
 };
+use crate::stream_places::{NO_POST, is_no_post};
 use bba_crypto::{
     CryptoError, HpkePrivateKey, MlsGroup, PqHpkeBox, SCHEDULED_DM_EXPORTER_MAGIC_V2,
     canonical_inner_market_payload_bytes, id_hash32, inspect_private_application_message_header,
@@ -2305,13 +2306,19 @@ impl InboxDecryptContext {
                     .map(|s| format!("sender={s} "))
                     .unwrap_or_default();
                 let hook_parts = ren.mute_text_parts();
+                let stream_agent = mls_snapshot
+                    .zip(item.context_id.as_deref())
+                    .and_then(|(snapshot, group_id)| snapshot.stream_agent_of(group_id));
                 let matched_mls = filter_engine.and_then(|eng| {
-                    eng.match_decrypted_mls_mute_with_rule(
-                        &item.lane,
-                        sender_agent_str.as_deref(),
-                        &hook_parts,
-                        eval_now_ms,
-                    )
+                    let sender = sender_agent_str.as_deref();
+                    held_back_no_post(stream_agent.as_deref(), sender, &ren).or_else(|| {
+                        eng.match_decrypted_mls_mute_with_rule(
+                            &item.lane,
+                            sender,
+                            &hook_parts,
+                            eval_now_ms,
+                        )
+                    })
                 });
                 let mls_mute_reason = matched_mls.as_ref().map(|m| m.reason);
                 let matched_mute = matched_mls.map(|m| (m, dec_fp.clone()));
@@ -2662,8 +2669,13 @@ impl InboxDecryptContext {
             }
             _ => true,
         };
-        let rules_active = filter_engine
-            .is_some_and(|engine| engine.has_active_mls_mutes(&item.lane, eval_now_ms));
+        let stream_agent = mls_snapshot
+            .zip(item.context_id.as_deref())
+            .and_then(|(snapshot, group_id)| snapshot.stream_agent_of(group_id));
+        let stream_agent = stream_agent.as_deref();
+        let rules_active = filter_engine.is_some_and(|engine| {
+            stream_agent.is_some() || engine.has_active_mls_mutes(&item.lane, eval_now_ms)
+        });
         let fallback_fp = mls_item_ciphertext_fingerprint_hex(item);
         if !rules_active && !want_plaintext {
             return (MlsJsonMuteEval::NoActiveRules, None);
@@ -2734,34 +2746,24 @@ impl InboxDecryptContext {
         };
         payload_bytes.zeroize();
         if !rules_active {
-            let plain = MlsInboxDecrypted {
-                sender_agent_id,
-                rendered: Box::new(rendered),
-            }
-            .readable();
+            let plain = MlsInboxDecrypted::new(sender_agent_id, rendered, stream_agent).readable();
             return (MlsJsonMuteEval::NoActiveRules, plain);
         }
         let Some(engine) = filter_engine else {
             let plain = want_plaintext
-                .then(|| {
-                    MlsInboxDecrypted {
-                        sender_agent_id,
-                        rendered: Box::new(rendered),
-                    }
-                    .readable()
-                })
+                .then(|| MlsInboxDecrypted::new(sender_agent_id, rendered, stream_agent).readable())
                 .flatten();
             return (MlsJsonMuteEval::NoActiveRules, plain);
         };
-        let matched = {
-            let text_parts = rendered.mute_text_parts();
-            engine.match_decrypted_mls_mute_with_rule(
-                &item.lane,
-                sender_agent_id.as_deref(),
-                &text_parts,
-                eval_now_ms,
-            )
-        };
+        let matched = held_back_no_post(stream_agent, sender_agent_id.as_deref(), &rendered)
+            .or_else(|| {
+                engine.match_decrypted_mls_mute_with_rule(
+                    &item.lane,
+                    sender_agent_id.as_deref(),
+                    &rendered.mute_text_parts(),
+                    eval_now_ms,
+                )
+            });
         match matched {
             Some(matched) => {
                 zeroize_rendered_mls_message(&mut rendered);
@@ -2774,10 +2776,7 @@ impl InboxDecryptContext {
                 )
             }
             None => {
-                let decrypted = MlsInboxDecrypted {
-                    sender_agent_id,
-                    rendered: Box::new(rendered),
-                };
+                let decrypted = MlsInboxDecrypted::new(sender_agent_id, rendered, stream_agent);
                 let readable = want_plaintext
                     && !matches!(
                         decrypted.rendered.rendered,
@@ -2814,6 +2813,20 @@ enum ReadOnlyMlsRawOutcome {
     /// leaves to `hgy dm read` rather than treating as unavailable MLS state.
     ScheduledDmExporter,
     Unavailable,
+}
+
+/// The match that holds a text back which is no post of the stream's agent. No mute rule stands behind
+/// it, so it leaves no tombstone.
+fn held_back_no_post(
+    stream_agent: Option<&str>,
+    sender: Option<&str>,
+    message: &RenderedMlsMessageTolerant,
+) -> Option<MatchedMlsMute> {
+    is_no_post(stream_agent, sender, &message.rendered).then(|| MatchedMlsMute {
+        reason: NO_POST,
+        rule_hashes_hex: Vec::new(),
+        rule_expiries_ms: Vec::new(),
+    })
 }
 
 fn zeroize_rendered_mls_message(ren: &mut RenderedMlsMessageTolerant) {
@@ -3089,12 +3102,16 @@ pub struct MlsInboxDecrypted {
     /// The sender, from the MLS credential.
     pub sender_agent_id: Option<String>,
     rendered: Box<RenderedMlsMessageTolerant>,
+    /// A top-level text in a followers-only stream that isn't from the followed agent.
+    is_no_post: bool,
 }
 
 /// Decoded raw `mls_group` inbox payload decrypted in memory before `to_is_my_address`
 /// commitment resolution (`MlsReadOnlyBatch::*_raw`).
 pub struct MlsInboxDecryptedRaw {
     pub sender_agent_id: Option<String>,
+    /// The followed agent, when the group is a followers-only stream that this device knows.
+    stream_agent: Option<String>,
     pub event_id: String,
     pub outcome: DecodedMlsPayloadOutcome,
     payload_bytes: Zeroizing<Vec<u8>>,
@@ -3139,15 +3156,29 @@ impl MlsInboxDecryptedRaw {
             },
         )
         .ok()?;
-        MlsInboxDecrypted {
-            sender_agent_id: self.sender_agent_id.take(),
-            rendered: Box::new(rendered),
-        }
-        .readable()
+        let sender = self.sender_agent_id.take();
+        MlsInboxDecrypted::new(sender, rendered, self.stream_agent.as_deref()).readable()
     }
 }
 
 impl MlsInboxDecrypted {
+    fn new(
+        sender_agent_id: Option<String>,
+        rendered: RenderedMlsMessageTolerant,
+        stream_agent: Option<&str>,
+    ) -> Self {
+        let is_no_post = is_no_post(stream_agent, sender_agent_id.as_deref(), &rendered.rendered);
+        Self {
+            sender_agent_id,
+            rendered: Box::new(rendered),
+            is_no_post,
+        }
+    }
+
+    pub(crate) fn is_no_post(&self) -> bool {
+        self.is_no_post
+    }
+
     /// `Some` when it holds text to show: not a reaction, and not empty.
     fn readable(self) -> Option<Self> {
         let readable = !matches!(
@@ -3182,6 +3213,7 @@ impl MlsInboxDecrypted {
         fence_source: &str,
     ) -> Result<MlsInboxPlaintext, CliError> {
         let sender_agent_id = self.sender_agent_id.take();
+        let is_no_post = self.is_no_post;
         let combined = self.prose_parts().join("\n---\n");
         let pi_warnings = self.rendered.pi_warnings.clone();
         // Replace `self.rendered` with an empty placeholder before moving out so `Drop` safely
@@ -3232,6 +3264,7 @@ impl MlsInboxDecrypted {
             quarantined_by_hook,
             hook_failed,
             screened: outcome,
+            is_no_post,
         })
     }
 }
@@ -3258,6 +3291,8 @@ pub struct MlsInboxPlaintext {
     /// Unified screening output carrying `extra_fields`, `payment_commitment`, and
     /// `kept_if_hook_failed` for DLQ replay.
     pub screened: ScreenedOutcome,
+    /// A top-level text in a followers-only stream that isn't from the followed agent.
+    is_no_post: bool,
 }
 
 impl MlsInboxPlaintext {
@@ -3274,6 +3309,9 @@ impl MlsInboxPlaintext {
             "sender_verified".into(),
             json!(self.sender_agent_id.is_some()),
         );
+        if self.is_no_post {
+            obj.insert("from_followed_agent".into(), json!(false));
+        }
         obj.insert("pi_warnings".into(), json!(self.pi_warnings));
         self.screened
             .primary
@@ -3426,7 +3464,11 @@ pub enum MlsReplayRawRead {
     Unavailable,
 }
 
-fn raw_outcome_to_replay_read(event_id: &str, outcome: ReadOnlyMlsRawOutcome) -> MlsReplayRawRead {
+fn raw_outcome_to_replay_read(
+    event_id: &str,
+    stream_agent: Option<String>,
+    outcome: ReadOnlyMlsRawOutcome,
+) -> MlsReplayRawRead {
     match outcome {
         ReadOnlyMlsRawOutcome::Decrypted {
             sender_agent_id,
@@ -3444,6 +3486,7 @@ fn raw_outcome_to_replay_read(event_id: &str, outcome: ReadOnlyMlsRawOutcome) ->
             if readable {
                 MlsReplayRawRead::Readable(MlsInboxDecryptedRaw {
                     sender_agent_id,
+                    stream_agent,
                     event_id: event_id.to_string(),
                     outcome,
                     payload_bytes,
@@ -3636,6 +3679,7 @@ impl MlsReadOnlyBatch {
                     },
                 );
                 let sender_agent_id = raw.sender_agent_id.take();
+                let stream_agent = raw.stream_agent.take();
                 let rendered = render_decoded_mls_payload_tolerant(
                     &item.event_id,
                     outcome,
@@ -3649,11 +3693,7 @@ impl MlsReadOnlyBatch {
                 )
                 .ok();
                 Ok(rendered.and_then(|r| {
-                    MlsInboxDecrypted {
-                        sender_agent_id,
-                        rendered: Box::new(r),
-                    }
-                    .readable()
+                    MlsInboxDecrypted::new(sender_agent_id, r, stream_agent.as_deref()).readable()
                 }))
             }
             MlsReplayRawRead::NoText
@@ -3691,6 +3731,7 @@ impl MlsReadOnlyBatch {
         let snapshot = self.snapshot.as_ref().and_then(Option::as_ref);
         Ok(raw_outcome_to_replay_read(
             &item.event_id,
+            snapshot.and_then(|snapshot| snapshot.stream_agent_of(group_id)),
             try_decrypt_mls_channel_raw_read_only(item, snapshot, &mut self.groups),
         ))
     }
@@ -3780,6 +3821,7 @@ impl MlsReadOnlyBatch {
         let snapshot = self.snapshot.as_ref().and_then(Option::as_ref);
         Ok(raw_outcome_to_replay_read(
             &item.event_id,
+            snapshot.and_then(|snapshot| snapshot.stream_agent_of(group_id)),
             try_decrypt_mls_channel_raw_read_only(item, snapshot, &mut self.groups),
         ))
     }
@@ -3823,6 +3865,7 @@ impl MlsReadOnlyBatch {
         Ok(match decode_mls_application_payload_tolerant(payload) {
             Ok(outcome) => raw_outcome_to_replay_read(
                 msg_id,
+                snapshot.stream_agent_of(group_id),
                 ReadOnlyMlsRawOutcome::Decrypted {
                     sender_agent_id: sender.map(ToString::to_string),
                     outcome,

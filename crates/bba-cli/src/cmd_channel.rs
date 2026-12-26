@@ -18,6 +18,7 @@ use crate::group_statement_changes::{SettingsChange, join_setting_of_group};
 use crate::key_check::names::NamedAgent;
 use crate::mls_statements::ShownIn;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
+use crate::stream_places::learn_streams;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
@@ -522,6 +523,7 @@ async fn cmd_channel_list(
         let page: AgentExportPageDto = ctx.get_json(&path).await?;
         let batch: Vec<ExportGroupMembershipDto> =
             crate::client::decode_server_json("list of groups", page.data)?;
+        learn_streams(&mut ctx, &batch).await;
         channels.extend(batch);
         next_cursor = page.next_cursor;
         if channels.len() >= target_limit {

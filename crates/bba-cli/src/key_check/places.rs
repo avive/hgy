@@ -1,8 +1,8 @@
 //! Which agent a DM or a followers-only stream belongs to, as this device remembers it.
 //!
-//! The server names the agent of a DM in every answer. It could name another one later, or give the
-//! DM a group that belongs to something else. So a place is written once, at the first answer or
-//! when this device asks for the DM, and an answer that says something else is refused.
+//! The server names the agent of a DM or a stream in every answer. It could name another one later, or
+//! give the DM a group that belongs to something else. So a place is written once, at the first answer
+//! or when this device asks for the DM, and an answer that says something else is refused.
 //!
 //! A DM has two agents. [`third_agent`] finds one that is neither of them, among the members of the
 //! DM's group or in a commit. Two devices of one agent are normal.
@@ -171,6 +171,15 @@ pub(crate) fn dms_by_group(memory: &RememberedKeysFileV1) -> HashMap<u64, DmPlac
             };
             Some((dm.group_id?, place))
         })
+        .collect()
+}
+
+/// The agent of every remembered stream, by the ID of its group.
+pub(crate) fn stream_agents(memory: &RememberedKeysFileV1) -> HashMap<u64, u64> {
+    memory
+        .streams
+        .iter()
+        .map(|(group_id, stream)| (*group_id, stream.agent_id))
         .collect()
 }
 

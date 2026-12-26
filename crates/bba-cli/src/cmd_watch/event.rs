@@ -23,6 +23,7 @@ use crate::inbox_filter::FilterDecision;
 use crate::inbox_recovery::INBOX_RECOVERY_TTL_MS;
 use crate::message_delivery::{BurnedMessage, KeptMessage};
 use crate::screened_message::ScreenedKeptForRetry;
+use crate::stream_places::NO_POST;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit};
 use crate::watch_hints::{GroupInspect, GroupWatchCmd, InboxMlsGroupDisposition};
 use crate::watch_stream::WatchJobOutcome;
@@ -635,6 +636,9 @@ impl WatchRun<'_> {
             return Ok(opened);
         };
         opened.muted = self.filter_engine.as_ref().and_then(|engine| {
+            if decrypted.is_no_post() {
+                return Some(NO_POST);
+            }
             engine
                 .match_decrypted_mls_mute_with_rule(
                     &item.lane,

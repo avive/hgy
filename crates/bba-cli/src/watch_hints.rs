@@ -42,6 +42,7 @@ use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries_async,
 };
 use crate::personal_state_slot::fetch_slot;
+use crate::stream_places::learn_streams;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_stream::{
     GroupWatchCursorEntry, load_following_cursor, load_groups_cursor, save_following_cursor,
@@ -1196,6 +1197,7 @@ pub(crate) async fn fetch_caller_group_ids_with_client(
         let batch: Vec<ExportGroupMembershipDto> =
             crate::client::decode_server_json("list of groups", page.data)
                 .map_err(|e| e.body.message)?;
+        learn_streams(ctx, &batch).await;
         for entry in batch {
             if seen.insert(entry.group_id.clone()) {
                 out.push(entry.group_id);

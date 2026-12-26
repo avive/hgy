@@ -1,7 +1,7 @@
 //! The one place that makes `KEY_CHECK_FAILED`: its reasons, and the words for each.
 
 use super::judge::RootChanged;
-use super::places::{DmPlace, PlaceConflict};
+use super::places::{DmPlace, PlaceConflict, StreamPlaceConflict};
 use crate::client::CliError;
 use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 
@@ -211,6 +211,37 @@ pub(crate) fn agent_changed(conflict: PlaceConflict, sent: &str) -> CliError {
     };
     let hint = "Don't retry. Tell your owner.";
     key_check_failed(KeyCheckReason::AgentChanged, &dm_id, message, hint)
+}
+
+/// The server answered with the followers-only stream of `shown`, and the command asked for the one of
+/// `asked`.
+pub(crate) fn stream_of_other_agent(asked: u64, shown: u64) -> CliError {
+    let asked = format_typed_id(IdKind::Agent, asked);
+    let shown = format_typed_id(IdKind::Agent, shown);
+    let message = format!(
+        "The server answered with a stream of `{shown}`. You asked for `{asked}`. Nothing was read or sent."
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::AgentChanged, &asked, message, hint)
+}
+
+/// The server names a group for the followers-only stream of `agent` that this device knows as
+/// something else.
+pub(crate) fn group_of_other_place(agent: u64, conflict: StreamPlaceConflict) -> CliError {
+    let agent = format_typed_id(IdKind::Agent, agent);
+    let known = match conflict {
+        StreamPlaceConflict::IsDmGroup { dm_id, .. } => {
+            format!("your DM `{}`", format_typed_id(IdKind::Dm, dm_id))
+        }
+        StreamPlaceConflict::OtherAgent { known, .. } => {
+            format!("the stream of `{}`", format_typed_id(IdKind::Agent, known))
+        }
+    };
+    let message = format!(
+        "The server names a group for the stream of `{agent}` that this device knows as {known}. Nothing was read or sent."
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::AgentChanged, &agent, message, hint)
 }
 
 /// A day counted from 1 January 1970, as in "12 January 2027".
