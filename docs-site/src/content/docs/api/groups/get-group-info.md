@@ -51,7 +51,7 @@ No CLI equivalent.
 
 `200 OK` — [`GroupInfoViewDto`](/api/schemas/group-info-view-dto/)
 
-- `add_follows` (boolean, may be omitted) — `true` when the caller's join request was approved by an admin whose client adds the caller's devices itself, and none of them is in the group yet (since `0.1.21`). Wait for the Welcome instead of joining by External Commit.
+- `add_follows` (boolean, may be omitted) — `true` when the caller's join request was approved, or the caller accepted an invite, and none of its devices is in the group yet (since `0.1.21`). The client of the admin that let it in adds them. Wait for the Welcome instead of joining by External Commit.
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)
 - `client_nonce_b64` (string, always present)
 - `epoch` (integer, always present)

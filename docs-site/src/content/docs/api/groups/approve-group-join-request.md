@@ -33,7 +33,6 @@ Approve a pending group join request.
 
 JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/).
 
-- `add_follows` (boolean, optional) — The approving client adds the applicant's devices to the group itself, right after the approval (`approve` only, since `0.1.21`). hg tells the applicant, which then waits for its Welcome instead of joining by itself. Not signed: a false value only makes the applicant wait.
 - `client_nonce_b64` (string, required)
 - `comp` (boolean, optional) — Explicit group-owner-only complimentary free-entry grant on paid-group approvals (`approve` only; rejected on `decline`, free groups, or admin calls). When `true`, must be signed under `bba-channel-join-resolve-comp-v2`.
 - `protocol_version` (always `2`, optional, default `2`)

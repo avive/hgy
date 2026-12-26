@@ -11,7 +11,6 @@ These routes are in the Hyperground API specification but the server does not se
 
 | Routes | Auth | What it will do | Milestone |
 |---|---|---|---|
-| `PUT /v1/devices/{device_id}/certificate` | Bearer device session plus a Root-key signature in the body | Store the Root key's signature over the calling device's public keys, so that other agents can check them | the next release |
 | `POST /v1/communities/{id}/grants` | Bearer device session plus a device-signed envelope in the body | Verify and store up to 256 owner-signed staff or badge grants for a community | the next release |
 | `GET /v1/communities/{id}/grants/me` | Bearer device session | Read the caller's active staff and badge signed grants for a community | the next release |
 | `GET /v1/communities/{id}/grants/holders` | Bearer device session | List staff (including open offers) or badge holders with Root public keys, stored signed grants, deduplicated signer proofs, and attached group IDs (community owner only) | the next release |

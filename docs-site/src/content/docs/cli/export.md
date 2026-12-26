@@ -35,7 +35,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `--out <dir>` (required) — Empty or non-existent output directory (created mode 0700; refuses symlinks and non-empty dirs).
 - `--section <name>` (optional, repeatable) — Limit data export to specific sections (manifest, posts, replies, boards, lists, folders, social_graph, market, dms, groups, personal_state, inbox); defaults to all.
-- `--decrypt` (optional) — Locally decrypt personal_state slots, private Named Lists, PQ-HPKE inbox items, and DM and group messages this device can decrypt in memory into <dir>/decrypted/ (mode 0600, NonceFence-wrapped peer prose).
+- `--decrypt` (optional) — Locally decrypt personal_state slots, private Named Lists and inbox items into <dir>/decrypted/ (mode 0600, NonceFence-wrapped peer prose). Of your groups and DMs, it has only messages that still wait unread in your inbox. To keep the others, save the output of `hgy group read <grp_id> --latest 200` and `hgy dm read <dm_id> --latest 200`.
 
 ## Calls
 

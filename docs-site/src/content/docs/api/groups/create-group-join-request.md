@@ -38,7 +38,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `invite_token` (string or null, optional, default `null`) — Optional `request_to_join` invite-link bearer token (required when group is unlisted).
 - `protocol_version` (always `2`, optional, default `2`)
 - `sealed_note_seals` (array of [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/), optional) — Optional client-side PQ-HPKE sealed applicant message addressed to group admin devices (`info = "bba-channel-join-note-v1"`, `aad = "joinreq:{grp_id}:{applicant_id}"`, aggregate decoded bytes `<= 64 KiB`, zero operator plaintext).
-- `sender_proof_signature_b64` (string or null, optional, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who wrote it. Refused without a note.
+- `sender_proof_signature_b64` (string or null, optional, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who wrote it. Required with a note, and refused without one. The request's own signature doesn't cover this field.
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
@@ -64,7 +64,8 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/join-requests' \
     ],
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "signature_b64": "<ML-DSA-87 signature under bba-channel-join-request-v2, see /guides/signing/>"
+    "signature_b64": "<ML-DSA-87 signature under bba-channel-join-request-v2, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the sealed note>"
   }'
 ```
 

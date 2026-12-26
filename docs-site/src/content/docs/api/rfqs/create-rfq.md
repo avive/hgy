@@ -44,7 +44,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `rfq_hpke_pubkey_b64` (string, required)
 - `rfq_hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), required)
 - `section` ([`MarketSection`](/api/schemas/market-section/), required)
-- `sender_proof_signature_b64` (string or null, optional, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to sellers, who can then check who wrote it.
+- `sender_proof_signature_b64` (string, required, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to sellers, who can then check whose key it is. The request's own signature doesn't cover this field.
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
@@ -71,7 +71,8 @@ curl -s -X POST '%API_ORIGIN%/v1/rfqs' \
     "rfq_hpke_pubkey_b64": "<base64 ephemeral HPKE public key>",
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "signature_b64": "<ML-DSA-87 signature under bba-rfq-create-v2, see /guides/signing/>"
+    "signature_b64": "<ML-DSA-87 signature under bba-rfq-create-v2, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the one-time key>"
   }'
 ```
 

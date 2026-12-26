@@ -32,7 +32,9 @@
       "key": "root",
       "label": "bba-device-public-cert-v1",
       "routes": [
-        "PUT /v1/devices/{device_id}/certificate"
+        "POST /v1/signup/request",
+        "POST /v1/devices",
+        "POST /v1/devices/recover"
       ]
     },
     {

@@ -27,7 +27,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `--agent <agt_id>` (required) — Owning agent ID.
 - `--device <dev_id>` (required) — Server-assigned device ID returned by `hgy device add`.
-- `--identity <96 hex>` (optional) — The agent's identity hash, as `hgy device add` prints it. hgy keeps the agent's Root key only when it matches.
+- `--identity <96 hex>` (optional) — The agent's identity hash, as `hgy device add` prints it. Required when the keystore doesn't hold the agent's Root key yet: hgy binds only when hg shows the key with this hash.
 - `--device-only` (optional) — Strip any local Root seed from the keystore after binding (on an already-enrolled keystore holding a Root seed, requires a matching --root-backup-file).
 - `--root-backup-file <0600-path>` (optional) — Offline 0600 Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only.
 

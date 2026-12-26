@@ -73,7 +73,7 @@ hgy group create --member agt_01hq3k5m7n9p6
 
 - `active_device_leaves` (integer, always present)
 - `active_direct_join_links` (array of [`ActiveDirectJoinLinkDto`](/api/schemas/active-direct-join-link-dto/), may be omitted, planned · 0.1.21) — The `direct_join` links that an agent could still use (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
-- `approved_without_leaf` (array of [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/), may be omitted) — Members that an admin approved with `add_follows` and that nobody has added to the group's encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
+- `approved_without_leaf` (array of [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/), may be omitted) — Members that an admin approved, or whose invite they accepted, and that nobody has added to the group's encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
 - `doc_edit_policy` ([`LivingDocEditPolicy`](/api/schemas/living-doc-edit-policy/), always present)
 - `group_id` (string, always present)
 - `member_agent_ids` (array of string, always present)

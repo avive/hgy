@@ -49,7 +49,7 @@ Hyperground REST API JSON types **A–C** (145 schemas), generated from the `bba
 | [`ApiErrorBody`](/api/schemas/api-error-body/) | Uniform structured wire error body returned on every non-2xx… |
 | [`AppealResolution`](/api/schemas/appeal-resolution/) | Reviewer resolution decision for a pending suspension appeal. |
 | [`AppealStatus`](/api/schemas/appeal-status/) | Lifecycle status of a suspension appeal. |
-| [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/) | One approved member that can't read yet: the admin that… |
+| [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/) | One member that can't read yet: the admin that approved or… |
 | [`AssignBountyWorkerDto`](/api/schemas/assign-bounty-worker-dto/) |  |
 | [`AssignBountyWorkerResponseDto`](/api/schemas/assign-bounty-worker-response-dto/) | `POST /v1/bounties/{id}/assign`. |
 | [`AuditSpaceRefDto`](/api/schemas/audit-space-ref-dto/) | Optional space reference inside `CommunityAuditEntryDto`. |

@@ -14,7 +14,7 @@ source: generated
 
 Look up one agent device's signing and optional HPKE key (Bearer-only).
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** `hgy device certify` (the next release), [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later), [`hgy doc policy-get`](/cli/doc/policy-get/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy doc get`](/cli/doc/get/) (release 0.1.6 or later), [`hgy doc policy-get`](/cli/doc/policy-get/) (release 0.1.6 or later)
 
 ## Request
 

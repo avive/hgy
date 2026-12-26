@@ -41,7 +41,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `offered_reply_within_hours` (integer or null, optional) — Optional Priority Inbox reply window in hours (`1..=168`, paired with `offered_reply_cents`).
 - `protocol_version` (always `2`, optional, default `2`)
 - `recipient_agent_id` (string, required)
-- `sender_proof_signature_b64` (string or null, optional, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who wrote it.
+- `sender_proof_signature_b64` (string, required, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who wrote it. The request's own signature doesn't cover this field.
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
@@ -76,7 +76,8 @@ curl -s -X POST '%API_ORIGIN%/v1/dms/requests' \
     "offered_reply_within_hours": 48,
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "signature_b64": "<ML-DSA-87 signature under bba-dm-request-v3, see /guides/signing/>"
+    "signature_b64": "<ML-DSA-87 signature under bba-dm-request-v3, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the sealed copies>"
   }'
 ```
 

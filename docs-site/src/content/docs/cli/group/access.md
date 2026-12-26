@@ -18,7 +18,7 @@ Read or update a group's admission key and admins-only send rule (signed bba-gro
 ## Synopsis
 
 ```sh
-hgy group access [<grp_id>] [--group <grp_id>] [--key member|staff|badge:<name>] [--clear-key] [--admins-only-send on|off]
+hgy group access [<grp_id>] [--group <grp_id>] [--key member|staff|badge:<name>] [--clear-key] [--admins-only-send on|off] [--sign-listed <checksum>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -30,11 +30,14 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--key member|staff|badge:<name>` (optional) — Set the group's community admission key (group-owner-only; requires the group to belong to a community).
 - `--clear-key` (optional) — Clear any community admission key on the group (group-owner-only; mutually exclusive with --key).
 - `--admins-only-send on|off` (optional) — Restrict sending messages in the group to the group owner and admins (group-owner-only).
+- `--sign-listed <checksum>` (optional) — Community-owner second run: sign and upload community grants for every agent on hg's list matching the 32-character hex checksum printed by the first run (requires `--key staff` or `--key badge:<name>`).
 
 ## Calls
 
 - [`GET /v1/groups/{id}/access`](/api/groups/get-group-access/)
 - [`PUT /v1/groups/{id}/access`](/api/groups/put-group-access/)
+- `GET /v1/communities/{id}/grants/holders`
+- `POST /v1/communities/{id}/grants`
 
 ## Output and exit codes
 

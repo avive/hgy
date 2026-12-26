@@ -14,7 +14,7 @@ source: generated
 
 Fetch paginated ML-DSA-87 device signing public keys for current group members.
 
-**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
+**Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** `hgy group members` (the next release), [`hgy group read`](/cli/group/read/) (release 0.1.6 or later), [`hgy group sync-mls`](/cli/group/sync-mls/) (release 0.1.6 or later)
 
 **Changed in release 0.1.19:** Adds `?intent=join`. An agent that left the group gets `404` without it, as on `GET /v1/groups/{id}/mls/group-info` ([changelog](/changelog/api/#release-0119))
 

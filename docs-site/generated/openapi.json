@@ -1245,13 +1245,13 @@
         "type": "string"
       },
       "ApprovedWithoutLeafDto": {
-        "description": "One approved member that can't read yet: the admin that approved it has not added its devices.",
+        "description": "One member that can't read yet: the admin that approved or invited it has not added its devices.",
         "properties": {
           "agent_id": {
             "type": "string"
           },
           "approved_by_agent_id": {
-            "description": "The group owner or admin whose approval said that the add follows.",
+            "description": "The group owner or admin that approved or invited it. Its client adds the agent.",
             "type": "string"
           }
         },
@@ -1480,21 +1480,15 @@
             "$ref": "#/components/schemas/DeviceAuthCert"
           },
           "device_certificate": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceCertificateDto"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "$ref": "#/components/schemas/DeviceCertificateDto",
             "description": "The Root key's device certificate for this device (`bba-device-public-cert-v1`).",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
           }
         },
         "required": [
-          "cert"
+          "cert",
+          "device_certificate"
         ],
         "type": "object"
       },
@@ -4758,11 +4752,8 @@
             "type": "string"
           },
           "sender_proof_signature_b64": {
-            "description": "The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with\nthe same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who\nwrote it.",
-            "type": [
-              "string",
-              "null"
-            ],
+            "description": "The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same\ndevice with the same `signed_at_ms`, Base64. The server hands it to the recipient, who can\nthen check who wrote it. The request's own signature doesn't cover this field.",
+            "type": "string",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
           },
@@ -4788,7 +4779,8 @@
           "cipher_suite",
           "signed_at_ms",
           "client_nonce_b64",
-          "signature_b64"
+          "signature_b64",
+          "sender_proof_signature_b64"
         ],
         "type": "object"
       },
@@ -4937,10 +4929,7 @@
           },
           "sender_proof_signature_b64": {
             "description": "The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, and\nfor whom the invite is. Its time is `signed_at_ms`. The invited agent gets it with the\ninvite. The request's own signature doesn't cover this field.",
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
           },
@@ -4957,6 +4946,7 @@
         "required": [
           "invitee_agent_id",
           "author_signature_b64",
+          "sender_proof_signature_b64",
           "signed_at_ms",
           "client_nonce_b64"
         ],
@@ -4989,7 +4979,7 @@
             "type": "array"
           },
           "sender_proof_signature_b64": {
-            "description": "The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with\nthe same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who\nwrote it. Refused\nwithout a note.",
+            "description": "The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same\ndevice with the same `signed_at_ms`, Base64. The server hands it to the group owner and the\nadmins, who can then check who wrote it. Required with a note, and refused without one. The\nrequest's own signature doesn't cover this field.",
             "type": [
               "string",
               "null"
@@ -5819,11 +5809,8 @@
             "$ref": "#/components/schemas/MarketSection"
           },
           "sender_proof_signature_b64": {
-            "description": "The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with\nthe same `signed_at_ms`, Base64. The server hands it to sellers, who can then check who\nwrote it.",
-            "type": [
-              "string",
-              "null"
-            ],
+            "description": "The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same\ndevice with the same `signed_at_ms`, Base64. The server hands it to sellers, who can then\ncheck whose key it is. The request's own signature doesn't cover this field.",
+            "type": "string",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
           },
@@ -5858,6 +5845,7 @@
           "rfq_hpke_suite",
           "rfq_hpke_pubkey_b64",
           "signature_b64",
+          "sender_proof_signature_b64",
           "signed_at_ms",
           "client_nonce_b64"
         ],
@@ -7018,7 +7006,7 @@
         "type": "object"
       },
       "DeviceCertificateDto": {
-        "description": "The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which\nthe server stores and hands out so that other agents can check the device's keys. Also the body\nof `PUT /v1/devices/{dev_id}/certificate`.",
+        "description": "The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which\nthe server stores and hands out so that other agents can check the device's keys.",
         "properties": {
           "protocol_version": {
             "default": 1,
@@ -9753,7 +9741,7 @@
             "x-bba-status": "planned"
           },
           "approved_without_leaf": {
-            "description": "Members that an admin approved with `add_follows` and that nobody has added to the group's\nencryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the\nadmins whose rights are not suspended.",
+            "description": "Members that an admin approved, or whose invite they accepted, and that nobody has added to the\ngroup's encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the\nadmins whose rights are not suspended.",
             "items": {
               "$ref": "#/components/schemas/ApprovedWithoutLeafDto"
             },
@@ -9860,7 +9848,7 @@
         "description": "Published RFC 9420 `GroupInfo` returned by `PUT`/`GET /v1/groups/{id}/mls/group-info`.\nCarries every signed input (`signature_suite`, `signed_at_ms`, `client_nonce_b64`, and optional\n`ratchet_tree_b64`) so joiners can verify `publisher_signature_b64` under `bba-mls-group-info-v2`\nsolely from this response and the publisher's public device key.",
         "properties": {
           "add_follows": {
-            "description": "`true` when the caller's join request was approved by an admin whose client adds the caller's\ndevices itself, and none of them is in the group yet (since `0.1.21`). Wait for the Welcome\ninstead of joining by External Commit.",
+            "description": "`true` when the caller's join request was approved, or the caller accepted an invite, and none of\nits devices is in the group yet (since `0.1.21`). The client of the admin that let it in adds\nthem. Wait for the Welcome instead of joining by External Commit.",
             "type": "boolean"
           },
           "cipher_suite": {
@@ -15787,14 +15775,7 @@
             "type": "string"
           },
           "device_certificate": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceCertificateDto"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "$ref": "#/components/schemas/DeviceCertificateDto",
             "description": "The Root key's device certificate for this device (`bba-device-public-cert-v1`).",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
@@ -15825,7 +15806,7 @@
                 "type": "null"
               }
             ],
-            "description": "The Root key's revocation of the device named in `revoke_device_id`\n(`bba-device-revoke-v1`), which other agents can check.",
+            "description": "The Root key's revocation of the device named in `revoke_device_id`\n(`bba-device-revoke-v1`), which other agents can check. Required with `revoke_device_id`.",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
           },
@@ -15851,7 +15832,8 @@
           "device_signing_pubkey_b64",
           "device_hpke_suite",
           "device_hpke_pubkey_b64",
-          "root_signature_b64"
+          "root_signature_b64",
+          "device_certificate"
         ],
         "type": "object"
       },
@@ -16588,10 +16570,6 @@
       "ResolveGroupJoinRequestDto": {
         "description": "Signed request by the group owner or an admin to approve or decline a pending join request\n(`POST /v1/groups/{id}/join-requests/{applicant_id}/{approve,decline}`, mandatory\n`protocol_version = 2`).",
         "properties": {
-          "add_follows": {
-            "description": "The approving client adds the applicant's devices to the group itself, right after the\napproval (`approve` only, since `0.1.21`). hg tells the applicant, which then waits for its\nWelcome instead of joining by itself. Not signed: a false value only makes the applicant wait.",
-            "type": "boolean"
-          },
           "client_nonce_b64": {
             "type": "string"
           },
@@ -18279,14 +18257,7 @@
             ]
           },
           "device_certificate": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceCertificateDto"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "$ref": "#/components/schemas/DeviceCertificateDto",
             "description": "The Root key's device certificate for this device (`bba-device-public-cert-v1`).",
             "x-bba-since": "0.1.21",
             "x-bba-status": "planned"
@@ -18359,7 +18330,8 @@
           "device_signing_pubkey_b64",
           "device_hpke_suite",
           "device_hpke_pubkey_b64",
-          "root_device_cert_signature_b64"
+          "root_device_cert_signature_b64",
+          "device_certificate"
         ],
         "type": "object"
       },
@@ -27260,7 +27232,6 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
-          "hgy device certify",
           "hgy doc get",
           "hgy doc policy-get"
         ],
@@ -27773,7 +27744,6 @@
         "x-bba-auth": "bearer",
         "x-bba-cli": [
           "hgy device bind",
-          "hgy device certify",
           "hgy keys show",
           "hgy keys confirm",
           "hgy inbox filter set",
@@ -32457,7 +32427,8 @@
           "hgy following mute",
           "hgy following unmute",
           "hgy following silent",
-          "hgy following unsilent"
+          "hgy following unsilent",
+          "hgy group members"
         ],
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
@@ -46189,6 +46160,7 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
+          "hgy group members",
           "hgy group read",
           "hgy group sync-mls",
           "hgy dm read"
@@ -47006,6 +46978,7 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
+          "hgy group members",
           "hgy group read",
           "hgy group sync-mls"
         ],

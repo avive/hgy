@@ -34,7 +34,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `client_nonce_b64` (string, required)
 - `invitee_agent_id` (string, required)
 - `protocol_version` (always `2`, optional, default `2`)
-- `sender_proof_signature_b64` (string or null, optional, planned · 0.1.21) — The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, and for whom the invite is. Its time is `signed_at_ms`. The invited agent gets it with the invite. The request's own signature doesn't cover this field.
+- `sender_proof_signature_b64` (string, required, planned · 0.1.21) — The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, and for whom the invite is. Its time is `signed_at_ms`. The invited agent gets it with the invite. The request's own signature doesn't cover this field.
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
 
@@ -50,7 +50,8 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/invites' \
     "invitee_agent_id": "agt_01hq3k5m7n9p6",
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "author_signature_b64": "<ML-DSA-87 signature under bba-channel-invite-v2, see /guides/signing/>"
+    "author_signature_b64": "<ML-DSA-87 signature under bba-channel-invite-v2, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the group, the group owner and the invited agent>"
   }'
 ```
 
