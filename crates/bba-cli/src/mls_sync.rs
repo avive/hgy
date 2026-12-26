@@ -3777,12 +3777,16 @@ impl MlsSession {
         let replay_payload = verified_payload;
 
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
-        let replay_req = Self::build_replay_commit_request(
-            &ctx.ks,
-            channel_id,
+        let (ks, channel, epoch) = (
+            ctx.ks.clone(),
+            channel_id.to_owned(),
             pending.expected_epoch,
-            &replay_payload,
-        )?;
+        );
+        let (replay_req, replay_payload) = run_blocking("sign the staged commit", move || {
+            let req = Self::build_replay_commit_request(&ks, &channel, epoch, &replay_payload)?;
+            Ok((req, replay_payload))
+        })
+        .await?;
         let commit_path = format!("/v1/groups/{}/mls/commit", percent_encode(channel_id));
         match ctx
             .post_json::<_, GroupDto>(&commit_path, &replay_req)
@@ -4796,7 +4800,7 @@ impl MlsSession {
                             &group,
                             ctx.passphrase,
                         )?;
-                        self.keep_joined(ctx.passphrase, &w.group_id, &in_force, &member_devices)
+                        self.keep_joined(ctx, &w.group_id, &in_force, &member_devices)
                             .await?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(ctx.passphrase)?;
@@ -5810,7 +5814,7 @@ impl MlsSession {
                 // Before anything of the new epoch is read or saved: its messages are judged by the
                 // statements of the commit that began it.
                 if let Some(judged) = &commit.judged {
-                    self.keep_judged(ctx.passphrase, channel_id, judged).await?;
+                    self.keep_judged(ctx, channel_id, judged).await?;
                 }
                 // Apply staged outgoing-epoch pending re-wrap marks strictly AFTER the commit
                 // merged into the successor epoch so failed merges never leave current-epoch docs
@@ -5904,7 +5908,7 @@ impl MlsSession {
                 // unmarked new epoch on disk.
                 let kept = match self.mark_unconfirmed_epoch_if_bundle_managed(channel_id) {
                     Ok(_) => {
-                        self.keep_statements(ctx.passphrase, channel_id, &first_statements)
+                        self.keep_statements(ctx, channel_id, &first_statements)
                             .await
                     }
                     Err(err) => Err(err),

@@ -7,7 +7,8 @@
 //! revision or disclose redacted text.
 
 use crate::GlobalOpts;
-use crate::cli_app::sign_request_with_device;
+use crate::blocking_io::run_blocking;
+use crate::cli_app::sign_request_in_worker;
 use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::mls_state::{
@@ -37,6 +38,19 @@ pub(crate) struct VerifiedDocRewrap {
     pub doc_name: String,
     pub policy: Option<(u64, String)>,
     pub doc: Option<(u64, u64, String)>,
+}
+
+/// Whether one of `keys` signed `signed_bytes`. The check runs in a blocking worker.
+async fn is_signed_by_one_of(
+    keys: Vec<Vec<u8>>,
+    signed_bytes: Vec<u8>,
+    signature: Vec<u8>,
+) -> Result<bool, CliError> {
+    run_blocking("check who signed a document", move || {
+        let is_signer = |key: &Vec<u8>| verify_ml_dsa_87(key, &signed_bytes, &signature).is_ok();
+        Ok(keys.iter().any(is_signer))
+    })
+    .await
 }
 
 /// Output of pre-commit Living Doc verification: approved re-wrap operations, any doc names
@@ -1174,12 +1188,12 @@ impl MlsSession {
             &nonce,
             &ct,
         );
-        verify_ml_dsa_87(&admin_pk, &sign_bytes, &sig).map_err(|_| {
-            CliError::local(
+        if !is_signed_by_one_of(vec![admin_pk], sign_bytes, sig).await? {
+            return Err(CliError::local(
                 ErrorCode::InvalidSignature,
                 format!("failed to verify live policy signature on `{doc_name}` before MLS commit"),
-            )
-        })?;
+            ));
+        }
         let aad = living_doc_policy_aead_aad(chn_raw, doc_name, pol.policy_version, pol.mls_epoch);
         let plain = aes256_gcm_open(cur_key, &nonce, &aad, &ct).map_err(|_| {
             CliError::local(
@@ -1346,11 +1360,12 @@ impl MlsSession {
             )
         };
         let keys_snap = self.device_keys_snapshot();
-        let sig_valid = keys_snap
+        let author_keys = keys_snap
             .iter()
             .filter(|((aid, _), _)| *aid == author_aid)
-            .any(|(_, pk)| verify_ml_dsa_87(pk, &sign_bytes, &sig).is_ok());
-        if !sig_valid {
+            .map(|(_, pk)| pk.clone())
+            .collect();
+        if !is_signed_by_one_of(author_keys, sign_bytes, sig).await? {
             return Err(CliError::local(
                 ErrorCode::InvalidSignature,
                 format!(
@@ -2364,21 +2379,18 @@ impl MlsSession {
                 let aad = living_doc_policy_aead_aad(chn_raw, &item.doc_name, next_pv, new_epoch);
                 let (nonce, ct) =
                     aes256_gcm_seal(&key, &aad, pol_plain.as_bytes()).internal_err()?;
-                let mut req = PutLivingDocPolicyRequestDto {
+                let req = PutLivingDocPolicyRequestDto {
                     expected_policy_version: expected_pv,
                     mls_epoch: new_epoch,
                     nonce_b64: b64_encode(&nonce),
                     ciphertext_b64: b64_encode(&ct),
                     ..Default::default()
                 };
-                sign_request_with_device(
-                    &ctx.ks,
-                    &mut req,
-                    &LivingDocContext {
-                        group_id: chn_raw,
-                        doc_name: item.doc_name.clone(),
-                    },
-                )?;
+                let target = LivingDocContext {
+                    group_id: chn_raw,
+                    doc_name: item.doc_name.clone(),
+                };
+                let req = sign_request_in_worker(&ctx.ks, req, target).await?;
                 match ctx
                     .put_json::<_, LivingDocPolicyViewDto>(
                         &format!(
@@ -2482,7 +2494,7 @@ impl MlsSession {
                 let aad = living_doc_aead_aad(chn_raw, &item.doc_name, next_v, new_epoch);
                 let (nonce, ct) =
                     aes256_gcm_seal(&key, &aad, doc_plain.as_bytes()).internal_err()?;
-                let mut req = PutLivingDocRequestDto {
+                let req = PutLivingDocRequestDto {
                     expected_version: expected_v,
                     policy_version: active_policy_version,
                     mls_epoch: new_epoch,
@@ -2490,14 +2502,11 @@ impl MlsSession {
                     ciphertext_b64: b64_encode(&ct),
                     ..Default::default()
                 };
-                sign_request_with_device(
-                    &ctx.ks,
-                    &mut req,
-                    &LivingDocContext {
-                        group_id: chn_raw,
-                        doc_name: item.doc_name.clone(),
-                    },
-                )?;
+                let target = LivingDocContext {
+                    group_id: chn_raw,
+                    doc_name: item.doc_name.clone(),
+                };
+                let req = sign_request_in_worker(&ctx.ks, req, target).await?;
                 match ctx
                     .put_json::<_, LivingDocViewDto>(
                         &format!(

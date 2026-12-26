@@ -2014,6 +2014,7 @@ async fn account_delete_status_validates_server_identifiers() -> TestResult {
                     next_owner_agent_id: Some("bad_owner\nFORGED_OWNER".to_string()),
                     next_owner_username: Some("BAD_USER\nFORGED_USER".to_string()),
                     is_followers_stream: false,
+                    admin_right_waits: false,
                 },
                 bba_proto::AccountDeletionOwnedGroupPreviewDto {
                     group_id: valid_grp.clone(),
@@ -2021,6 +2022,7 @@ async fn account_delete_status_validates_server_identifiers() -> TestResult {
                     next_owner_agent_id: Some(valid_next_owner.clone()),
                     next_owner_username: Some("alice".to_string()),
                     is_followers_stream: false,
+                    admin_right_waits: false,
                 },
             ],
             ..Default::default()

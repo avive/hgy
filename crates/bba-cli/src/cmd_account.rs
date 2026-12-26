@@ -574,6 +574,11 @@ fn print_status_dto(opts: &GlobalOpts, status: &AccountDeletionStatusDto) -> Res
                 "[unsafe_id]"
             };
             println!("group {group_id} outcome={outcome}{next_owner}{stream_tag}");
+            if grp.admin_right_waits {
+                println!(
+                    "  An agent that you made an admin can't take over yet, because that change waits for a commit. Before you delete your account, run `hgy group read {group_id}`, then `hgy group sync-mls {group_id}`."
+                );
+            }
         }
         if status.impact.owned_groups_truncated {
             println!("truncated: additional owned groups omitted");

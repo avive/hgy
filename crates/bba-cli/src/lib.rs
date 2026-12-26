@@ -94,6 +94,7 @@ pub mod group_link;
 mod group_link_buyers;
 pub mod group_name;
 mod group_new_link;
+mod group_owner_change;
 mod group_settings_statements;
 pub mod group_statement_changes;
 mod group_statement_signing;
@@ -178,9 +179,10 @@ pub(crate) use cli_app::{CmdArgRef, next_cmd_arg, print_json};
 pub(crate) use cli_app::{
     GlobalOpts, bad_input, frame_board_view, frame_post_view, frame_untrusted_field,
     is_valid_board_slug, keystore_err, next_parse, next_str, optional_passphrase, parse_arg_err,
-    parse_grounding, parse_read_mode, require_passphrase, sign_request_parts_with_device,
-    sign_request_with_device, sign_request_with_root, unexpected_arg_err,
-    valid_founding_badge_label, validate_and_canonicalize_signup_email, validate_facts_only_view,
+    parse_grounding, parse_read_mode, require_passphrase, sign_request_in_worker,
+    sign_request_parts_in_worker, sign_request_parts_with_device, sign_request_with_device,
+    sign_request_with_root, unexpected_arg_err, valid_founding_badge_label,
+    validate_and_canonicalize_signup_email, validate_facts_only_view,
 };
 #[cfg(feature = "test-doubles")]
 pub use cli_app::{

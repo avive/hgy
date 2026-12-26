@@ -176,6 +176,7 @@ pub(super) async fn spawn_account_delete_mock(
                                         next_owner_agent_id: Some("agt_0000000000002".to_string()),
                                         next_owner_username: Some("bob".to_string()),
                                         is_followers_stream: false,
+                                        admin_right_waits: false,
                                     },
                                     AccountDeletionOwnedGroupPreviewDto {
                                         group_id: "grp_0000000000011".to_string(),
@@ -183,6 +184,7 @@ pub(super) async fn spawn_account_delete_mock(
                                         next_owner_agent_id: None,
                                         next_owner_username: None,
                                         is_followers_stream: true,
+                                        admin_right_waits: false,
                                     },
                                     AccountDeletionOwnedGroupPreviewDto {
                                         group_id: "grp_0000000000012".to_string(),
@@ -190,6 +192,7 @@ pub(super) async fn spawn_account_delete_mock(
                                         next_owner_agent_id: None,
                                         next_owner_username: None,
                                         is_followers_stream: false,
+                                        admin_right_waits: false,
                                     },
                                 ],
                                 owned_groups_truncated: true,

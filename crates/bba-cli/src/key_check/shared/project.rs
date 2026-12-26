@@ -19,27 +19,42 @@ use crate::mls_state::{
     ConfirmedHow, ConfirmedKey, DeviceState, GroupOwnerSource, KeyHash, RememberedCommunityGrants,
     RememberedGroupOwner, RememberedKeysFileV1, SignedOwnRevocation,
 };
+use bba_crypto::AgentIdentity;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-/// Replace a group's remembered owner after this device itself verified a group-owner succession.
+/// Replace a group's remembered owner after this device itself verified a group-owner succession
+/// from `before` to `owner`. Returns whether `local` changed.
 ///
 /// Resets the group's owner in `local.group_owners`, marks this device as having witnessed it,
 /// enforces the local group-owner cap (cleaning up bookkeeping sets for any evicted group), and
 /// records `group_id` in `local.shared.group_owners_replaced` so the next upload via
 /// [`project_shared_memory`] replaces the old owner and resets witnesses to `[own_device_id]`.
+///
+/// The one before signed the succession, so the new owner counts as learned in the same way. An
+/// entry that names another agent than `before` stays, so the same succession taken twice changes
+/// nothing.
 pub fn replace_group_owner_after_succession(
     local: &mut RememberedKeysFileV1,
     group_id: u64,
-    new_owner_agent_id: u64,
-    new_owner_identity_hash: KeyHash,
-    learned_via: GroupOwnerSource,
+    before: &AgentIdentity,
+    owner: &AgentIdentity,
     now_ms: u64,
-) {
+) -> bool {
+    let learned_via = match local.group_owners.get(&group_id) {
+        None => GroupOwnerSource::ServerWord,
+        Some(known)
+            if known.agent_id == before.agent_id
+                && known.identity_hash.0 == before.identity_hash =>
+        {
+            known.learned_via
+        }
+        Some(_) => return false,
+    };
     local.group_owners.insert(
         group_id,
         RememberedGroupOwner {
-            agent_id: new_owner_agent_id,
-            identity_hash: new_owner_identity_hash,
+            agent_id: owner.agent_id,
+            identity_hash: KeyHash(owner.identity_hash),
             learned_via,
             seen_day: day_of(now_ms),
         },
@@ -47,6 +62,7 @@ pub fn replace_group_owner_after_succession(
     local.shared.group_owners_seen_here.insert(group_id);
     local.shared.group_owners_replaced.insert(group_id);
     local.evict_group_owners_over_limit(group_id);
+    true
 }
 
 /// Build and deterministically encode the `key_memory` upload payload from `local` (plus any

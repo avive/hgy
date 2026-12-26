@@ -1,7 +1,8 @@
 //! What `hgy` does by itself for a group, on a device of its group owner or of an admin:
 //!
 //! 1. It settles a commit that this device staged and got no answer for.
-//! 2. It commits signed statements that wait on the server.
+//! 2. It commits signed statements that wait on the server. A new group owner signs its first roles
+//!    here, see [`crate::group_owner_change`].
 //! 3. It removes the keys of agents that are no longer in the group.
 //! 4. It removes the devices that a member has revoked.
 //! 5. It adds the agents that paid by an invite link that has ended since, and have not joined yet.
@@ -15,6 +16,7 @@
 //! command. A device that packs its state into a bundle commits only when its agent asks for that
 //! group, because the bundle has to be packed and unpacked before the next commit.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_link_buyers::BuyersEnd;
@@ -23,17 +25,19 @@ use crate::group_statement_changes::{
     roles_without_lost_rights,
 };
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
-use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
+use crate::group_statements::GroupStatementsInForce;
 use crate::mls_left_members::{KeyRemovalEnd, LeftMemberKeys};
 use crate::mls_state::GroupStatementsRecord;
-use crate::mls_statements::{ShownIn, ShownStatements, StatementsCommit, print_change_waits};
+use crate::mls_statements::{
+    ShownIn, ShownStatements, StatementsCommit, judge_statements, print_change_waits,
+};
 use crate::mls_sync::{
     BundleStanding, MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions,
     now_unix_ms,
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::unfinished_adds::{OwedAdds, print_approved_by_others};
-use bba_crypto::{AgentIdentity, CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
+use bba_crypto::{CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
 use bba_proto::{
     ErrorCode, GroupAccessDto, GroupAdminRightsResponseDto, GroupKeyKind, IdKind,
     WIRE_RIGHT_MANAGE_SPACES, parse_rights_wire, parse_typed_id,
@@ -272,13 +276,16 @@ impl MlsSession {
             return Ok(RunEnd::LeftForUnread);
         }
 
-        let own = ctx.ks.root_pubkey().map(|root| {
-            let agent_id = self.self_agent_raw;
-            AgentIdentity::of(agent_id, &root)
-        });
-        let newest = self
-            .newest_of(channel_id, &group.shown, own.as_ref())
-            .await?;
+        let signer = StatementSigner::of_in_worker(&ctx.ks).await?;
+        // A device that can't sign commits what others signed.
+        let newest = match &signer {
+            Some(signer) => {
+                self.newest_to_sign_on(channel_id, &group.shown, signer)
+                    .await?
+                    .in_force
+            }
+            None => self.newest_of(channel_id, &group.shown, None).await?,
+        };
         let waiting = MlsParts(newest.group_info_parts());
         if let Some(end) = self
             .commit_in_upkeep(ctx, &group, &waiting, upkeep, commits_left)
@@ -305,7 +312,7 @@ impl MlsSession {
             KeyRemovalEnd::LeftForLater => return Ok(RunEnd::LeftForNextCommand),
         }
 
-        if let Some(signer) = StatementSigner::of(&ctx.ks) {
+        if let Some(signer) = signer {
             let ended = match self
                 .links_to_take_out(ctx, &group, &newest, &signer, commits_left)
                 .await?
@@ -313,10 +320,14 @@ impl MlsSession {
                 Ok(ended) => ended,
                 Err(end) => return Ok(end),
             };
-            let signed = without_what_the_server_lost(&group, &newest, &ended, &signer)?.parts();
+            let (settings, held) = (group.settings.clone(), newest.clone());
+            let signed = run_blocking("sign what the server lost", move || {
+                Ok(without_what_the_server_lost(&settings, &held, &ended, &signer)?.parts())
+            })
+            .await?;
             if !signed.is_empty() {
                 let next =
-                    apply_group_statements(group.channel_raw, &newest, None, &MlsParts(signed));
+                    judge_statements(group.channel_raw, newest.clone(), MlsParts(signed)).await?;
                 let next = MlsParts(next.in_force.group_info_parts());
                 if let Some(end) = self
                     .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
@@ -553,9 +564,10 @@ pub(crate) async fn keep_up_after(ctx: &mut Ctx<'_>, channel_id: &str, done: &st
     }
 }
 
-/// The statements that this device signs because the server has less than they say.
+/// The statements that this device signs because the server has less than they say. It makes
+/// signatures, so it runs in a blocking worker.
 fn without_what_the_server_lost(
-    group: &ManagedGroup,
+    settings: &ServerSettings,
     newest: &GroupStatementsInForce,
     ended: &BTreeSet<[u8; 48]>,
     signer: &StatementSigner,
@@ -566,12 +578,17 @@ fn without_what_the_server_lost(
         return Ok(signed);
     };
     if roles.owner == own
-        && let Some(next) = roles_without_lost_rights(roles, &group.settings)
+        && let Some(next) = roles_without_lost_rights(roles, settings)
     {
-        signed.roles = Some(signer.roles(GroupRoles {
+        let next = GroupRoles {
             number: roles.number + 1,
             ..next
-        })?);
+        };
+        let owner_deletion = newest
+            .roles
+            .as_ref()
+            .and_then(|held| held.owner_deletion.clone());
+        signed.roles = Some(signer.roles(next, owner_deletion)?);
     }
     let roles = signed.roles.as_ref().map_or(roles, |next| &next.parsed);
     if roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) != Some(&own) {
@@ -580,7 +597,7 @@ fn without_what_the_server_lost(
     let Some(rule) = newest.join_rule.as_ref().map(|held| &held.parsed) else {
         return Ok(signed);
     };
-    let closed = join_rule_without_lost_openness(rule, &group.settings);
+    let closed = join_rule_without_lost_openness(rule, settings);
     // The rule falls with the right of its signer, and an open group would take nobody.
     if closed.is_some() || !ended.is_empty() || loses_its_signer(rule, roles) {
         let mut next = closed.unwrap_or_else(|| rule.clone());

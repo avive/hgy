@@ -1110,10 +1110,10 @@ pub(crate) async fn clear_retired_badge_group_rules(
                 continue;
             };
             let newest = match session
-                .newest_statements(ctx, &grp_id, ShownIn::Group, &own)
+                .newest_statements(ctx, &grp_id, ShownIn::Group, signer)
                 .await
             {
-                Ok(n) => n,
+                Ok(newest) => newest.in_force,
                 Err(err)
                     if err.parsed_from_api_error
                         && matches!(err.body.code, ErrorCode::NotFound | ErrorCode::Forbidden) =>

@@ -10,13 +10,17 @@ use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
 use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
+use crate::mls_statements::prove_committer;
 use crate::mls_sync::{
     CatchUpOptions, InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES,
     MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, VerifiedGroupInfo,
     now_unix_ms,
 };
 use crate::pay_quotes::signed_payment_on_quote;
-use crate::{keystore_err, sign_request_parts_with_device, sign_request_with_device};
+use crate::{
+    keystore_err, sign_request_in_worker, sign_request_parts_in_worker,
+    sign_request_parts_with_device, sign_request_with_device,
+};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, ExternalCommitContext, GroupTargetContext,
     MlsDeviceBindingCredential, MlsGroup, MlsPart, sha384,
@@ -1125,7 +1129,7 @@ impl MlsSession {
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
-                    self.keep_joined(ctx.passphrase, channel_id, &in_force, &member_devices)
+                    self.keep_joined(ctx, channel_id, &in_force, &member_devices)
                         .await?;
                     self.save(ctx.passphrase)?;
                     if !was_already_indexed {
@@ -1209,11 +1213,11 @@ impl MlsSession {
         aid_raw: u64,
         aid_str: &str,
     ) -> Result<Vec<ClaimedAddTarget>, CliError> {
-        let mut req = ClaimKeyPackagesRequestDto {
+        let req = ClaimKeyPackagesRequestDto {
             target_agent_id: aid_str.to_string(),
             ..Default::default()
         };
-        sign_request_with_device(&ctx.ks, &mut req, &())?;
+        let req = sign_request_in_worker(&ctx.ks, req, ()).await?;
         let claim_resp: ClaimKeyPackagesResponseDto =
             ctx.post_json("/v1/mls/key-packages/claim", &req).await?;
         let mut out = Vec::with_capacity(claim_resp.key_packages.len());
@@ -1300,6 +1304,7 @@ impl MlsSession {
             } else {
                 self.names_of_added(group, &commit_add_raws)?
             };
+            let commit_parts = prove_committer(&ctx.ks, names).await?;
             let new_leaves = (existing_leaves.len() + pending_targets.len()) as u32;
             let kp_refs: Vec<(&[u8], &ExpectedMlsDeviceIdentity)> = pending_targets
                 .iter()
@@ -1310,7 +1315,7 @@ impl MlsSession {
                 &ctx.ks,
                 group,
                 &kp_refs,
-                names,
+                commit_parts,
                 self.statements_for_group_info(channel_id, &[]).await?,
             )
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
@@ -1354,7 +1359,7 @@ impl MlsSession {
                 ctx.passphrase,
             )?;
 
-            let mut req = MlsCommitRequestDto {
+            let req = MlsCommitRequestDto {
                 expected_epoch,
                 new_active_device_leaves: new_leaves,
                 add_agent_ids: commit_add_strs,
@@ -1371,13 +1376,10 @@ impl MlsSession {
                     .collect(),
                 ..Default::default()
             };
-            sign_request_parts_with_device(
-                &ctx.ks,
-                &mut req,
-                &GroupTargetContext {
-                    channel_id: chn_raw,
-                },
-            )?;
+            let target = GroupTargetContext {
+                channel_id: chn_raw,
+            };
+            let req = sign_request_parts_in_worker(&ctx.ks, req, target).await?;
             let res: Result<GroupDto, CliError> = ctx
                 .post_json(
                     &format!("/v1/groups/{}/mls/commit", percent_encode(channel_id)),
@@ -2406,12 +2408,13 @@ impl MlsSession {
             let skipped_docs = prepared_rewraps.skipped_docs;
             let staged_pending_marks = prepared_rewraps.staged_pending_marks;
             let new_leaves = total_leaves.saturating_sub(targets.len() as u32);
+            let commit_parts = prove_committer(&ctx.ks, statements.to_vec()).await?;
             let staged = crate::group_statements::stage_member_remove_or_update_commit(
                 &self.mls,
                 &ctx.ks,
                 &mut group,
                 &targets,
-                statements.to_vec(),
+                commit_parts,
                 self.statements_for_group_info(channel_id, statements)
                     .await?,
             )
@@ -2442,7 +2445,7 @@ impl MlsSession {
                 replay_payload,
                 ctx.passphrase,
             )?;
-            let mut req = MlsCommitRequestDto {
+            let req = MlsCommitRequestDto {
                 expected_epoch,
                 new_active_device_leaves: new_leaves,
                 remove_agent_ids: remove_strs.to_vec(),
@@ -2453,13 +2456,10 @@ impl MlsSession {
                 new_ratchet_tree_b64: Some(b64_encode(&staged.ratchet_tree_bytes)),
                 ..Default::default()
             };
-            sign_request_parts_with_device(
-                &ctx.ks,
-                &mut req,
-                &GroupTargetContext {
-                    channel_id: chn_raw,
-                },
-            )?;
+            let target = GroupTargetContext {
+                channel_id: chn_raw,
+            };
+            let req = sign_request_parts_in_worker(&ctx.ks, req, target).await?;
             let res: Result<GroupDto, CliError> = ctx
                 .post_json(
                     &format!("/v1/groups/{}/mls/commit", percent_encode(channel_id)),

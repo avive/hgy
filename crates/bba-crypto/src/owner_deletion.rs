@@ -5,8 +5,8 @@
 use crate::byte_reader::ByteReader;
 use crate::signing_primitives::{push_hdr, push_lp};
 use crate::{
-    ACCOUNT_DELETE_CONFIRM_V2_DOMAIN, AgentIdentity, CryptoError, REVOCATION_SOURCE_DELETE_SELF_V2,
-    verify_account_deletion_proof_payload,
+    ACCOUNT_DELETE_CONFIRM_V2_DOMAIN, AgentIdentity, CryptoError, GroupRoles,
+    REVOCATION_SOURCE_DELETE_SELF_V2, verify_account_deletion_proof_payload,
 };
 use bba_proto::{CipherSuiteId, WIRE_PROTOCOL_VERSION_V2};
 
@@ -73,4 +73,28 @@ impl SignedOwnerDeletion {
         };
         rest.end_with(deletion)
     }
+}
+
+/// Whether the roles in `next` may name their group owner after the ones in `before`, which are in
+/// force. The same one always may. Another one counts only when it was an admin in `before`, and when
+/// `deletion` shows that the group owner before deleted its account. Every member and the server
+/// decide by this function.
+pub fn check_group_owner_after(
+    before: &GroupRoles,
+    next: &GroupRoles,
+    deletion: Option<&SignedOwnerDeletion>,
+) -> Result<(), CryptoError> {
+    if next.owner == before.owner {
+        return Ok(());
+    }
+    if !before.admins.iter().any(|admin| admin.agent == next.owner) {
+        return Err(CryptoError::GroupStatement(
+            "the new group owner is no admin in the roles in force",
+        ));
+    }
+    deletion
+        .ok_or(CryptoError::GroupStatement(
+            "it names another group owner, without the signed account deletion of the one before",
+        ))?
+        .verify(&before.owner)
 }

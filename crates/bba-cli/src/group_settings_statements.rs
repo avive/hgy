@@ -12,11 +12,12 @@
 use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_social_stream::{own_stream, stream_has_no_encryption};
 use crate::ctx::Ctx;
+use crate::group_owner_change::{NewestStatements, nobody_can_prove_the_owner};
 use crate::group_statement_changes::{SettingsChange, ended_links};
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
-use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
+use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::recipients::{check_agent, show_code_once};
-use crate::mls_statements::{ShownIn, StatementsCommit, print_change_waits};
+use crate::mls_statements::{ShownIn, StatementsCommit, judge_statements, print_change_waits};
 use crate::mls_sync::{BundleStanding, MAX_MLS_CONFLICT_RETRIES, MlsSession, PACK_BUNDLE};
 use bba_crypto::{
     AgentIdentity, GROUP_INVITE_SECRET_BYTES, GroupRoles, MAX_JOIN_RULE_LINKS, MlsParts,
@@ -146,7 +147,9 @@ impl SettingsStatements {
         let mut shown = session
             .shown_statements(ctx, group, statements.shown_in)
             .await?;
-        let mut newest = session.newest_of(group, &shown, Some(&own)).await?;
+        let signer = &statements.signer;
+        let newest = session.newest_to_sign_on(group, &shown, signer).await?;
+        let mut newest = newest.in_force;
         let is_full = |newest: &GroupStatementsInForce| {
             let rule = newest.join_rule.as_ref();
             rule.is_some_and(|rule| rule.parsed.links.len() >= MAX_JOIN_RULE_LINKS)
@@ -157,7 +160,10 @@ impl SettingsStatements {
             shown = session
                 .shown_statements(ctx, group, statements.shown_in)
                 .await?;
-            newest = session.newest_of(group, &shown, Some(&own)).await?;
+            newest = session
+                .newest_to_sign_on(group, &shown, signer)
+                .await?
+                .in_force;
         }
         statements.ensure_first_setup_done(ctx, &newest).await?;
         let may_sign = |roles: &GroupRoles| {
@@ -225,20 +231,19 @@ impl SettingsStatements {
     /// The field `waiting_statements_b64` of the next request. `None` when no statement changes, and
     /// in a group that has none in force.
     async fn sign(&mut self, ctx: &mut Ctx<'_>) -> Result<Option<String>, CliError> {
-        let own = self.signer.agent();
         let newest = self
             .session
-            .newest_statements(ctx, &self.channel_id, self.shown_in, &own)
+            .newest_statements(ctx, &self.channel_id, self.shown_in, &self.signer)
             .await?;
-        self.ensure_first_setup_done(ctx, &newest).await?;
+        self.ensure_first_setup_done(ctx, &newest.in_force).await?;
         self.signed = self.sign_on(ctx, &newest).await?;
         let parts = self.signed.parts();
         if parts.is_empty() {
             return Ok(None);
         }
         let field = b64_encode(&encode_group_statements(&parts).internal_err()?);
-        self.newest =
-            apply_group_statements(self.channel_raw, &newest, None, &MlsParts(parts)).in_force;
+        let next = judge_statements(self.channel_raw, newest.in_force, MlsParts(parts)).await?;
+        self.newest = next.in_force;
         Ok(Some(field))
     }
 
@@ -274,13 +279,20 @@ impl SettingsStatements {
     async fn sign_on(
         &mut self,
         ctx: &mut Ctx<'_>,
-        newest: &GroupStatementsInForce,
+        newest: &NewestStatements,
     ) -> Result<SignedStatements, CliError> {
-        let Some(roles) = newest.roles.as_ref().map(|held| &held.parsed) else {
-            return Ok(SignedStatements::default());
+        // What a new group owner signs first goes out with the change.
+        let mut signed = newest.signed.clone();
+        let newest_roles = newest.in_force.roles.as_ref();
+        let Some((roles, owner_deletion)) =
+            newest_roles.map(|held| (&held.parsed, &held.owner_deletion))
+        else {
+            return Ok(signed);
         };
         let own = self.signer.agent();
-        let mut signed = SignedStatements::default();
+        if newest.is_unproven_owner && self.change.changes_roles(roles) {
+            return Err(nobody_can_prove_the_owner(&self.channel_id));
+        }
         if roles.owner == own {
             for admin in self.change.new_admins(roles) {
                 if let Entry::Vacant(entry) = self.new_admins.entry(admin) {
@@ -288,14 +300,14 @@ impl SettingsStatements {
                 }
             }
             if let Some(next) = self.change.roles_after(roles, &self.new_admins) {
-                signed.roles = Some(self.signer.roles(next)?);
+                signed.roles = Some(self.signer.roles(next, owner_deletion.clone())?);
             }
         }
         let roles = signed.roles.as_ref().map_or(roles, |next| &next.parsed);
         if roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) == Some(&own)
             && let Some(next) =
                 self.change
-                    .join_rule_after(roles, newest, self.signer.signing_device())
+                    .join_rule_after(roles, &newest.in_force, self.signer.signing_device())
         {
             signed.join_rule = Some(self.signer.join_rule(next)?);
         }

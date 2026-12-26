@@ -10,8 +10,8 @@ use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
     AgentIdentity, CarriedParts, CryptoError, DeviceProof, ExpectedMlsDeviceIdentity,
     GroupJoinRule, GroupRoles, MlsAgentClient, MlsGroup, MlsPart, MlsParts, SignedGroupStatement,
-    SigningDevice, StagedMlsAddCommit, StagedMlsRemoveCommit, decode_group_statements,
-    encode_group_statements, sha384,
+    SignedOwnerDeletion, SigningDevice, StagedMlsAddCommit, StagedMlsRemoveCommit,
+    check_group_owner_after, decode_group_statements, encode_group_statements, sha384,
 };
 use bba_proto::{IdKind, WIRE_RIGHT_MANAGE_SPACES, b64_decode, parse_typed_id};
 
@@ -22,6 +22,22 @@ pub struct VerifiedGroupRoles {
     pub parsed: GroupRoles,
     pub signed: SignedGroupStatement,
     pub signer_proof: DeviceProof,
+    /// The signed account deletion of the group owner before this one. It stays with the roles as long
+    /// as their group owner is the same, so that a device that remembers the one before can check the
+    /// change.
+    pub owner_deletion: Option<SignedOwnerDeletion>,
+}
+
+impl VerifiedGroupRoles {
+    /// The statement, and what a reader needs to check it.
+    pub(crate) fn parts(&self) -> Vec<MlsPart> {
+        let mut parts = vec![
+            MlsPart::Roles(self.signed.clone()),
+            MlsPart::DeviceProof(self.signer_proof.clone()),
+        ];
+        parts.extend(self.owner_deletion.clone().map(MlsPart::OwnerDeletion));
+        parts
+    }
 }
 
 /// Verified join rule currently in force for one group, together with its raw signed bytes and
@@ -95,11 +111,11 @@ impl GroupStatementsInForce {
     /// files and GroupInfos never carry an unverifiable inactive join rule.
     #[must_use]
     pub fn group_info_parts(&self) -> Vec<MlsPart> {
-        let mut parts = Vec::new();
-        if let Some(roles) = &self.roles {
-            parts.push(MlsPart::Roles(roles.signed.clone()));
-            parts.push(MlsPart::DeviceProof(roles.signer_proof.clone()));
-        }
+        let mut parts = self
+            .roles
+            .as_ref()
+            .map(VerifiedGroupRoles::parts)
+            .unwrap_or_default();
         if self.effective_join_rule().is_some()
             && let Some(join_rule) = &self.join_rule
         {
@@ -200,8 +216,9 @@ pub struct ApplyStatementsOutcome {
 /// 1. `roles` is evaluated before `join_rule`, so a commit carrying both updates `roles` first and
 ///    then checks `join_rule` against the resulting `roles`.
 /// 2. `verify_roles` alone accepts whatever owner a statement names; this function compares
-///    `roles.owner` (agent ID and identity hash) against both `current.roles.owner` (when in
-///    force) and `known_owner` (when known), refusing any mismatch.
+///    `roles.owner` (agent ID and identity hash) against `current.roles.owner`, or against
+///    `known_owner` (when known) while no roles are in force. Another owner than the one in force
+///    counts only by [`check_group_owner_after`].
 /// 3. Statement numbers must rise strictly (`received > current`).
 /// 4. Any rejected statement leaves its slot in `in_force` unchanged and reports the reason.
 #[must_use]
@@ -279,24 +296,25 @@ fn evaluate_roles(
         .verify_roles(group_id, proof)
         .map_err(|e| StatementRejection::InvalidSignatureOrFormat(e.to_string()))?;
 
-    // Pin against the group owner already in force (if any) and the remembered group owner (if
-    // provided), because `verify_roles` accepts whatever owner the statement itself names.
-    if let Some(cur) = &current.roles
-        && parsed.owner != cur.parsed.owner
-    {
-        return Err(StatementRejection::WrongGroupOwner {
-            expected: cur.parsed.owner,
-            actual: parsed.owner,
-        });
-    }
-    if let Some(expected_owner) = known_owner
-        && parsed.owner != *expected_owner
-    {
-        return Err(StatementRejection::WrongGroupOwner {
-            expected: *expected_owner,
-            actual: parsed.owner,
-        });
-    }
+    // `verify_roles` accepts whatever owner the statement itself names. The roles in force decide who
+    // may be it, and without them the group owner that this device knows.
+    let wrong_owner = |expected: AgentIdentity| StatementRejection::WrongGroupOwner {
+        expected,
+        actual: parsed.owner,
+    };
+    let owner_deletion = match (&current.roles, known_owner) {
+        (Some(cur), _) => {
+            check_group_owner_after(&cur.parsed, &parsed, parts.owner_deletion())
+                .map_err(|_| wrong_owner(cur.parsed.owner))?;
+            if parsed.owner == cur.parsed.owner {
+                cur.owner_deletion.clone()
+            } else {
+                parts.owner_deletion().cloned()
+            }
+        }
+        (None, Some(expected)) if parsed.owner != *expected => return Err(wrong_owner(*expected)),
+        (None, _) => parts.owner_deletion().cloned(),
+    };
 
     if let Some(cur) = &current.roles
         && parsed.number <= cur.parsed.number
@@ -311,6 +329,7 @@ fn evaluate_roles(
         parsed,
         signed: signed.clone(),
         signer_proof: proof.clone(),
+        owner_deletion,
     })
 }
 
@@ -359,17 +378,13 @@ fn evaluate_join_rule(
 /// device has no valid local certificate or Root public key.
 #[must_use]
 pub fn local_device_proof(ks: &LocalKeystoreState) -> Option<DeviceProof> {
-    let agent_id = parse_typed_id(IdKind::Agent, ks.agent_id.as_deref()?).ok()?;
-    let device_id = parse_typed_id(IdKind::Device, ks.device_id.as_deref()?).ok()?;
+    let device = own_device(ks)?;
     let root_pubkey = ks.root_pubkey()?;
     let kept = ks.device_certificate()?;
     let certificate = b64_decode(&kept.signature_b64).ok()?;
     let signer = ks.device_signer().ok()?;
     let proof = DeviceProof {
-        device: SigningDevice {
-            agent_id,
-            device_id,
-        },
+        device,
         signing_pubkey: signer.public_key_bytes().to_vec(),
         hpke_suite: ks.device.hpke_suite,
         hpke_pubkey_sha384: sha384(&ks.device.hpke_public_key),
@@ -382,6 +397,29 @@ pub fn local_device_proof(ks: &LocalKeystoreState) -> Option<DeviceProof> {
     Some(proof)
 }
 
+fn own_device(ks: &LocalKeystoreState) -> Option<SigningDevice> {
+    Some(SigningDevice {
+        agent_id: parse_typed_id(IdKind::Agent, ks.agent_id.as_deref()?).ok()?,
+        device_id: parse_typed_id(IdKind::Device, ks.device_id.as_deref()?).ok()?,
+    })
+}
+
+/// `parts` for a commit of this device, with its [`DeviceProof`] (when certified). A proof that is
+/// there already isn't made again.
+pub(crate) fn with_own_device_proof(
+    ks: &LocalKeystoreState,
+    mut parts: Vec<MlsPart>,
+) -> Vec<MlsPart> {
+    let own = own_device(ks);
+    let already_present = parts
+        .iter()
+        .any(|part| matches!(part, MlsPart::DeviceProof(proof) if Some(proof.device) == own));
+    if !already_present && let Some(proof) = local_device_proof(ks) {
+        parts.insert(0, MlsPart::DeviceProof(proof));
+    }
+    parts
+}
+
 /// Build [`CarriedParts`] for any member commit staged by `hgy`, automatically attaching this
 /// device's [`DeviceProof`] (when certified) once so no caller can omit the committer's proof.
 #[must_use]
@@ -390,18 +428,8 @@ pub fn build_member_commit_carried_parts(
     extra_commit_parts: Vec<MlsPart>,
     group_info_parts: Vec<MlsPart>,
 ) -> CarriedParts {
-    let mut commit = Vec::with_capacity(extra_commit_parts.len() + 1);
-    if let Some(proof) = local_device_proof(ks) {
-        let already_present = extra_commit_parts
-            .iter()
-            .any(|part| matches!(part, MlsPart::DeviceProof(p) if p.device == proof.device));
-        if !already_present {
-            commit.push(MlsPart::DeviceProof(proof));
-        }
-    }
-    commit.extend(extra_commit_parts);
     CarriedParts {
-        commit,
+        commit: with_own_device_proof(ks, extra_commit_parts),
         group_info: group_info_parts,
     }
 }

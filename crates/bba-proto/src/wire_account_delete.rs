@@ -374,6 +374,7 @@ pub enum AccountDeletionOwnedGroupOutcome {
     /// Solo group (no other members): torn down and deleted.
     Deleted,
     /// Multi-member group whose ownership transfers to the lowest active admin without a pending removal.
+    /// Once the group has signed roles in force, that admin is in them.
     Transfer,
     /// Multi-member group (or followers-only stream) with no eligible successor: continues with no group owner.
     Ownerless,
@@ -394,6 +395,10 @@ pub struct AccountDeletionOwnedGroupPreviewDto {
     /// `true` when this owned group is the agent's followers-only stream.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_followers_stream: bool,
+    /// `true` when `outcome == "ownerless"` only because an admin's right still waits for its commit
+    /// (since `0.1.21`). Once a commit has brought it to the members, that admin can take over.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub admin_right_waits: bool,
 }
 
 const fn is_false(v: &bool) -> bool {

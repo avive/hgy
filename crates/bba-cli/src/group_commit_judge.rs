@@ -186,14 +186,14 @@ impl MlsSession {
     /// and say what the agent should know about it. Keeping it twice changes nothing.
     pub(crate) async fn keep_judged(
         &mut self,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         judged: &JudgedCommit,
     ) -> Result<(), CliError> {
-        self.keep_statements(passphrase, channel_id, &judged.statements)
+        self.keep_statements(ctx, channel_id, &judged.statements)
             .await?;
         let AllowedCommit { joined, left, .. } = &judged.allowed;
-        self.keep_members(passphrase, channel_id, joined.clone(), left.clone())
+        self.keep_members(ctx.passphrase, channel_id, joined.clone(), left.clone())
             .await?;
         for agent in &judged.allowed.other_root_key {
             print_other_root_key(channel_id, *agent);
@@ -217,7 +217,7 @@ impl MlsSession {
     /// without it.
     pub(crate) async fn keep_own_commit(
         &mut self,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         before: &MlsGroup,
     ) -> Result<(), CliError> {
@@ -233,8 +233,7 @@ impl MlsSession {
         })
         .await?;
         let in_force = self.statements_in_force_with(channel_id, &carried).await?;
-        self.keep_statements(passphrase, channel_id, &in_force)
-            .await?;
+        self.keep_statements(ctx, channel_id, &in_force).await?;
         let joined: Vec<AgentIdentity> = carried
             .added_agents()
             .iter()
@@ -247,7 +246,7 @@ impl MlsSession {
             .filter(|agent| !staged.add_agent_ids.contains(agent))
             .map(|agent| parse_typed_id(IdKind::Agent, agent))
             .collect::<Result<Vec<_>, _>>()?;
-        self.keep_members(passphrase, channel_id, joined, left)
+        self.keep_members(ctx.passphrase, channel_id, joined, left)
             .await
     }
 
@@ -256,15 +255,14 @@ impl MlsSession {
     /// which are in the group now.
     pub(crate) async fn keep_joined(
         &mut self,
-        passphrase: &[u8],
+        ctx: &mut Ctx<'_>,
         channel_id: &str,
         in_force: &GroupStatementsInForce,
         leaves: &[(u64, u64)],
     ) -> Result<(), CliError> {
-        self.keep_statements(passphrase, channel_id, in_force)
-            .await?;
+        self.keep_statements(ctx, channel_id, in_force).await?;
         let members: BTreeSet<u64> = leaves.iter().map(|(member, _)| *member).collect();
-        self.change_statements_record(passphrase, channel_id, move |record| {
+        self.change_statements_record(ctx.passphrase, channel_id, move |record| {
             record.stopped = None;
             record
                 .named_agents

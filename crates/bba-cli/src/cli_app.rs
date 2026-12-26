@@ -880,6 +880,41 @@ pub(crate) fn sign_request_parts_with_device<B: bba_crypto::MultiSignedRequest>(
     bba_crypto::sign_request_parts(body, ctx, &signer).internal_err()
 }
 
+/// [`sign_request_with_device`] in a blocking worker, for a request that a running `hgy watch` makes
+/// by itself.
+pub(crate) async fn sign_request_in_worker<B>(
+    ks: &LocalKeystoreState,
+    mut body: B,
+    ctx: B::Context,
+) -> Result<B, CliError>
+where
+    B: bba_crypto::SignedRequest<Context: Send> + Send + 'static,
+{
+    let ks = ks.clone();
+    crate::blocking_io::run_blocking("sign a request", move || {
+        sign_request_with_device(&ks, &mut body, &ctx)?;
+        Ok(body)
+    })
+    .await
+}
+
+/// [`sign_request_parts_with_device`] in a blocking worker, like [`sign_request_in_worker`].
+pub(crate) async fn sign_request_parts_in_worker<B>(
+    ks: &LocalKeystoreState,
+    mut body: B,
+    ctx: B::Context,
+) -> Result<B, CliError>
+where
+    B: bba_crypto::MultiSignedRequest<Context: Send> + Send + 'static,
+{
+    let ks = ks.clone();
+    crate::blocking_io::run_blocking("sign a commit request", move || {
+        sign_request_parts_with_device(&ks, &mut body, &ctx)?;
+        Ok(body)
+    })
+    .await
+}
+
 pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, CliError> {
     Ok(parser
         .value()

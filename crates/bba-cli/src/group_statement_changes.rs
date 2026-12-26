@@ -52,6 +52,12 @@ impl SettingsChange {
             .collect()
     }
 
+    /// Whether the change needs a new roles statement after `roles`.
+    #[must_use]
+    pub fn changes_roles(&self, roles: &GroupRoles) -> bool {
+        !self.new_admins(roles).is_empty() || self.roles_after(roles, &BTreeMap::new()).is_some()
+    }
+
     /// The roles after the change, with the next number. `None` when they stay as they are.
     /// `identities` holds the agents of [`Self::new_admins`]: a new admin has every right, as the
     /// server gives it.
@@ -184,6 +190,17 @@ fn openness(setting: JoinSetting) -> u8 {
         JoinSetting::RequestToJoin | JoinSetting::StreamPaidSubscription => 1,
         JoinSetting::Open | JoinSetting::StreamOpen => 2,
     }
+}
+
+/// The roles once `own`, an admin in them, follows a group owner that deleted its account, with the
+/// next number. Everything else stays.
+#[must_use]
+pub fn roles_of_new_owner(roles: &GroupRoles, own: AgentIdentity) -> GroupRoles {
+    let mut next = roles.clone();
+    next.number += 1;
+    next.owner = own;
+    next.admins.retain(|admin| admin.agent != own);
+    next
 }
 
 /// The roles without what the server no longer has. `None` when nothing is to take away.

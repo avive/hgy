@@ -1096,6 +1096,12 @@ pub struct GroupDto {
     /// Only for the group owner and the admins whose rights are not suspended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_statements_b64: Option<String>,
+    /// The signed account deletion of the group owner before, with `with=statements` (since `0.1.21`):
+    /// the Base64 of one `bba-group-statements-v1` list. Only on `GET /v1/groups/{id}`, for the new
+    /// group owner, until the roles statement in force names it. Absent when the agent before did not
+    /// sign the deletion of its account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_deletion_b64: Option<String>,
     /// Members that an admin approved, or whose invite they accepted, and that nobody has added to the
     /// group's encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the
     /// admins whose rights are not suspended.

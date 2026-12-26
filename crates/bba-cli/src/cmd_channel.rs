@@ -2054,7 +2054,7 @@ async fn cmd_channel_access(
         let newest = {
             let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
             session
-                .newest_statements(&mut ctx, &channel, ShownIn::Group, &signer.agent())
+                .newest_statements(&mut ctx, &channel, ShownIn::Group, &signer)
                 .await?
         };
         let rule = crate::community_grants_access::prepare_community_rule_for_group(
@@ -2063,7 +2063,7 @@ async fn cmd_channel_access(
             cmy_raw,
             admits,
             channel_raw,
-            &newest,
+            &newest.in_force,
             is_community_owner,
         )
         .await?;
@@ -2076,7 +2076,9 @@ async fn cmd_channel_access(
         });
         if server_key_matches
             && next_admins_only_send == current.admins_only_send
-            && let Some(roles) = newest.roles.as_ref()
+            // A new group owner still has to send its first roles.
+            && newest.signed.roles.is_none()
+            && let Some(roles) = newest.in_force.roles.as_ref()
             && roles.parsed.owner == signer.agent()
             && let Some(cur_rule) = roles.parsed.community_rule.as_ref()
             && cur_rule.community_id == cmy_raw

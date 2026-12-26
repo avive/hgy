@@ -5,6 +5,7 @@
 //! that makes a group or changes a signed setting asks [`StatementSigner::required`] before it sends
 //! anything, so no such setting goes unsigned.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
 use crate::group_statements::{
     GroupStatementsInForce, VerifiedGroupJoinRule, VerifiedGroupRoles, local_device_proof,
@@ -12,9 +13,10 @@ use crate::group_statements::{
 use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
     AgentIdentity, DeviceProof, GroupJoinRule, GroupRoles, JoinSetting, MlsPart, RootIdentity,
-    SigningDevice,
+    SignedOwnerDeletion, SigningDevice,
 };
 use bba_proto::ErrorCode;
+use std::sync::Arc;
 
 /// Statements on their way into a commit or a settings request.
 #[derive(Debug, Clone, Default)]
@@ -24,13 +26,13 @@ pub(crate) struct SignedStatements {
 }
 
 impl SignedStatements {
-    /// The statements, and the proof of each device that signed one.
+    /// The statements, and what a reader needs to check them.
     pub(crate) fn parts(&self) -> Vec<MlsPart> {
-        let mut parts = Vec::new();
-        if let Some(roles) = &self.roles {
-            parts.push(MlsPart::Roles(roles.signed.clone()));
-            parts.push(MlsPart::DeviceProof(roles.signer_proof.clone()));
-        }
+        let mut parts = self
+            .roles
+            .as_ref()
+            .map(VerifiedGroupRoles::parts)
+            .unwrap_or_default();
         if let Some(rule) = &self.join_rule {
             parts.push(MlsPart::JoinRule(rule.signed.clone()));
             let proof = MlsPart::DeviceProof(rule.signer_proof.clone());
@@ -43,8 +45,9 @@ impl SignedStatements {
 }
 
 /// This device, when its statements count.
+#[derive(Clone)]
 pub(crate) struct StatementSigner {
-    device: RootIdentity,
+    device: Arc<RootIdentity>,
     proof: DeviceProof,
 }
 
@@ -53,8 +56,14 @@ impl StatementSigner {
     pub(crate) fn of(ks: &LocalKeystoreState) -> Option<Self> {
         Some(Self {
             proof: local_device_proof(ks)?,
-            device: ks.device_signer().ok()?,
+            device: Arc::new(ks.device_signer().ok()?),
         })
+    }
+
+    /// [`Self::of`] in a blocking worker: it derives the device's key and checks the certificate.
+    pub(crate) async fn of_in_worker(ks: &LocalKeystoreState) -> Result<Option<Self>, CliError> {
+        let ks = ks.clone();
+        run_blocking("load this device's signer", move || Ok(Self::of(&ks))).await
     }
 
     /// For a command that can't go on without a signature that counts. Nothing is changed on the
@@ -82,12 +91,18 @@ impl StatementSigner {
     }
 
     /// Sign `roles` as this device's. The group owner in them must be this device's agent.
-    pub(crate) fn roles(&self, mut roles: GroupRoles) -> Result<VerifiedGroupRoles, CliError> {
+    /// `owner_deletion` is the one of the group owner before, when the group had another one.
+    pub(crate) fn roles(
+        &self,
+        mut roles: GroupRoles,
+        owner_deletion: Option<SignedOwnerDeletion>,
+    ) -> Result<VerifiedGroupRoles, CliError> {
         roles.signer_device_id = self.signing_device().device_id;
         Ok(VerifiedGroupRoles {
             signed: roles.sign(&self.device).internal_err()?,
             parsed: roles,
             signer_proof: self.proof.clone(),
+            owner_deletion,
         })
     }
 
@@ -111,14 +126,15 @@ impl StatementSigner {
         group_id: u64,
         join: JoinSetting,
     ) -> Result<GroupStatementsInForce, CliError> {
-        let roles = self.roles(GroupRoles {
+        let roles = GroupRoles {
             group_id,
             number: 1,
             owner: self.agent(),
             signer_device_id: 0,
             admins: Vec::new(),
             community_rule: None,
-        })?;
+        };
+        let roles = self.roles(roles, None)?;
         let rule = self.join_rule(GroupJoinRule {
             group_id,
             number: 1,

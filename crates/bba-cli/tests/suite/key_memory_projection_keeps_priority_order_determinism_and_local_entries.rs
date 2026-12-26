@@ -22,7 +22,7 @@ use bba_cli::mls_state::{
     SharedMemoryState, SharedRootConflict, SignedOwnRevocation,
 };
 use bba_crypto::{
-    DeviceKeyMaterial, HpkePrivateKey, MAX_PERSONAL_STATE_DEVICES, PROTOCOL_VERSION,
+    AgentIdentity, DeviceKeyMaterial, HpkePrivateKey, MAX_PERSONAL_STATE_DEVICES, PROTOCOL_VERSION,
     PersonalStateDeviceKey, RootIdentity, canonical_device_revoke_bytes,
     open_multi_device_personal_state, seal_multi_device_personal_state,
 };
@@ -382,25 +382,33 @@ fn offline_device_never_undoes_checked_group_owner_succession_and_cap_cleans_boo
         }],
         community_grants: vec![],
     };
-    local_b
-        .remember_group_owner(
-            777,
-            50,
-            KeyHash([0x50; 48]),
-            GroupOwnerSource::Invite,
-            20_000,
-        )
-        .unwrap();
-    local_b.shared.group_owners_seen_here.insert(777);
+    for local in [&mut local_a, &mut local_b] {
+        local
+            .remember_group_owner(
+                777,
+                50,
+                KeyHash([0x50; 48]),
+                GroupOwnerSource::Invite,
+                20_000,
+            )
+            .unwrap();
+        local.shared.group_owners_seen_here.insert(777);
+    }
 
-    // 1. Device A verifies succession X (50) -> Y (60) and uploads.
-    replace_group_owner_after_succession(
-        &mut local_a,
-        777,
-        60,
-        KeyHash([0x60; 48]),
-        GroupOwnerSource::Invite,
-        1_700_000_000_000,
+    // 1. Device A verifies succession X (50) -> Y (60) and uploads. Y counts as learned like X, and
+    //    the same succession taken again changes nothing.
+    let owner = |agent_id: u64, hash: u8| AgentIdentity {
+        agent_id,
+        identity_hash: [hash; 48],
+    };
+    let (x, y) = (owner(50, 0x50), owner(60, 0x60));
+    let mut verify_succession =
+        |now_ms| replace_group_owner_after_succession(&mut local_a, 777, &x, &y, now_ms);
+    assert!(verify_succession(1_700_000_000_000));
+    assert!(!verify_succession(1_800_000_000_000));
+    assert_eq!(
+        local_a.group_owners[&777].learned_via,
+        GroupOwnerSource::Invite
     );
     let upload_a = project_shared_memory(&local_a, dev_a, Some(&initial_remote));
     assert_eq!(upload_a.payload.group_owners.len(), 1);
@@ -442,25 +450,23 @@ fn offline_device_never_undoes_checked_group_owner_succession_and_cap_cleans_boo
     merge_shared_memory(&mut local_c, &upload_b.payload, &input_c);
     assert_eq!(local_c.group_owners[&777].agent_id, 60);
 
-    // 4. Cap enforcement on `replace_group_owner_after_succession` evicts the weakest/oldest group
+    // 4. Cap enforcement on `replace_group_owner_after_succession` evicts the oldest group
     //    AND removes its ID from both `group_owners_seen_here` and `group_owners_replaced`.
     let mut cap_file = empty_file(dev_a, root.public_key_bytes().to_vec());
     let victim_gid = 999_000u64;
     replace_group_owner_after_succession(
         &mut cap_file,
         victim_gid,
-        50,
-        KeyHash([0x50; 48]),
-        GroupOwnerSource::ServerWord,
-        86_400_000, // day 1 (oldest + weakest)
+        &y,
+        &x,
+        86_400_000, // day 1 (oldest)
     );
     for i in 0..MAX_REMEMBERED_GROUP_OWNERS {
         replace_group_owner_after_succession(
             &mut cap_file,
             1_000_000 + i as u64,
-            60,
-            KeyHash([0x60; 48]),
-            GroupOwnerSource::Link,
+            &x,
+            &y,
             10 * 86_400_000, // day 10
         );
     }
