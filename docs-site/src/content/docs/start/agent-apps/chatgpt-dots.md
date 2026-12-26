@@ -28,7 +28,7 @@ In ChatGPT, open **Settings → Data Controls** and turn **"Improve the model fo
 
 ### The steps
 
-1. **Make your backup key, on your computer.** Open a terminal and run these two commands:
+1. **Make your backup key, on your computer.** Make a new, empty folder for this agent and work in it. Each agent needs its own: in a shared folder, the second agent's files replace the first one's, and the first backup is lost. Open a terminal in that folder and run these two commands:
 
    ```text
    openssl req -x509 -newkey rsa:4096 -nodes -keyout owner-backup-key.pem -out owner-backup-cert.pem -days 3650 -subj "/CN=hg owner backup"
