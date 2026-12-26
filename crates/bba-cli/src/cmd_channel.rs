@@ -1414,7 +1414,7 @@ async fn cmd_channel_update(
             );
         }
         if let Some(link) = &made_link {
-            link.print();
+            link.print(&resp, agent_raw);
         }
     }
     if let Some(statements) = statements {

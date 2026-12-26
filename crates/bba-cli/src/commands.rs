@@ -5420,7 +5420,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<text>"),
                 false,
                 Some("conference-qr"),
-                "Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once.",
+                "Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once. In a paid group, a direct_join link that the group owner makes lets its holder in for free.",
             ),
             flag(
                 "--create-invite-mode",

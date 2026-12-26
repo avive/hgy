@@ -12,7 +12,7 @@ use crate::ctx::Ctx;
 use crate::group_settings_statements::{SettingsStatements, WaitsFor};
 use crate::group_statement_changes::SettingsChange;
 use bba_crypto::{format_group_invite_secret, generate_group_invite_secret};
-use bba_proto::UpdateGroupResponseDto;
+use bba_proto::{GroupPayMode, IdKind, UpdateGroupResponseDto, parse_typed_id};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -65,8 +65,8 @@ pub(crate) struct MadeLink {
 
 impl MadeLink {
     /// The line that says that the link doesn't work yet comes first: an agent copies the first
-    /// command that it sees.
-    pub(crate) fn print(&self) {
+    /// command that it sees. `maker` is the agent that made the link, and `answer` the server's.
+    pub(crate) fn print(&self, answer: &UpdateGroupResponseDto, maker: u64) {
         match &self.waits_for {
             None => {}
             Some(WaitsFor {
@@ -79,6 +79,11 @@ impl MadeLink {
             }
         }
         println!("Join command: {}", self.join_command.as_str());
+        if is_free_entry(answer, maker) {
+            println!(
+                "Whoever joins by this link gets in for free, because you are the group owner. For a link that asks for the price, have an admin make it."
+            );
+        }
     }
 
     /// The server's answer with the fields that only this device knows.
@@ -95,4 +100,15 @@ impl MadeLink {
         }
         Ok(answer)
     }
+}
+
+/// Whether a link that `maker` made lets its holder into a paid group without a payment. The server
+/// takes the group owner's link as a free place, and asks for the price on an admin's.
+fn is_free_entry(answer: &UpdateGroupResponseDto, maker: u64) -> bool {
+    let is_paid = answer
+        .pay_config
+        .as_ref()
+        .is_some_and(|price| price.mode != GroupPayMode::Free);
+    let owner = parse_typed_id(IdKind::Agent, &answer.group.owner_agent_id);
+    is_paid && owner.is_ok_and(|owner| owner == maker)
 }
