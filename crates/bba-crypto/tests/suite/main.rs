@@ -1,5 +1,7 @@
+mod a_device_certificate_has_fixed_bytes_and_counts_only_as_one;
 mod a_list_or_folder_mapping_signs_ids_in_the_bodys_order_and_texts_as_sent;
 mod account_deletion_canonical_signing_and_revocation_v2;
+mod an_agents_identity_hash_and_key_code_are_fixed;
 mod backup_dek_and_revocation_proofs;
 mod bound_mls_credential_and_url_validation;
 mod channel_invite_accept_v2_signing;
