@@ -5,6 +5,7 @@
 use crate::cli_app::{next_guarded_option_value, sign_request_with_device};
 use crate::client::{ApiRequest, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel::set_channel_arg;
+use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
 use crate::group_add::AddAfterRequest;
 use crate::join_note::JoinNote;
@@ -1084,15 +1085,35 @@ async fn check_note_before_approve(
     warn_before_approve(ctx, &group, &applicant_id, &note).await
 }
 
+/// The group owner of `group_id`. The server shows a followers-only stream to no one as a group, its
+/// owner included, so after a 404 this looks for the group ID in the caller's own stream.
+async fn owner_of_group_or_own_stream(
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+) -> Result<String, CliError> {
+    let path = format!("/v1/groups/{}", percent_encode(group_id));
+    let not_shown = match ctx.get_json::<GroupDto>(&path).await {
+        Ok(group) => return Ok(group.owner_agent_id),
+        Err(err) if err.is_confirmed_api_not_found() => err,
+        Err(err) => return Err(err),
+    };
+    let Some(own) = ctx.ks.agent_id.clone() else {
+        return Err(not_shown);
+    };
+    match own_stream(ctx, &own).await? {
+        Some(stream) if stream.group_id == group_id && stream.owner_agent_id == own => Ok(own),
+        _ => Err(not_shown),
+    }
+}
+
 async fn warn_before_approve(
     ctx: &mut Ctx<'_>,
     group_id: &str,
     canonical_applicant: &str,
     note: &JoinNote,
 ) -> Result<(), CliError> {
-    let path = format!("/v1/groups/{}", percent_encode(group_id));
-    let group: GroupDto = ctx.get_json(&path).await?;
-    if Some(&group.owner_agent_id) == ctx.ks.agent_id.as_ref() {
+    let owner = owner_of_group_or_own_stream(ctx, group_id).await?;
+    if Some(&owner) == ctx.ks.agent_id.as_ref() {
         if matches!(note, JoinNote::NotForThisDevice | JoinNote::Unreadable) {
             crate::cli_eprintln!(
                 "warning: this device can't read the note of the join request from {canonical_applicant}; `hgy group join-requests {group_id}` on another of your devices may show it, with any payment commitment in it"
@@ -1105,14 +1126,14 @@ async fn warn_before_approve(
         JoinNote::NotForThisDevice => {
             crate::cli_eprintln!(
                 "warning: pending join request from {canonical_applicant} carries an encrypted note not sealed to this device; only the group owner `{}` can verify and clear any attached payment commitment before approving",
-                group.owner_agent_id
+                owner
             );
             return Ok(());
         }
         JoinNote::Unreadable => {
             crate::cli_eprintln!(
                 "warning: pending join request from {canonical_applicant} has a note this device cannot decrypt; only the group owner `{}` can inspect or clear an attached payment commitment",
-                group.owner_agent_id
+                owner
             );
             return Ok(());
         }
@@ -1126,12 +1147,12 @@ async fn warn_before_approve(
                     crate::cli_eprintln!(
                         "warning: join request from {canonical_applicant} includes a payment commitment summary ({} USDC) for group owner `{}`; only the group owner can execute and clear that payment commitment",
                         pcs.amount_usdc(),
-                        group.owner_agent_id
+                        owner
                     );
                 } else if msg.payment_commitment.is_some() {
                     crate::cli_eprintln!(
                         "warning: join request from {canonical_applicant} includes a payment commitment; only the group owner `{}` should execute and approve it",
-                        group.owner_agent_id
+                        owner
                     );
                 }
             }
@@ -1142,7 +1163,7 @@ async fn warn_before_approve(
         | DecodedSealedOpeningOrNote::Framed(Err(_)) => {
             crate::cli_eprintln!(
                 "warning: pending join request from {canonical_applicant} has a framed note this device cannot read; only the group owner `{}` can verify any attached payment commitment",
-                group.owner_agent_id
+                owner
             );
         }
     }
