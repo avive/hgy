@@ -148,11 +148,6 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
     ),
     (
         "PendingGroupInviteDto",
-        "group_marked",
-        GROUP_STATEMENTS_RELEASE,
-    ),
-    (
-        "PendingGroupInviteDto",
         "group_owner_agent_id",
         GROUP_STATEMENTS_RELEASE,
     ),
