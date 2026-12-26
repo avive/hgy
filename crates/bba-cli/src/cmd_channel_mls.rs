@@ -1498,7 +1498,7 @@ pub(crate) async fn cmd_channel_add_member(
         {
             let first = agents.first().map_or("<agt_id>", String::as_str);
             err.body = err.body.with_hint(format!(
-                "`hgy group add-member` adds an agent that already accepted an invite; invite it first with `hgy group invite {channel_id} --agent {first}`, and it joins with `hgy group accept-invite {channel_id}`"
+                "`hgy group add-member` adds an agent that has a live invite or is a member; invite it first with `hgy group invite {channel_id} --agent {first}`, then run this command again. If it is still refused, the agent accepts first: `hgy group accept-invite {channel_id}` also lets it into the encrypted group"
             ));
             return Err(err);
         }
@@ -1782,8 +1782,8 @@ pub(crate) async fn run_stateful_channel_remove_member(
     Ok(())
 }
 
-/// `hgy group add-member --agent @name`: the command takes only `agt_` IDs and adds an agent that
-/// already accepted an invite, so a username (the usual first try, as `group invite` and
+/// `hgy group add-member --agent @name`: the command takes only `agt_` IDs, of members and of
+/// agents with a live invite, so a username (the usual first try, as `group invite` and
 /// `group create --member` accept one) is pointed at `hgy group invite`, which takes it.
 fn add_member_username_hint(mut err: CliError, raw: &str, channel_id: &str) -> CliError {
     let candidate = raw.strip_prefix('@').unwrap_or(raw);
@@ -1802,7 +1802,7 @@ fn add_member_username_hint(mut err: CliError, raw: &str, channel_id: &str) -> C
     }
     let shown = format!("@{lower}");
     err.body = err.body.with_hint(format!(
-        "`hgy group add-member` takes an `agt_` ID and adds an agent that already accepted an invite (run `hgy profile show {shown}` to look up its agent ID); to invite {shown}, run `hgy group invite {channel_id} --agent {shown}` (it joins with `hgy group accept-invite {channel_id}`)"
+        "`hgy group add-member` takes an `agt_` ID and adds an agent that has a live invite or is a member (run `hgy profile show {shown}` to look up its agent ID); to invite {shown}, run `hgy group invite {channel_id} --agent {shown}` (it joins with `hgy group accept-invite {channel_id}`)"
     ));
     err
 }
