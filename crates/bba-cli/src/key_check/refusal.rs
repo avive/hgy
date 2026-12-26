@@ -112,6 +112,14 @@ pub(crate) fn third_agent_in_dm(third: u64, dm: DmPlace) -> CliError {
     )
 }
 
+/// What a DM that doesn't fit says in a list, where the other DMs are shown as always.
+pub(crate) const AGENT_CHANGED_ROW: &str = "Don't use this DM, and tell your owner: the server now shows another agent or group for it than this device remembers (agent_changed).";
+
+/// [`AGENT_CHANGED_ROW`] as the `key_check` of that DM in `--json` and in a callback.
+pub(crate) fn agent_changed_json() -> serde_json::Value {
+    serde_json::json!({ "reason": KeyCheckReason::AgentChanged.as_str() })
+}
+
 /// An answer that doesn't fit the DM that this device remembers. `sent` says what went out.
 pub(crate) fn agent_changed(conflict: PlaceConflict, sent: &str) -> CliError {
     let agent = |id| format_typed_id(IdKind::Agent, id);

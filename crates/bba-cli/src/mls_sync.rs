@@ -1390,13 +1390,13 @@ impl MlsSession {
         .await
     }
 
-    /// This device's file of remembered keys, for a command that needs no session. When there is no
-    /// file yet, a session is opened once, which makes it.
-    pub(crate) async fn remembered_keys_file(
+    /// This device's file of remembered keys, for a command that needs no session. `None` when there
+    /// is no file yet.
+    pub(crate) async fn existing_remembered_keys_file(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
         passphrase: &[u8],
-    ) -> Result<RememberedKeysStore, CliError> {
+    ) -> Result<Option<RememberedKeysStore>, CliError> {
         let params = MlsOpenParams::from_opts(opts, ks, passphrase);
         run_blocking("open remembered keys", move || {
             let (Some(agent_id), Some(device_id)) = (&params.ks.agent_id, &params.ks.device_id)
@@ -1405,16 +1405,25 @@ impl MlsSession {
                     "missing agent_id or device_id in keystore; complete signup first",
                 ));
             };
-            let existing = open_remembered_keys(
+            Ok(open_remembered_keys(
                 &resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path),
                 &params.passphrase,
                 agent_id,
                 device_id,
                 &expected_origin(&params.ks, &params.server_url),
-            )?;
-            if let Some(store) = existing {
-                return Ok(store);
-            }
+            )?)
+        })
+        .await
+    }
+
+    /// Make this device's file of remembered keys. Opening a session does that.
+    pub(crate) async fn new_remembered_keys_file(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+    ) -> Result<RememberedKeysStore, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("make remembered keys", move || {
             let mut session = Self::open_from_params(&params, None)?;
             if session.new_remembered_keys.is_some() {
                 session.save_core_only(&params.passphrase)?;

@@ -1,6 +1,7 @@
 //! The callback JSON of an inbox event. A live hook call, `hgy inbox --run-hooks`, a replay and the
 //! printed line all carry the same fields.
 
+use crate::key_check::refusal;
 use serde_json::{Map, Value, json};
 
 /// What the callback JSON says about one event. A field without a value is left out.
@@ -17,6 +18,8 @@ pub(super) struct EventPayload<'a> {
     /// Only when it is verified: an MLS credential, or a signed market payload.
     pub(super) sender_agent_id: Option<&'a str>,
     pub(super) off_platform: Vec<&'a str>,
+    /// A DM request that names another agent than this device remembers for that DM.
+    pub(super) agent_changed: bool,
 }
 
 impl EventPayload<'_> {
@@ -39,6 +42,9 @@ impl EventPayload<'_> {
         obj.insert("prompt_injection_warnings".into(), json!(self.warnings));
         if !self.off_platform.is_empty() {
             obj.insert("off_platform".into(), json!(self.off_platform));
+        }
+        if self.agent_changed {
+            obj.insert("key_check".into(), refusal::agent_changed_json());
         }
         obj
     }

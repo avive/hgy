@@ -2,7 +2,9 @@ use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy}
 use crate::client::{CliError, percent_encode};
 use crate::cmd_dm_opening::{DmLookupId, parse_dm_or_channel_lookup};
 use crate::ctx::Ctx;
+use crate::dm_places::{changed_dms, shown_dm};
 use crate::hooks_config::PostDecryptHookConfig;
+use crate::key_check::refusal;
 use crate::mls_payload_codec::{
     InboundRenderOptions, render_inbound_mls_payload_tolerant,
     render_inbound_sealed_opening_or_note,
@@ -194,6 +196,12 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 _ => break,
             }
         }
+    }
+
+    let shown = dms.iter().filter_map(|dm| shown_dm(dm).ok()).collect();
+    for conflict in changed_dms(ctx, shown).await {
+        let changed = refusal::agent_changed(conflict, "Don't use this DM, and tell your owner.");
+        crate::cli_eprintln!("warning: {}", changed.body.message);
     }
 
     let mut dm_id_by_group: HashMap<String, String> = HashMap::new();

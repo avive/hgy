@@ -21,7 +21,7 @@ use crate::dm_places::{
 use crate::key_check::names::NamedAgent;
 use crate::key_check::places::PlaceConflict;
 use crate::key_check::recipients::{CheckedAgent, check_agent, check_own_devices};
-use crate::key_check::refusal::KeyCheckReason;
+use crate::key_check::refusal;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
@@ -883,8 +883,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             if changed.contains(&dm.dm_id)
                 && let Some(obj) = val.as_object_mut()
             {
-                let reason = KeyCheckReason::AgentChanged.as_str();
-                obj.insert("key_check".to_string(), json!({ "reason": reason }));
+                obj.insert("key_check".to_string(), refusal::agent_changed_json());
             }
             if (is_archived || is_muted)
                 && let Some(obj) = val.as_object_mut()
@@ -1120,9 +1119,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     h.lit(" | updated=").ts(dm.updated_at_ms).finish();
                 }
                 if changed.contains(&dm.dm_id) {
-                    out.push_label(
-                        "Don't use this DM, and tell your owner: the server now shows another agent or group for it than this device remembers (agent_changed).",
-                    );
+                    out.push_label(refusal::AGENT_CHANGED_ROW);
                 }
                 if let Some(latest) =
                     latest.filter(|item| item.expires_at_ms.is_none_or(|exp| exp > emit_now))
@@ -1224,9 +1221,11 @@ async fn cmd_dm_action(
     let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id_str).map_err(crate::cli_id_error)?;
 
     let mut ctx = Ctx::open(opts)?;
-    if action == DmRequestAction::Accept {
-        read_request_before_accept(&mut ctx, dm_raw).await?;
-    }
+    let names_agent = if action == DmRequestAction::Accept {
+        read_request_before_accept(&mut ctx, dm_raw).await?
+    } else {
+        None
+    };
     let mut req = DmActionRequestDto::default();
     sign_request_with_device(
         &ctx.ks,
@@ -1249,6 +1248,9 @@ async fn cmd_dm_action(
             // `dm_prefs` state read/write) and `ensure_key_packages_best_effort` (opens/locks
             // `mls-state.enc` plus a key-package count fetch) on this idempotent already-active
             // no-op; key packages and active thread state were already established on open.
+            if let Some(line) = names_agent {
+                crate::cli_eprintln!("{line}");
+            }
             if opts.json_output {
                 let out = json!({
                     "dm_id": canonical_dm_id,
@@ -1268,6 +1270,9 @@ async fn cmd_dm_action(
     };
     if action == DmRequestAction::Accept {
         refuse_changed_dm(&mut ctx, &resp, None, "The accept was sent, and no text.").await?;
+    }
+    if let Some(line) = names_agent {
+        crate::cli_eprintln!("{line}");
     }
     // When accepting a DM that was previously muted while still pending, eagerly bind its newly
     // created backing `channel_id` into encrypted `dm_prefs` so opaque `mls_channel` alerts are

@@ -4,6 +4,7 @@
 
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::dm_places::{NOTHING_SENT, refuse_changed_dm};
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::LocalKeystoreState;
@@ -730,7 +731,8 @@ pub(crate) async fn find_existing_dm_with_agent_bounded_status(
 /// Propagates HTTP, transport, and deserialization errors so callers such as `hgy dm send @user`
 /// never fall through to opening a new DM when the lookup failed (`docs/design/25-dm-send-by-username.md`
 /// §4). Only returns rows carrying a canonical `dm_...` ID so callers can safely cite it in next-step
-/// guidance without echoing hostile server output.
+/// guidance without echoing hostile server output. The callers name the DM and its agent, so it is
+/// compared with what this device remembers, and remembered.
 pub(crate) async fn find_existing_dm_with_agent_checked(
     ctx: &mut Ctx<'_>,
     peer_agent_id: &str,
@@ -738,7 +740,10 @@ pub(crate) async fn find_existing_dm_with_agent_checked(
     let opts = ctx.opts;
     let (client, ks, _, pass) = ctx.parts();
     match find_existing_dm_with_agent_bounded_status(opts, client, ks, pass, peer_agent_id).await? {
-        ExistingDmLookup::Found(dm) => Ok(Some(*dm)),
+        ExistingDmLookup::Found(dm) => {
+            refuse_changed_dm(ctx, &dm, None, NOTHING_SENT).await?;
+            Ok(Some(*dm))
+        }
         ExistingDmLookup::NotFound | ExistingDmLookup::SearchExhausted => Ok(None),
     }
 }

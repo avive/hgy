@@ -419,6 +419,7 @@ fn item_payload(dec: &DecryptedInboxItem) -> EventPayload<'_> {
             .as_deref()
             .filter(|_| dec.sender_verified == Some(true)),
         off_platform: dec.off_platform.iter().map(|s| s.wire_name()).collect(),
+        agent_changed: dec.agent_changed,
         ..EventPayload::default()
     }
 }

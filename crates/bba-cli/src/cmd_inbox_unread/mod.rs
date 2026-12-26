@@ -14,10 +14,15 @@ pub(crate) mod wait;
 
 use crate::client::CliError;
 use crate::ctx::Ctx;
+use crate::dm_places::changed_dms_when_remembering;
+use crate::key_check::places::ShownDm;
+use crate::key_check::refusal;
 use crate::keystore::{LocalKeystoreState, load_keystore};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
-use bba_proto::{EncryptedGroupMessageViewDto, ErrorCode, IdKind, parse_typed_id};
+use bba_proto::{
+    EncryptedGroupMessageViewDto, ErrorCode, IdKind, format_typed_id, parse_typed_id,
+};
 use bba_safety::NonceFence;
 use scan::{
     AckPlan, DEFAULT_MAX_UNREAD_GROUPS, MAX_MAX_UNREAD_GROUPS, MIN_MAX_UNREAD_GROUPS, UnreadReport,
@@ -188,6 +193,7 @@ pub(crate) async fn run_inbox_unread(
     }
 
     report.scan.first_run = first_run;
+    report.changed_dms = changed_dms(&mut ctx, &report).await;
 
     let checked_groups: Vec<(String, u64)> = state
         .groups
@@ -270,6 +276,42 @@ pub(crate) async fn run_inbox_unread(
     }
 
     Ok(())
+}
+
+/// Compare the DMs and the received DM requests of the report with what this device remembers, and
+/// remember the new ones. The IDs of those that don't fit come back.
+async fn changed_dms(ctx: &mut Ctx<'_>, report: &UnreadReport) -> BTreeSet<String> {
+    let Some(own) = ctx.ks.agent_id.clone() else {
+        return BTreeSet::new();
+    };
+    let requests = report
+        .pending
+        .dm_requests
+        .iter()
+        .filter(|request| request.is_incoming)
+        .map(|request| (&request.dm_id, &request.initiator_agent_id, None));
+    let dms = report.dms.iter().filter_map(|dm| {
+        let peer = dm.peer_agent_id.as_ref()?;
+        Some((&dm.dm_id, peer, Some(&dm.group_id)))
+    });
+    let shown = requests
+        .chain(dms)
+        .filter_map(|(dm_id, peer, group_id)| {
+            Some(ShownDm {
+                dm_id: parse_typed_id(IdKind::Dm, dm_id).ok()?,
+                agents: [
+                    parse_typed_id(IdKind::Agent, &own).ok()?,
+                    parse_typed_id(IdKind::Agent, peer).ok()?,
+                ],
+                group_id: group_id.and_then(|id| parse_typed_id(IdKind::Channel, id).ok()),
+            })
+        })
+        .collect();
+    changed_dms_when_remembering(ctx, shown)
+        .await
+        .iter()
+        .map(|conflict| format_typed_id(IdKind::Dm, conflict.dm_id()))
+        .collect()
 }
 
 fn is_retirable_silent_pending_entry(
@@ -1145,6 +1187,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
             obj.insert("next_command".into(), json!(dm.next_command));
+            if report.changed_dms.contains(&dm.dm_id) {
+                obj.insert("key_check".into(), refusal::agent_changed_json());
+            }
             Value::Object(obj)
         })
         .collect();
@@ -1211,6 +1256,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
         }
         obj.insert("next_command".into(), json!(r.next_command));
+        if report.changed_dms.contains(&r.dm_id) {
+            obj.insert("key_check".into(), refusal::agent_changed_json());
+        }
         dm_requests.push(Value::Object(obj));
     }
 
@@ -1383,7 +1431,8 @@ fn push_page_limit_note(out: &mut TextOutputBuilder, scan: &scan::UnreadScanStat
     h.finish();
 }
 
-fn push_acked_pending_section(out: &mut TextOutputBuilder, pending: &scan::PendingUnreadSection) {
+fn push_acked_pending_section(out: &mut TextOutputBuilder, report: &UnreadReport) {
+    let pending = &report.pending;
     let acked_dms: Vec<_> = pending
         .dm_requests
         .iter()
@@ -1420,6 +1469,10 @@ fn push_acked_pending_section(out: &mut TextOutputBuilder, pending: &scan::Pendi
         h.lit(" -> ");
         push_next_command(&mut h, &req.next_command);
         h.finish();
+        drop(h);
+        if report.changed_dms.contains(&req.dm_id) {
+            out.push_label(refusal::AGENT_CHANGED_ROW);
+        }
     }
     for inv in acked_invites {
         let mut h = out.header();
@@ -1455,7 +1508,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
     let mut out = TextOutputBuilder::new(unsafe_raw);
     if !report.has_new {
         out.push_label("Nothing new.");
-        push_acked_pending_section(&mut out, &report.pending);
+        push_acked_pending_section(&mut out, report);
         if report.scan.more_groups {
             out.header()
                 .lit("Note: checked ")
@@ -1509,6 +1562,9 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             drop(h);
             if let Some(ref name) = item.name_raw {
                 out.push_field(PeerFieldLabel::GroupName, name);
+            }
+            if report.changed_dms.contains(&item.id) {
+                out.push_label(refusal::AGENT_CHANGED_ROW);
             }
         }
     }
@@ -1623,7 +1679,7 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
         }
     }
 
-    push_acked_pending_section(&mut out, &report.pending);
+    push_acked_pending_section(&mut out, report);
 
     if report.scan.first_run && !report.acked {
         out.push_label(

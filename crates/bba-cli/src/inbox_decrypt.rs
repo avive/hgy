@@ -8,6 +8,7 @@ use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::hooks_runtime::{apply_post_decrypt_hook, now_unix_ms, resolve_watch_route_name};
 use crate::inbox_filter::{MatchedMlsMute, mls_ciphertext_fingerprint_hex};
+use crate::key_check::refusal;
 use crate::keystore::{LocalKeystoreState, update_keystore_if_changed};
 use crate::mls_payload_codec::{
     InboundRenderOptions, RenderedMlsMessageTolerant, RenderedMlsPayloadTolerant,
@@ -324,6 +325,8 @@ pub struct DecryptedInboxItem {
     /// request for quotes (`bba_safety::scan_off_platform`); empty for every other item, and when
     /// the body failed to decrypt or a hook quarantined it.
     pub off_platform: Vec<bba_safety::OffPlatformSignal>,
+    /// A DM request that names another agent than this device remembers for that DM.
+    pub agent_changed: bool,
 }
 
 /// Result of rendering an `mls_channel` inbox envelope for plain-text output.
@@ -908,6 +911,7 @@ impl InboxDecryptContext {
             }
             _ => Vec::new(),
         };
+        let agent_changed = crate::dm_places::is_changed_request(ctx, item).await;
         Ok(DecryptedInboxItem {
             event_id: item.event_id.clone(),
             lane: item.lane.clone(),
@@ -934,6 +938,7 @@ impl InboxDecryptContext {
             screened: screened_for_item,
             extra_mute_texts,
             off_platform,
+            agent_changed,
         })
     }
 
@@ -2587,7 +2592,11 @@ impl InboxDecryptContext {
             ),
             None => format!("[dm_request] event={event_id} {sender_part}ts={ts}{pi_suffix}"),
         };
-        let mut lines = vec![header, dec.fenced_body.clone()];
+        let mut lines = vec![header];
+        if dec.agent_changed {
+            lines.push(refusal::AGENT_CHANGED_ROW.to_string());
+        }
+        lines.push(dec.fenced_body.clone());
         if let Some(ScreenedMessage::Allowed(ref a)) = dec.screened {
             if let Some(ref extra) = a.fenced_extra_fields {
                 lines.push(extra.clone());
@@ -4069,6 +4078,11 @@ pub fn decrypted_item_to_inbox_json(
         "fenced": fenced_opt,
     });
     crate::off_platform_notice::insert_json(&mut entry, &dec.off_platform);
+    if dec.agent_changed
+        && let Some(obj) = entry.as_object_mut()
+    {
+        obj.insert("key_check".to_string(), refusal::agent_changed_json());
+    }
     // The group message ID of an MLS item (the ID `hgy dm read` and `hgy group read` show).
     if let Some(msg_id) = item
         .msg_id

@@ -6,7 +6,8 @@
 //!   command.
 //! - A command that is about to use a DM's group goes through [`MlsSession::use_dm`], and stops when
 //!   the DM can't be compared. One that only shows DMs, or has already sent its request, goes
-//!   through [`changed_dms`].
+//!   through [`changed_dms`]. That holds for every place that shows a request, so an accept compares
+//!   with the agent that was shown first.
 //!
 //! The rule itself is in [`crate::key_check::places`].
 
@@ -18,11 +19,14 @@ use crate::key_check::places::{
     DmPlace, PlaceConflict, ShownDm, peer_of, remember_dm, third_agent,
 };
 use crate::key_check::refusal;
+use crate::keystore_err;
 use crate::mls_chat::MlsChatTarget;
-use crate::mls_state::StoredKeys;
+use crate::mls_state::{RememberedKeysStore, StoredKeys};
 use crate::mls_sync::MlsSession;
 use bba_crypto::MlsDeviceBindingCredential;
-use bba_proto::{DmViewDto, ErrorCode, IdKind, format_typed_id, parse_typed_id};
+use bba_proto::{
+    DmViewDto, ErrorCode, IdKind, SealedInboxItemDto, format_typed_id, parse_typed_id,
+};
 
 pub(crate) const NOTHING_SENT: &str = "Nothing was sent.";
 
@@ -39,6 +43,21 @@ pub(crate) fn shown_dm(view: &DmViewDto) -> Result<ShownDm, CliError> {
             .as_deref()
             .map(|id| parse_typed_id(IdKind::Channel, id))
             .transpose()?,
+    })
+}
+
+/// The IDs in an inbox item that brings a DM request. `None` for another item.
+fn shown_request(item: &SealedInboxItemDto) -> Option<ShownDm> {
+    if item.envelope_kind.as_deref() != Some("dm_request") {
+        return None;
+    }
+    Some(ShownDm {
+        dm_id: parse_typed_id(IdKind::Dm, item.context_id.as_deref()?).ok()?,
+        agents: [
+            parse_typed_id(IdKind::Agent, item.dm_initiator_agent_id.as_deref()?).ok()?,
+            parse_typed_id(IdKind::Agent, item.dm_recipient_agent_id.as_deref()?).ok()?,
+        ],
+        group_id: None,
     })
 }
 
@@ -78,24 +97,7 @@ impl MlsSession {
         if self.new_remembered_keys.is_some() {
             self.save_core_only(passphrase)?;
         }
-        let own = self.self_agent_raw;
-        let store = self.remembered_keys.clone();
-        run_blocking("remember DMs", move || {
-            let now_ms = crate::hooks_runtime::now_unix_ms();
-            let conflicts = store.update(|memory| {
-                let mut changed = false;
-                let mut conflicts = Vec::new();
-                for shown in &shown {
-                    match remember_dm(memory, own, shown, now_ms) {
-                        Ok(learned) => changed |= learned,
-                        Err(conflict) => conflicts.push(conflict),
-                    }
-                }
-                (conflicts, changed)
-            })?;
-            Ok(conflicts)
-        })
-        .await
+        remember_in(self.remembered_keys.clone(), self.self_agent_raw, shown).await
     }
 
     /// [`Self::use_dm`] for the target of a chat command. A group's target passes.
@@ -169,10 +171,34 @@ impl MlsSession {
     }
 }
 
+async fn remember_in(
+    store: RememberedKeysStore,
+    own: u64,
+    shown: Vec<ShownDm>,
+) -> Result<Vec<PlaceConflict>, CliError> {
+    run_blocking("remember DMs", move || {
+        let now_ms = crate::hooks_runtime::now_unix_ms();
+        let conflicts = store.update(|memory| {
+            let mut changed = false;
+            let mut conflicts = Vec::new();
+            for shown in &shown {
+                match remember_dm(memory, own, shown, now_ms) {
+                    Ok(learned) => changed |= learned,
+                    Err(conflict) => conflicts.push(conflict),
+                }
+            }
+            (conflicts, changed)
+        })?;
+        Ok(conflicts)
+    })
+    .await
+}
+
 /// The DMs of an answer that don't fit what this device remembers. The others are remembered.
 ///
 /// When they can't be compared, a warning says so and none comes back: the answer is shown, and
-/// [`MlsSession::use_dm`] compares again before a text is sent.
+/// [`MlsSession::use_dm`] compares again before a text is sent. A request that couldn't be remembered
+/// counts as never shown, so [`read_request_before_accept`] reads it again.
 pub(crate) async fn changed_dms(ctx: &mut Ctx<'_>, shown: Vec<ShownDm>) -> Vec<PlaceConflict> {
     if shown.is_empty() {
         return Vec::new();
@@ -181,12 +207,31 @@ pub(crate) async fn changed_dms(ctx: &mut Ctx<'_>, shown: Vec<ShownDm>) -> Vec<P
         Ok(conflicts) => conflicts,
         Err(err) => {
             crate::cli_eprintln!(
-                "warning: these DMs were not compared with the agents that this device remembers: {}",
+                "warning: this device could neither compare nor remember the agents of these DMs: {}",
                 err.body.message
             );
             Vec::new()
         }
     }
+}
+
+/// [`changed_dms`] for a command that makes no local state. A device that remembers nothing yet stays
+/// so, and [`read_request_before_accept`] then reads the request.
+pub(crate) async fn changed_dms_when_remembering(
+    ctx: &mut Ctx<'_>,
+    shown: Vec<ShownDm>,
+) -> Vec<PlaceConflict> {
+    if shown.is_empty() || matches!(ctx.existing_remembered_keys().await, Ok(None)) {
+        return Vec::new();
+    }
+    changed_dms(ctx, shown).await
+}
+
+/// Whether an inbox item is a DM request that names another agent than this device remembers for that
+/// DM. A request that is shown for the first time is remembered.
+pub(crate) async fn is_changed_request(ctx: &mut Ctx<'_>, item: &SealedInboxItemDto) -> bool {
+    let shown = shown_request(item).into_iter().collect();
+    !changed_dms(ctx, shown).await.is_empty()
 }
 
 /// [`changed_dms`] as an error, for a command that got `view` as its answer. `asked` is the agent
@@ -216,24 +261,32 @@ pub(crate) async fn refuse_changed_dm(
     }
 }
 
-/// Before an accept: a request that this device never showed is read and remembered, and its agent
-/// is named. When it can't be read, the error stops the accept.
+/// Before an accept: a request that this device never showed is read and remembered. When it can't be
+/// read, the error stops the accept.
+///
+/// The line that names the DM's agent comes back, for the command to print once the accept went
+/// through: a command that fails has only its error on stderr.
 pub(crate) async fn read_request_before_accept(
     ctx: &mut Ctx<'_>,
     dm_raw: u64,
-) -> Result<(), CliError> {
-    let session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    let own = session.self_agent_raw;
-    let is_known = matches!(
-        session.remembered_keys.read()?,
-        StoredKeys::Ours(file) if file.dms.contains_key(&dm_raw)
-    );
-    // No lock is held while the server is asked.
-    drop(session);
-    if is_known {
-        return Ok(());
-    }
+) -> Result<Option<String>, CliError> {
+    let store = ctx.remembered_keys().await?;
+    let known = run_blocking("read remembered DMs", move || {
+        Ok(match store.read()? {
+            StoredKeys::Ours(file) => file.dms.get(&dm_raw).map(|dm| dm.agent_id),
+            StoredKeys::Missing | StoredKeys::Unusable => None,
+        })
+    })
+    .await?;
     let dm_id = format_typed_id(IdKind::Dm, dm_raw);
+    if let Some(peer) = known {
+        // `hgy watch` and the text of `hgy inbox --unread` show a request without its agent. The
+        // answer in `--json` names it.
+        return Ok((!ctx.opts.json_output).then(|| {
+            let peer = format_typed_id(IdKind::Agent, peer);
+            format!("`{dm_id}` is a DM with `{peer}`.")
+        }));
+    }
     let Some(view) = fetch_dm(ctx, dm_raw).await? else {
         return Err(CliError::local(
             ErrorCode::NotFound,
@@ -245,20 +298,25 @@ pub(crate) async fn read_request_before_accept(
     if let Some(conflict) = remember_dms(ctx, vec![shown]).await?.into_iter().next() {
         return Err(refusal::agent_changed(conflict, NOTHING_SENT));
     }
-    if let Some(peer) = peer_of(own, shown.agents) {
-        crate::cli_eprintln!(
-            "This device sees `{dm_id}` for the first time. It is a DM with `{}`.",
-            format_typed_id(IdKind::Agent, peer)
-        );
-    }
-    Ok(())
+    Ok(peer_of(own_agent(ctx)?, shown.agents).map(|peer| {
+        let peer = format_typed_id(IdKind::Agent, peer);
+        format!("This device sees `{dm_id}` for the first time. It is a DM with `{peer}`.")
+    }))
 }
 
 async fn remember_dms(
     ctx: &mut Ctx<'_>,
     shown: Vec<ShownDm>,
 ) -> Result<Vec<PlaceConflict>, CliError> {
-    MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?
-        .remember_dms(ctx.passphrase, shown)
-        .await
+    let own = own_agent(ctx)?;
+    remember_in(ctx.remembered_keys().await?, own, shown).await
+}
+
+fn own_agent(ctx: &Ctx<'_>) -> Result<u64, CliError> {
+    let own = ctx
+        .ks
+        .agent_id
+        .as_deref()
+        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
+    Ok(parse_typed_id(IdKind::Agent, own)?)
 }

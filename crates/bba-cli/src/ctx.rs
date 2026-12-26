@@ -82,12 +82,26 @@ impl<'a> Ctx<'a> {
     /// This device's file of remembered keys. It is opened once for each command, and the first
     /// command of a device makes it.
     pub(crate) async fn remembered_keys(&mut self) -> Result<RememberedKeysStore, CliError> {
-        if let Some(store) = &self.remembered_keys {
-            return Ok(store.clone());
+        if let Some(store) = self.existing_remembered_keys().await? {
+            return Ok(store);
         }
-        let store = MlsSession::remembered_keys_file(self.opts, &self.ks, self.passphrase).await?;
+        let store =
+            MlsSession::new_remembered_keys_file(self.opts, &self.ks, self.passphrase).await?;
         self.remembered_keys = Some(store.clone());
         Ok(store)
+    }
+
+    /// [`Self::remembered_keys`] for a command that makes no local state. `None` while this device has
+    /// no such file.
+    pub(crate) async fn existing_remembered_keys(
+        &mut self,
+    ) -> Result<Option<RememberedKeysStore>, CliError> {
+        if self.remembered_keys.is_none() {
+            self.remembered_keys =
+                MlsSession::existing_remembered_keys_file(self.opts, &self.ks, self.passphrase)
+                    .await?;
+        }
+        Ok(self.remembered_keys.clone())
     }
 
     pub(crate) async fn ensure_session_token(&mut self) -> Result<String, CliError> {

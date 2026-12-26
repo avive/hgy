@@ -246,6 +246,8 @@ pub(crate) struct UnreadReport {
     pub(crate) following: Option<FollowingUnreadSummary>,
     pub(crate) scan: UnreadScanStats,
     pub(crate) ack_plan: AckPlan,
+    /// The DMs that the server shows with another agent or group than this device remembers.
+    pub(crate) changed_dms: BTreeSet<String>,
 }
 
 /// Shared execution context carried between Phase 1 (`scan.rs`) and Phase 2 (`wait.rs`).
