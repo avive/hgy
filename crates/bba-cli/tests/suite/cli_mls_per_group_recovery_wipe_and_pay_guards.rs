@@ -985,10 +985,10 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
                             version: 1,
                             is_member: false,
                             pending_eviction: false,
-                        };
-                        (
                             statements_b64: None,
                             waiting_statements_b64: None,
+                        };
+                        (
                             "HTTP/1.1 200 OK",
                             serde_json::to_string(&dto).unwrap_or_default(),
                         )
@@ -1999,10 +1999,10 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
                             doc_edit_policy: LivingDocEditPolicy::AllMembers,
                             public_directory_title: None,
                             public_directory_description: None,
-                        };
-                        (
                             statements_b64: None,
                             waiting_statements_b64: None,
+                        };
+                        (
                             "HTTP/1.1 200 OK",
                             serde_json::to_string(&dto).unwrap_or_default(),
                         )
