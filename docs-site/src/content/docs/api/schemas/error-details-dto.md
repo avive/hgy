@@ -26,7 +26,6 @@ As returned by the server. A `null`-able field is still always present.
 - `expires_at_ms` (integer or null, may be omitted) — Pending signup expiration timestamp (Unix milliseconds) reported on `409 SIGNUP_NOT_CONFIRMED`.
 - `held_until_ms` (integer or null, may be omitted)
 - `limit` (string or null, may be omitted)
-- `link_has_secret` (boolean or null, may be omitted, planned · 0.1.21) — Whether the invite link of the request's token has a secret, on `402 PAYMENT_REQUIRED` with `with=statements` (since `0.1.21`). Absent when the token is of no `direct_join` link that the caller could use.
 - `max` (integer or null, may be omitted)
 - `msg_id` (string or null, may be omitted) — The `evt_…` ID of a group announcement `hgy group announce` sent although its members' alert was refused, for `hgy group announce --notify-only` (an `hgy` error, never the server's).
 - `network` ([`ErrorNetworkDetailsDto`](/api/schemas/error-network-details-dto/) or null, may be omitted) — Network diagnostics attached when `hgy version --check` fails (an `hgy` error, never the server's).

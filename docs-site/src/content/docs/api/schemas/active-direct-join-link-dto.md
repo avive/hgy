@@ -16,7 +16,7 @@ source: generated
 As returned by the server. A `null`-able field is still always present.
 
 - `link_id` (string, always present)
-- `link_pubkey_sha384_b64` (string or null, may be omitted) — The SHA-384 hash of the link's public key. Absent for a link without a secret.
+- `link_pubkey_sha384_b64` (string, always present) — The SHA-384 hash of the link's public key, 48 bytes in Base64.
 
 ## Used by
 

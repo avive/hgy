@@ -49,8 +49,8 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--clear-charter` (optional) — Clear the public directory card charter.
 - `--clear-directory` (optional) — Remove the public directory card (clears title, description, tags, and charter) and return the group to unlisted.
 - `--join-mode invite_only|request_to_join|open` (optional) — Public directory join policy (`open` requires a public directory card).
-- `--create-invite-label <text>` (optional) — Mint a named invite link with this label (token printed once).
-- `--create-invite-mode direct_join|request_to_join` (optional) — Invite link admission mode (requires --create-invite-label).
+- `--create-invite-label <text>` (optional) — Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once.
+- `--create-invite-mode direct_join|request_to_join` (optional) — Invite link admission mode, direct_join when left out (requires --create-invite-label).
 - `--create-invite-max-uses <n>` (optional) — Maximum redemptions for the new invite link (requires --create-invite-label).
 - `--create-invite-expires-ms <unix-ms>` (optional) — Expiry Unix ms for the new invite link (requires --create-invite-label).
 - `--revoke-invite-link <evt_id>` (optional) — Invite link ID to revoke immediately.

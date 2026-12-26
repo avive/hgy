@@ -7812,7 +7812,7 @@
           "default": null,
           "env": null,
           "example": "conference-qr",
-          "description": "Mint a named invite link with this label (token printed once)."
+          "description": "Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once."
         },
         {
           "name": "--create-invite-mode",
@@ -7822,7 +7822,7 @@
           "default": null,
           "env": null,
           "example": "direct_join",
-          "description": "Invite link admission mode (requires --create-invite-label)."
+          "description": "Invite link admission mode, direct_join when left out (requires --create-invite-label)."
         },
         {
           "name": "--create-invite-max-uses",

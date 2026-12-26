@@ -901,15 +901,13 @@
             "type": "string"
           },
           "link_pubkey_sha384_b64": {
-            "description": "The SHA-384 hash of the link's public key. Absent for a link without a secret.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "The SHA-384 hash of the link's public key, 48 bytes in Base64.",
+            "type": "string"
           }
         },
         "required": [
-          "link_id"
+          "link_id",
+          "link_pubkey_sha384_b64"
         ],
         "type": "object"
       },
@@ -5073,7 +5071,7 @@
             "type": "string"
           },
           "link_pubkey_sha384_b64": {
-            "description": "The SHA-384 hash of the link's public key, 48 bytes in Base64 (since `0.1.21`). The key comes\nfrom the link's secret, which stays on the device that makes the link. Only for a\n`direct_join` link. This request's signature covers it.",
+            "description": "The SHA-384 hash of the link's public key, 48 bytes in Base64 (since `0.1.21`). The key comes\nfrom the link's secret, which never reaches the server. A `direct_join` link needs it, and a\n`request_to_join` link has none. This request's signature covers it.",
             "type": [
               "string",
               "null"
@@ -8512,15 +8510,6 @@
               "null"
             ]
           },
-          "link_has_secret": {
-            "description": "Whether the invite link of the request's token has a secret, on `402 PAYMENT_REQUIRED` with\n`with=statements` (since `0.1.21`). Absent when the token is of no `direct_join` link that the\ncaller could use.",
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "x-bba-since": "0.1.21",
-            "x-bba-status": "planned"
-          },
           "max": {
             "format": "uint64",
             "minimum": 0,
@@ -9985,7 +9974,7 @@
             "type": "string"
           },
           "link_pubkey_sha384_b64": {
-            "description": "The SHA-384 hash of the link's public key (since `0.1.21`). Absent for a link without a\nsecret.",
+            "description": "The SHA-384 hash of the public key of a `direct_join` link (since `0.1.21`).",
             "type": [
               "string",
               "null"
