@@ -229,8 +229,12 @@ impl MlsSession {
                 .replace_group_by_external_commit(ctx, channel_id, &marks, ExternalJoin::default())
                 .await?;
             joined.map_err(|err| {
-                // The words, the reason and the hint of a refused key check stay as they are.
-                if err.body.code == ErrorCode::KeyCheckFailed {
+                // The words, the reason and the hint of a refused key check stay as they are, and so
+                // do those of an agent that waits for its place in the group.
+                if matches!(
+                    err.body.code,
+                    ErrorCode::KeyCheckFailed | ErrorCode::OperationPending
+                ) {
                     return err;
                 }
                 if matches!(reason, ResyncReason::LeafRemoved { .. })

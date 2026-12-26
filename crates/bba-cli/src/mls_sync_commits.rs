@@ -941,10 +941,7 @@ impl MlsSession {
                 return Ok(adopted_outcome);
             }
             // A join by itself would be one that nobody can prove an admin wanted.
-            if add_follows
-                && invite_token.is_none()
-                && !self.channel_group_ids.contains_key(channel_id)
-            {
+            if add_follows && invite_token.is_none() {
                 return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
             let in_force = self

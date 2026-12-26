@@ -6,13 +6,14 @@
 //! device can't make.
 
 use crate::client::CliError;
+use crate::cmd_channel_invites::post_invite;
 use crate::ctx::Ctx;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
 use crate::mls_keep_unread::UnreadOutcome;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::mls_sync_commits::{CommitGroupResult, existing_group_leaves};
-use bba_crypto::MlsGroup;
-use bba_proto::{ErrorCode, IdKind, format_typed_id};
+use bba_crypto::{AgentIdentity, MlsGroup};
+use bba_proto::{ErrorCode, GroupInviteResponseDto, IdKind, format_typed_id};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
@@ -24,6 +25,34 @@ pub(crate) struct GroupAdd {
     pub(crate) session: MlsSession,
     channel_id: String,
     group: MlsGroup,
+}
+
+/// A group that is ready for the request of an invite or an approval, and for the add after it.
+pub(crate) struct ReadyForRequest {
+    /// The error is that of a device whose state bundle must be packed before its next commit: the
+    /// request goes out, and the add waits.
+    pub(crate) add: Result<GroupAdd, CliError>,
+    /// The group owner, as the roles statement in force on this device names it.
+    group_owner: Option<AgentIdentity>,
+}
+
+impl ReadyForRequest {
+    /// Sign and send the invite of one agent, whose keys have just been checked.
+    pub(crate) async fn invite(
+        &self,
+        ctx: &mut Ctx<'_>,
+        group_id: &str,
+        agent: &CheckedAgent,
+    ) -> Result<GroupInviteResponseDto, CliError> {
+        let group_owner = self.group_owner.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::Conflict,
+                format!("this device has no signed roles of {group_id} yet, and an invite names the group owner"),
+            )
+            .with_hint(format!("run `hgy group sync-mls {group_id}`, then invite again"))
+        })?;
+        post_invite(ctx, group_id, group_owner, agent.identity()?).await
+    }
 }
 
 /// What an add came to.
@@ -65,24 +94,34 @@ impl GroupAdd {
     }
 
     /// [`Self::open`] for an add that follows a request, with the unread messages of the group saved.
-    /// An outer error means that the request must not be sent. The inner one is that of a device
-    /// whose state bundle must be packed before its next commit: the request goes out, and the add
-    /// waits.
+    /// An error means that the request must not be sent.
     pub(crate) async fn open_before_request(
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-    ) -> Result<Result<Self, CliError>, CliError> {
-        match Self::open(ctx, channel_id).await {
+    ) -> Result<ReadyForRequest, CliError> {
+        let add = match Self::open(ctx, channel_id).await {
             Ok(mut add) => {
                 let epoch = add.group.epoch().as_u64();
                 add.session
                     .keep_unread_before_commit(ctx, channel_id, &mut add.group, epoch)
                     .await?;
-                Ok(Ok(add))
+                Ok(add)
             }
-            Err(err) if err.body.hint.as_deref() == Some(PACK_BUNDLE_FIRST_HINT) => Ok(Err(err)),
-            Err(err) => Err(err),
-        }
+            Err(err) if err.body.hint.as_deref() == Some(PACK_BUNDLE_FIRST_HINT) => Err(err),
+            Err(err) => return Err(err),
+        };
+        let statements = match &add {
+            Ok(add) => add.session.statements_in_force(channel_id).await?,
+            Err(_) => {
+                MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?
+                    .statements_in_force(channel_id)
+                    .await?
+            }
+        };
+        Ok(ReadyForRequest {
+            add,
+            group_owner: statements.roles.map(|roles| roles.parsed.owner),
+        })
     }
 
     /// Commit the add of every device of `agents` that this device accepts and that isn't in the
@@ -252,8 +291,7 @@ impl AddOutcome {
 
 /// The add of one agent that follows its invite or its approval.
 pub(crate) struct AddAfterRequest {
-    /// What [`GroupAdd::open_before_request`] answered.
-    add: Result<GroupAdd, CliError>,
+    ready: ReadyForRequest,
     agent: CheckedAgent,
     agent_id: String,
     channel_id: String,
@@ -269,25 +307,28 @@ impl AddAfterRequest {
     ) -> Result<Self, CliError> {
         let agent = check_agent(ctx, agent_raw).await?;
         agent.require_target()?;
-        let add = GroupAdd::open_before_request(ctx, channel_id).await?;
+        let ready = GroupAdd::open_before_request(ctx, channel_id).await?;
         Ok(Self {
-            add,
+            ready,
             agent,
             agent_id: format_typed_id(IdKind::Agent, agent_raw),
             channel_id: channel_id.to_string(),
         })
     }
 
-    /// Whether the add follows the request at once.
-    pub(crate) const fn follows(&self) -> bool {
-        self.add.is_ok()
+    /// Send the invite that the add follows.
+    pub(crate) async fn invite(
+        &self,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<GroupInviteResponseDto, CliError> {
+        self.ready.invite(ctx, &self.channel_id, &self.agent).await
     }
 
     /// Commit the add, now that the server took the request. The request stands when the add fails:
     /// a warning names the command that makes up for it.
     pub(crate) async fn finish(self, ctx: &mut Ctx<'_>, username: Option<&str>) -> FinishedAdd {
         let agent = self.agent.let_in(ctx, username).await;
-        let (outcome, unread) = match self.add {
+        let (outcome, unread) = match self.ready.add {
             Ok(mut add) => {
                 let agents = [self.agent_id.clone()];
                 let outcome = add.add_after_request(ctx, &agents).await;

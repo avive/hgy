@@ -79,15 +79,12 @@ impl OwnedGroup {
         if (method, path) == ("GET", "/v1/mls/welcomes") {
             return Some(ok(&json!([])));
         }
+        if (method, path) == ("POST", "/v1/groups") {
+            return Some(ok(&self.view()));
+        }
         let of_group = path.strip_prefix(&format!("/v1/groups/{}", self.group_id))?;
         match (method, of_group) {
-            ("GET", "") => Some(ok(&GroupDto {
-                group_id: self.group_id.clone(),
-                owner_agent_id: self.owner_agent_id.clone(),
-                member_agent_ids: vec![self.owner_agent_id.clone()],
-                active_device_leaves: 1,
-                ..Default::default()
-            })),
+            ("GET", "") => Some(ok(&self.view())),
             ("GET", "/mls/commits") => Some(ok(&json!([]))),
             ("GET", "/mls/group-info") => Some(match &self.group_info {
                 Some(view) => ok(view),
@@ -124,6 +121,16 @@ impl OwnedGroup {
                 Some(ok(self.group_info.insert(view)))
             }
             _ => None,
+        }
+    }
+
+    fn view(&self) -> GroupDto {
+        GroupDto {
+            group_id: self.group_id.clone(),
+            owner_agent_id: self.owner_agent_id.clone(),
+            member_agent_ids: vec![self.owner_agent_id.clone()],
+            active_device_leaves: 1,
+            ..Default::default()
         }
     }
 }

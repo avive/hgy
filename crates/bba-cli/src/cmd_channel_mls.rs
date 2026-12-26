@@ -250,57 +250,88 @@ pub(crate) async fn cmd_channel_read(
         )
         .await;
     }
+    let opts: &GlobalOpts = opts;
     let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-    let unread_ack = if unread {
-        read_group_unread_ack(opts, &ks, &channel_id)?
-    } else {
-        None
-    };
     let target = MlsChatTarget::Channel {
         channel_id: channel_id.clone(),
     };
-    if let Some(n) = latest_n {
-        return crate::mls_latest_read::run_mls_read_latest(
+    let read = async || {
+        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        let unread_ack = if unread {
+            read_group_unread_ack(opts, &ks, &channel_id)?
+        } else {
+            None
+        };
+        if let Some(n) = latest_n {
+            return crate::mls_latest_read::run_mls_read_latest(
+                opts,
+                &target,
+                &crate::mls_latest_read::MlsLatestReadArgs {
+                    latest: n,
+                    unread,
+                    unread_ack,
+                    suppress_opening_message: false,
+                    include_filtered,
+                    no_filter,
+                    topic: topic.clone(),
+                    opening_dm: None,
+                },
+                ks,
+            )
+            .await;
+        }
+        let read_args = MlsReadArgs {
+            since: since.clone(),
+            limit,
+            include_filtered,
+            no_filter,
+            topic: topic.clone(),
+            stream_owner_agent_id: None,
+            opening_dm: None,
+        };
+        let unread_ack = unread_ack.as_deref();
+        run_mls_read_with_options(
             opts,
             &target,
-            &crate::mls_latest_read::MlsLatestReadArgs {
-                latest: n,
+            &read_args,
+            MlsReadExecOptions {
+                keystore: Some(ks),
                 unread,
                 unread_ack,
-                suppress_opening_message: false,
-                include_filtered,
-                no_filter,
-                topic,
-                opening_dm: None,
+                unread_explicit_ack_raw: explicit_ack_raw(unread_ack),
+                ..Default::default()
             },
-            ks,
         )
-        .await;
-    }
-    let read_args = MlsReadArgs {
-        since,
-        limit,
-        include_filtered,
-        no_filter,
-        topic,
-        stream_owner_agent_id: None,
-        opening_dm: None,
+        .await
     };
-    let unread_ack = unread_ack.as_deref();
-    run_mls_read_with_options(
-        opts,
-        &target,
-        &read_args,
-        MlsReadExecOptions {
-            keystore: Some(ks),
-            unread,
-            unread_ack,
-            unread_explicit_ack_raw: explicit_ack_raw(unread_ack),
-            ..Default::default()
-        },
-    )
-    .await
+    match read().await {
+        Err(err) => {
+            join_again_by_invite(opts, &channel_id, err).await?;
+            read().await
+        }
+        done => done,
+    }
+}
+
+/// A read ended with `refused`. When hg says that this agent is no member, its device can still have
+/// the group from before it left or was removed, and then the read made no join step. Accept a new
+/// invite here and take the Welcome of its add, so that the caller can read once more. Without an
+/// open invite `refused` comes back as it is.
+pub(crate) async fn join_again_by_invite(
+    opts: &GlobalOpts,
+    channel_id: &str,
+    refused: CliError,
+) -> Result<(), CliError> {
+    if !refused.parsed_from_api_error || refused.body.code != ErrorCode::NotFound {
+        return Err(refused);
+    }
+    let mut ctx = Ctx::open(opts)?;
+    let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
+    if !session.accept_open_invite(&mut ctx, channel_id).await? {
+        return Err(refused);
+    }
+    session.sync_welcomes(&mut ctx, Some(channel_id)).await?;
+    Ok(())
 }
 
 pub(crate) async fn cmd_channel_react(

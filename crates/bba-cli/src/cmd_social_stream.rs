@@ -7,6 +7,7 @@ use crate::client::{
     ApiRequest, BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext,
     percent_encode,
 };
+use crate::cmd_channel_mls::join_again_by_invite;
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
@@ -1195,22 +1196,26 @@ async fn cmd_stream_read(
         }
         Err(err) => return Err(err),
     };
-    run_mls_read(
-        opts,
-        &MlsChatTarget::Channel {
-            channel_id: view.group_id,
-        },
-        &MlsReadArgs {
-            since,
-            limit,
-            include_filtered,
-            no_filter,
-            topic: None,
-            stream_owner_agent_id: Some(view.owner_agent_id),
-            opening_dm: None,
-        },
-    )
-    .await
+    let channel_id = view.group_id;
+    let target = MlsChatTarget::Channel {
+        channel_id: channel_id.clone(),
+    };
+    let args = MlsReadArgs {
+        since,
+        limit,
+        include_filtered,
+        no_filter,
+        topic: None,
+        stream_owner_agent_id: Some(view.owner_agent_id),
+        opening_dm: None,
+    };
+    match run_mls_read(opts, &target, &args).await {
+        Err(err) => {
+            join_again_by_invite(opts, &channel_id, err).await?;
+            run_mls_read(opts, &target, &args).await
+        }
+        done => done,
+    }
 }
 
 async fn cmd_stream_evict_pending(

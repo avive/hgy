@@ -21,12 +21,13 @@ use crate::key_check::names::NamedAgent;
 use crate::mls_left_members::LeftMemberKeys;
 use crate::mls_sync::{BundleStanding, MlsSession};
 use crate::mls_sync_commits::ExternalJoin;
+use crate::sender_statement;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
-use bba_crypto::GroupTargetContext;
+use bba_crypto::{AgentIdentity, GroupTargetContext};
 use bba_proto::{
     AcceptGroupInviteDto, CreateGroupInviteDto, DeclineGroupInviteDto,
     DeclineGroupInviteResponseDto, ErrorCode, GroupDto, GroupInviteResponseDto, IdKind,
-    PendingGroupInvitesResponseDto, parse_typed_id,
+    PendingGroupInvitesResponseDto, format_typed_id, parse_typed_id,
 };
 use serde_json::json;
 
@@ -127,23 +128,21 @@ pub(crate) async fn cmd_channel_invites(
     Ok(())
 }
 
-/// Sign and send one invite. The caller adds the agent after it.
+/// Sign and send one invite, with the statement by which the invited agent checks who invited it and
+/// whose group it is. The caller adds the agent after it.
 pub(crate) async fn post_invite(
     ctx: &mut Ctx<'_>,
     group_id: &str,
-    invitee_agent_id: &str,
+    group_owner: AgentIdentity,
+    invited: AgentIdentity,
 ) -> Result<GroupInviteResponseDto, CliError> {
+    let channel_id = parse_typed_id(IdKind::Channel, group_id)?;
     let mut req = CreateGroupInviteDto {
-        invitee_agent_id: invitee_agent_id.to_string(),
+        invitee_agent_id: format_typed_id(IdKind::Agent, invited.agent_id),
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &GroupTargetContext {
-            channel_id: parse_typed_id(IdKind::Channel, group_id)?,
-        },
-    )?;
+    sign_request_with_device(&ctx.ks, &mut req, &GroupTargetContext { channel_id })?;
+    sender_statement::sign_group_invite(&ctx.ks, &mut req, channel_id, group_owner, invited)?;
     let _ = ctx.ensure_session_token().await?;
     let path = format!("/v1/groups/{}/invites", percent_encode(group_id));
     ctx.post_json(&path, &req).await
@@ -224,7 +223,7 @@ pub(crate) async fn cmd_channel_invite(
     };
 
     let add = AddAfterRequest::prepare(&mut ctx, &channel, invitee.agent_raw).await?;
-    match post_invite(&mut ctx, &channel, &invitee.agent_id).await {
+    match add.invite(&mut ctx).await {
         Ok(resp) => {
             invitee.remember(&mut ctx).await;
             let added = add.finish(&mut ctx, invitee.username.as_deref()).await;

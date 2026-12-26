@@ -982,7 +982,6 @@ pub(crate) async fn cmd_channel_resolve_join(
     };
     let mut req = ResolveGroupJoinRequestDto {
         comp,
-        add_follows: add.as_ref().is_some_and(AddAfterRequest::follows),
         ..Default::default()
     };
     sign_request_with_device(

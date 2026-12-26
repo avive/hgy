@@ -136,6 +136,7 @@ mod private_file;
 pub(crate) mod quarantine_retire;
 pub mod screened_message;
 pub mod secret_file;
+mod sender_statement;
 pub(crate) mod stderr_out;
 mod stream_places;
 mod text_fence;

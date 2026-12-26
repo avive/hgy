@@ -1097,7 +1097,7 @@ pub struct GroupDto {
     /// Only for the group owner and the admins whose rights are not suspended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_statements_b64: Option<String>,
-    /// Members that an admin approved with `add_follows` and that nobody has added to the group's
+    /// Members that an admin approved and that nobody has added to the group's
     /// encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the
     /// admins whose rights are not suspended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1113,7 +1113,7 @@ pub struct GroupDto {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct ApprovedWithoutLeafDto {
     pub agent_id: String,
-    /// The group owner or admin whose approval said that the add follows.
+    /// The group owner or admin that approved it. Its client adds the agent.
     pub approved_by_agent_id: String,
 }
 
@@ -1258,8 +1258,7 @@ pub struct CreateGroupInviteDto {
     /// The inviting device's signature over `bba-sender-proof-v1`, Base64: whose group it is, and
     /// for whom the invite is. Its time is `signed_at_ms`. The invited agent gets it with the
     /// invite. The request's own signature doesn't cover this field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_proof_signature_b64: Option<String>,
+    pub sender_proof_signature_b64: String,
 }
 
 impl Default for CreateGroupInviteDto {
@@ -1271,7 +1270,7 @@ impl Default for CreateGroupInviteDto {
             signed_at_ms: None,
             client_nonce_b64: None,
             author_signature_b64: String::new(),
-            sender_proof_signature_b64: None,
+            sender_proof_signature_b64: String::new(),
         }
     }
 }

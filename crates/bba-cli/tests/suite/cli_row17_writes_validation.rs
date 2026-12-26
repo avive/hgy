@@ -291,6 +291,15 @@ async fn plain_text_write_confirmations_validate_server_tokens_and_block_injecti
     bba_cli::keystore::save_keystore(&dir.path().join("keystore.json"), pass, &ks)
         .map_err(|e| e.to_string())?;
 
+    // An invite names the group owner from the signed roles, which `hgy group create` signs.
+    let create = ["--server", server.base_url.as_str(), "group", "create"];
+    let created = run_hgy(dir.path(), &pass_file, &create).await?;
+    assert!(
+        created.status.success(),
+        "group create failed: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+
     // 1. Clean responses print canonical IDs/slugs verbatim on one line.
     let cases_clean: &[(&[&str], String)] = &[
         (
