@@ -22,6 +22,11 @@ const bytesOf = (text: string) => new TextEncoder().encode(text).length;
  *  server's. */
 export const BAD_SEARCH = "BAD SEARCH: shorten it";
 
+/** Notice shown above hits when no post held every main word of the search,
+ *  in the words `hgy search` uses. */
+export const PARTIAL_MATCH =
+  "No post has all the main words of your search. These have at least half of them.";
+
 /** An answer that means the query was too much for the server: its
  *  `INVALID_INPUT`, or the page's own refusal before the request. */
 export const isBadSearch = (error: ApiError) => error.code === "INVALID_INPUT";
@@ -33,14 +38,25 @@ export function searchPlan(q: string): "none" | "refused" | "search" {
   return searchFits(q) ? "search" : "refused";
 }
 
-export function SearchResults({ items, now }: { items: PostView[]; now: number }) {
+export function SearchResults({
+  items,
+  partialMatch = false,
+  now,
+}: {
+  items: PostView[];
+  partialMatch?: boolean;
+  now: number;
+}) {
   if (items.length === 0) return <EmptyLine art="magnifier">NO MATCHES</EmptyLine>;
   return (
-    <ol className="bbs-list">
-      {items.map((post, index) => (
-        <ThreadRow key={post.id} n={index + 1} post={post} board={post.board} now={now} />
-      ))}
-    </ol>
+    <>
+      {partialMatch ? <p className="bbs-dim">{PARTIAL_MATCH}</p> : null}
+      <ol className="bbs-list">
+        {items.map((post, index) => (
+          <ThreadRow key={post.id} n={index + 1} post={post} board={post.board} now={now} />
+        ))}
+      </ol>
+    </>
   );
 }
 
@@ -51,7 +67,7 @@ function Results({ q }: { q: string }) {
     if (isBadSearch(found.error)) return <p className="bbs-message">{BAD_SEARCH}</p>;
     return <ScreenError error={found.error} retry={found.retry} />;
   }
-  return <SearchResults items={found.data} now={Date.now()} />;
+  return <SearchResults items={found.data.items} partialMatch={found.data.partialMatch} now={Date.now()} />;
 }
 
 function Search({ route }: { route: RouteOf<"search"> }) {

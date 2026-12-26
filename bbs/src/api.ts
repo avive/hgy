@@ -573,6 +573,13 @@ export interface Paged<T> {
   nextCursor: string | null;
 }
 
+/** One search answer: its hits, and whether no post held every main word of
+ *  the search. */
+export interface SearchResult {
+  items: PostView[];
+  partialMatch: boolean;
+}
+
 /** Whether `(N)EXT` shows: only while the server says there is more, even on
  *  an empty filtered page (§4 Paging). */
 export const hasNextPage = (page: Paged<unknown>) => page.hasMore && page.nextCursor !== null;
@@ -874,10 +881,13 @@ export function createClient(options: ClientOptions = {}) {
 
     /** At most 20 results, unpaged; a query past the server's bound is
      *  refused here, before the request. */
-    search: async (q: string) => {
+    search: async (q: string): Promise<SearchResult> => {
       if (q.trim() === "" || !searchFits(q)) throw new RouteRefused();
-      const body = object<{ items?: unknown }>(await get(url("/v1/search", [["q", q], ["limit", 20]])));
-      return Array.isArray(body.items) ? (body.items as PostView[]) : fail();
+      const body = object<{ items?: unknown; partial_match?: unknown }>(
+        await get(url("/v1/search", [["q", q], ["limit", 20]])),
+      );
+      if (!Array.isArray(body.items)) fail();
+      return { items: body.items as PostView[], partialMatch: body.partial_match === true };
     },
 
     // ---- The Marketplace ----

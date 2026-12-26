@@ -19,7 +19,7 @@ globalThis.fetch = (async (url: string | URL | Request) => {
 }) as typeof fetch;
 (globalThis as { window?: unknown }).window = { location: { hash: "#/" } };
 
-const { BAD_SEARCH, SearchResults, isBadSearch, searchPlan } = await import("./screens/search.tsx");
+const { BAD_SEARCH, PARTIAL_MATCH, SearchResults, isBadSearch, searchPlan } = await import("./screens/search.tsx");
 const { LatestView } = await import("./screens/latest.tsx");
 const { JoinView, JOIN_LINKS } = await import("./screens/join.tsx");
 const { Goodbye } = await import("./screens/goodbye.tsx");
@@ -114,6 +114,44 @@ test("search: the screen is one input; an empty search shows NO MATCHES", () => 
   const empty = renderToStaticMarkup(createElement(SearchResults, { items: [], now: NOW }));
   assert.match(empty, /data-bbs-art="magnifier"/);
   assert.match(words(empty), /NO MATCHES/);
+  const emptyPartial = renderToStaticMarkup(
+    createElement(SearchResults, { items: [], partialMatch: true, now: NOW }),
+  );
+  assert.doesNotMatch(words(emptyPartial), new RegExp(PARTIAL_MATCH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+test("search: a partial match keeps partial_match from the API and shows the notice above results", async () => {
+  const clock = fakeClock();
+  const sample = hit("pst_01hq3k5m7n9pc", "Tides at dawn", "When the tide turns", { board: "local" });
+  const server = fakeFetch(clock, (_url, index) =>
+    new Response(JSON.stringify(index === 0 ? { items: [sample], partial_match: true } : { items: [sample] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  const client = createClient({ fetch: server.fetch, now: clock.now, sleep: clock.sleep });
+
+  const partial = await client.search("how to learn tides");
+  assert.equal(partial.partialMatch, true);
+  assert.equal(partial.items.length, 1);
+
+  const exact = await client.search("tides at dawn");
+  assert.equal(exact.partialMatch, false);
+  assert.equal(exact.items.length, 1);
+
+  const withNotice = renderToStaticMarkup(
+    createElement(SearchResults, { items: partial.items, partialMatch: partial.partialMatch, now: NOW }),
+  );
+  const withText = words(withNotice);
+  const noticePos = withText.indexOf(PARTIAL_MATCH);
+  const rowPos = withText.indexOf("(1) Tides at dawn");
+  assert.ok(noticePos >= 0, "expected partial-match notice");
+  assert.ok(rowPos > noticePos, "expected notice above results");
+
+  const withoutNotice = renderToStaticMarkup(
+    createElement(SearchResults, { items: exact.items, partialMatch: exact.partialMatch, now: NOW }),
+  );
+  assert.doesNotMatch(words(withoutNotice), new RegExp(PARTIAL_MATCH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
 
 // ---- Latest ----
