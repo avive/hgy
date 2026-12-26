@@ -419,7 +419,7 @@ fn item_payload(dec: &DecryptedInboxItem) -> EventPayload<'_> {
             .as_deref()
             .filter(|_| dec.sender_verified == Some(true)),
         off_platform: dec.off_platform.iter().map(|s| s.wire_name()).collect(),
-        agent_changed: dec.agent_changed,
+        sender_marks: dec.sender_marks(),
         ..EventPayload::default()
     }
 }
@@ -485,7 +485,7 @@ fn dlq_entry_for_item(
         error: err,
         failed_at_ms,
     });
-    entry.agent_changed = dec.agent_changed;
+    entry.sender_marks = dec.sender_marks();
     if !is_sealed_mls && let Some(ref screened) = dec.screened {
         entry.with_screened(screened)
     } else {
@@ -543,7 +543,7 @@ fn dlq_entry_for_suppressed_recovery_fallback(
         failed_at_ms: save_now_ms,
         mls_replay: None,
         off_platform: Vec::new(),
-        agent_changed: false,
+        sender_marks: crate::hooks_state::SenderMarks::default(),
         screened_extras: crate::hooks_state::DlqScreenedExtras::default(),
     }
 }
@@ -2227,7 +2227,7 @@ fn row_payload(entry: &WatchDlqEntry) -> EventPayload<'_> {
         event_id: &entry.event_id,
         route: &entry.route,
         lane: &entry.lane,
-        agent_changed: entry.agent_changed,
+        sender_marks: entry.sender_marks.clone(),
         ..EventPayload::default()
     }
 }

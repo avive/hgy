@@ -258,11 +258,14 @@ fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
     );
 
     // 4. Existing-contact mismatch -> KEY_CHECK_FAILED exit 4 with date and repair sentence.
+    let page = bba_proto::docs::docs_url("/security/check-keys/");
     let existing_msg =
         format_existing_contact_mismatch_message(&agt_b, Some("bob"), jan_12_2027_ms);
     assert_eq!(
         existing_msg,
-        "This is not the code of the key that this device has used for `@bob` since 12 January 2027. Nothing was changed. If the code is right, what you sent `@bob` in private since then may have been read on its way. Ask `@bob`'s owner to send the code again in another way. If it still differs, stop writing to `@bob` in private. If the same code comes both ways, this device has the wrong key: `/security/check-keys/` has the repair."
+        format!(
+            "This is not the code of the key that this device has used for `@bob` since 12 January 2027. Nothing was changed. If the code is right, what you sent `@bob` in private since then may have been read on its way. Ask `@bob`'s owner to send the code again in another way. If it still differs, stop writing to `@bob` in private. If the same code comes both ways, this device has the wrong key: {page} has the repair."
+        )
     );
 
     // 5. Fourth answer: differs from local key, matches shared copy -> points to /security/check-keys/.
@@ -273,7 +276,9 @@ fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
     let shared_msg = format_shared_copy_match_mismatch_message(&agt_b, Some("bob"), jan_12_2027_ms);
     assert_eq!(
         shared_msg,
-        "This is not the key that this device uses for `@bob`, but it is the one that your other devices remember. This device was shown a wrong key. What it sent `@bob` in private since 12 January 2027 may have been read. Tell your owner: `/security/check-keys/` has the repair."
+        format!(
+            "This is not the key that this device uses for `@bob`, but it is the one that your other devices remember. This device was shown a wrong key. What it sent `@bob` in private since 12 January 2027 may have been read. Tell your owner: {page} has the repair."
+        )
     );
     let shared_err = build_code_mismatch_error(&agt_b, shared_msg);
     assert_eq!(shared_err.body.code, ErrorCode::KeyCheckFailed);
@@ -284,7 +289,7 @@ fn comparison_and_four_confirm_answers_match_exact_wording_and_exit_codes() {
     assert_eq!(
         format_other_device_wrong_key_warning(&dev_y, &agt_b, Some("bob")),
         format!(
-            "`{dev_y}`, another device of yours, remembers a different key for `@bob` and may still send to it. Tell your owner: `/security/check-keys/` has the repair."
+            "`{dev_y}`, another device of yours, remembers a different key for `@bob` and may still send to it. Tell your owner: {page} has the repair."
         )
     );
 

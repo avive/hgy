@@ -69,13 +69,18 @@ impl RefusedSigner {
         }
     }
 
-    /// Put `refused_signer` into the JSON of a text.
-    pub(crate) fn insert_json(self, text: &mut Value) {
-        text["refused_signer"] = json!({
+    /// The value of `refused_signer` in JSON.
+    pub(crate) fn to_json(self) -> Value {
+        json!({
             "agent_id": format_typed_id(IdKind::Agent, self.agent_raw),
             "device_id": format_typed_id(IdKind::Device, self.device_raw),
             "reason": self.reason(),
-        });
+        })
+    }
+
+    /// Put `refused_signer` into the JSON of a text.
+    pub(crate) fn insert_json(self, text: &mut Value) {
+        text["refused_signer"] = self.to_json();
     }
 
     /// The same for a line of `name=value` pairs.

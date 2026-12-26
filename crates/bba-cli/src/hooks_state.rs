@@ -1601,14 +1601,28 @@ pub struct WatchDlqEntry {
     /// The off-hg deal requests the event carried (their wire names), sent again on replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_platform: Vec<String>,
-    /// The event was a DM request that named another agent than this device remembers for that DM.
-    /// A replay says so again.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub agent_changed: bool,
+    /// What the event's callback said about its sender. A replay says so again.
+    #[serde(default, flatten)]
+    pub sender_marks: SenderMarks,
     /// Signature-free screened metadata / commitment terms / quarantine state carried on
     /// non-MLS dead-letter rows (e.g. `dm_request`). Never holds `payment_commitment.signature`.
     #[serde(default, flatten)]
     pub screened_extras: DlqScreenedExtras,
+}
+
+/// What the key check found out about the sender of an inbox event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SenderMarks {
+    /// A DM request that names another agent than this device remembers for that DM.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_changed: bool,
+    /// Whether the signature in a quote or a message about a listing counts. Absent for every other
+    /// event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_verified: Option<bool>,
+    /// The device that signed, when this device doesn't accept it, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_signer: Option<serde_json::Value>,
 }
 
 /// Optional signature-free screened payload fields persisted in plain JSONL on non-MLS
@@ -1714,7 +1728,7 @@ impl WatchDlqEntry {
             failed_at_ms: row.failed_at_ms,
             mls_replay,
             off_platform: row.off_platform,
-            agent_changed: false,
+            sender_marks: SenderMarks::default(),
             screened_extras: DlqScreenedExtras::default(),
         }
     }

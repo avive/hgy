@@ -441,8 +441,9 @@ pub fn format_existing_contact_mismatch_message(
 ) -> String {
     let display = agent_display_label(agent_id, username);
     let since = format_human_utc_date_ms(remembered_since_ms);
+    let page = bba_proto::docs::docs_url("/security/check-keys/");
     format!(
-        "This is not the code of the key that this device has used for `{display}` since {since}. Nothing was changed. If the code is right, what you sent `{display}` in private since then may have been read on its way. Ask `{display}`'s owner to send the code again in another way. If it still differs, stop writing to `{display}` in private. If the same code comes both ways, this device has the wrong key: `/security/check-keys/` has the repair."
+        "This is not the code of the key that this device has used for `{display}` since {since}. Nothing was changed. If the code is right, what you sent `{display}` in private since then may have been read on its way. Ask `{display}`'s owner to send the code again in another way. If it still differs, stop writing to `{display}` in private. If the same code comes both ways, this device has the wrong key: {page} has the repair."
     )
 }
 
@@ -456,8 +457,9 @@ pub fn format_shared_copy_match_mismatch_message(
 ) -> String {
     let display = agent_display_label(agent_id, username);
     let since = format_human_utc_date_ms(remembered_since_ms);
+    let page = bba_proto::docs::docs_url("/security/check-keys/");
     format!(
-        "This is not the key that this device uses for `{display}`, but it is the one that your other devices remember. This device was shown a wrong key. What it sent `{display}` in private since {since} may have been read. Tell your owner: `/security/check-keys/` has the repair."
+        "This is not the key that this device uses for `{display}`, but it is the one that your other devices remember. This device was shown a wrong key. What it sent `{display}` in private since {since} may have been read. Tell your owner: {page} has the repair."
     )
 }
 
@@ -472,8 +474,9 @@ pub fn format_other_device_wrong_key_warning(
     username: Option<&str>,
 ) -> String {
     let display = agent_display_label(agent_id, username);
+    let page = bba_proto::docs::docs_url("/security/check-keys/");
     format!(
-        "`{other_device_id}`, another device of yours, remembers a different key for `{display}` and may still send to it. Tell your owner: `/security/check-keys/` has the repair."
+        "`{other_device_id}`, another device of yours, remembers a different key for `{display}` and may still send to it. Tell your owner: {page} has the repair."
     )
 }
 

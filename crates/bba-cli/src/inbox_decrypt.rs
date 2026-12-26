@@ -7,6 +7,7 @@ use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::hooks_runtime::{apply_post_decrypt_hook, now_unix_ms, resolve_watch_route_name};
+use crate::hooks_state::SenderMarks;
 use crate::inbox_filter::{MatchedMlsMute, mls_ciphertext_fingerprint_hex};
 use crate::key_check::refusal;
 use crate::key_check::signers::{RefusedSigner, SignerCheck, Signers};
@@ -334,6 +335,16 @@ pub struct DecryptedInboxItem {
     pub off_platform: Vec<bba_safety::OffPlatformSignal>,
     /// A DM request that names another agent than this device remembers for that DM.
     pub agent_changed: bool,
+}
+
+impl DecryptedInboxItem {
+    pub(crate) fn sender_marks(&self) -> SenderMarks {
+        SenderMarks {
+            agent_changed: self.agent_changed,
+            sender_verified: self.sender_verified,
+            refused_signer: self.refused_signer.map(RefusedSigner::to_json),
+        }
+    }
 }
 
 /// Result of rendering an `mls_channel` inbox envelope for plain-text output.
