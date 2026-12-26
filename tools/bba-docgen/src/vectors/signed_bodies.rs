@@ -392,9 +392,10 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-to-followers-config-v3" => {
             single::<ConfigureToFollowersStreamDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
+        // The inviter's statement is checked by itself, and the request's signature doesn't cover it.
         "bba-channel-invite-v2" => single::<CreateGroupInviteDto>(
             f.0,
-            &author_signature,
+            &json!({ "author_signature_b64": "", "sender_proof_signature_b64": "" }),
             &group_target_context(f)?,
             label,
         )?,
