@@ -790,10 +790,12 @@ async fn execute_mls_payload_send_inner(
             session.register_dm_channel_mapping(channel_id, dm_id);
         }
         session.use_dm_target(pass, target).await?;
-        session.settle_staged_removal(&mut ctx, channel_id).await?;
+        let next_read_cmd = next_read_command_for_target(target);
+        session
+            .settle_staged_removal(&mut ctx, channel_id, &next_read_cmd)
+            .await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
 
-        let next_read_cmd = next_read_command_for_target(target);
         let preflight = BundleWritePreflight {
             next_read_cmd: next_read_cmd.clone(),
             since_read_cmd_prefix: since_read_command_prefix_for_target(target),

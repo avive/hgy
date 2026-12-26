@@ -1346,6 +1346,7 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             clock_step_withheld: false,
             off_platform: Vec::new(),
             mls_replay: None,
+            agent_changed: false,
             screened_extras: DlqScreenedExtras::default(),
             error: "seed".to_string(),
             failed_at_ms: far_seed_ts,

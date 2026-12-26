@@ -1143,6 +1143,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             json!(item.needs_reply_reason.as_str()),
         );
         obj.insert("next_command".into(), json!(item.next_command));
+        if report.changed_dms.contains(&item.id) {
+            obj.insert("key_check".into(), refusal::agent_changed_json());
+        }
         if let Some(ref name) = item.name_raw {
             obj.insert(
                 "name".into(),

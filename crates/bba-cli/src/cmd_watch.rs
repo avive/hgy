@@ -466,7 +466,7 @@ fn dlq_entry_for_item(
     } else {
         crate::hooks_state::DlqRowBody::Text(sealed.to_string())
     };
-    let entry = WatchDlqEntry::callback_failure(crate::hooks_state::CallbackFailureRow {
+    let mut entry = WatchDlqEntry::callback_failure(crate::hooks_state::CallbackFailureRow {
         server_url: normalize_origin_key(server_url),
         agent_id: agent_id.to_string(),
         device_id: device_id.to_string(),
@@ -485,6 +485,7 @@ fn dlq_entry_for_item(
         error: err,
         failed_at_ms,
     });
+    entry.agent_changed = dec.agent_changed;
     if !is_sealed_mls && let Some(ref screened) = dec.screened {
         entry.with_screened(screened)
     } else {
@@ -542,6 +543,7 @@ fn dlq_entry_for_suppressed_recovery_fallback(
         failed_at_ms: save_now_ms,
         mls_replay: None,
         off_platform: Vec::new(),
+        agent_changed: false,
         screened_extras: crate::hooks_state::DlqScreenedExtras::default(),
     }
 }
@@ -2225,6 +2227,7 @@ fn row_payload(entry: &WatchDlqEntry) -> EventPayload<'_> {
         event_id: &entry.event_id,
         route: &entry.route,
         lane: &entry.lane,
+        agent_changed: entry.agent_changed,
         ..EventPayload::default()
     }
 }

@@ -195,6 +195,7 @@ pub(super) async fn collect_join_request_commitments(
                             created_at_ms: req.created_at_ms,
                             same_nonce_as: Vec::new(),
                             payment_commitment: pc,
+                            request_of: None,
                         });
                     }
                 }

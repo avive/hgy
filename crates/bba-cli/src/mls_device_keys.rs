@@ -383,6 +383,16 @@ impl MlsSession {
             .collect()
     }
 
+    /// Make the next check of a DM of these two agents ask the server again. The keys and the verdicts
+    /// stay until then: a commit that is read in between needs them.
+    pub(crate) fn ask_again_about(&mut self, agents: [u64; 2]) {
+        for agent in agents {
+            self.fetched_agents.remove(&agent);
+        }
+        self.answered_devices
+            .retain(|leaf| !agents.contains(&leaf.0));
+    }
+
     /// The verdict on each leaf of a DM of these two agents, before a send into it. It rests on an
     /// answer from this run, so a device that has got its certificate meanwhile is accepted. Another
     /// Root key than the remembered one is an error.

@@ -10,6 +10,7 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::dm_places::remember_shown_request;
 use crate::hooks_state::write_atomic_private_file;
 use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json};
 use crate::keystore::LocalKeystoreState;
@@ -640,6 +641,7 @@ pub(crate) async fn cmd_export(
                                             .await
                                         {
                                             Ok(dec) => {
+                                                remember_shown_request(&mut ctx, &sealed).await;
                                                 let mut row = decrypted_item_to_inbox_json(
                                                     &dec, &sealed, opts,
                                                 );

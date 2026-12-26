@@ -1157,6 +1157,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         failed_at_ms: base_now,
         mls_replay: None,
         off_platform: Vec::new(),
+        agent_changed: false,
         screened_extras: Default::default(),
     };
     let rec_live = bba_cli::hooks_state::WatchDlqEntry {
@@ -1179,6 +1180,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         failed_at_ms: base_now,
         mls_replay: None,
         off_platform: Vec::new(),
+        agent_changed: false,
         screened_extras: Default::default(),
     };
     let rec_expired = bba_cli::hooks_state::WatchDlqEntry {
@@ -1214,6 +1216,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             failed_at_ms: base_now,
             mls_replay: None,
             off_platform: Vec::new(),
+            agent_changed: false,
             screened_extras: Default::default(),
         })
         .expect("ser cb"),
@@ -1236,6 +1239,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             failed_at_ms: base_now,
             mls_replay: None,
             off_platform: Vec::new(),
+            agent_changed: false,
             screened_extras: Default::default(),
         })
         .expect("ser rec_live"),
@@ -1258,6 +1262,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             failed_at_ms: base_now,
             mls_replay: None,
             off_platform: Vec::new(),
+            agent_changed: false,
             screened_extras: Default::default(),
         })
         .expect("ser rec_exp"),
@@ -1357,6 +1362,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 failed_at_ms: now_real_ms,
                 mls_replay: None,
                 off_platform: Vec::new(),
+                agent_changed: false,
                 screened_extras: Default::default(),
             })
             .expect("ser cb sub"),
@@ -1379,6 +1385,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 failed_at_ms: now_real_ms,
                 mls_replay: None,
                 off_platform: Vec::new(),
+                agent_changed: false,
                 screened_extras: Default::default(),
             })
             .expect("ser rec live sub"),
@@ -1401,6 +1408,7 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 failed_at_ms: now_real_ms.saturating_sub(60_000),
                 mls_replay: None,
                 off_platform: Vec::new(),
+                agent_changed: false,
                 screened_extras: Default::default(),
             })
             .expect("ser rec exp sub"),
@@ -1871,6 +1879,7 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
             failed_at_ms: now_ms.saturating_sub(60_000),
             mls_replay: None,
             off_platform: Vec::new(),
+            agent_changed: false,
             screened_extras: Default::default(),
         };
         fs::write(

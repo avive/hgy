@@ -1813,6 +1813,7 @@ async fn watch_deliver_once_after_processing_delay_and_no_expired_redisplay()
         failed_at_ms: expired_at.saturating_sub(1_000),
         mls_replay: None,
         off_platform: Vec::new(),
+        agent_changed: false,
         screened_extras: Default::default(),
     };
     write_mode(

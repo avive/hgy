@@ -33,8 +33,9 @@ impl MlsSession {
     /// Get the group of a DM ready for a text, and return it as it is then. Another group comes back
     /// unchanged.
     ///
-    /// On a device with a state bundle, a removal or an add starts an epoch that has to be packed.
-    /// The caller checks that before it seals anything.
+    /// On a device with a state bundle, a removal or an add starts an epoch that has to be packed. A
+    /// removal ends the send with that error. After an add, the caller checks it before it seals
+    /// anything.
     pub(crate) async fn dm_ready_to_send(
         &mut self,
         ctx: &mut Ctx<'_>,
@@ -53,6 +54,10 @@ impl MlsSession {
                 Some(Obstacle::Revoked(leaf)) => {
                     self.commit_remove_device(ctx, channel_id, &mut group, leaf)
                         .await?;
+                    // With a state bundle, the next commit waits until this one is packed.
+                    let dm_id = format_typed_id(IdKind::Dm, dm.dm_id);
+                    let next_read_cmd = format!("hgy dm read {dm_id} --unread");
+                    self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
                     group = self.stored_group(channel_id)?;
                 }
                 Some(Obstacle::PeerMissing) => {
@@ -86,11 +91,26 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<MlsGroup, CliError> {
+        self.follow_ended_epoch(ctx, channel_id).await?;
+        let group = self.stored_group(channel_id)?;
+        self.dm_ready_to_send(ctx, channel_id, group).await
+    }
+
+    /// Follow the group after the server refused a message or a commit for an epoch that has ended.
+    /// The other agent's devices may have changed with it, so in a DM the device lists that this
+    /// command has read count no longer.
+    pub(crate) async fn follow_ended_epoch(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<(), CliError> {
+        if let Some(dm) = self.dm_of(channel_id) {
+            self.ask_again_about([self.self_agent_raw, dm.peer]);
+        }
         let _ = self
             .catch_up_commits(ctx, channel_id, CatchUpOptions::default())
             .await?;
-        let group = self.stored_group(channel_id)?;
-        self.dm_ready_to_send(ctx, channel_id, group).await
+        Ok(())
     }
 
     async fn next_obstacle(

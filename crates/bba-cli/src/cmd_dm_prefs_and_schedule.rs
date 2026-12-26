@@ -427,8 +427,10 @@ pub(crate) async fn cmd_dm_schedule(
     let channel_raw = parse_typed_id(IdKind::Channel, &channel_id)?;
 
     session.register_dm_channel_mapping(&channel_id, &dm_id);
-    session.settle_staged_removal(&mut ctx, &channel_id).await?;
     let next_read_cmd = format!("hgy dm read {dm_id} --unread");
+    session
+        .settle_staged_removal(&mut ctx, &channel_id, &next_read_cmd)
+        .await?;
     let preflight = BundleWritePreflight {
         next_read_cmd: next_read_cmd.clone(),
         since_read_cmd_prefix: format!("hgy dm read {dm_id} --since"),

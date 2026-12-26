@@ -21,6 +21,8 @@ use crate::CmdArgRef::*;
 use crate::cli_app::{GlobalOpts, bad_input, keystore_err, next_str, unexpected_arg_err};
 use crate::client::CliError;
 use crate::ctx::Ctx;
+use crate::dm_places::remember_shown_dms;
+use crate::key_check::places::ShownDm;
 use crate::limit::{LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_payload_codec::RenderedPaymentCommitment;
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
@@ -44,6 +46,8 @@ pub(super) struct CandidateCommitment {
     pub created_at_ms: u64,
     pub same_nonce_as: Vec<String>,
     pub payment_commitment: RenderedPaymentCommitment,
+    /// The DM whose request this is, to remember when the item is shown.
+    pub request_of: Option<ShownDm>,
 }
 
 /// Distinguishes a transient self-profile lookup failure (`LookupFailed` ->
@@ -219,13 +223,19 @@ async fn cmd_commitments_list(
         .await?;
     }
 
+    render::select_commitments(&mut state, limit);
+    let shown = state
+        .candidates
+        .iter()
+        .filter_map(|c| c.request_of)
+        .collect();
+    remember_shown_dms(&mut ctx, shown).await;
     drop(ctx);
-    render::finalize_and_print_commitments(
+    render::print_commitments(
         opts,
-        state,
+        &state,
         sent,
         canonical_group_filter.is_some(),
         dm_filter.is_some(),
-        limit,
     )
 }

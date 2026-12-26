@@ -5,9 +5,12 @@
 //!   So the session looks it up in what this device remembers, and the rule holds under every
 //!   command.
 //! - A command that is about to use a DM's group goes through [`MlsSession::use_dm`], and stops when
-//!   the DM can't be compared. One that only shows DMs, or has already sent its request, goes
-//!   through [`changed_dms`]. That holds for every place that shows a request, so an accept compares
-//!   with the agent that was shown first.
+//!   the DM can't be compared. One that shows every DM it reads, or has already sent its request,
+//!   goes through [`changed_dms`].
+//! - A command that may leave a request out only compares it, with [`compare_dms`] or
+//!   [`is_changed_request`]. Once it is shown, [`remember_shown_dms`] or [`remember_shown_request`]
+//!   remembers it. An accept skips its first read for a remembered request, so one that nobody saw
+//!   must not count.
 //!
 //! The rule itself is in [`crate::key_check::places`].
 
@@ -21,7 +24,7 @@ use crate::key_check::places::{
 use crate::key_check::refusal;
 use crate::keystore_err;
 use crate::mls_chat::MlsChatTarget;
-use crate::mls_state::{RememberedKeysStore, StoredKeys};
+use crate::mls_state::{RememberedKeysFileV1, RememberedKeysStore, StoredKeys};
 use crate::mls_sync::MlsSession;
 use bba_crypto::MlsDeviceBindingCredential;
 use bba_proto::{
@@ -177,21 +180,28 @@ async fn remember_in(
     shown: Vec<ShownDm>,
 ) -> Result<Vec<PlaceConflict>, CliError> {
     run_blocking("remember DMs", move || {
-        let now_ms = crate::hooks_runtime::now_unix_ms();
-        let conflicts = store.update(|memory| {
-            let mut changed = false;
-            let mut conflicts = Vec::new();
-            for shown in &shown {
-                match remember_dm(memory, own, shown, now_ms) {
-                    Ok(learned) => changed |= learned,
-                    Err(conflict) => conflicts.push(conflict),
-                }
-            }
-            (conflicts, changed)
-        })?;
-        Ok(conflicts)
+        Ok(store.update(|memory| remember_each(memory, own, &shown))?)
     })
     .await
+}
+
+/// Compare each DM with `memory` and add the ones that fit. The others come back, and whether the
+/// memory changed.
+fn remember_each(
+    memory: &mut RememberedKeysFileV1,
+    own: u64,
+    shown: &[ShownDm],
+) -> (Vec<PlaceConflict>, bool) {
+    let now_ms = crate::hooks_runtime::now_unix_ms();
+    let mut changed = false;
+    let mut conflicts = Vec::new();
+    for shown in shown {
+        match remember_dm(memory, own, shown, now_ms) {
+            Ok(learned) => changed |= learned,
+            Err(conflict) => conflicts.push(conflict),
+        }
+    }
+    (conflicts, changed)
 }
 
 /// The DMs of an answer that don't fit what this device remembers. The others are remembered.
@@ -203,16 +213,29 @@ pub(crate) async fn changed_dms(ctx: &mut Ctx<'_>, shown: Vec<ShownDm>) -> Vec<P
     if shown.is_empty() {
         return Vec::new();
     }
-    match remember_dms(ctx, shown).await {
-        Ok(conflicts) => conflicts,
-        Err(err) => {
-            crate::cli_eprintln!(
-                "warning: this device could neither compare nor remember the agents of these DMs: {}",
-                err.body.message
-            );
-            Vec::new()
-        }
-    }
+    let compared = remember_dms(ctx, shown).await;
+    conflicts_or_warning(compared)
+}
+
+fn conflicts_or_warning(compared: Result<Vec<PlaceConflict>, CliError>) -> Vec<PlaceConflict> {
+    compared.unwrap_or_else(|err| {
+        crate::cli_eprintln!(
+            "warning: this device could neither compare nor remember the agents of these DMs: {}",
+            err.body.message
+        );
+        Vec::new()
+    })
+}
+
+/// [`changed_dms`] for a command that shows only some of the DMs it reads: nothing is remembered.
+pub(crate) async fn compare_dms(ctx: &mut Ctx<'_>, shown: Vec<ShownDm>) -> Vec<PlaceConflict> {
+    let compared = compare(ctx, shown).await;
+    conflicts_or_warning(compared)
+}
+
+/// Remember the DMs that a command shows, once it has compared them and knows which ones it shows.
+pub(crate) async fn remember_shown_dms(ctx: &mut Ctx<'_>, shown: Vec<ShownDm>) {
+    changed_dms(ctx, shown).await;
 }
 
 /// [`changed_dms`] for a command that makes no local state. A device that remembers nothing yet stays
@@ -227,11 +250,20 @@ pub(crate) async fn changed_dms_when_remembering(
     changed_dms(ctx, shown).await
 }
 
-/// Whether an inbox item is a DM request that names another agent than this device remembers for that
-/// DM. A request that is shown for the first time is remembered.
+/// Whether an inbox item is a DM request that names another agent than this device remembers for
+/// that DM. Nothing is remembered: a mute or a setting can still hold the item back. When it can't
+/// be compared, [`remember_shown_request`] prints the warning.
 pub(crate) async fn is_changed_request(ctx: &mut Ctx<'_>, item: &SealedInboxItemDto) -> bool {
     let shown = shown_request(item).into_iter().collect();
-    !changed_dms(ctx, shown).await.is_empty()
+    let compared = compare(ctx, shown).await;
+    compared.is_ok_and(|conflicts| !conflicts.is_empty())
+}
+
+/// [`remember_shown_dms`] for an inbox item that is printed, given to a callback or written to a
+/// file. Another item than a DM request passes.
+pub(crate) async fn remember_shown_request(ctx: &mut Ctx<'_>, item: &SealedInboxItemDto) {
+    let shown = shown_request(item).into_iter().collect();
+    remember_shown_dms(ctx, shown).await;
 }
 
 /// [`changed_dms`] as an error, for a command that got `view` as its answer. `asked` is the agent
@@ -310,6 +342,27 @@ async fn remember_dms(
 ) -> Result<Vec<PlaceConflict>, CliError> {
     let own = own_agent(ctx)?;
     remember_in(ctx.remembered_keys().await?, own, shown).await
+}
+
+/// The DMs that don't fit what this device remembers. The file isn't written, and not made when
+/// there is none.
+async fn compare(ctx: &mut Ctx<'_>, shown: Vec<ShownDm>) -> Result<Vec<PlaceConflict>, CliError> {
+    if shown.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = own_agent(ctx)?;
+    let store = ctx.existing_remembered_keys().await?;
+    run_blocking("compare DMs", move || {
+        let known = store.map(|store| store.read()).transpose()?;
+        let Some(StoredKeys::Ours(mut memory)) = known else {
+            let others = shown
+                .into_iter()
+                .filter(|dm| peer_of(own, dm.agents).is_none());
+            return Ok(others.map(PlaceConflict::NotOurs).collect());
+        };
+        Ok(remember_each(&mut memory, own, &shown).0)
+    })
+    .await
 }
 
 fn own_agent(ctx: &Ctx<'_>) -> Result<u64, CliError> {

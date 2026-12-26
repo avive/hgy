@@ -8221,6 +8221,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d))
                     .map(str::to_string);
             }
+            crate::dm_places::remember_shown_request(&mut ctx, item).await;
             decoded_views.push((eff_deadline, view));
             visible_text_items.push((
                 eff_deadline,

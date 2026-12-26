@@ -1601,6 +1601,10 @@ pub struct WatchDlqEntry {
     /// The off-hg deal requests the event carried (their wire names), sent again on replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_platform: Vec<String>,
+    /// The event was a DM request that named another agent than this device remembers for that DM.
+    /// A replay says so again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_changed: bool,
     /// Signature-free screened metadata / commitment terms / quarantine state carried on
     /// non-MLS dead-letter rows (e.g. `dm_request`). Never holds `payment_commitment.signature`.
     #[serde(default, flatten)]
@@ -1710,6 +1714,7 @@ impl WatchDlqEntry {
             failed_at_ms: row.failed_at_ms,
             mls_replay,
             off_platform: row.off_platform,
+            agent_changed: false,
             screened_extras: DlqScreenedExtras::default(),
         }
     }

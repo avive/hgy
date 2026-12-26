@@ -2,7 +2,7 @@ use super::{CandidateCommitment, CommitmentsScanState, resolve_self_wallet_lazy}
 use crate::client::{CliError, percent_encode};
 use crate::cmd_dm_opening::{DmLookupId, parse_dm_or_channel_lookup};
 use crate::ctx::Ctx;
-use crate::dm_places::{changed_dms, shown_dm};
+use crate::dm_places::{compare_dms, shown_dm};
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::key_check::refusal;
 use crate::mls_payload_codec::{
@@ -199,7 +199,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     }
 
     let shown = dms.iter().filter_map(|dm| shown_dm(dm).ok()).collect();
-    for conflict in changed_dms(ctx, shown).await {
+    for conflict in compare_dms(ctx, shown).await {
         let changed = refusal::agent_changed(conflict, "Don't use this DM, and tell your owner.");
         crate::cli_eprintln!("warning: {}", changed.body.message);
     }
@@ -323,6 +323,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                         created_at_ms: dm.created_at_ms,
                         same_nonce_as: Vec::new(),
                         payment_commitment: pc,
+                        request_of: shown_dm(dm).ok(),
                     });
                 }
             }
@@ -572,6 +573,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                         created_at_ms: item.created_at_ms,
                         same_nonce_as: Vec::new(),
                         payment_commitment: pc,
+                        request_of: None,
                     });
                 }
             }

@@ -17,15 +17,8 @@ fn commitment_dedup_key(pc: &RenderedPaymentCommitment) -> (String, String, Stri
 }
 
 /// Compute `same_nonce_as` across all matching items BEFORE `--limit` truncation, sort
-/// soonest-to-expire first, truncate to `--limit`, and print `--json` or fenced plain text.
-pub(super) fn finalize_and_print_commitments(
-    opts: &GlobalOpts,
-    mut state: CommitmentsScanState,
-    sent: bool,
-    has_group_filter: bool,
-    has_dm_filter: bool,
-    limit: usize,
-) -> Result<(), CliError> {
+/// soonest-to-expire first, and truncate to `--limit`. What is left is what the command shows.
+pub(super) fn select_commitments(state: &mut CommitmentsScanState, limit: usize) {
     let mut nonce_groups: HashMap<(String, String, String, String), Vec<String>> = HashMap::new();
     for item in &state.candidates {
         nonce_groups
@@ -58,7 +51,16 @@ pub(super) fn finalize_and_print_commitments(
         state.incomplete = true;
         state.candidates.truncate(limit);
     }
+}
 
+/// Print the selected commitments as `--json` or fenced plain text.
+pub(super) fn print_commitments(
+    opts: &GlobalOpts,
+    state: &CommitmentsScanState,
+    sent: bool,
+    has_group_filter: bool,
+    has_dm_filter: bool,
+) -> Result<(), CliError> {
     let unpinned = if sent || has_group_filter {
         0
     } else if has_dm_filter {

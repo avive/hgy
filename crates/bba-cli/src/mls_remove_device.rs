@@ -7,7 +7,7 @@ use crate::group_statements::stage_member_remove_or_update_commit;
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
-    CatchUpOptions, MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions,
+    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions,
     bundle_epoch_conflict_error, is_commit_cas_conflict, is_definitive_non_cas_commit_refusal,
 };
 use bba_crypto::{MlsGroup, sha384};
@@ -93,25 +93,51 @@ impl MlsSession {
         if self.has_pending_commit(channel_id) {
             return Err(refused);
         }
-        let _ = self
-            .catch_up_commits(ctx, channel_id, CatchUpOptions::default())
-            .await?;
-        Ok(())
+        self.follow_ended_epoch(ctx, channel_id).await
     }
 
     /// Before a send: settle a staged removal whose answer was lost, and send it again when the
     /// server doesn't have it. Until then a text would still be sealed to who is being removed. A
     /// staged add is left as it is: a text at the current epoch reveals nothing to a new member.
+    ///
+    /// A state bundle can be an older copy, and only the copy that holds the device's state generation
+    /// may change a group. So a device with a bundle first looks whether the server has the commit,
+    /// which needs no claim, and claims the generation before it sends the commit again. A refused
+    /// claim is the error, and leaves the commit staged.
     pub(crate) async fn settle_staged_removal(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
+        next_read_cmd: &str,
     ) -> Result<(), CliError> {
         if !self.has_unsettled_removal_commit(channel_id) {
             return Ok(());
         }
+        if self.is_bundle_managed()? {
+            self.reconcile_staged_removal(ctx, channel_id, PendingCommitReconcileMode::ObserveOnly)
+                .await?;
+            if !self.has_unsettled_removal_commit(channel_id) {
+                return Ok(());
+            }
+            self.claim_device_state_generation_for_write(ctx, Some(channel_id), next_read_cmd)
+                .await?;
+        }
+        self.reconcile_staged_removal(
+            ctx,
+            channel_id,
+            PendingCommitReconcileMode::ReplayIfUndecided,
+        )
+        .await
+    }
+
+    async fn reconcile_staged_removal(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        mode: PendingCommitReconcileMode,
+    ) -> Result<(), CliError> {
         let options = PendingCommitReconcileOptions {
-            mode: PendingCommitReconcileMode::ReplayIfUndecided,
+            mode,
             ..PendingCommitReconcileOptions::default()
         };
         match self

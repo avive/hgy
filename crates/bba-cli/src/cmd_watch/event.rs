@@ -11,6 +11,7 @@ use super::{
     wait_for_stop_flag,
 };
 use crate::client::{CliError, HTTP_DATE_TRUNCATION_SLACK_MS};
+use crate::dm_places::remember_shown_request;
 use crate::hooks_config::WatchRouteConfig;
 use crate::hooks_runtime::{
     WatchDlqAppendOutcome, WatchDlqEntry, dispatch_watch_route, now_unix_ms,
@@ -943,6 +944,9 @@ impl WatchRun<'_> {
             unopened: opened.unopened,
             is_set_aside,
         };
+        // A row in the dead-letter file counts as shown: a replay hands the request over, and the
+        // row doesn't name its DM.
+        remember_shown_request(&mut self.ctx, item).await;
         match route_cfg {
             Some(route_cfg) => self.call_route(delivery, row, route_cfg, claim).await,
             None => self.print_unrouted(delivery, row).await,
