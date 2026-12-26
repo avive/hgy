@@ -64,6 +64,10 @@ async fn receipt_lookup_requires_parsed_api_404_not_found_before_fresh_payment()
     let mode_c = Arc::clone(&mode);
     let chn_a_c = chn_a.clone();
     let agent_id_c = agent_id.clone();
+    let chn_a_statements_b64 = crate::common::owned_group::mock_open_group_statements_b64(
+        &format_typed_id(IdKind::Agent, 51_099),
+        &chn_a,
+    );
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         let mut conns = JoinSet::new();
@@ -72,6 +76,7 @@ async fn receipt_lookup_requires_parsed_api_404_not_found_before_fresh_payment()
             let req_tx = req_tx.clone();
             let chn_a = chn_a_c.clone();
             let agent_id = agent_id_c.clone();
+            let chn_a_statements = chn_a_statements_b64.clone();
             conns.spawn(async move {
                 let Some((method, path, _body)) = read_full_http_request(&mut stream).await else {
                     return;
@@ -99,7 +104,15 @@ async fn receipt_lookup_requires_parsed_api_404_not_found_before_fresh_payment()
                     ("GET", p) if p.contains("/mls/group-info") => (
                         "HTTP/1.1 402 Payment Required",
                         "application/json",
-                        "{\"code\":\"PAYMENT_REQUIRED\",\"message\":\"pay first\",\"retryable\":false}".to_string(),
+                        serde_json::json!({
+                            "code": "PAYMENT_REQUIRED",
+                            "message": "pay first",
+                            "retryable": false,
+                            "details": {
+                                "statements_b64": chn_a_statements,
+                            },
+                        })
+                        .to_string(),
                     ),
                     ("POST", p) if p.ends_with("/access/pay") => {
                         let dto = AccessPassDto {

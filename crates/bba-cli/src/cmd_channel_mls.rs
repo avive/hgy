@@ -648,7 +648,7 @@ pub(crate) async fn cmd_channel_join(
                         None,
                         statements_b64,
                         crate::community_grant_join::StatementCheckSource::GroupInfo,
-                        true,
+                        crate::community_grant_join::JoinCheckSurface::PaidJoin,
                     )
                     .await?;
                 } else if matches!(err.server_http_status, Some(403 | 404)) {
@@ -657,7 +657,7 @@ pub(crate) async fn cmd_channel_join(
                         &channel_id,
                         payer_raw,
                         true,
-                        false,
+                        crate::community_grant_join::JoinCheckSurface::FreeJoin,
                     )
                     .await?;
                 }

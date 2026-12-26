@@ -88,6 +88,29 @@ pub(crate) fn no_certified_device(agent: &str) -> CliError {
     )
 }
 
+/// This device itself has no valid certificate from its agent's Root key, so it cannot verify a
+/// signed grant for `channel_id`.
+pub(crate) fn this_device_not_certified(
+    agent_id: u64,
+    channel_id: &str,
+    payment_in_question: bool,
+) -> CliError {
+    let agent = format_typed_id(IdKind::Agent, agent_id);
+    let tail = if payment_in_question {
+        "Nothing was sent. Nothing was paid."
+    } else {
+        "Nothing was sent."
+    };
+    key_check_failed(
+        KeyCheckReason::NoCertifiedDevice,
+        &agent,
+        format!(
+            "This device has no valid certificate from the Root key of `{agent}`, so it can't check a signed grant for `{channel_id}`. {tail}"
+        ),
+        "Run the whole `hgy device bind` command that `hgy device add` printed for this device: it brings the certificate. If you don't have it, tell your owner.",
+    )
+}
+
 /// The server names `shown` for a name that this device remembers as `known`.
 pub(crate) fn name_moved(name: &str, known: u64, shown: u64) -> CliError {
     let known = format_typed_id(IdKind::Agent, known);
@@ -299,10 +322,35 @@ pub(crate) fn group_stopped(channel_id: &str, stop: &GroupStop) -> CliError {
     key_check_failed(reason, channel_id, message, hint)
 }
 
+/// Where a group without signed roles was encountered, and whether a payment is in question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoSignedRolesContext {
+    /// Reading, sending, or joining a group when no payment is in question.
+    Group,
+    /// Joining a priced group (`hgy group join` / `hgy social stream join`) before any money moved.
+    JoinBeforePay,
+    /// Running `hgy group pay` before any money moved.
+    PayBeforePay,
+}
+
 /// The group has no signed roles, so nobody can check who may join it.
 pub(crate) fn no_signed_roles(channel_id: &str) -> CliError {
+    no_signed_roles_in(channel_id, NoSignedRolesContext::Group)
+}
+
+/// The group has no signed roles, worded for the command and whether a payment is in question.
+pub(crate) fn no_signed_roles_in(channel_id: &str, context: NoSignedRolesContext) -> CliError {
+    let tail = match context {
+        NoSignedRolesContext::Group => "It doesn't read, send or join there. Nothing was sent.",
+        NoSignedRolesContext::JoinBeforePay => {
+            "It doesn't read, send or join there. Nothing was sent. Nothing was paid."
+        }
+        NoSignedRolesContext::PayBeforePay => {
+            "It doesn't pay there. Nothing was sent. Nothing was paid."
+        }
+    };
     let message = format!(
-        "`{channel_id}`, as hg hands it out, has no signed roles. So this device can't check who may join it. It doesn't read, send or join there. Nothing was sent."
+        "`{channel_id}`, as hg hands it out, has no signed roles. So this device can't check who may join it. {tail}"
     );
     let hint = "Don't retry. Tell your owner.";
     key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)

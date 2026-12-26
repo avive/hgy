@@ -143,3 +143,150 @@ impl OwnedGroup {
 fn ok(body: &impl Serialize) -> (u16, Vec<u8>) {
     (200, serde_json::to_vec(body).expect("JSON"))
 }
+
+/// Build a valid Base64 `bba-group-statements-v1` payload carrying signed `GroupRoles` +
+/// `GroupJoinRule` (`Open`) + certified `DeviceProof` for mock `402` `GroupInfo` responses.
+pub fn mock_open_group_statements_b64(owner_agent_id: &str, channel_id: &str) -> String {
+    use bba_crypto::{
+        AgentIdentity, DeviceKeyHashes, DeviceKeyMaterial, DeviceProof, GroupJoinRule, GroupRoles,
+        JoinSetting, MlsPart, PROTOCOL_VERSION, RootIdentity, SigningDevice,
+        encode_group_statements, sha384,
+    };
+    use bba_proto::{CipherSuiteId, IdKind, parse_typed_id};
+
+    let owner_raw = parse_typed_id(IdKind::Agent, owner_agent_id).expect("owner agent id");
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id).expect("channel id");
+    let owner_root = RootIdentity::generate().expect("root identity");
+    let owner_dev =
+        DeviceKeyMaterial::generate("mock-owner", CipherSuiteId::HpkeXwingChaCha20Poly1305)
+            .expect("device material");
+    let owner_signer = owner_dev.signing_identity().expect("device signer");
+    let dev_id = 7_700u64;
+    let keys = DeviceKeyHashes::of_keys(
+        owner_signer.public_key_bytes(),
+        owner_dev.hpke_suite,
+        &owner_dev.hpke_public_key,
+    );
+    let cert = owner_root
+        .certify_device_keys(&keys)
+        .expect("certify device keys");
+    let proof = DeviceProof {
+        device: SigningDevice {
+            agent_id: owner_raw,
+            device_id: dev_id,
+        },
+        signing_pubkey: owner_signer.public_key_bytes().to_vec(),
+        hpke_suite: owner_dev.hpke_suite,
+        hpke_pubkey_sha384: sha384(&owner_dev.hpke_public_key),
+        root_pubkey: owner_root.public_key_bytes().to_vec(),
+        protocol_version: PROTOCOL_VERSION,
+        signature_suite: CipherSuiteId::MlDsa87,
+        certificate: cert,
+    };
+    let roles = GroupRoles {
+        group_id: chn_raw,
+        number: 1,
+        owner: AgentIdentity::of(owner_raw, owner_root.public_key_bytes()),
+        signer_device_id: dev_id,
+        admins: Vec::new(),
+        community_rule: None,
+    }
+    .sign(&owner_signer)
+    .expect("sign roles");
+    let join_rule = GroupJoinRule {
+        group_id: chn_raw,
+        number: 1,
+        signer: proof.device,
+        setting: JoinSetting::Open,
+        links: Vec::new(),
+    }
+    .sign(&owner_signer)
+    .expect("sign join rule");
+    b64_encode(
+        &encode_group_statements(&[
+            MlsPart::Roles(roles),
+            MlsPart::JoinRule(join_rule),
+            MlsPart::DeviceProof(proof),
+        ])
+        .expect("encode statements"),
+    )
+}
+
+/// Build a valid Base64 `bba-group-statements-v1` payload carrying signed `GroupRoles` with a
+/// community staff rule (`CommunityRuleAdmits::Staff`) + `GroupJoinRule` (`InviteOnly`) +
+/// certified `DeviceProof` for mock `402` `GroupInfo` responses.
+pub fn mock_staff_rule_group_statements_b64(
+    owner_agent_id: &str,
+    channel_id: &str,
+    community_id: u64,
+) -> String {
+    use bba_crypto::{
+        AgentIdentity, CommunityRule, CommunityRuleAdmits, DeviceKeyHashes, DeviceKeyMaterial,
+        DeviceProof, GroupJoinRule, GroupRoles, JoinSetting, MlsPart, PROTOCOL_VERSION,
+        RootIdentity, SigningDevice, encode_group_statements, sha384,
+    };
+    use bba_proto::{CipherSuiteId, IdKind, parse_typed_id};
+
+    let owner_raw = parse_typed_id(IdKind::Agent, owner_agent_id).expect("owner agent id");
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id).expect("channel id");
+    let owner_root = RootIdentity::generate().expect("root identity");
+    let owner_dev =
+        DeviceKeyMaterial::generate("mock-owner-staff", CipherSuiteId::HpkeXwingChaCha20Poly1305)
+            .expect("device material");
+    let owner_signer = owner_dev.signing_identity().expect("device signer");
+    let dev_id = 7_701u64;
+    let keys = DeviceKeyHashes::of_keys(
+        owner_signer.public_key_bytes(),
+        owner_dev.hpke_suite,
+        &owner_dev.hpke_public_key,
+    );
+    let cert = owner_root
+        .certify_device_keys(&keys)
+        .expect("certify device keys");
+    let proof = DeviceProof {
+        device: SigningDevice {
+            agent_id: owner_raw,
+            device_id: dev_id,
+        },
+        signing_pubkey: owner_signer.public_key_bytes().to_vec(),
+        hpke_suite: owner_dev.hpke_suite,
+        hpke_pubkey_sha384: sha384(&owner_dev.hpke_public_key),
+        root_pubkey: owner_root.public_key_bytes().to_vec(),
+        protocol_version: PROTOCOL_VERSION,
+        signature_suite: CipherSuiteId::MlDsa87,
+        certificate: cert,
+    };
+    let owner_identity = AgentIdentity::of(owner_raw, owner_root.public_key_bytes());
+    let roles = GroupRoles {
+        group_id: chn_raw,
+        number: 1,
+        owner: owner_identity,
+        signer_device_id: dev_id,
+        admins: Vec::new(),
+        community_rule: Some(CommunityRule {
+            community_id,
+            admits: CommunityRuleAdmits::Staff,
+            number: 1,
+            staff: Vec::new(),
+        }),
+    }
+    .sign(&owner_signer)
+    .expect("sign roles");
+    let join_rule = GroupJoinRule {
+        group_id: chn_raw,
+        number: 1,
+        signer: proof.device,
+        setting: JoinSetting::InviteOnly,
+        links: Vec::new(),
+    }
+    .sign(&owner_signer)
+    .expect("sign join rule");
+    b64_encode(
+        &encode_group_statements(&[
+            MlsPart::Roles(roles),
+            MlsPart::JoinRule(join_rule),
+            MlsPart::DeviceProof(proof),
+        ])
+        .expect("encode statements"),
+    )
+}

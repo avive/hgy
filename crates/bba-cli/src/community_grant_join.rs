@@ -6,6 +6,7 @@ use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements, local_device_proof};
+use crate::key_check::refusal::{self, NoSignedRolesContext};
 use crate::mls_sync::MAX_GROUP_INFO_RESPONSE_BYTES;
 use bba_crypto::{
     CommunityRule, CommunityRuleAdmits, DeviceProof, GroupRoles, JoinSetting, MlsPart,
@@ -67,6 +68,7 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
     member_devices: &[(u64, u64)],
     invite_token: Option<&str>,
     in_force: &GroupStatementsInForce,
+    payment_in_question: bool,
 ) -> Result<Vec<MlsPart>, CliError> {
     let Some(roles) = in_force.roles.as_ref() else {
         return Ok(Vec::new());
@@ -119,12 +121,7 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
     }
 
     let local_proof = local_device_proof(&ctx.ks).ok_or_else(|| {
-        CliError::local(
-            ErrorCode::KeyCheckFailed,
-            format!(
-                "This device has no valid certificate to verify a signed grant for `{channel_id}`. Nothing was sent."
-            ),
-        )
+        refusal::this_device_not_certified(self_agent_raw, channel_id, payment_in_question)
     })?;
 
     let community_id = format_typed_id(IdKind::Community, rule.community_id);
@@ -176,6 +173,31 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
     Err(no_counting_grant_error(ctx, channel_id, self_agent_raw, rule).await)
 }
 
+/// Which command is running the pre-join or pre-pay statement check, so refusals match its wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JoinCheckSurface {
+    /// Free join (`hgy group join` with no payment in question).
+    FreeJoin,
+    /// Paid join (`hgy group join` on `402` or `--payment-proof`, or `hgy social stream join`).
+    PaidJoin,
+    /// Explicit payment (`hgy group pay`, quote discovery or `--proof`).
+    GroupPay,
+}
+
+impl JoinCheckSurface {
+    const fn payment_in_question(self) -> bool {
+        matches!(self, Self::PaidJoin | Self::GroupPay)
+    }
+
+    const fn no_signed_roles_context(self) -> NoSignedRolesContext {
+        match self {
+            Self::FreeJoin => NoSignedRolesContext::Group,
+            Self::PaidJoin => NoSignedRolesContext::JoinBeforePay,
+            Self::GroupPay => NoSignedRolesContext::PayBeforePay,
+        }
+    }
+}
+
 /// Where the `statements_b64` passed to [`check_community_grant_join_eligibility`] came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatementCheckSource {
@@ -199,8 +221,8 @@ pub(crate) enum StatementCheckSource {
 /// Runs the full [`resolve_joiner_community_grant_parts`] check so missing/stale signed grants and
 /// waiting signed rules (including a followers-only stream whose policy switched from
 /// `approval_required` to `paid_subscription` while its commit waits) refuse before any fresh
-/// payment is quoted, reserved, or settled. Appends `" Nothing was paid."` only when
-/// `payment_in_question` is `true`.
+/// payment is quoted, reserved, or settled. Appends `" Nothing was paid."` only when `surface`
+/// involves a payment.
 ///
 /// When `source` is [`StatementCheckSource::AccessPay402`], self-serve admission is always
 /// confirmed via `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements` first (including
@@ -214,7 +236,7 @@ pub(crate) async fn check_community_grant_join_eligibility(
     invite_token: Option<&str>,
     statements_b64: Option<&str>,
     source: StatementCheckSource,
-    payment_in_question: bool,
+    surface: JoinCheckSurface,
 ) -> Result<(), CliError> {
     if invite_token.is_some() {
         return Ok(());
@@ -254,6 +276,7 @@ pub(crate) async fn check_community_grant_join_eligibility(
                         None,
                         false,
                         false,
+                        surface,
                     ))
                     .await
                 }
@@ -261,13 +284,10 @@ pub(crate) async fn check_community_grant_join_eligibility(
                     if has_independent_way_in(ctx, channel_id).await? {
                         return Ok(());
                     }
-                    let mut msg = format!(
-                        "The group `{channel_id}` returned no valid signed roles statement; refusing to join before its statements are verified."
-                    );
-                    if payment_in_question {
-                        msg.push_str(" Nothing was paid.");
-                    }
-                    Err(CliError::local(ErrorCode::KeyCheckFailed, msg))
+                    Err(refusal::no_signed_roles_in(
+                        channel_id,
+                        surface.no_signed_roles_context(),
+                    ))
                 }
                 StatementCheckSource::DirectoryCardAfter404 => Ok(()),
             };
@@ -291,10 +311,12 @@ pub(crate) async fn check_community_grant_join_eligibility(
             None,
             false,
             false,
+            surface,
         ))
         .await;
     }
 
+    let payment_in_question = surface.payment_in_question();
     match resolve_joiner_community_grant_parts(
         ctx,
         channel_id,
@@ -302,6 +324,7 @@ pub(crate) async fn check_community_grant_join_eligibility(
         &[],
         None,
         &in_force,
+        payment_in_question,
     )
     .await
     {
@@ -347,6 +370,7 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
     invite_token: Option<&str>,
     allow_directory_fallback: bool,
     allow_settlement_pending: bool,
+    surface: JoinCheckSurface,
 ) -> Result<(), CliError> {
     if invite_token.is_some() {
         return Ok(());
@@ -369,7 +393,7 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                 None,
                 view.statements_b64.as_deref(),
                 StatementCheckSource::GroupInfo,
-                true,
+                surface,
             )
             .await
         }
@@ -390,7 +414,7 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                 None,
                 statements_b64,
                 StatementCheckSource::GroupInfo,
-                true,
+                surface,
             )
             .await
         }
@@ -406,8 +430,14 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                     || err.body.code == ErrorCode::NotFound) =>
         {
             if allow_directory_fallback {
-                check_directory_card_community_grant(ctx, channel_id, self_agent_raw, false, true)
-                    .await?;
+                check_directory_card_community_grant(
+                    ctx,
+                    channel_id,
+                    self_agent_raw,
+                    false,
+                    surface,
+                )
+                .await?;
             }
             Ok(())
         }
@@ -420,14 +450,13 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
 /// instead of a bare `404`/`403`, while ordinary outsiders and cardless groups keep the server's
 /// refusal. When `include_request_to_join` is `false`, `request_to_join` cards are skipped so
 /// applicants with an existing pending join request are not blocked before the server checks
-/// `has_pending_join_req`. Appends `" Nothing was paid."` only when `payment_in_question` is
-/// `true`.
+/// `has_pending_join_req`. Appends `" Nothing was paid."` only when `surface` involves a payment.
 pub(crate) async fn check_directory_card_community_grant(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
     include_request_to_join: bool,
-    payment_in_question: bool,
+    surface: JoinCheckSurface,
 ) -> Result<(), CliError> {
     let dir_path = format!(
         "/v1/groups/{}/directory?mode=facts_only&with=statements",
@@ -469,7 +498,7 @@ pub(crate) async fn check_directory_card_community_grant(
         None,
         card.statements_b64.as_deref(),
         StatementCheckSource::DirectoryCardAfter404,
-        payment_in_question,
+        surface,
     )
     .await
 }

@@ -199,11 +199,29 @@ async fn direct_pay_receipt_lookup_and_receipt_only_across_all_four_hgy_consumer
                             "{\"code\":\"NOT_FOUND\",\"message\":\"stream gone\",\"retryable\":false}".to_string(),
                         ),
                     },
-                    ("GET", p) if p.contains("/mls/group-info") => (
-                        "HTTP/1.1 402 Payment Required",
-                        String::new(),
-                        "{\"code\":\"PAYMENT_REQUIRED\",\"message\":\"pay first\",\"retryable\":false}".to_string(),
-                    ),
+                    ("GET", p) if p.contains("/mls/group-info") => {
+                        let req_chn = p
+                            .strip_prefix("/v1/groups/")
+                            .and_then(|rest| rest.split('/').next())
+                            .unwrap_or(&chn_a);
+                        let statements_b64 =
+                            crate::common::owned_group::mock_open_group_statements_b64(
+                                &owner, req_chn,
+                            );
+                        (
+                            "HTTP/1.1 402 Payment Required",
+                            String::new(),
+                            serde_json::json!({
+                                "code": "PAYMENT_REQUIRED",
+                                "message": "pay first",
+                                "retryable": false,
+                                "details": {
+                                    "statements_b64": statements_b64,
+                                },
+                            })
+                            .to_string(),
+                        )
+                    }
                     ("POST", p) if p.ends_with("/access/pay") => {
                         let dto = AccessPassDto {
                             kind: AccessPlaceKind::Group,

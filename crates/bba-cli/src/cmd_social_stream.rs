@@ -557,7 +557,7 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
                         None,
                         statements_b64,
                         crate::community_grant_join::StatementCheckSource::AccessPay402,
-                        true,
+                        crate::community_grant_join::JoinCheckSurface::PaidJoin,
                     )
                     .await
                 {
@@ -1006,7 +1006,7 @@ async fn cmd_stream_join(
                         None,
                         statements_b64,
                         crate::community_grant_join::StatementCheckSource::GroupInfo,
-                        true,
+                        crate::community_grant_join::JoinCheckSurface::PaidJoin,
                     )
                     .await?;
                 }

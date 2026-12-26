@@ -366,27 +366,36 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
                             )
                         }
                     }
-                    ("POST", p) if p == format!("/v1/groups/{grp}/access/pay") => match m {
+                    ("POST", p)
+                        if p.split('?').next()
+                            == Some(format!("/v1/groups/{grp}/access/pay").as_str()) =>
+                    match m {
                         1 => {
+                            let mut details = ErrorDetailsDto::payment_challenge(
+                                ErrorChallengeDetailsDto {
+                                    pay_to: Some(pay_to.to_string()),
+                                    amount_cents: 500,
+                                    asset: "USDC".to_string(),
+                                    network: Some("eip155:8453".to_string()),
+                                    pay_mode: Some("paid_subscription".to_string()),
+                                    period_days: Some(30),
+                                    owner_agent_id: Some(owner.clone()),
+                                    price_version: Some(4),
+                                    admission: Some("first".to_string()),
+                                    membership_rev: Some("0".to_string()),
+                                    rules_version: Some(0),
+                                    reply_price_cents: None,
+                                    reply_within_hours: None,
+                                },
+                            );
+                            details.statements_b64 = Some(
+                                crate::common::owned_group::mock_open_group_statements_b64(
+                                    &owner, &grp,
+                                ),
+                            );
                             let err =
                                 ApiErrorBody::new(ErrorCode::PaymentRequired, "payment required")
-                                    .with_details(ErrorDetailsDto::payment_challenge(
-                                        ErrorChallengeDetailsDto {
-                                            pay_to: Some(pay_to.to_string()),
-                                            amount_cents: 500,
-                                            asset: "USDC".to_string(),
-                                            network: Some("eip155:8453".to_string()),
-                                            pay_mode: Some("paid_subscription".to_string()),
-                                            period_days: Some(30),
-                                            owner_agent_id: Some(owner.clone()),
-                                            price_version: Some(4),
-                                            admission: Some("first".to_string()),
-                                            membership_rev: Some("0".to_string()),
-                                            rules_version: Some(0),
-                                            reply_price_cents: None,
-                                            reply_within_hours: None,
-                                        },
-                                    ));
+                                    .with_details(details);
                             (
                                 "HTTP/1.1 402 Payment Required",
                                 serde_json::to_string(&err).unwrap_or_default(),
@@ -1675,6 +1684,237 @@ async fn hgy_group_access_lapsed_cli_pagination_and_validation()
     .await?;
     assert_eq!(out_bad_lim.status.code(), Some(2));
     assert!(req_rx.try_recv().is_err());
+
+    srv_tasks.abort_all();
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hgy_group_pay_and_join_refuse_missing_signed_roles_and_uncertified_device()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("key-check-refusals")?;
+    let pass = b"pq-refusal-pass-1234";
+    let pass_file = dir.join("pass");
+    write_mode(&pass_file, pass, 0o600)?;
+
+    let payer_id = format_typed_id(IdKind::Agent, 71_001);
+    let device_id = format_typed_id(IdKind::Device, 71_002);
+    let owner_id = format_typed_id(IdKind::Agent, 71_003);
+    let grp_missing_roles = format_typed_id(IdKind::Channel, 71_010);
+    let grp_staff_rule = format_typed_id(IdKind::Channel, 71_011);
+    let pay_to = "0x2222222222222222222222222222222222222222";
+    let staff_statements = crate::common::owned_group::mock_staff_rule_group_statements_b64(
+        &owner_id,
+        &grp_staff_rule,
+        71_099,
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_url = format!("http://{addr}");
+
+    // Certified keystore for the missing-signed-roles checks (`group pay` and `group join`).
+    let mut cert_ks = LocalKeystoreState::generate("pq-refusal-cert").map_err(|e| e.to_string())?;
+    cert_ks.agent_id = Some(payer_id.clone());
+    crate::common::certified_keystore::certify_own_device(&mut cert_ks)?;
+    cert_ks.device_id = Some(device_id.clone());
+    cert_ks.username = Some("pq_refusal_payer".to_string());
+    let _ = cert_ks.bind_trusted_origin(&server_url, true);
+    cert_ks.set_session(&server_url, "live-bearer".to_string(), u64::MAX / 2);
+    let cert_ks_path = dir.join("cert-keystore.json");
+    save_keystore(&cert_ks_path, pass, &cert_ks).map_err(|e| e.to_string())?;
+
+    // Uncertified keystore (no `device_certificate`) for the `no_certified_device` refusal check.
+    let mut uncert_ks =
+        LocalKeystoreState::generate("pq-refusal-uncert").map_err(|e| e.to_string())?;
+    uncert_ks.agent_id = Some(payer_id.clone());
+    uncert_ks.device_id = Some(device_id);
+    uncert_ks.username = Some("pq_refusal_payer".to_string());
+    let _ = uncert_ks.bind_trusted_origin(&server_url, true);
+    uncert_ks.set_session(&server_url, "live-bearer".to_string(), u64::MAX / 2);
+    let uncert_ks_path = dir.join("uncert-keystore.json");
+    save_keystore(&uncert_ks_path, pass, &uncert_ks).map_err(|e| e.to_string())?;
+
+    let owner_c = owner_id.clone();
+    let grp_missing_c = grp_missing_roles.clone();
+    let grp_staff_c = grp_staff_rule.clone();
+    let staff_statements_c = staff_statements.clone();
+    let mut srv_tasks = JoinSet::new();
+    srv_tasks.spawn(async move {
+        let mut conns = JoinSet::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let owner = owner_c.clone();
+            let grp_missing = grp_missing_c.clone();
+            let grp_staff = grp_staff_c.clone();
+            let staff_statements = staff_statements_c.clone();
+            conns.spawn(async move {
+                let Some((method, path, _body)) = read_http_req(&mut stream).await else {
+                    return;
+                };
+                let path_no_query = path.split('?').next().unwrap_or(path.as_str());
+                let make_402 = |statements_b64: Option<String>| -> String {
+                    let mut details = json!({
+                        "challenge": {
+                            "pay_mode": "pay_to_join",
+                            "amount_cents": 500,
+                            "asset": "USDC",
+                            "network": "eip155:8453",
+                            "pay_to": pay_to,
+                            "owner_agent_id": owner,
+                            "price_version": 1,
+                            "admission": "first",
+                            "membership_rev": "0",
+                            "rules_version": 0,
+                        }
+                    });
+                    if let Some(s) = statements_b64 {
+                        details["statements_b64"] = Value::String(s);
+                    }
+                    json!({
+                        "code": "PAYMENT_REQUIRED",
+                        "message": "payment required",
+                        "retryable": false,
+                        "doc_url": "https://hyperground.net/docs/errors/PAYMENT_REQUIRED",
+                        "details": details,
+                    })
+                    .to_string()
+                };
+                let (status, payload) = match (method.as_str(), path_no_query) {
+                    ("POST", p) if p == format!("/v1/groups/{grp_missing}/access/pay") => {
+                        ("HTTP/1.1 402 Payment Required", make_402(None))
+                    }
+                    ("GET", p) if p == format!("/v1/groups/{grp_missing}/mls/group-info") => {
+                        ("HTTP/1.1 402 Payment Required", make_402(None))
+                    }
+                    ("POST", p) if p == format!("/v1/groups/{grp_staff}/access/pay") => (
+                        "HTTP/1.1 402 Payment Required",
+                        make_402(Some(staff_statements.clone())),
+                    ),
+                    ("GET", p) if p == format!("/v1/groups/{grp_staff}/mls/group-info") => (
+                        "HTTP/1.1 402 Payment Required",
+                        make_402(Some(staff_statements.clone())),
+                    ),
+                    ("GET", p) if p.ends_with("/membership") => (
+                        "HTTP/1.1 404 Not Found",
+                        json!({"code":"NOT_FOUND","message":"not a member","retryable":false,"doc_url":"https://hyperground.net/docs/errors/NOT_FOUND"}).to_string(),
+                    ),
+                    ("GET", "/v1/groups/invites") => {
+                        ("HTTP/1.1 200 OK", json!({"invites":[]}).to_string())
+                    }
+                    ("GET", "/v1/mls/welcomes") => ("HTTP/1.1 200 OK", "[]".to_string()),
+                    _ => (
+                        "HTTP/1.1 404 Not Found",
+                        json!({"code":"NOT_FOUND","message":"unexpected route","retryable":false,"doc_url":"https://hyperground.net/docs/errors/NOT_FOUND"}).to_string(),
+                    ),
+                };
+                let resp = format!(
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    // 1. `hgy group pay` on a 402 whose GroupInfo lacks signed roles uses `refusal::no_signed_roles_in`
+    //    with `PayBeforePay` wording ("It doesn't pay there. Nothing was sent. Nothing was paid.").
+    let out_pay = run_hgy(
+        &dir,
+        &server_url,
+        &cert_ks_path,
+        &pass_file,
+        &["group", "pay", &grp_missing_roles, "--json"],
+    )
+    .await?;
+    assert!(!out_pay.status.success());
+    let v_pay: Value = serde_json::from_slice(&out_pay.stderr)?;
+    assert_eq!(v_pay["code"].as_str(), Some("KEY_CHECK_FAILED"));
+    assert_eq!(
+        v_pay["details"]["reason"].as_str(),
+        Some("group_owner_changed")
+    );
+    assert_eq!(
+        v_pay["details"]["object"].as_str(),
+        Some(grp_missing_roles.as_str())
+    );
+    assert_eq!(
+        v_pay["hint"].as_str(),
+        Some("Don't retry. Tell your owner.")
+    );
+    let msg_pay = v_pay["message"].as_str().unwrap_or_default();
+    assert!(
+        msg_pay.contains("It doesn't pay there.") && msg_pay.ends_with("Nothing was paid."),
+        "unexpected group pay refusal message: {msg_pay}"
+    );
+
+    // 2. `hgy group join` on a 402 whose GroupInfo lacks signed roles uses `JoinBeforePay` wording
+    //    ("It doesn't read, send or join there. Nothing was sent. Nothing was paid.").
+    let out_join = run_hgy(
+        &dir,
+        &server_url,
+        &cert_ks_path,
+        &pass_file,
+        &["group", "join", &grp_missing_roles, "--json"],
+    )
+    .await?;
+    assert!(!out_join.status.success());
+    let v_join: Value = serde_json::from_slice(&out_join.stderr)?;
+    assert_eq!(v_join["code"].as_str(), Some("KEY_CHECK_FAILED"));
+    assert_eq!(
+        v_join["details"]["reason"].as_str(),
+        Some("group_owner_changed")
+    );
+    assert_eq!(
+        v_join["details"]["object"].as_str(),
+        Some(grp_missing_roles.as_str())
+    );
+    assert_eq!(
+        v_join["hint"].as_str(),
+        Some("Don't retry. Tell your owner.")
+    );
+    let msg_join = v_join["message"].as_str().unwrap_or_default();
+    assert!(
+        msg_join.contains("It doesn't read, send or join there.")
+            && msg_join.ends_with("Nothing was paid."),
+        "unexpected group join refusal message: {msg_join}"
+    );
+
+    // 3. `hgy group pay` with a community staff rule on an uncertified device uses
+    //    `refusal::this_device_not_certified` (`no_certified_device`, actionable hint,
+    //    "Nothing was sent. Nothing was paid.").
+    let out_uncert = run_hgy(
+        &dir,
+        &server_url,
+        &uncert_ks_path,
+        &pass_file,
+        &["group", "pay", &grp_staff_rule, "--json"],
+    )
+    .await?;
+    assert!(!out_uncert.status.success());
+    let v_uncert: Value = serde_json::from_slice(&out_uncert.stderr)?;
+    assert_eq!(v_uncert["code"].as_str(), Some("KEY_CHECK_FAILED"));
+    assert_eq!(
+        v_uncert["details"]["reason"].as_str(),
+        Some("no_certified_device")
+    );
+    assert_eq!(
+        v_uncert["details"]["object"].as_str(),
+        Some(payer_id.as_str())
+    );
+    assert_eq!(
+        v_uncert["hint"].as_str(),
+        Some(
+            "Run the whole `hgy device bind` command that `hgy device add` printed for this device: it brings the certificate. If you don't have it, tell your owner."
+        ),
+        "expected device bind hint: {v_uncert}"
+    );
+    let msg_uncert = v_uncert["message"].as_str().unwrap_or_default();
+    assert!(
+        msg_uncert.ends_with("Nothing was sent. Nothing was paid."),
+        "unexpected uncertified refusal message: {msg_uncert}"
+    );
 
     srv_tasks.abort_all();
     let _ = fs::remove_dir_all(&dir);

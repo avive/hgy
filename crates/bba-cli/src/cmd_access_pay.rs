@@ -697,14 +697,18 @@ pub(crate) async fn cmd_access_pay(
                             None,
                             statements_b64,
                             crate::community_grant_join::StatementCheckSource::AccessPay402,
-                            true,
+                            crate::community_grant_join::JoinCheckSurface::GroupPay,
                         )
                         .await?;
                     } else if err.parsed_from_api_error
                         && matches!(err.server_http_status, Some(403 | 404))
                     {
                         crate::community_grant_join::check_directory_card_community_grant(
-                            &mut ctx, &target_id, payer_raw, true, true,
+                            &mut ctx,
+                            &target_id,
+                            payer_raw,
+                            true,
+                            crate::community_grant_join::JoinCheckSurface::GroupPay,
                         )
                         .await?;
                     }
@@ -799,6 +803,7 @@ pub(crate) async fn cmd_access_pay(
                 None,
                 true,
                 true,
+                crate::community_grant_join::JoinCheckSurface::GroupPay,
             )
             .await?;
         }

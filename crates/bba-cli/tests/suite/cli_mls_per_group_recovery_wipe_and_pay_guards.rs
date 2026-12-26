@@ -1001,10 +1001,28 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
                             serde_json::to_string(&dto).unwrap_or_default(),
                         )
                     }
-                    ("GET", p) if p.contains("/mls/group-info") => (
-                        "HTTP/1.1 402 Payment Required",
-                        "{\"code\":\"PAYMENT_REQUIRED\",\"message\":\"pay first\",\"retryable\":false}".to_string(),
-                    ),
+                    ("GET", p) if p.contains("/mls/group-info") => {
+                        let req_chn = p
+                            .strip_prefix("/v1/groups/")
+                            .and_then(|rest| rest.split('/').next())
+                            .unwrap_or(&chn_unindexed);
+                        let statements_b64 =
+                            crate::common::owned_group::mock_open_group_statements_b64(
+                                &owner, req_chn,
+                            );
+                        (
+                            "HTTP/1.1 402 Payment Required",
+                            serde_json::json!({
+                                "code": "PAYMENT_REQUIRED",
+                                "message": "pay first",
+                                "retryable": false,
+                                "details": {
+                                    "statements_b64": statements_b64,
+                                },
+                            })
+                            .to_string(),
+                        )
+                    }
                     ("POST", p) if p.ends_with("/access/pay") => {
                         let dto = AccessPassDto {
                             kind: AccessPlaceKind::Group,

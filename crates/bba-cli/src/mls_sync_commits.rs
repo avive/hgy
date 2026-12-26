@@ -430,7 +430,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 invite_token,
                 view.statements_b64.as_deref(),
                 crate::community_grant_join::StatementCheckSource::GroupInfo,
-                true,
+                crate::community_grant_join::JoinCheckSurface::PaidJoin,
             )
             .await
         }
@@ -451,7 +451,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 invite_token,
                 statements_b64,
                 crate::community_grant_join::StatementCheckSource::GroupInfo,
-                true,
+                crate::community_grant_join::JoinCheckSurface::PaidJoin,
             )
             .await
         }
@@ -515,7 +515,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     None,
                     card.statements_b64.as_deref(),
                     crate::community_grant_join::StatementCheckSource::DirectoryCardAfter404,
-                    true,
+                    crate::community_grant_join::JoinCheckSurface::PaidJoin,
                 )
                 .await?;
             }
@@ -1010,6 +1010,7 @@ impl MlsSession {
                 &member_devices,
                 invite_token,
                 &in_force,
+                false,
             )
             .await?;
             let keys_snapshot = self.device_keys_snapshot();
