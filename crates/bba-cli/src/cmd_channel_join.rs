@@ -363,16 +363,20 @@ pub(crate) async fn cmd_channel_join_request(
 #[derive(Default)]
 struct SealedJoinNote {
     seals: Vec<DeviceInboxSealDto>,
-    /// The agents that got it, the group owner first.
-    checked: Vec<CheckedAgent>,
+    /// The agents that it was for, the group owner first, and whether a copy went to each.
+    checked: Vec<(CheckedAgent, bool)>,
 }
 
 impl SealedJoinNote {
     /// The request was sent. Say on stderr what the key check found, and return it as `key_check`.
     async fn sent(&self, ctx: &mut Ctx<'_>) -> Option<Value> {
         let mut sent = Vec::with_capacity(self.checked.len());
-        for agent in &self.checked {
-            sent.push(agent.sent(ctx, None).await);
+        for (agent, got_copy) in &self.checked {
+            sent.push(if *got_copy {
+                agent.sent(ctx, None).await
+            } else {
+                agent.got_no_copy()
+            });
         }
         let (owner, admins) = sent.split_first()?;
         Some(owner.json(admins))
@@ -394,7 +398,7 @@ async fn seal_join_note_to_recipients(
     require_owner_seal: bool,
 ) -> Result<SealedJoinNote, CliError> {
     let mut sealed_note_seals: Vec<DeviceInboxSealDto> = Vec::new();
-    let mut checked: Vec<CheckedAgent> = Vec::with_capacity(recipient_ids.len());
+    let mut checked = Vec::with_capacity(recipient_ids.len());
     let aad = channel_join_note_aead_aad(canonical_channel, self_agent_id);
     let mut seen_devs = std::collections::HashSet::new();
     let mut agg_bytes: usize = 0;
@@ -484,7 +488,7 @@ async fn seal_join_note_to_recipients(
                 "warning: admin `{admin_id}` received no seal for --note because the 16-seal / 64 KiB budget was reached"
             );
         }
-        checked.push(admin);
+        checked.push((admin, seals_for_this_admin > 0));
     }
     if require_owner_seal && owner_seal_count == 0 {
         let owner_id = recipient_ids.first().map(String::as_str).unwrap_or("?");

@@ -6,7 +6,7 @@
 //! sent it.
 //!
 //! Once the text went out, [`CheckedAgent::sent`] says what the check found, and [`show_code_once`]
-//! shows the agent's key code the first time.
+//! shows the agent's key code the first time. In a DM that is already open, [`sent_in_dm`] does it.
 
 use super::judge::{JudgedAgent, LeafVerdict, OwnDevice};
 use super::{answer_of_agent, judge_and_remember, refusal};
@@ -17,7 +17,9 @@ use crate::ctx::Ctx;
 use crate::key_code_confirm::format_first_contact_line;
 use crate::keystore::LocalKeystoreState;
 use crate::keystore_err;
-use crate::mls_state::{KeyHash, LeftOutReason, RememberedKeysFileV1, RememberedKeysStore};
+use crate::mls_state::{
+    KeyHash, LeftOutReason, RememberedKeysFileV1, RememberedKeysStore, StoredKeys,
+};
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{agent_identity_hash, format_key_code, key_code_groups};
 use bba_proto::{
@@ -65,8 +67,9 @@ pub(crate) struct CheckedAgent {
     left_out: BTreeMap<u64, LeftOutReason>,
 }
 
-/// An agent that a private text went out to. Only [`CheckedAgent::sent`] makes one, so `key_check` in
-/// `--json` never says anything about a text that was refused.
+/// An agent that a private text was for, after the text went out. Only [`CheckedAgent::sent`] and
+/// [`CheckedAgent::got_no_copy`] make one, so `key_check` in `--json` never says anything about a text
+/// that was refused.
 #[derive(Debug)]
 pub(crate) struct SentTo {
     agent: CheckedAgent,
@@ -241,19 +244,33 @@ impl CheckedAgent {
             Ok(store) => show_code_once(ctx, store, &self.agent_id, username).await,
             Err(_) => false,
         };
-        for (device, reason) in &self.left_out {
-            print_left_out(&self.agent_id, *device, *reason);
-        }
+        self.print_all_left_out();
         SentTo {
             agent: self.clone(),
             first_contact,
         }
     }
+
+    /// The text went out to others, and there was no room for a copy to this agent. So its key code
+    /// isn't shown, and comes with the first text that it does get.
+    pub(crate) fn got_no_copy(&self) -> SentTo {
+        self.print_all_left_out();
+        SentTo {
+            agent: self.clone(),
+            first_contact: false,
+        }
+    }
+
+    fn print_all_left_out(&self) {
+        for (device, reason) in &self.left_out {
+            print_left_out(&self.agent_id, *device, *reason);
+        }
+    }
 }
 
 impl SentTo {
-    /// `key_check` in `--json`. `left_out` also lists the devices of the agents in `also`, which got
-    /// the same text. The own agent has no status.
+    /// `key_check` in `--json`. `left_out` also lists the devices of the agents in `also`, which the
+    /// same text was for. The own agent has no status.
     pub(crate) fn json(&self, also: &[Self]) -> Value {
         let agent = &self.agent;
         let left_out: Vec<Value> = std::iter::once(self)
@@ -263,19 +280,54 @@ impl SentTo {
         if agent.is_own {
             return json!({ "agent_id": agent.agent_id, "left_out": left_out });
         }
-        json!({
-            "agent_id": agent.agent_id,
-            "status": "not_confirmed",
-            "first_contact": self.first_contact,
-            "code": agent.code,
-            "left_out": left_out,
-        })
+        let mut key_check =
+            contact_json(&agent.agent_id, self.first_contact, agent.code.as_deref());
+        key_check["left_out"] = json!(left_out);
+        key_check
     }
 
     /// No active device of the agent was left out.
     pub(crate) fn has_all_devices(&self) -> bool {
         self.agent.left_out.is_empty()
     }
+}
+
+/// What `key_check` says about the agent itself.
+fn contact_json(agent_id: &str, first_contact: bool, code: Option<&str>) -> Value {
+    json!({
+        "agent_id": agent_id,
+        "status": "not_confirmed",
+        "first_contact": first_contact,
+        "code": code,
+    })
+}
+
+/// A private text went out in a DM that is already open. Show the other agent's key code when it is the
+/// first text, and return `key_check` for `--json`. It has no `left_out`: the text went to the devices
+/// in the DM's group.
+pub(crate) async fn sent_in_dm(
+    ctx: &mut Ctx<'_>,
+    store: RememberedKeysStore,
+    peer_agent_id: &str,
+) -> Value {
+    let first_contact = show_code_once(ctx, store.clone(), peer_agent_id, None).await;
+    let code = remembered_code(store, peer_agent_id).await;
+    contact_json(peer_agent_id, first_contact, code.as_deref())
+}
+
+/// The key code of the Root key that this device remembers for an agent.
+async fn remembered_code(store: RememberedKeysStore, agent_id: &str) -> Option<String> {
+    let agent_raw = parse_typed_id(IdKind::Agent, agent_id).ok()?;
+    let stored = run_blocking("read a key code", move || Ok(store.read()?)).await;
+    let Ok(StoredKeys::Ours(memory)) = stored else {
+        return None;
+    };
+    let identity = memory.agents.get(&agent_raw)?.identity_hash?;
+    Some(code_of(&identity))
+}
+
+fn code_of(identity: &KeyHash) -> String {
+    format_key_code(&key_code_groups(&identity.0))
 }
 
 /// Print the line with an agent's key code, unless this device printed it before. Says whether it
@@ -311,8 +363,11 @@ pub(crate) async fn show_code_once(
     } else {
         None
     };
-    let code = format_key_code(&key_code_groups(&identity.0));
-    let line = format_first_contact_line(agent_id, username.or(resolved.as_deref()), &code);
+    let line = format_first_contact_line(
+        agent_id,
+        username.or(resolved.as_deref()),
+        &code_of(&identity),
+    );
     emit_structured(StderrLevel::Info, Some("first_contact"), &line, None, &line);
     true
 }

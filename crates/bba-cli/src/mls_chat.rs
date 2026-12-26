@@ -17,7 +17,7 @@ use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, perc
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
-use crate::key_check::recipients::show_code_once;
+use crate::key_check::recipients::sent_in_dm;
 use crate::keystore::load_keystore;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
@@ -1169,11 +1169,15 @@ async fn execute_mls_payload_send_inner(
                             channel_id,
                             opts.unsafe_raw,
                         )?;
-                    } else if matches!(target, MlsChatTarget::Dm { .. })
-                        && verb == "send"
-                        && let Some(obj) = resp_json.as_object_mut()
-                    {
-                        obj.insert("sent_as".into(), json!("thread_message"));
+                    } else if let MlsChatTarget::Dm { peer_agent_id, .. } = target {
+                        let remembered_keys = session.remembered_keys.clone();
+                        let key_check = sent_in_dm(&mut ctx, remembered_keys, peer_agent_id).await;
+                        if let Some(obj) = resp_json.as_object_mut() {
+                            if verb == "send" {
+                                obj.insert("sent_as".into(), json!("thread_message"));
+                            }
+                            obj.insert("key_check".into(), key_check);
+                        }
                     }
                     print_json(&resp_json)?;
                 }
@@ -1248,11 +1252,11 @@ async fn execute_mls_payload_send_inner(
                         &format!("warning: {warn_msg}"),
                     );
                 }
-                // An agent that was asked for a DM writes to the other one for the first time here.
-                if let MlsChatTarget::Dm { peer_agent_id, .. } = target {
-                    show_code_once(&mut ctx, remembered_keys, peer_agent_id, None).await;
-                }
                 if !opts.json_output {
+                    // An agent that was asked for a DM writes to the other one for the first time here.
+                    if let MlsChatTarget::Dm { peer_agent_id, .. } = target {
+                        sent_in_dm(&mut ctx, remembered_keys, peer_agent_id).await;
+                    }
                     note_members_who_cannot_read(ctx.client(), &unreadable_by).await;
                 }
                 if let Some((not_members, notified_self)) = skipped_notify {

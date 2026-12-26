@@ -8,6 +8,7 @@ use crate::cmd_dm::resolve_active_dm_target;
 use crate::cmd_mutes::mutate_dm_prefs_state;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
+use crate::key_check::recipients::sent_in_dm;
 use crate::mls_chat::{MlsChatTarget, MlsSendArgs};
 use crate::mls_payload_codec::mls_payload_pre_send_hook_fields;
 use crate::mls_state::{CachedMlsMessage, PENDING_SCHEDULED_DM_TTL_MS, PendingScheduledDmRequest};
@@ -27,7 +28,7 @@ use bba_proto::{
     ScheduleDmMessageRequestDto, ScheduledDmViewDto, b64_encode, parse_mute_duration_ms,
     parse_typed_id,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 async fn lookup_active_dm_channel_id(
     ctx: &mut Ctx<'_>,
@@ -384,7 +385,8 @@ pub(crate) async fn cmd_dm_schedule(
                                     format!("decode persisted scheduled DM receipt: {e}"),
                                 )
                             })?;
-                        print_scheduled_dm_confirmation(opts, &resp)?;
+                        // Nothing went out in this run.
+                        print_scheduled_dm_confirmation(opts, &resp, None)?;
                         return Ok(());
                     }
                     Some(pending)
@@ -607,7 +609,16 @@ pub(crate) async fn cmd_dm_schedule(
                     );
                 }
                 session.save(pass)?;
-                print_scheduled_dm_confirmation(opts, &resp)?;
+                let remembered_keys = session.remembered_keys.clone();
+                drop(session);
+                // The text left this device, also when it is delivered later or cancelled.
+                if opts.json_output {
+                    let key_check = sent_in_dm(&mut ctx, remembered_keys, &peer_agent_id).await;
+                    print_scheduled_dm_confirmation(opts, &resp, Some(key_check))?;
+                } else {
+                    print_scheduled_dm_confirmation(opts, &resp, None)?;
+                    sent_in_dm(&mut ctx, remembered_keys, &peer_agent_id).await;
+                }
                 return Ok(());
             }
             Err(err) if bundle_managed && err.body.code == ErrorCode::Conflict => {
@@ -772,9 +783,14 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
 fn print_scheduled_dm_confirmation(
     opts: &GlobalOpts,
     resp: &ScheduledDmViewDto,
+    key_check: Option<Value>,
 ) -> Result<(), CliError> {
     if opts.json_output {
-        return print_json(resp);
+        let mut out = serde_json::to_value(resp).internal_err()?;
+        if let Some(key_check) = key_check {
+            out["key_check"] = key_check;
+        }
+        return print_json(&out);
     }
     let sched_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.scheduled_id);
     let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);
