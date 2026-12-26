@@ -56,7 +56,7 @@ pub(crate) struct ShownStatements {
     /// The members and the agents with an open invite. `None` for a followers-only stream, where the
     /// server doesn't list them.
     pub(crate) let_in: Option<BTreeSet<u64>>,
-    /// Approved agents without a device in the group, each with the agent that approved it.
+    /// Approved or invited members without a device in the group, each with the admin that let it in.
     pub(crate) approved_without_leaf: Vec<(u64, u64)>,
 }
 

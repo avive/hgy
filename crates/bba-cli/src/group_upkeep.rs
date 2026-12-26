@@ -8,7 +8,7 @@
 //! 6. It takes out of the statements what the server no longer has, such as an admin that left or a
 //!    link that has ended. It never signs a right because the server lists it.
 //! 7. It adds the agents that this device invited or approved and could not add then. It names the
-//!    ones that another admin approved, and never adds those.
+//!    ones that another admin let in, and never adds those.
 //!
 //! It runs at the end of a command that left the group at its newest epoch, and does nothing while a
 //! message is unread, as a commit would make it unreadable. It never changes the result of that

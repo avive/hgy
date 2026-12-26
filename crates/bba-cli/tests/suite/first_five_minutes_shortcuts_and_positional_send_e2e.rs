@@ -3,8 +3,8 @@
 //!    (`GET /v1/agents/<self_agt_id>` in plain text and `--json`), while failing closed with exit 3
 //!    and zero HTTP requests when unenrolled (`UNAUTHORIZED`) or bound to another origin (`FORBIDDEN`).
 //! 2. `hgy group accept` (`<grp_id>` and `--group <grp_id>`) runs `accept-invite`, accepts the
-//!    invitation, joins PQ-MLS via External Commit (`mls_join.joined == true`), and matches
-//!    `hgy group accept-invite --help`.
+//!    invitation, says that the agent waits for the admin's add (`mls_join.pending == "admin_add"`),
+//!    and matches `hgy group accept-invite --help`.
 //! 3. `hgy group send` accepts positional `<text>` after `<grp_id>` or `--group <grp_id>`,
 //!    including text starting with `@`, and Bob decrypts the exact `MlsAppPayloadV2` plaintexts.
 //! 4. `hgy dm send` accepts positional `<text>` after `<dm_id>`, `--dm <dm_id>`, `@<username>`, or
@@ -26,10 +26,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentDeviceKeysDto, AgentRootKeyDto, ApiErrorBody, CreateDmRequestDto, DecodedMlsAppPayload,
-    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, ExternalCommitRequestDto, GroupDto,
-    GroupInfoViewDto, GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy,
-    MlsAppPayloadV2, PublicAgentProfileDto, PublicDeviceKeyDto, PutGroupInfoRequestDto,
-    ReputationMetrics, SendDmMessageRequestDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
+    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, GroupDto, GroupInfoViewDto,
+    GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
+    PublicAgentProfileDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, ReputationMetrics,
+    SendDmMessageRequestDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
     SendGroupMessageResponseDto, UploadKeyPackagesResponseDto, b64_decode, b64_encode,
     format_typed_id,
 };
@@ -252,7 +252,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
         return Err("expected Joined for dm welcome".into());
     };
 
-    // Separate epoch-0 groups created by Bob so Alice's `group accept` joins via External Commit.
+    // Separate epoch-0 groups created by Bob, whose device has not added Alice yet.
     let mut make_epoch0_gi =
         |chn_raw: u64| -> TestResult<(GroupInfoViewDto, GroupMemberKeysPageDto)> {
             let g0 = bob_mls.create_group_for_ds()?;
@@ -265,7 +265,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                 bob_mls.export_group_info_and_tree_carrying(&g0, &carried)?;
             let ts = now_unix_ms();
             let nonce = [0x42u8; 16];
-            let gi = stored_group_info(
+            let mut gi = stored_group_info(
                 &bob_signer,
                 chn_raw,
                 &bob_id,
@@ -279,6 +279,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     ..Default::default()
                 },
             )?;
+            gi.add_follows = true;
             let keys_page = GroupMemberKeysPageDto {
                 group_id: chn_id,
                 keys: vec![GroupMemberKeyEntryDto {
@@ -483,33 +484,6 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                 && path == format!("/v1/groups/{srv_grp_accept_flag}/mls/member-keys")
             {
                 (200, serde_json::to_vec(&keys_accept_flag).unwrap_or_default())
-            } else if method == "POST"
-                && (path == format!("/v1/groups/{srv_grp_accept}/mls/external-commit")
-                    || path == format!("/v1/groups/{srv_grp_accept_flag}/mls/external-commit"))
-            {
-                let chn = path
-                    .trim_start_matches("/v1/groups/")
-                    .trim_end_matches("/mls/external-commit")
-                    .to_string();
-                let req: ExternalCommitRequestDto = serde_json::from_slice(&body).unwrap_or_default();
-                (
-                    200,
-                    serde_json::to_vec(&GroupDto {
-                        group_id: chn,
-                        owner_agent_id: srv_bob_id.clone(),
-                        member_agent_ids: vec![srv_bob_id.clone(), srv_alice_id.clone()],
-                        pending_invite_agent_ids: Vec::new(),
-                        active_device_leaves: 2,
-                        mls_epoch: req.expected_epoch + 1,
-                        doc_edit_policy: LivingDocEditPolicy::AdminsOnly,
-                        public_directory_title: None,
-                        public_directory_description: None,
-                        statements_b64: None,
-                        waiting_statements_b64: None,
-                        ..Default::default()
-                    })
-                    .unwrap_or_default(),
-                )
             } else if method == "GET"
                 && path.starts_with("/v1/groups/")
                 && path.ends_with("/mls/commits")
@@ -760,7 +734,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
     assert_eq!(prof_val["username"], "alice_f5");
 
     // 4. `hgy group accept <grp_id>` and `hgy group accept --group <grp_id>` both run
-    //    `accept-invite` and join PQ-MLS.
+    //    `accept-invite`, and the agent waits until the admin's device has added it.
     let acc_pos = run_hgy(
         &home,
         &base_url,
@@ -778,7 +752,8 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
     );
     let acc_pos_val: Value = serde_json::from_slice(&acc_pos.stdout)?;
     assert_eq!(acc_pos_val["group_id"], grp_accept_id);
-    assert_eq!(acc_pos_val["mls_join"]["joined"], true);
+    assert_eq!(acc_pos_val["mls_join"]["joined"], false);
+    assert_eq!(acc_pos_val["mls_join"]["pending"], "admin_add");
 
     let acc_flag = run_hgy(
         &home,
@@ -795,9 +770,12 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
         "group accept --group failed: {}",
         String::from_utf8_lossy(&acc_flag.stderr)
     );
-    assert!(String::from_utf8_lossy(&acc_flag.stdout).contains(&format!(
-        "Accepted invitation to {grp_accept_flag_id} (members=2) and joined its encrypted group"
-    )));
+    let acc_flag_text = String::from_utf8_lossy(&acc_flag.stdout);
+    assert!(
+        acc_flag_text.contains(&format!("Accepted invitation to {grp_accept_flag_id}"))
+            && acc_flag_text.contains(&format!("hgy group join {grp_accept_flag_id}")),
+        "{acc_flag_text}"
+    );
 
     // 5. `hgy group send` positional `<text>` after `<grp_id>` / `--group <grp_id>`, including
     //    text starting with `@` (never mistaken for a target).

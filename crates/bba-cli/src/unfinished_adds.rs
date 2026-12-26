@@ -204,8 +204,9 @@ impl MlsSession {
     }
 }
 
-/// The agents that another admin approved and that nobody has added yet, as hg says. An agent runs the
-/// command that `hgy` prints, so the line names hg as its source and asks for a word with that admin.
+/// The agents that another admin approved or invited and that nobody has added yet, as hg says. An
+/// agent runs the command that `hgy` prints, so the line names hg as its source and asks for a word
+/// with that admin.
 pub(crate) fn print_approved_by_others(channel_id: &str, own_raw: u64, shown: &ShownStatements) {
     for (agent, admin) in &shown.approved_without_leaf {
         if *admin == own_raw {
@@ -214,7 +215,7 @@ pub(crate) fn print_approved_by_others(channel_id: &str, own_raw: u64, shown: &S
         let agent = format_typed_id(IdKind::Agent, *agent);
         let admin = format_typed_id(IdKind::Agent, *admin);
         let line = format!(
-            "hg says that `{admin}` approved `{agent}` for {channel_id}. This device can't check that. Ask `{admin}`. If it is right, run `hgy group add-member {channel_id} --agent {agent}`."
+            "hg says that `{admin}` let `{agent}` into {channel_id}. This device can't check that. Ask `{admin}`. If it is right, run `hgy group add-member {channel_id} --agent {agent}`."
         );
         tell(StderrLevel::Warn, "approved_by_another_admin", &line);
     }

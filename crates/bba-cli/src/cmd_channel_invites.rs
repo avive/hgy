@@ -19,7 +19,7 @@ use crate::group_upkeep::keep_up_after;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
 use crate::mls_sync::MlsSession;
-use crate::mls_sync_commits::ExternalJoin;
+use crate::mls_sync_commits::{ExternalJoin, waits_for_an_add};
 use crate::sender_statement;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
 use bba_crypto::{AgentIdentity, GroupTargetContext};
@@ -407,12 +407,18 @@ pub(crate) async fn cmd_channel_accept_invite(
             }
             err.body.hint.clone().unwrap_or_default()
         }
+        Err(err) if waits_for_an_add(err) => {
+            let hint = err.body.hint.as_deref().unwrap_or_default();
+            format!("{} ({hint})", err.body.message)
+        }
         _ => format!("run `hgy group join {channel}` to join its encrypted group"),
     };
+    let waits = matches!(&join, Err(err) if waits_for_an_add(err));
     let mls_join = match &join {
         Ok((epoch, joined_via)) => {
             json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via })
         }
+        Err(_) if waits => json!({ "joined": false, "pending": "admin_add", "hint": join_hint }),
         Err(err) => {
             let warn_verb = if already_member {
                 "already a member of"
@@ -428,6 +434,7 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
     };
     let members = resp.member_agent_ids.len();
+    let then = if waits { "." } else { ";" };
     if opts.json_output {
         let mut out = serde_json::to_value(&resp).unwrap_or_default();
         if let Some(obj) = out.as_object_mut() {
@@ -448,7 +455,7 @@ pub(crate) async fn cmd_channel_accept_invite(
                 );
             }
             Err(_) => {
-                println!("Already a member of {channel} (members={members}); {join_hint}");
+                println!("Already a member of {channel} (members={members}){then} {join_hint}");
             }
         }
     } else {
@@ -457,7 +464,7 @@ pub(crate) async fn cmd_channel_accept_invite(
                 "Accepted invitation to {channel} (members={members}) and joined its encrypted group"
             ),
             Err(_) => {
-                println!("Accepted invitation to {channel} (members={members}); {join_hint}");
+                println!("Accepted invitation to {channel} (members={members}){then} {join_hint}");
             }
         }
     }

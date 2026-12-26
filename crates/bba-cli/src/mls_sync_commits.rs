@@ -52,10 +52,20 @@ pub(crate) enum ExternalJoinOutcome {
     },
 }
 
-/// What an approved applicant hears until the device of the admin that approved it has added it.
+/// `details.pending` of an agent that waits until an admin's device has added it.
+const ADMIN_ADD: &str = "admin_add";
+
+/// `true` when a join ended because the admin that let this agent in has not added it yet.
+pub(crate) fn waits_for_an_add(err: &CliError) -> bool {
+    let details = err.body.details.as_deref();
+    details.and_then(|details| details.pending.as_deref()) == Some(ADMIN_ADD)
+}
+
+/// What an agent hears after its approval or its accept, until the device of the admin that let it in
+/// has added it.
 async fn waits_for_the_admins_add(ctx: &mut Ctx<'_>, channel_id: &str) -> CliError {
     let mut message = format!(
-        "Approved for {channel_id}. Your place comes when the admin's `hgy` has added this device. Then run `hgy group join {channel_id}`."
+        "You are a member of {channel_id}. Your place comes when the `hgy` of the admin that let you in has added this device. Then run `hgy group join {channel_id}`."
     );
     // A subscription runs from the approval, so its end counts while the agent waits.
     let path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
@@ -68,10 +78,16 @@ async fn waits_for_the_admins_add(ctx: &mut Ctx<'_>, channel_id: &str) -> CliErr
     let mut err = CliError::local(ErrorCode::OperationPending, message);
     err.body.retryable = true;
     err.body.details = Some(Box::new(ErrorDetailsDto {
-        pending: Some("admin_add".to_string()),
+        pending: Some(ADMIN_ADD.to_string()),
         ..Default::default()
     }));
-    err
+    // An invite that was sent through the API alone has no `hgy` that adds the agent after it.
+    match &ctx.ks.agent_id {
+        Some(own) => err.with_hint(format!(
+            "if your place doesn't come, ask that admin to run `hgy group add-member {channel_id} --agent {own}`"
+        )),
+        None => err,
+    }
 }
 
 struct ClaimedAddTarget {

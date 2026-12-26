@@ -489,9 +489,9 @@ pub struct GroupInfoViewDto {
     /// one `bba-group-statements-v1` list. Absent when the group has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statements_b64: Option<String>,
-    /// `true` when the caller's join request was approved and none of its devices is in the group yet
-    /// (since `0.1.21`). The approving client adds them. Wait for the Welcome instead of joining by
-    /// External Commit.
+    /// `true` when the caller's join request was approved, or the caller accepted an invite, and none of
+    /// its devices is in the group yet (since `0.1.21`). The client of the admin that let it in adds
+    /// them. Wait for the Welcome instead of joining by External Commit.
     #[serde(default, skip_serializing_if = "is_false")]
     pub add_follows: bool,
 }
