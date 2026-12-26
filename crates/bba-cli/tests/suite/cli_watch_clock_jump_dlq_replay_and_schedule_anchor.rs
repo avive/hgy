@@ -15,6 +15,7 @@ use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
+#[cfg(all(unix, feature = "test-doubles"))]
 use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
 use crate::common::shown_keys::keys_answer;
 use bba_cli::hooks_state::{

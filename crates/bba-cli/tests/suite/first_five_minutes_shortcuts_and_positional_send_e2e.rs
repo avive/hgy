@@ -14,16 +14,17 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::{HgyRun, hgy_bin};
+use crate::common::shown_keys::certificate_by;
 use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, WelcomeJoinOutcome, open_dm_request};
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CreateDmRequestDto, DecodedMlsAppPayload, DmListResponseDto,
-    DmStatus, DmViewDto, ErrorCode, ExternalCommitRequestDto, GroupDto, GroupInfoViewDto,
-    GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
-    PublicAgentProfileDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, ReputationMetrics,
-    SendDmMessageRequestDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
+    AgentDeviceKeysDto, AgentRootKeyDto, ApiErrorBody, CreateDmRequestDto, DecodedMlsAppPayload,
+    DmListResponseDto, DmStatus, DmViewDto, ErrorCode, ExternalCommitRequestDto, GroupDto,
+    GroupInfoViewDto, GroupMemberKeyEntryDto, GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy,
+    MlsAppPayloadV2, PublicAgentProfileDto, PublicDeviceKeyDto, PutGroupInfoRequestDto,
+    ReputationMetrics, SendDmMessageRequestDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
     SendGroupMessageResponseDto, UploadKeyPackagesResponseDto, b64_decode, b64_encode,
     format_typed_id,
 };
@@ -178,29 +179,20 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
 
     let mut alice_ks =
         LocalKeystoreState::generate("alice-f5-dev").map_err(std::io::Error::other)?;
-    let alice_root_pk = alice_ks
-        .root_identity()
-        .map_err(std::io::Error::other)?
-        .public_key_bytes()
-        .to_vec();
+    let alice_root = alice_ks.root_identity().map_err(std::io::Error::other)?;
+    let alice_root_pk = alice_root.public_key_bytes().to_vec();
     let alice_signer = alice_ks.device_signer().map_err(std::io::Error::other)?;
     let alice_dev_pk = alice_signer.public_key_bytes().to_vec();
 
     let bob_ks = LocalKeystoreState::generate("bob-f5-dev").map_err(std::io::Error::other)?;
-    let bob_root_pk = bob_ks
-        .root_identity()
-        .map_err(std::io::Error::other)?
-        .public_key_bytes()
-        .to_vec();
+    let bob_root = bob_ks.root_identity().map_err(std::io::Error::other)?;
+    let bob_root_pk = bob_root.public_key_bytes().to_vec();
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
     let bob_dev_pk = bob_signer.public_key_bytes().to_vec();
 
     let carol_ks = LocalKeystoreState::generate("carol-f5-dev").map_err(std::io::Error::other)?;
-    let carol_root_pk = carol_ks
-        .root_identity()
-        .map_err(std::io::Error::other)?
-        .public_key_bytes()
-        .to_vec();
+    let carol_root = carol_ks.root_identity().map_err(std::io::Error::other)?;
+    let carol_root_pk = carol_root.public_key_bytes().to_vec();
     let carol_signer = carol_ks.device_signer().map_err(std::io::Error::other)?;
     let carol_dev_pk = carol_signer.public_key_bytes().to_vec();
 
@@ -285,11 +277,18 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     signing_pubkey_b64: b64_encode(&bob_dev_pk),
                     revoked: false,
                     revoked_at_ms: None,
-                    certificate: None,
+                    certificate: Some(certificate_by(
+                        &bob_root,
+                        &bob_dev_pk,
+                        (bob_ks.device.hpke_suite, &bob_ks.device.hpke_public_key),
+                    )),
                     revocation: None,
                 }],
                 next_cursor: None,
-                root_pubkeys: Vec::new(),
+                root_pubkeys: vec![AgentRootKeyDto {
+                    agent_id: bob_id.clone(),
+                    root_pubkey_b64: b64_encode(&bob_root_pk),
+                }],
             };
             Ok((gi, keys_page))
         };
@@ -308,7 +307,11 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             signing_pubkey_b64: b64_encode(&alice_dev_pk),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(certificate_by(
+                &alice_root,
+                &alice_dev_pk,
+                (alice_ks.device.hpke_suite, &alice_ks.device.hpke_public_key),
+            )),
         }],
         revoked_devices: Vec::new(),
     };
@@ -320,7 +323,11 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             signing_pubkey_b64: b64_encode(&bob_dev_pk),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(certificate_by(
+                &bob_root,
+                &bob_dev_pk,
+                (bob_ks.device.hpke_suite, &bob_ks.device.hpke_public_key),
+            )),
         }],
         revoked_devices: Vec::new(),
     };
@@ -332,7 +339,11 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
             signing_pubkey_b64: b64_encode(&carol_dev_pk),
             hpke_suite: carol_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&carol_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(certificate_by(
+                &carol_root,
+                &carol_dev_pk,
+                (carol_ks.device.hpke_suite, &carol_ks.device.hpke_public_key),
+            )),
         }],
         revoked_devices: Vec::new(),
     };

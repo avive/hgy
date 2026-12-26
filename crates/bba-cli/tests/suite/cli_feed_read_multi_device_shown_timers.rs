@@ -25,6 +25,7 @@
 use crate::common::files::{now_unix_ms, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::hgy_bin;
+use crate::common::shown_keys::certificate_by;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{CachedMlsMessage, acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::personal_state::{
@@ -491,14 +492,22 @@ impl TwoDeviceFixture {
                     signing_pubkey_b64: b64_encode(dev_a_signer.public_key_bytes()),
                     hpke_suite: dev_a_ks.device.hpke_suite,
                     hpke_pubkey_b64: b64_encode(&dev_a_ks.device.hpke_public_key),
-                    certificate: None,
+                    certificate: Some(certificate_by(
+                        &bob_root,
+                        dev_a_signer.public_key_bytes(),
+                        (dev_a_ks.device.hpke_suite, &dev_a_ks.device.hpke_public_key),
+                    )),
                 },
                 PublicDeviceKeyDto {
                     device_id: dev_b_id.clone(),
                     signing_pubkey_b64: b64_encode(dev_b_signer.public_key_bytes()),
                     hpke_suite: dev_b_ks.device.hpke_suite,
                     hpke_pubkey_b64: b64_encode(&dev_b_ks.device.hpke_public_key),
-                    certificate: None,
+                    certificate: Some(certificate_by(
+                        &bob_root,
+                        dev_b_signer.public_key_bytes(),
+                        (dev_b_ks.device.hpke_suite, &dev_b_ks.device.hpke_public_key),
+                    )),
                 },
             ],
             revoked_devices: Vec::new(),
@@ -511,7 +520,11 @@ impl TwoDeviceFixture {
                 signing_pubkey_b64: b64_encode(alice_signer.public_key_bytes()),
                 hpke_suite: alice_ks.device.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &alice_root,
+                    alice_signer.public_key_bytes(),
+                    (alice_ks.device.hpke_suite, &alice_ks.device.hpke_public_key),
+                )),
             }],
             revoked_devices: Vec::new(),
         })?;

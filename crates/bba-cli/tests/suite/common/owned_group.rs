@@ -4,6 +4,7 @@
 
 #![allow(clippy::expect_used, reason = "test fixture setup")]
 
+use super::shown_keys::certificate_by;
 use bba_cli::keystore::LocalKeystoreState;
 use bba_proto::{
     AgentDeviceKeysDto, GroupDto, GroupInfoViewDto, PublicDeviceKeyDto, PutGroupInfoRequestDto,
@@ -28,7 +29,11 @@ pub fn keys_answer(
             signing_pubkey_b64: b64_encode(signer.public_key_bytes()),
             hpke_suite: keystore.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&keystore.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(certificate_by(
+                &root,
+                signer.public_key_bytes(),
+                (keystore.device.hpke_suite, &keystore.device.hpke_public_key),
+            )),
         }],
         revoked_devices: Vec::new(),
     }

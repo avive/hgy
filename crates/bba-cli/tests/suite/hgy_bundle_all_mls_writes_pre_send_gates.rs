@@ -10,19 +10,21 @@
 //! - Gate 1 (`unconfirmed_epoch_groups`) blocks unconfirmed writes with zero server write calls
 
 use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::shown_keys::certificate_by;
 use crate::common::unread_mock_server::{
     TestResult, now_unix_ms, repin_and_save_keystore, run_hgy, unread_temp_dir, write_private,
 };
 use bba_crypto::{MlsAgentClient, RootIdentity, random_bytes};
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, ClaimKeyPackagesResponseDto, ClaimedKeyPackageDto,
-    DeviceStateGenerationViewDto, DmListResponseDto, DmStatus, DmViewDto, GroupAdminRightsEntryDto,
-    GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto, IdKind, LivingDocAccessMode,
-    LivingDocAccessViewDto, LivingDocEditPolicy, LivingDocPolicyViewDto, LivingDocViewDto,
-    MlsCommitViewDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto,
-    PutLivingDocRequestDto, ScheduledDmViewDto, SendDmMessageRequestDto, SendDmMessageResponseDto,
-    ToFollowersAdmissionPolicy, ToFollowersEvictionReason, ToFollowersStreamDto,
-    UploadKeyPackagesResponseDto, b64_encode, format_typed_id,
+    DeviceCertificateViewDto, DeviceStateGenerationViewDto, DmListResponseDto, DmStatus, DmViewDto,
+    GroupAdminRightsEntryDto, GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto, IdKind,
+    LivingDocAccessMode, LivingDocAccessViewDto, LivingDocEditPolicy, LivingDocPolicyViewDto,
+    LivingDocViewDto, MlsCommitViewDto, PublicDeviceKeyDto, PutGroupInfoRequestDto,
+    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, ScheduledDmViewDto,
+    SendDmMessageRequestDto, SendDmMessageResponseDto, ToFollowersAdmissionPolicy,
+    ToFollowersEvictionReason, ToFollowersStreamDto, UploadKeyPackagesResponseDto, b64_encode,
+    format_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -49,11 +51,13 @@ struct GateMockState {
     bob_device_id: String,
     bob_signing_pk_b64: String,
     bob_hpke_pk_b64: String,
+    bob_certificate: Option<DeviceCertificateViewDto>,
     bob_kps_b64: Vec<String>,
     carol_agent_id: String,
     carol_device_id: String,
     carol_signing_pk_b64: String,
     carol_hpke_pk_b64: String,
+    carol_certificate: Option<DeviceCertificateViewDto>,
     carol_kps_b64: Vec<String>,
     grp_id: String,
     dm_id: String,
@@ -610,7 +614,7 @@ fn handle_mock_request(
                     signing_pubkey_b64: st.bob_signing_pk_b64.clone(),
                     hpke_suite: CipherSuiteId::MlsPqCnsa2Level5,
                     hpke_pubkey_b64: st.bob_hpke_pk_b64.clone(),
-                    certificate: None,
+                    certificate: st.bob_certificate.clone(),
                 }],
                 revoked_devices: Vec::new(),
             };
@@ -629,7 +633,7 @@ fn handle_mock_request(
                     signing_pubkey_b64: st.carol_signing_pk_b64.clone(),
                     hpke_suite: CipherSuiteId::MlsPqCnsa2Level5,
                     hpke_pubkey_b64: st.carol_hpke_pk_b64.clone(),
-                    certificate: None,
+                    certificate: st.carol_certificate.clone(),
                 }],
                 revoked_devices: Vec::new(),
             };
@@ -1267,18 +1271,30 @@ async fn hgy_bundle_all_remaining_mls_writes_enforce_gates_without_merge_all() -
     let bob_agent_id = format_typed_id(IdKind::Agent, bob_raw);
     let carol_agent_id = format_typed_id(IdKind::Agent, carol_raw);
 
+    let bob_hpke_pk = random_bytes::<1184>()?;
+    let carol_hpke_pk = random_bytes::<1184>()?;
     let srv = spawn_gate_mock(GateMockState {
         alice_agent_id: format_typed_id(IdKind::Agent, alice_raw),
         alice_device_id: format_typed_id(IdKind::Device, alice_dev_raw),
         bob_agent_id: bob_agent_id.clone(),
         bob_device_id: format_typed_id(IdKind::Device, bob_dev_raw),
         bob_signing_pk_b64: b64_encode(bob_signer.public_key_bytes()),
-        bob_hpke_pk_b64: b64_encode(&random_bytes::<1184>()?),
+        bob_hpke_pk_b64: b64_encode(&bob_hpke_pk),
+        bob_certificate: Some(certificate_by(
+            &bob_signer,
+            bob_signer.public_key_bytes(),
+            (CipherSuiteId::MlsPqCnsa2Level5, &bob_hpke_pk),
+        )),
         bob_kps_b64: bob_kps,
         carol_agent_id: carol_agent_id.clone(),
         carol_device_id: format_typed_id(IdKind::Device, carol_dev_raw),
         carol_signing_pk_b64: b64_encode(carol_signer.public_key_bytes()),
-        carol_hpke_pk_b64: b64_encode(&random_bytes::<1184>()?),
+        carol_hpke_pk_b64: b64_encode(&carol_hpke_pk),
+        carol_certificate: Some(certificate_by(
+            &carol_signer,
+            carol_signer.public_key_bytes(),
+            (CipherSuiteId::MlsPqCnsa2Level5, &carol_hpke_pk),
+        )),
         carol_kps_b64: carol_kps,
         grp_id: grp_id.clone(),
         dm_id: dm_id.clone(),

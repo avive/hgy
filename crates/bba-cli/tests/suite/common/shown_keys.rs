@@ -26,6 +26,7 @@ const OWN: OwnDevice = OwnDevice {
 /// `GET /v1/agents/{id}/keys` for the agent of `ks`, with its one device.
 pub fn keys_answer(ks: &LocalKeystoreState) -> AgentDeviceKeysDto {
     let device = ks.device_signer().expect("device key");
+    let root = ks.root_identity().expect("Root key");
     AgentDeviceKeysDto {
         agent_id: ks.agent_id.clone().expect("agent_id"),
         root_pubkey_b64: b64_encode(&ks.root_pubkey().expect("Root key")),
@@ -34,9 +35,33 @@ pub fn keys_answer(ks: &LocalKeystoreState) -> AgentDeviceKeysDto {
             signing_pubkey_b64: b64_encode(device.public_key_bytes()),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(certificate_by(
+                &root,
+                device.public_key_bytes(),
+                (ks.device.hpke_suite, &ks.device.hpke_public_key),
+            )),
         }],
         revoked_devices: Vec::new(),
+    }
+}
+
+/// The certificate of a device with these public keys, as the server hands it out.
+pub fn certificate_by(
+    root: &RootIdentity,
+    signing_pubkey: &[u8],
+    (hpke_suite, hpke_pubkey): (CipherSuiteId, &[u8]),
+) -> DeviceCertificateViewDto {
+    let keys = DeviceKeyHashes::of_keys(signing_pubkey, hpke_suite, hpke_pubkey);
+    DeviceCertificateViewDto {
+        protocol_version: PROTOCOL_VERSION,
+        signature_suite: CipherSuiteId::MlDsa87,
+        signature_b64: b64_encode(&root.certify_device_keys(&keys).expect("certify")),
+        hpke_suite: keys.hpke_suite,
+        hpke_pubkey_sha384: keys
+            .hpke_pubkey_sha384
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
     }
 }
 
@@ -55,22 +80,11 @@ impl TestAgent {
 
     /// The certificate of `device`, as the server hands it out.
     pub fn certify(&self, device: &TestDevice) -> DeviceCertificateViewDto {
-        let keys = DeviceKeyHashes::of_keys(
+        certificate_by(
+            &self.root,
             &device.signing_pubkey,
-            device.keys.hpke_suite,
-            &device.keys.hpke_public_key,
-        );
-        DeviceCertificateViewDto {
-            protocol_version: PROTOCOL_VERSION,
-            signature_suite: CipherSuiteId::MlDsa87,
-            signature_b64: b64_encode(&self.root.certify_device_keys(&keys).expect("certify")),
-            hpke_suite: keys.hpke_suite,
-            hpke_pubkey_sha384: keys
-                .hpke_pubkey_sha384
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        }
+            (device.keys.hpke_suite, &device.keys.hpke_public_key),
+        )
     }
 
     /// The Root key's revocation of the device ID.

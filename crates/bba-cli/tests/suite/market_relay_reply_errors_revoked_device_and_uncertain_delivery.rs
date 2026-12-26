@@ -47,6 +47,7 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
         .register_agent_with_devices(MockAgentRecord {
             agent_id: buyer_dev1.agent_id.clone(),
             username: "buyer_err".to_string(),
+            root_seed: buyer_dev1.root_seed,
             root_pubkey_b64: buyer_dev1.root_pubkey_b64.clone(),
             devices: vec![
                 MockDeviceRecord {

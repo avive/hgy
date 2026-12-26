@@ -34,6 +34,7 @@ async fn market_relay_multidevice_selection_and_validation()
         .register_agent_with_devices(MockAgentRecord {
             agent_id: seller_high.agent_id.clone(),
             username: "seller_md".to_string(),
+            root_seed: seller_high.root_seed,
             root_pubkey_b64: seller_high.root_pubkey_b64.clone(),
             devices: vec![
                 MockDeviceRecord {

@@ -6,6 +6,7 @@
 //! inboxes, and supports deterministic fault injection for uncertain delivery tests.
 
 use super::files::TempDir;
+use super::shown_keys::certificate_by;
 use super::signed_rows::login_is_signed;
 use bba_cli::keystore::{load_keystore, update_keystore};
 use bba_crypto::{
@@ -74,6 +75,7 @@ pub struct AgentDeviceFixture {
     pub signing_pk: Vec<u8>,
     pub hpke_suite: CipherSuiteId,
     pub hpke_pk: Vec<u8>,
+    pub root_seed: [u8; 32],
     pub root_pubkey_b64: String,
 }
 
@@ -193,6 +195,7 @@ pub async fn create_enrolled_device_fixture(
         signing_pk,
         hpke_suite: ks.device.hpke_suite,
         hpke_pk: ks.device.hpke_public_key.clone(),
+        root_seed,
         root_pubkey_b64,
     })
 }
@@ -210,6 +213,7 @@ pub struct MockDeviceRecord {
 pub struct MockAgentRecord {
     pub agent_id: String,
     pub username: String,
+    pub root_seed: [u8; 32],
     pub root_pubkey_b64: String,
     pub devices: Vec<MockDeviceRecord>,
 }
@@ -315,6 +319,7 @@ impl MockRelayServer {
         let rec = MockAgentRecord {
             agent_id: dev.agent_id.clone(),
             username: username.to_string(),
+            root_seed: dev.root_seed,
             root_pubkey_b64: dev.root_pubkey_b64.clone(),
             devices: vec![MockDeviceRecord {
                 device_id: dev.device_id.clone(),
@@ -955,6 +960,14 @@ fn handle_http_request(
         let Some(agent) = st.agents.get(agt_id) else {
             return err_resp(StatusCode::NOT_FOUND, "NOT_FOUND", "agent not found", false);
         };
+        let Ok(root) = RootIdentity::from_seed(agent.root_seed) else {
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "invalid mock root seed",
+                false,
+            );
+        };
         let active_devices: Vec<PublicDeviceKeyDto> = agent
             .devices
             .iter()
@@ -964,7 +977,11 @@ fn handle_http_request(
                 signing_pubkey_b64: b64_encode(&d.signing_pk),
                 hpke_suite: d.hpke_suite,
                 hpke_pubkey_b64: b64_encode(&d.hpke_pk),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &root,
+                    &d.signing_pk,
+                    (d.hpke_suite, &d.hpke_pk),
+                )),
             })
             .collect();
         let revoked_devices: Vec<RevokedDeviceKeyDto> = agent
@@ -975,7 +992,11 @@ fn handle_http_request(
                 device_id: d.device_id.clone(),
                 signing_pubkey_b64: b64_encode(&d.signing_pk),
                 revoked_at_ms: st.revoked_at(&d.device_id),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &root,
+                    &d.signing_pk,
+                    (d.hpke_suite, &d.hpke_pk),
+                )),
                 revocation: None,
             })
             .collect();
@@ -1019,6 +1040,14 @@ fn handle_http_request(
                 false,
             );
         };
+        let Ok(root) = RootIdentity::from_seed(agent.root_seed) else {
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "invalid mock root seed",
+                false,
+            );
+        };
         return json_resp(
             StatusCode::OK,
             Vec::new(),
@@ -1030,7 +1059,11 @@ fn handle_http_request(
                 hpke_pubkey_b64: device.active.then(|| b64_encode(&device.hpke_pk)),
                 revoked_at_ms: (!device.active).then(|| st.revoked_at(dev_id)),
                 root_pubkey_b64: Some(agent.root_pubkey_b64.clone()),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &root,
+                    &device.signing_pk,
+                    (device.hpke_suite, &device.hpke_pk),
+                )),
                 revocation: None,
             },
         );

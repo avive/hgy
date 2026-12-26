@@ -12,6 +12,7 @@
 use super::common::files::{now_unix_ms, temp_dir, write_mode};
 use super::common::http1::parse_err_body;
 use super::common::run::{HgyRun, OFFLINE_SERVER};
+use super::common::shown_keys::certificate_by;
 use bba_crypto::{DeviceKeyMaterial, RootIdentity, canonical_milestone_commitment};
 use bba_proto::{
     AgentDeviceKeysDto, BountyStatus, BountySurface, BountyViewDto, CipherSuiteId, ErrorCode,
@@ -663,7 +664,11 @@ async fn market_relay_milestone_preserves_auto_generated_salt_in_error_hint_on_u
             signing_pubkey_b64: b64_encode(&poster_sig_pk),
             hpke_suite: poster_dev.hpke_suite,
             hpke_pubkey_b64: b64_encode(&poster_dev.hpke_public_key),
-            certificate: None,
+            certificate: Some(certificate_by(
+                &poster_root,
+                &poster_sig_pk,
+                (poster_dev.hpke_suite, &poster_dev.hpke_public_key),
+            )),
         }],
         revoked_devices: Vec::new(),
     };
