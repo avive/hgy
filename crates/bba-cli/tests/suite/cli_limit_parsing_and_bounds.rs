@@ -342,6 +342,7 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
                     } else if target.contains("/removals") {
                         serde_json::to_string(&GroupRemovalsPageDto {
                             items: Vec::new(),
+                            revoked_devices: Vec::new(),
                             next_cursor: None,
                             has_more: false,
                         })

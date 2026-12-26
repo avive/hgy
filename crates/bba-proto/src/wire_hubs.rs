@@ -1034,6 +1034,20 @@ pub struct GroupRemovalEntryDto {
     pub marked_at_ms: u64,
 }
 
+/// One revoked device still holding an MLS leaf in a group, returned by
+/// `GET /v1/groups/{id}/removals?reason=revoked_device`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct RevokedGroupDeviceEntryDto {
+    pub agent_id: String,
+    pub device_id: String,
+    pub revoked_at_ms: u64,
+    /// Root-signed revocation statement when `identity/dvr:` holds one (absent for devices
+    /// revoked without a stored Root revocation signature).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation: Option<crate::RootRevokeDeviceRequestDto>,
+}
+
 /// Maximum items per `GET /v1/groups/{id}/removals` page.
 pub const GROUP_REMOVALS_MAX_LIMIT: usize = 200;
 
@@ -1041,23 +1055,28 @@ pub const GROUP_REMOVALS_MAX_LIMIT: usize = 200;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupRemovalsQuery {
-    /// Agent ID cursor (`agt_...`): return pending removals strictly after this agent ID.
+    /// Cursor ID: agent ID (`agt_...`) for agent-keyed lists, or device ID (`dev_...`) when
+    /// `reason=revoked_device`. Returns pending removals strictly after this ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     /// Maximum pending removals to return: default 50, clamped to 1..=200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
-    /// `member_left` (since `0.1.19`): only members that left on their own and whose keys still have to be removed,
-    /// readable by the group owner and any admin. Omitted: members banned from the community.
+    /// `member_left` (since `0.1.19`): members that left on their own; `account_deleted`: deleted
+    /// accounts with leaves still in the tree; `revoked_device`: revoked devices of active
+    /// accounts with leaves still in the tree. Omitted: members banned from the community.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
 /// `GET /v1/groups/{id}/removals` paginated response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupRemovalsPageDto {
     pub items: Vec<GroupRemovalEntryDto>,
+    /// Populated strictly for `reason=revoked_device`; omitted for agent-keyed removal lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_devices: Vec<RevokedGroupDeviceEntryDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub has_more: bool,

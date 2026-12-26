@@ -357,6 +357,7 @@ wire_types! {
     ResponsivenessSummaryDto,
     RetryAccountDeletionNoticeRequestDto,
     RevokeDeviceResponseDto,
+    RevokedGroupDeviceEntryDto,
     RfqListQuery,
     RfqViewDto,
     RfqWatchListQuery,

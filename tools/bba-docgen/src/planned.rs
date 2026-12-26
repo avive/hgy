@@ -35,6 +35,7 @@ pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[
     ("AgentRootKeyDto", DEVICE_CERTIFICATE_RELEASE),
     ("DeviceCertificateDto", DEVICE_CERTIFICATE_RELEASE),
     ("DeviceCertificateViewDto", DEVICE_CERTIFICATE_RELEASE),
+    ("RevokedGroupDeviceEntryDto", DEVICE_CERTIFICATE_RELEASE),
     ("PersonalStateWriterDto", DEVICE_CERTIFICATE_RELEASE),
     ("SenderProofDto", DEVICE_CERTIFICATE_RELEASE),
 ];
@@ -109,6 +110,11 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
     (
         "SignupRequestDto",
         "device_certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "GroupRemovalsPageDto",
+        "revoked_devices",
         DEVICE_CERTIFICATE_RELEASE,
     ),
     (
