@@ -71,6 +71,7 @@ fn seal_slot(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 
@@ -423,6 +424,7 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -960,6 +962,7 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -1631,6 +1634,7 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -2189,6 +2193,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -2252,6 +2257,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                             reply_price_cents: None,
                             silent: false,
                             initiator_verified_identity: None,
+                            sender_proof: None,
                         }],
                         next_cursor: None,
                     })
@@ -3261,6 +3267,7 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -4408,6 +4415,7 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -4942,6 +4950,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                     ciphertext_b64: req.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 };
                 (
                     "200 OK",
@@ -5005,6 +5014,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                             reply_price_cents: None,
                             silent: false,
                             initiator_verified_identity: None,
+                            sender_proof: None,
                         }],
                         next_cursor: None,
                     })

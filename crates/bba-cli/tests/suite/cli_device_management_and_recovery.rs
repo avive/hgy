@@ -3200,6 +3200,7 @@ async fn device_recover_rotates_standalone_owned_burned_spool_and_preserves_fore
             burned_on_read: Some(true),
             disappearing: Some(true),
             msg_id: Some(format_typed_id(IdKind::Event, 960_000 + seq)),
+            sender_proof: None,
         },
     };
 

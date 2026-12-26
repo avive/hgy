@@ -7199,6 +7199,7 @@ pub(crate) fn load_kept_burned_inbox_items(
                     burned_on_read: Some(true),
                     disappearing: Some(true),
                     msg_id: group_msg_id,
+                    sender_proof: None,
                 },
                 retain_until_ms: entry.retain_until_ms,
                 server_retain_until_ms: kept_server_dl,

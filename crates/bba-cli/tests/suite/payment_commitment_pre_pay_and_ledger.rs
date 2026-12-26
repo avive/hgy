@@ -403,7 +403,7 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
                                 reply_state: None,
                                 reply_price_cents: None,
                                 silent: false,
-                                initiator_verified_identity: None,
+                                initiator_verified_identity: None, sender_proof: None,
                             };
                             ("201 Created", serde_json::to_vec(&dm).unwrap_or_default())
                         }
@@ -913,7 +913,7 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
             reply_state: None,
             reply_price_cents: None,
             silent: false,
-            initiator_verified_identity: None,
+            initiator_verified_identity: None, sender_proof: None,
         };
         loop {
             let accepted = tokio::select! {

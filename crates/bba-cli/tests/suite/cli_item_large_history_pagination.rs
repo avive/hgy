@@ -107,6 +107,7 @@ fn seal_item_keys_slot(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 

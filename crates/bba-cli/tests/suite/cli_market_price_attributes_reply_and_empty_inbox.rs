@@ -266,6 +266,7 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Seal two verified `rfq_quote` items: one from `@tomg`, one from the nameless peer.
@@ -316,6 +317,7 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         })
     };
     let quote_named = seal_quote(
@@ -1683,7 +1685,7 @@ async fn rfq_post_remote_default_place_and_bare_flag() -> TestResult {
                             rfq_hpke_suite: dto.rfq_hpke_suite,
                             rfq_hpke_pubkey_b64: dto.rfq_hpke_pubkey_b64.clone(),
                             created_at_ms: now_ms,
-                            expires_at_ms: now_ms + 86_400_000,
+                            expires_at_ms: now_ms + 86_400_000, sender_proof: None,
                         };
                         let _ = posted_tx.send(dto).await;
                         views.insert(rfq_id, view.clone());

@@ -82,6 +82,7 @@ fn seal_feeds_raw(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 
@@ -340,7 +341,7 @@ async fn start_mock_feeds_server(
                                     encapsulated_key_b64: req_dto.encapsulated_key_b64,
                                     ciphertext_b64: req_dto.ciphertext_b64,
                                     version: next_v,
-                                    expected_version: next_v,
+                                    expected_version: next_v, writer: None,
                                 };
                                 if let Ok(plain) = open_feeds_raw(
                                     &cfg.ks,
@@ -380,7 +381,7 @@ async fn start_mock_feeds_server(
                                     encapsulated_key_b64: req_dto.encapsulated_key_b64,
                                     ciphertext_b64: req_dto.ciphertext_b64,
                                     version: next_v,
-                                    expected_version: next_v,
+                                    expected_version: next_v, writer: None,
                                 };
                                 if let Ok(plain) = open_feeds_raw(
                                     &cfg.ks,
@@ -533,7 +534,7 @@ async fn start_mock_feeds_server(
                                 reply_state: None,
                                 reply_price_cents: None,
                                 silent: false,
-                                initiator_verified_identity: None,
+                                initiator_verified_identity: None, sender_proof: None,
                             }],
                             next_cursor: None,
                         })

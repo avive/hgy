@@ -71,6 +71,7 @@ fn seal_dm_request(
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 
@@ -104,6 +105,7 @@ fn seal_alert(
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 
@@ -864,6 +866,7 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
                 burned_on_read: Some(true),
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
             "muted_keyword".to_string(),
             Vec::new(),
@@ -1025,6 +1028,7 @@ fn seal_mutes_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -1068,6 +1072,7 @@ async fn default_inbox_preserves_dm_suppressed_mls_fingerprints_and_keeps_hooks_
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let mut active_mutes = PersonalMutesStateV1::default();

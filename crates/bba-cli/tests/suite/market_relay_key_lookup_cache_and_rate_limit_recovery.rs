@@ -324,6 +324,7 @@ async fn market_relay_key_lookup_cache_and_rate_limit_recovery()
                 burned_on_read: None,
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
         )
         .await;

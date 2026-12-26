@@ -119,6 +119,7 @@ fn seal_item_keys_slot(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 
@@ -406,6 +407,7 @@ async fn paid_item_create_refuses_invisible_chars_and_accepts_one_mib() -> TestR
                     ciphertext_b64: put.ciphertext_b64,
                     version: new_ver,
                     expected_version: new_ver,
+                    writer: None,
                 });
                 MockResp::json(
                     200,
@@ -683,6 +685,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
                     ciphertext_b64: put.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 });
                 MockResp::json(
                     200,
@@ -1445,6 +1448,7 @@ async fn paid_item_hooks_floor_pruning_auto_deliver_skip_and_wipe_local() -> Tes
                     ciphertext_b64: put.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 });
                 MockResp::json(
                     200,
@@ -1862,6 +1866,7 @@ async fn paid_item_trailing_globals_retried_create_dedup_and_buy_reconcile_h1_h2
                     ciphertext_b64: put.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 });
                 MockResp::json(
                     200,
@@ -2575,6 +2580,7 @@ async fn paid_item_staging_cap_refuses_oversize_write_and_preserves_recovery() -
                     ciphertext_b64: put.ciphertext_b64,
                     version: ver,
                     expected_version: ver,
+                    writer: None,
                 });
                 MockResp::json(
                     200,
@@ -2817,6 +2823,7 @@ async fn paid_item_key_pruning_follows_every_own_items_page_and_skips_an_incompl
                         ciphertext_b64: put.ciphertext_b64,
                         version: ver,
                         expected_version: ver,
+                        writer: None,
                     });
                     MockResp::json(
                         200,

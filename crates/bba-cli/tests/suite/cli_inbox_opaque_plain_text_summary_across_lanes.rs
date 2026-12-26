@@ -568,6 +568,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 burned_on_read: None,
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             }
         };
 
@@ -588,6 +589,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         burned_on_read: None,
         disappearing: Some(true),
         msg_id: Some(format_typed_id(IdKind::Event, 610_901)),
+        sender_proof: None,
     };
     let expected_regular_mls_dto = SealedInboxItemDto {
         event_id: evt_mls_regular.clone(),
@@ -606,6 +608,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: Some(format_typed_id(IdKind::Event, 610_902)),
+        sender_proof: None,
     };
 
     let dm_items = vec![
@@ -645,6 +648,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_hostile_alert.clone(),
@@ -663,6 +667,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         // Ordinary non-disappearing, non-burn-on-read unsynced MLS envelope -> MUST STILL preserve
         // full `NonceFence`-framed `SealedInboxItemDto` JSON below the pointer line so an expiring
@@ -686,6 +691,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
     ];
     let social_items = vec![make_non_mls_opaque(
@@ -724,6 +730,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_market_relay_unverified.clone(),
@@ -742,6 +749,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_rfq_quote_verified.clone(),
@@ -760,6 +768,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
     ];
     let dm_items = {
@@ -781,6 +790,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         });
         items.push(SealedInboxItemDto {
             event_id: evt_hostile_invite.clone(),
@@ -799,6 +809,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         });
         items
     };
@@ -821,6 +832,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
     ];
 
@@ -853,6 +865,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         }],
         next_cursor: None,
     };
@@ -1635,6 +1648,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
         burned_on_read: Some(true),
         disappearing: None,
         msg_id: Some(evt_burned_msg),
+        sender_proof: None,
     };
 
     let make_fixtures = |group_id_resp: String, token_resp: Option<String>| MockInboxFixtures {
@@ -1663,6 +1677,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
                 burned_on_read: Some(false),
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
             // Final item carrying a newline-injected `event_id` with `X-BBA-Has-More: true`: MUST
             // NEVER leak into `--since` stderr hints or `--json` continuation commands.
@@ -1683,6 +1698,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
                 burned_on_read: Some(false),
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
         ],
         dm_has_more: true,
@@ -2363,6 +2379,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
         burned_on_read,
         disappearing,
         msg_id: None,
+        sender_proof: None,
     };
 
     let sched_exp_item = make_inbox_mls(
@@ -2517,6 +2534,7 @@ async fn mls_read_and_inbox_plain_text_timer_markers_and_json_parity()
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         }],
         next_cursor: None,
     };

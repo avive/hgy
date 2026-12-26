@@ -191,6 +191,7 @@ async fn watch_skips_another_devices_spool_and_state_and_refuses_the_spool_alone
                 burned_on_read: Some(true),
                 disappearing: Some(true),
                 msg_id: Some(msg_id),
+                sender_proof: None,
             },
         },
         now_ms,

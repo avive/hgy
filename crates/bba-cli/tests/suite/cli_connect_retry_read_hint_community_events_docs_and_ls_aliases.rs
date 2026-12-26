@@ -476,6 +476,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
             burned_on_read: Some(false),
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         }
     };
 
@@ -527,6 +528,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Build genuine verified peer-authored `rfq_quote` carrying a forged `on_community_transfer_offer`!
@@ -578,6 +580,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Build peer-authored `dm_request` carrying a forged `on_community_ban`!
@@ -605,6 +608,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Genuine server-sealed alerts on their exact server lanes (`social` for welcome/member_joined,

@@ -372,6 +372,7 @@ async fn sealed_message_frame_decode_plain_json_broken_and_outbound_nul_guards()
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         })
     };
 

@@ -64,6 +64,7 @@ fn seal_inbox_alert_item(
         burned_on_read,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 

@@ -89,6 +89,7 @@ fn make_rfq(
         rfq_hpke_pubkey_b64: "AAAA".to_string(),
         created_at_ms: 1_770_000_000_000,
         expires_at_ms: 1_800_000_000_000,
+        sender_proof: None,
     }
 }
 

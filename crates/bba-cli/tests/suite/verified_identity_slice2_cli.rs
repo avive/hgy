@@ -291,6 +291,7 @@ fn seal_feeds_slot_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     }
 }
 

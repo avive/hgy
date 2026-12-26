@@ -75,6 +75,7 @@ fn seal_test_listing_relay_item(
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 
@@ -340,6 +341,7 @@ async fn market_relay_verified_send_and_read_roundtrip() -> Result<(), Box<dyn s
                     burned_on_read: None,
                     disappearing: None,
                     msg_id: None,
+                    sender_proof: None,
                 },
             )
             .await;
@@ -408,6 +410,7 @@ async fn market_relay_verified_send_and_read_roundtrip() -> Result<(), Box<dyn s
                 burned_on_read: None,
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
         )
         .await;

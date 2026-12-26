@@ -504,6 +504,7 @@ fn handle_mock_request(
                 reply_price_cents: None,
                 silent: false,
                 initiator_verified_identity: None,
+                sender_proof: None,
             };
             let list = DmListResponseDto {
                 dms: vec![dto],
@@ -547,6 +548,7 @@ fn handle_mock_request(
                 reply_price_cents: None,
                 silent: false,
                 initiator_verified_identity: None,
+                sender_proof: None,
             };
             (
                 StatusCode::OK,

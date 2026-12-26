@@ -315,7 +315,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                             rfq_hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                             rfq_hpke_pubkey_b64: srv_bob_hpke_pk_b64.clone(),
                             created_at_ms: now_ms,
-                            expires_at_ms: fixed_exp_ms,
+                            expires_at_ms: fixed_exp_ms, sender_proof: None,
                         };
                         (201, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "GET" && path_no_query == format!("/v1/rfqs/{srv_rfq}") {
@@ -340,7 +340,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
                             rfq_hpke_suite: srv_bob_hpke_suite,
                             rfq_hpke_pubkey_b64: srv_bob_hpke_pk_b64.clone(),
                             created_at_ms: now_ms,
-                            expires_at_ms: fixed_exp_ms,
+                            expires_at_ms: fixed_exp_ms, sender_proof: None,
                         };
                         (200, serde_json::to_vec(&dto).unwrap_or_default())
                     } else if method == "POST"

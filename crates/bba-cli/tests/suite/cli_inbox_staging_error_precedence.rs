@@ -223,6 +223,7 @@ fn make_burned_mls_item(
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: Some(format_typed_id(IdKind::Event, msg_raw)),
+        sender_proof: None,
     }
 }
 

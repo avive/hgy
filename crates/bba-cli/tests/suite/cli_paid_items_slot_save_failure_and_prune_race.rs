@@ -127,6 +127,7 @@ fn seal_item_keys_slot(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 
@@ -420,6 +421,7 @@ async fn item_create_and_recovery_keep_staging_until_post_create_slot_save_succe
                         ciphertext_b64: dto.ciphertext_b64,
                         version: new_ver,
                         expected_version: new_ver,
+                        writer: None,
                     });
                     MockResp::json(
                         200,
@@ -848,7 +850,7 @@ async fn prune_item_keys_slot_rereads_items_and_staging_inside_cas_loop_on_stale
                             encapsulated_key_b64: dto.encapsulated_key_b64,
                             ciphertext_b64: dto.ciphertext_b64,
                             version: new_ver,
-                            expected_version: new_ver,
+                            expected_version: new_ver, writer: None,
                         });
                         MockResp::json(
                             200,

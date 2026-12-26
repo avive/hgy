@@ -655,6 +655,11 @@ pub struct CreateRfqDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_nonce_b64: Option<String>,
     pub signature_b64: String,
+    /// The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with
+    /// the same `signed_at_ms`, Base64. The server hands it to sellers, who can then check who
+    /// wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof_signature_b64: Option<String>,
 }
 
 impl Default for CreateRfqDto {
@@ -682,6 +687,7 @@ impl Default for CreateRfqDto {
             signed_at_ms: None,
             client_nonce_b64: None,
             signature_b64: String::new(),
+            sender_proof_signature_b64: None,
         }
     }
 }
@@ -721,6 +727,10 @@ pub struct RfqViewDto {
     pub rfq_hpke_pubkey_b64: String,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+    /// The buyer's statement about the one-time key. Only in `GET /v1/rfqs/{id}`, not in a list.
+    /// Omitted when the buyer sent none, as an older `hgy` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof: Option<crate::SenderProofDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

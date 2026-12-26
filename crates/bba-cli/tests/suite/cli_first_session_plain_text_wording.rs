@@ -533,6 +533,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -786,7 +787,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                                 reply_state: None,
                                 reply_price_cents: None,
                                 silent: false,
-                                initiator_verified_identity: None,
+                                initiator_verified_identity: None, sender_proof: None,
                             }],
                             next_cursor: None,
                         };

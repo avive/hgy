@@ -196,6 +196,7 @@ fn seal_mutes_state(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -220,6 +221,7 @@ fn seal_dm_prefs_state(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -761,6 +763,7 @@ async fn quality_filter_at_50_passes_probationary_verified_agent_showing_52_and_
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         })
     };
 

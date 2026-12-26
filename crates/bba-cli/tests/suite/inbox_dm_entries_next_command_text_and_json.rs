@@ -302,6 +302,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         })
     };
 
@@ -346,6 +347,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: None,
             disappearing: None,
             msg_id: Some(format_typed_id(IdKind::Event, 620_901)),
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_dm_request.clone(),
@@ -364,6 +366,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         seal_alert(
             "dm",
@@ -423,6 +426,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_opaque_dm_direct.clone(),
@@ -441,6 +445,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_burned_mls_dm.clone(),
@@ -459,6 +464,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: Some(true),
             disappearing: Some(true),
             msg_id: Some(format_typed_id(IdKind::Event, 620_902)),
+            sender_proof: None,
         },
         SealedInboxItemDto {
             event_id: evt_non_dm_group.clone(),
@@ -477,6 +483,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             burned_on_read: None,
             disappearing: None,
             msg_id: Some(format_typed_id(IdKind::Event, 620_903)),
+            sender_proof: None,
         },
         seal_alert(
             "dm",
@@ -531,6 +538,7 @@ async fn inbox_dm_entries_print_dm_read_next_command_in_plain_text_and_json()
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         }],
         next_cursor: None,
     };

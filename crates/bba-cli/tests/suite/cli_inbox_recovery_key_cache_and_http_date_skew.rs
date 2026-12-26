@@ -86,6 +86,7 @@ fn make_inbox_item(
         burned_on_read,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     }
 }
 
@@ -160,6 +161,7 @@ fn seal_dm_request_item(
         burned_on_read,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 
@@ -191,6 +193,7 @@ fn seal_mutes_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -1368,6 +1371,7 @@ async fn cli_dm_read_skewed_http_date_preserves_cached_and_recovered_mls_message
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         }],
         next_cursor: None,
     })?;
@@ -1695,6 +1699,7 @@ async fn cli_corrected_fast_clock_prunes_and_unlinks_expired_recovery_on_empty_r
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         }],
         next_cursor: None,
     })?;

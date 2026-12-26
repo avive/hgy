@@ -788,6 +788,7 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         }
     };
 

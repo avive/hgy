@@ -474,6 +474,10 @@ pub struct PersonalStateViewDto {
     pub version: u64,
     /// Same value as `version`, ready to echo on the next write.
     pub expected_version: u64,
+    /// Which device wrote this version, with its signature. Omitted for a version that was written
+    /// before the server kept signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<crate::PersonalStateWriterDto>,
 }
 
 /// `POST /v1/market/listings/{id}/relay`.

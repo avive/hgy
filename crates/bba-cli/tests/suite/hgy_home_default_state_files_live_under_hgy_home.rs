@@ -259,7 +259,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             dm_recipient_agent_id: None,
                             burned_on_read: Some(false),
                             disappearing: None,
-                            msg_id: None,
+                            msg_id: None, sender_proof: None,
                         };
                         if let Ok(data) = serde_json::to_string(&item) {
                             head.push_str(&format!("id: {eid}\nevent: inbox\ndata: {data}\n\n"));
@@ -284,7 +284,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         dm_recipient_agent_id: None,
                         burned_on_read: Some(false),
                         disappearing: None,
-                        msg_id: None,
+                        msg_id: None, sender_proof: None,
                     };
                     if let Ok(data) = serde_json::to_string(&opaque_item) {
                         head.push_str(&format!("id: {opaque_eid}\nevent: inbox\ndata: {data}\n\n"));
@@ -624,7 +624,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         encapsulated_key_b64: req.encapsulated_key_b64,
                         ciphertext_b64: req.ciphertext_b64,
                         version: next_ver,
-                        expected_version: next_ver,
+                        expected_version: next_ver, writer: None,
                     };
                     stored_mutes = Some(view);
                     let ack = PutPersonalStateResponseDto {
@@ -678,7 +678,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             dm_recipient_agent_id: None,
                             burned_on_read: Some(false),
                             disappearing: None,
-                            msg_id: None,
+                            msg_id: None, sender_proof: None,
                         };
                         ("200 OK", serde_json::to_string(&vec![item]).unwrap())
                     }

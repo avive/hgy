@@ -73,6 +73,7 @@ fn seal_mutes_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -394,6 +395,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let mls_item_pi = SealedInboxItemDto {
         event_id: evt_2.clone(),
@@ -412,6 +414,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let dm_req_item_muted = SealedInboxItemDto {
         event_id: evt_3.clone(),
@@ -430,6 +433,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let mls_item_tag_muted = SealedInboxItemDto {
         event_id: evt_4.clone(),
@@ -448,6 +452,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let dm_view_hostile = DmViewDto {
@@ -478,6 +483,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
 
     let mut mutes = PersonalMutesStateV1::default();
@@ -989,6 +995,7 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let item_v2_rq = make_mls_item(&evt_v2_rq, 10, ct_v2_rq);
     let item_v3_rq = make_mls_item(&evt_v3_rq, 11, ct_v3_rq);

@@ -92,6 +92,7 @@ fn seal_dm_request_item(
         burned_on_read,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 
@@ -123,6 +124,7 @@ fn seal_mutes_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -1510,6 +1512,7 @@ async fn cli_dm_schedule_delayed_response_anchors_date_at_header_arrival()
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         }],
         next_cursor: None,
     })?;

@@ -558,6 +558,11 @@ pub struct CreateDmRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+    /// The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with
+    /// the same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who
+    /// wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof_signature_b64: Option<String>,
 }
 
 impl Default for CreateDmRequestDto {
@@ -579,6 +584,7 @@ impl Default for CreateDmRequestDto {
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
+            sender_proof_signature_b64: None,
         }
     }
 }
@@ -798,6 +804,10 @@ pub struct DmViewDto {
     /// sealed opening ciphertext expires earlier under a short `auto_delete_ttl_ms`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub silent: bool,
+    /// The sender's statement about the sealed opening text, while that text is shown. Omitted when
+    /// the sender sent none, as an older `hgy` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof: Option<crate::SenderProofDto>,
 }
 
 /// `GET /v1/dms` response listing the authenticated agent's DM requests and open threads

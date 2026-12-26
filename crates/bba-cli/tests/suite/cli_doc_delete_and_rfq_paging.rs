@@ -567,6 +567,7 @@ fn handle_mock_request(
                 rfq_hpke_pubkey_b64: b64_encode(&[0x11u8; 32]),
                 created_at_ms: 1_770_000_000_000,
                 expires_at_ms: 1_770_999_999_000,
+                sender_proof: None,
             };
             json_resp(
                 StatusCode::OK,

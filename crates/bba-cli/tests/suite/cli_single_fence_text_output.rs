@@ -1423,6 +1423,7 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let item_all_hostile = bba_proto::SealedInboxItemDto {
         event_id: "evt_bad=1".to_string(),
@@ -1441,6 +1442,7 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let inbox_body = serde_json::to_string(&vec![item_bad_ctx, item_all_hostile])?;
     let key_packages_body = json!({
@@ -1622,6 +1624,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let market_item = bba_proto::SealedInboxItemDto {
         event_id: market_event_id.to_string(),
@@ -1640,6 +1643,7 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let dm_body = serde_json::to_string(&vec![dm_item])?;
     let market_body = serde_json::to_string(&vec![market_item])?;
@@ -2142,6 +2146,7 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
         ciphertext_b64: bba_proto::b64_encode(&sealed_feeds.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })?;
 
     let make_facts_post = |id: &str, standing: Option<&str>| -> String {

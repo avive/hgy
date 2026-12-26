@@ -88,6 +88,7 @@ fn seal_slot_for_device(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 
@@ -232,6 +233,7 @@ async fn start_mock_personal_state_server(
                             ciphertext_b64: req.ciphertext_b64,
                             version: next_ver,
                             expected_version: next_ver,
+                            writer: None,
                         },
                     );
 

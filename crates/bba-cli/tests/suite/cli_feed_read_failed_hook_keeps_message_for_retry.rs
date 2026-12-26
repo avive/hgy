@@ -60,6 +60,7 @@ fn seal_slot(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -501,6 +502,7 @@ impl Fixture {
                         ciphertext_b64: req.ciphertext_b64,
                         version,
                         expected_version: version,
+                        writer: None,
                     };
                     ok(serde_json::to_vec(&PutPersonalStateResponseDto {
                         stored: true,

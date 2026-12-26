@@ -259,7 +259,7 @@ enum AdminOp {
     RemoveListing(String, oneshot::Sender<()>),
     SetListingFaultForId(String, KeysFault, oneshot::Sender<()>),
     AddBlock(String, String, oneshot::Sender<()>),
-    PushInboxItem(String, SealedInboxItemDto, oneshot::Sender<()>),
+    PushInboxItem(String, Box<SealedInboxItemDto>, oneshot::Sender<()>),
     SetRelayFault(RelayPostFault, oneshot::Sender<()>),
     SetKeysRateLimit(Option<usize>, oneshot::Sender<()>),
     SetKeysFaultForAgent(String, KeysFault, oneshot::Sender<()>),
@@ -403,7 +403,7 @@ impl MockRelayServer {
         let (tx, rx) = oneshot::channel();
         let _ = self.admin_tx.send(AdminOp::PushInboxItem(
             recipient_agent_id.to_string(),
-            item,
+            Box::new(item),
             tx,
         ));
         let _ = rx.await;
@@ -568,7 +568,7 @@ impl ServerState {
                 let _ = ack.send(());
             }
             AdminOp::PushInboxItem(recipient, item, ack) => {
-                self.inboxes.entry(recipient).or_default().push(item);
+                self.inboxes.entry(recipient).or_default().push(*item);
                 let _ = ack.send(());
             }
             AdminOp::SetRelayFault(fault, ack) => {
@@ -1253,6 +1253,7 @@ fn handle_http_request(
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         };
         st.inboxes
             .entry(recipient_agent_id)

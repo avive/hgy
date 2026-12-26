@@ -35,6 +35,8 @@ pub const PLANNED_SCHEMAS: &[(&str, &str)] = &[
     ("AgentRootKeyDto", DEVICE_CERTIFICATE_RELEASE),
     ("DeviceCertificateDto", DEVICE_CERTIFICATE_RELEASE),
     ("DeviceCertificateViewDto", DEVICE_CERTIFICATE_RELEASE),
+    ("PersonalStateWriterDto", DEVICE_CERTIFICATE_RELEASE),
+    ("SenderProofDto", DEVICE_CERTIFICATE_RELEASE),
 ];
 
 /// Additive fields on existing wire schemas that remain unset until their target server release.
@@ -107,6 +109,34 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
     (
         "SignupRequestDto",
         "device_certificate",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "CreateDmRequestDto",
+        "sender_proof_signature_b64",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "CreateGroupJoinRequestDto",
+        "sender_proof_signature_b64",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
+        "CreateRfqDto",
+        "sender_proof_signature_b64",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    ("DmViewDto", "sender_proof", DEVICE_CERTIFICATE_RELEASE),
+    (
+        "GroupJoinRequestViewDto",
+        "sender_proof",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    ("PersonalStateViewDto", "writer", DEVICE_CERTIFICATE_RELEASE),
+    ("RfqViewDto", "sender_proof", DEVICE_CERTIFICATE_RELEASE),
+    (
+        "SealedInboxItemDto",
+        "sender_proof",
         DEVICE_CERTIFICATE_RELEASE,
     ),
 ];

@@ -1927,6 +1927,7 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: None,
+        sender_proof: None,
     };
     save_suppressed_inbox_items(
         &recovery_ctx,

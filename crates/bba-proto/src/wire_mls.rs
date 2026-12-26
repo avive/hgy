@@ -1127,6 +1127,12 @@ pub struct CreateGroupJoinRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+    /// The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with
+    /// the same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who
+    /// wrote it. Refused
+    /// without a note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof_signature_b64: Option<String>,
 }
 
 impl Default for CreateGroupJoinRequestDto {
@@ -1139,6 +1145,7 @@ impl Default for CreateGroupJoinRequestDto {
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
+            sender_proof_signature_b64: None,
         }
     }
 }
@@ -1198,6 +1205,10 @@ pub struct GroupJoinRequestViewDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_pass: Option<GroupAccessPassDto>,
     pub created_at_ms: u64,
+    /// The applicant's statement about its sealed note. Omitted without a note, and when the
+    /// applicant sent none, as an older `hgy` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof: Option<crate::SenderProofDto>,
 }
 
 /// `GET /v1/groups/{id}/join-requests` response.

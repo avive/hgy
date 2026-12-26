@@ -538,7 +538,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     reply_state: None,
                     reply_price_cents: None,
                     silent: false,
-                    initiator_verified_identity: None,
+                    initiator_verified_identity: None, sender_proof: None,
                 };
                 (
                     200,
@@ -596,7 +596,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         reply_state: None,
                         reply_price_cents: None,
                         silent: false,
-                        initiator_verified_identity: None,
+                        initiator_verified_identity: None, sender_proof: None,
                     })
                     .unwrap_or_default(),
                 )

@@ -406,6 +406,7 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
     let burned_dm_inbox_item = SealedInboxItemDto {
         event_id: burned_evt_id.clone(),
@@ -424,6 +425,7 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: Some(burned_group_msg_id.clone()),
+        sender_proof: None,
     };
 
     // Part 1: DM lane — defer on initial receipt, preserve 15-minute window on repeat inbox poll,

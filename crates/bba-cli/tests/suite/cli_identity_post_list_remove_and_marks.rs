@@ -851,6 +851,7 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         }
     };
     let alerts = vec![

@@ -78,6 +78,7 @@ fn seal_slot_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     }
 }
 
@@ -226,6 +227,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
                             ciphertext_b64: req.ciphertext_b64,
                             version: next_ver,
                             expected_version: next_ver,
+                            writer: None,
                         };
                         slot = Some(view);
                         (

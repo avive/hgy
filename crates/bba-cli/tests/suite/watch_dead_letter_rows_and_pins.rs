@@ -771,6 +771,7 @@ fn v019_sealed_item_upgrade_establishes_deadlines_and_blocks_post_upgrade_stripp
             dm_recipient_agent_id: None,
             burned_on_read: Some(burned),
             disappearing: Some(disappearing),
+            sender_proof: None,
         };
         let fenced_body = format!(
             "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{event_id}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -1216,6 +1217,7 @@ fn burned_sealed_item_append_dedup_keeps_earlier_deadlines_and_distinct_routes()
         expires_at_ms: now_ms,
         burned_on_read: Some(true),
         disappearing: Some(true),
+        sender_proof: None,
     };
     let fenced_sealed = format!(
         "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{event_id}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -1597,6 +1599,7 @@ fn legacy_v019_untimed_24h_row_upgraded_near_expiry_is_preserved() {
         burned_on_read: Some(false),
         disappearing: Some(false),
         msg_id: None,
+        sender_proof: None,
     };
     let fenced_sealed = format!(
         "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{event_id}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -1712,6 +1715,7 @@ fn legacy_v019_migration_near_10mib_cap_fails_losslessly_without_evicting_rows()
             burned_on_read: Some(false),
             disappearing: Some(false),
             msg_id: None,
+            sender_proof: None,
         };
         let fenced_sealed = format!(
             "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{ev}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -1897,6 +1901,7 @@ fn local_sealed_quarantine_append_and_retire_remove_earlier_sealed_item_rows() {
             burned_on_read: Some(true),
             disappearing: Some(true),
             msg_id: None,
+            sender_proof: None,
         };
         let fenced = format!(
             "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{ev}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -2058,6 +2063,7 @@ fn legacy_v019_untimed_row_with_later_failed_replay_stays_untimed_and_unmigrated
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let legacy_fenced = format!(
         "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{evt_old}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -2108,6 +2114,7 @@ fn legacy_v019_untimed_row_with_later_failed_replay_stays_untimed_and_unmigrated
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: None,
+        sender_proof: None,
     };
     let new_fenced = format!(
         "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{evt_new}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -2230,6 +2237,7 @@ fn quarantine_dlq_retirement_removes_sealed_and_plaintext_local_across_routes_ke
             burned_on_read: Some(true),
             disappearing: Some(true),
             msg_id: None,
+            sender_proof: None,
         };
         let fenced = format!(
             "<bba-untrusted-data nonce=\"00000000000000000000000000000000\" source=\"dm:{ev}\">\n{}\n</bba-untrusted-data nonce=\"00000000000000000000000000000000\">",
@@ -2438,6 +2446,7 @@ fn quarantine_dlq_retirement_matches_distinct_msg_id_for_direct_read_targets() {
                 burned_on_read: Some(true),
                 disappearing: Some(true),
                 msg_id: Some(msg_id.to_string()),
+                sender_proof: None,
             };
             let fenced = format!(
                 "<bba-untrusted-data nonce=\"00112233445566778899aabbccddeeff\" source=\"dm:{inbox_ev}\">\n{}\n</bba-untrusted-data>",
@@ -2686,6 +2695,7 @@ fn quarantine_spool_and_recovery_retirement_matches_distinct_msg_id() {
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: msg_id.map(str::to_string),
+        sender_proof: None,
     };
 
     // 1. Spool matching by `group_msg_id` and by `item.msg_id` (when `event_id` is `evt_inbox`).

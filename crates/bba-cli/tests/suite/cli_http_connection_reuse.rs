@@ -115,6 +115,7 @@ fn build_fixture_payloads(
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
     let pending_page = serde_json::to_vec(&DmListResponseDto {
         dms: vec![pending_dm],

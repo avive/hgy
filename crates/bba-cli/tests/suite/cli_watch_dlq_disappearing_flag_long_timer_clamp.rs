@@ -91,6 +91,7 @@ fn seal_dm_request_item(
         burned_on_read,
         disappearing,
         msg_id: None,
+        sender_proof: None,
     })
 }
 

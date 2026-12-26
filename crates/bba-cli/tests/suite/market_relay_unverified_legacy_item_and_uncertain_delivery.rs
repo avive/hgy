@@ -92,6 +92,7 @@ async fn market_relay_unverified_legacy_item_and_uncertain_delivery()
                 burned_on_read: None,
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
         )
         .await;
@@ -130,6 +131,7 @@ async fn market_relay_unverified_legacy_item_and_uncertain_delivery()
                 burned_on_read: None,
                 disappearing: None,
                 msg_id: None,
+                sender_proof: None,
             },
         )
         .await;

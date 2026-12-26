@@ -88,6 +88,7 @@ fn seal_mutes_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -119,6 +120,7 @@ fn seal_dm_prefs_view(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     })
 }
 
@@ -177,6 +179,7 @@ fn make_mls_inbox_item(
         burned_on_read,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     }
 }
 
@@ -1676,6 +1679,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         };
         let dm_msgs_6 = vec![
             EncryptedGroupMessageViewDto {
@@ -2682,6 +2686,7 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         };
         let dm_msg_ext = EncryptedGroupMessageViewDto {
             msg_id: msg_ext_id,
@@ -3131,6 +3136,7 @@ async fn inbox_json_decrypts_burned_zero_delay_dm_and_recovers_after_hook_failur
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
 
     let bind_bob_state = |server_url: &str,
@@ -3650,6 +3656,7 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
 
     let bind_bob_with_client = |client: &MlsAgentClient,
@@ -4418,6 +4425,7 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
                 reply_price_cents: None,
                 silent: false,
                 initiator_verified_identity: None,
+                sender_proof: None,
             }],
             dm_messages: Vec::new(),
         })
@@ -4634,6 +4642,7 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
                 reply_price_cents: None,
                 silent: false,
                 initiator_verified_identity: None,
+                sender_proof: None,
             }],
             next_cursor: None,
         })?;
@@ -4925,6 +4934,7 @@ async fn inbox_json_burned_page_staging_mute_recheck_lossless_retry_and_error_fa
                 reply_price_cents: None,
                 silent: false,
                 initiator_verified_identity: None,
+                sender_proof: None,
             }],
             next_cursor: None,
         })?;
@@ -5246,6 +5256,7 @@ async fn inbox_and_dm_read_plain_text_mls_reply_excerpt_and_quoted_text_have_exp
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
     let dm_msg = EncryptedGroupMessageViewDto {
         msg_id: dm_evt_id.clone(),

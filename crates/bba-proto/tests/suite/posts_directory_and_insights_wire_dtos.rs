@@ -549,6 +549,7 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         reply_state: None,
         reply_price_cents: None,
         silent: false,
+        sender_proof: None,
     };
     assert!(
         serde_json::to_value(&dm)
@@ -599,6 +600,7 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         payment_status: None,
         access_pass: None,
         created_at_ms: 1,
+        sender_proof: None,
     };
     assert!(
         serde_json::to_value(&jr)

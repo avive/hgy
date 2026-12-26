@@ -133,6 +133,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let (enc2, ct2) = seal_alert_for_device(
@@ -172,6 +173,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let (enc_both_1, ct_both_1) = seal_alert_for_device(
@@ -218,6 +220,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Damaged ciphertext explicitly sealed to dev2 (must report honest decryption failure).
@@ -252,6 +255,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Market-lane unsealed alert (verifies non-admin lane guidance & keyword-mute passthrough).
@@ -285,6 +289,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Silent alert with 1 unsafe device_id + 4 valid other device_ids (capped at 3 + 1 more).
@@ -343,6 +348,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let (enc_bad_evt, ct_bad_evt) = seal_alert_for_device(
@@ -374,6 +380,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     // Sealed mutes slot matching `"encrypted"` on market lane to confirm `[decryption failed:` still passes.
@@ -413,6 +420,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         ciphertext_b64: b64_encode(&sealed_mutes.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     };
 
     // Server phase: 1 = unsealed 1-dev/2-dev/both + market, 2 = corrupt dev2 seal, 3 = many+silent + invalid event_id

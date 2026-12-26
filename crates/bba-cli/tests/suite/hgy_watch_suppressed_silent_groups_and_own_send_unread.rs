@@ -735,6 +735,7 @@ fn dispatch_burning_req(
                     ciphertext_b64: req.ciphertext_b64,
                     version: next_ver,
                     expected_version: next_ver,
+                    writer: None,
                 };
                 st.feeds_slot = Some(stored);
                 let resp = PutPersonalStateResponseDto {
@@ -2206,6 +2207,7 @@ async fn foreground_reads_strict_eligibility_topic_since_pipe_partial_dm_and_bun
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
 
     let mock = start_burning_group_mock(
@@ -3120,6 +3122,7 @@ async fn local_filtered_and_hook_deferred_barriers_block_unread_ack_and_foregrou
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         },
         group_id: dm_grp.clone(),
         messages: fix_dm.messages.clone(),

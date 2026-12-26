@@ -711,6 +711,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
                     ciphertext_b64: req.ciphertext_b64,
                     version: new_ver,
                     expected_version: new_ver,
+                    writer: None,
                 };
                 (
                     "200 OK",

@@ -167,6 +167,7 @@ async fn unstaged_burned_recovery_row_honors_the_burned_clamp_at_read_time() {
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: Some(format_typed_id(IdKind::Event, msg_raw)),
+        sender_proof: None,
     };
     let ctx_at = |now_ms: u64| InboxRecoveryContext {
         keystore_path: &ks_path,

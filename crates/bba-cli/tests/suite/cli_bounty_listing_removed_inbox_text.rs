@@ -150,6 +150,7 @@ async fn hgy_inbox_renders_on_bounty_listing_removed_and_scrubs_untrusted_ids() 
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         }
     };
 

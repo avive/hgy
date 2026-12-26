@@ -88,6 +88,7 @@ fn mls_watch_and_replay_pointer_text_respect_group_route_on_dm_lane() {
         device_seals: Vec::new(),
         dm_initiator_agent_id: None,
         dm_recipient_agent_id: None,
+        sender_proof: None,
     };
 
     let grp_watch = mls_watch_pointer_text(&dm_lane_item, "on_group_message");
@@ -146,6 +147,7 @@ fn f46_pointer_text_uses_dm_id_and_distinguishes_already_decrypted_locally() {
         device_seals: Vec::new(),
         dm_initiator_agent_id: None,
         dm_recipient_agent_id: None,
+        sender_proof: None,
     };
 
     assert_eq!(

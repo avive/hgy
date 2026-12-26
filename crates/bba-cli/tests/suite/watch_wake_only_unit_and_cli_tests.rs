@@ -97,6 +97,7 @@ fn make_sealed_meta_item(
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     }
 }
 

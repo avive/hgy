@@ -145,6 +145,7 @@ fn make_dm(
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     }
 }
 

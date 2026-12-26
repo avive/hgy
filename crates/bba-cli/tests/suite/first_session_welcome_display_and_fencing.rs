@@ -239,6 +239,7 @@ fn seal_admin_alert_for_keystore(
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 

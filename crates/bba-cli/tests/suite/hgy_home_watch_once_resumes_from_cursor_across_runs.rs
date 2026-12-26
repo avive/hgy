@@ -106,6 +106,7 @@ fn seal_alert_sse(
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
     let json = serde_json::to_string(&dto)?;
     Ok((

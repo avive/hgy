@@ -126,6 +126,7 @@ fn seal_feeds_for_both(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version,
         expected_version: version,
+        writer: None,
     })
 }
 
@@ -582,6 +583,7 @@ impl TwoDeviceFixture {
                             ciphertext_b64: req.ciphertext_b64,
                             version: next_version,
                             expected_version: next_version,
+                            writer: None,
                         };
                         let _ = feeds_slot_tx.send(current_slot.clone());
                         ok(serde_json::to_vec(&PutPersonalStateResponseDto {

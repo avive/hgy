@@ -1576,6 +1576,10 @@ pub struct SealedInboxItemDto {
     /// inbox copies so watchers deduplicate against group message reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg_id: Option<String>,
+    /// On `envelope_kind == "dm_request"`: the sender's statement about the sealed text. Omitted
+    /// when the sender sent none, as an older `hgy` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_proof: Option<crate::SenderProofDto>,
 }
 
 /// Strictly non-consuming metadata entry returned by `GET /v1/inbox/unread-meta`.

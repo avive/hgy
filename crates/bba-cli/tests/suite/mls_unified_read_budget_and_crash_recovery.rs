@@ -1138,6 +1138,7 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
         ciphertext_b64: b64_encode(&sealed_mutes.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     };
 
     let ct_fw_normal = alice_mls.encrypt_mls_app_payload_v2(

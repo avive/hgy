@@ -1265,6 +1265,7 @@ pub fn make_sealed_alert_item(
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     })
 }
 
@@ -1291,6 +1292,7 @@ pub fn make_sealed_mutes_slot_json(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     };
     Ok(serde_json::to_value(view)?)
 }
@@ -1319,6 +1321,7 @@ pub fn make_sealed_dm_prefs_slot_json(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     };
     Ok(serde_json::to_value(view)?)
 }
@@ -1488,6 +1491,7 @@ pub fn make_dm_mls_inbox_item_with_msg(
         burned_on_read: Some(burned_on_read),
         disappearing: burned_on_read.then_some(true),
         msg_id: msg_id.map(str::to_string),
+        sender_proof: None,
     }
 }
 
@@ -1511,6 +1515,7 @@ pub fn make_dm_opening_inbox_item(event_id: &str, dm_id: &str, silent: bool) -> 
         burned_on_read: Some(false),
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     }
 }
 
@@ -1541,6 +1546,7 @@ pub fn make_group_mls_inbox_item(
         burned_on_read: Some(burned_on_read),
         disappearing: burned_on_read.then_some(true),
         msg_id: Some(msg_id.to_string()),
+        sender_proof: None,
     }
 }
 
@@ -1806,6 +1812,7 @@ pub fn make_dm_view(
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     }
 }
 
@@ -1899,6 +1906,7 @@ pub fn make_join_request(group_id: &str, applicant_id: &str) -> GroupJoinRequest
         access_pass: None,
         created_at_ms: now_unix_ms(),
         applicant_verified_identity: None,
+        sender_proof: None,
     }
 }
 

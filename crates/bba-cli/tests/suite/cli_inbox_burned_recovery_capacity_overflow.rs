@@ -323,6 +323,7 @@ fn make_burned_mls_item(
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: Some(format_typed_id(IdKind::Event, msg_raw)),
+        sender_proof: None,
     }
 }
 
@@ -367,6 +368,7 @@ fn seal_burned_hpke_dm_alert(
         burned_on_read: Some(true),
         disappearing: Some(true),
         msg_id: None,
+        sender_proof: None,
     }
 }
 
@@ -394,6 +396,7 @@ fn seal_personal_state_view<T: serde::Serialize>(
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         version: 1,
         expected_version: 1,
+        writer: None,
     }
 }
 
@@ -996,6 +999,7 @@ async fn plain_text_kept_set_full_surfaces_per_item_error_and_exits_nonzero() {
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1685,6 +1689,7 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
             burned_on_read: Some(false),
             disappearing: Some(false),
             msg_id: None,
+            sender_proof: None,
         };
         let get_count = Arc::new(AtomicUsize::new(0));
         let (stop_tx, mut tasks) = start_mock_server(
@@ -1773,6 +1778,7 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
             burned_on_read: Some(false),
             disappearing: Some(false),
             msg_id: None,
+            sender_proof: None,
         };
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let mut srv_tasks = JoinSet::new();

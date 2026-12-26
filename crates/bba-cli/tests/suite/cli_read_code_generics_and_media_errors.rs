@@ -366,6 +366,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     };
 
     let dm_thread_plain = encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {
@@ -441,6 +442,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     };
 
     let counters = Arc::new(WriteCounters::default());

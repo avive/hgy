@@ -290,6 +290,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         reply_price_cents: None,
         silent: false,
         initiator_verified_identity: None,
+        sender_proof: None,
     });
     inbox_vec.push(SealedInboxItemDto {
         event_id: format_typed_id(IdKind::Event, 100),
@@ -308,6 +309,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
         burned_on_read: None,
         disappearing: None,
         msg_id: None,
+        sender_proof: None,
     });
 
     // Also seal all 8 invalid commitments inside `0x00hg-message:v3\n` DM requests AND inside
@@ -358,6 +360,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
             reply_price_cents: None,
             silent: false,
             initiator_verified_identity: None,
+            sender_proof: None,
         });
         inbox_vec.push(SealedInboxItemDto {
             event_id: format_typed_id(IdKind::Event, evt_raw),
@@ -376,6 +379,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         });
 
         let mls_ct = alice_mls.encrypt_application_bytes(
@@ -399,6 +403,7 @@ async fn payment_commitment_signature_never_leaks_valid_or_invalid_across_any_su
             burned_on_read: None,
             disappearing: None,
             msg_id: None,
+            sender_proof: None,
         });
     }
 
