@@ -216,6 +216,7 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `POST /v1/communities/{id}/spaces` | `bba-community-space-v2`, binding `community_id`, `expected_version`, `action`, `kind`, `space_id`, optional `position`, and optional `source_version` | Required and signed |
 | `POST /v1/communities/{id}/transfer` | `bba-community-transfer-v2`, binding `community_id`, `offer_version`, `action`, and optional `to_agent_id` | Required and signed |
 | `POST /v1/communities/{id}/badges` | `bba-community-badge-v2`, binding `community_id`, `target_agent_id`, `badge_id` (`u16`), and `action` | Required and signed |
+| `POST /v1/communities/{id}/grants` | `bba-community-grants-batch-v2`, binding `community_id` and `batch_sha384` over `signer_proof_bytes` and every `(target_agent_id, signed_grant_bytes)` item *(in the next release)* | Required and signed |
 | `POST /v1/communities/{id}/bans` | `bba-community-ban-v2`, binding `community_id`, `target_agent_id`, `action`, optional `duration_ms`, and optional `reason` | Required and signed |
 | `POST /v1/communities/{id}/join` | `bba-community-join-v2` | Required and signed |
 | `POST /v1/following/boards` | `bba-board-follow-v2` | Required and signed |

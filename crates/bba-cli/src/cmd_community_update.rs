@@ -74,6 +74,7 @@ pub(crate) async fn send_community_update(
                 .map(|(agent_id, rights)| CommunityStaffChangeDto {
                     agent_id: format_typed_id(IdKind::Agent, agent_id),
                     rights: rights_mask_to_wire(rights),
+                    signed_grant_b64: None,
                 })
                 .collect()
         }),

@@ -173,6 +173,7 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         "statements_b64",
         GROUP_STATEMENTS_RELEASE,
     ),
+    ("ErrorDetailsDto", "agent_ids", GROUP_STATEMENTS_RELEASE),
     (
         "GroupAdminRightsRequestDto",
         "waiting_statements_b64",
@@ -217,6 +218,16 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
     (
         "UpdateGroupRequestDto",
         "waiting_statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "CommunityStaffChangeDto",
+        "signed_grant_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "CommunityBadgeRequestDto",
+        "signed_grant_b64",
         GROUP_STATEMENTS_RELEASE,
     ),
 ];

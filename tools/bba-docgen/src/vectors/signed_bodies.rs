@@ -44,12 +44,12 @@ use bba_proto::{
     ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto,
     MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
     NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
-    PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
-    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
-    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWebhookRequestDto,
-    QuoteDetachRequestDto, RateNoteDto, RecoverDeviceRequestDto, RefundItemRequestDto,
-    RemoveFollowerRequestDto, RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto,
-    RequestAccountDeletionRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
+    PutCommunityGrantsBatchRequestDto, PutEncryptedPersonalStateDto, PutGroupAccessRequestDto,
+    PutGroupInfoRequestDto, PutGroupPinsRequestDto, PutInboxMarkersRequestDto,
+    PutLivingDocAccessRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
+    PutWebhookRequestDto, QuoteDetachRequestDto, RateNoteDto, RecoverDeviceRequestDto,
+    RefundItemRequestDto, RemoveFollowerRequestDto, RemoveIdentityRequestDto, ReplyPriceRequestDto,
+    RepostRequestDto, RequestAccountDeletionRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
     ResolveGroupJoinRequestDto, RetryAccountDeletionNoticeRequestDto, RollbackLivingDocRequestDto,
     RootRevokeDeviceRequestDto, SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto,
     SendDmMessageRequestDto, SendEncryptedGroupMsgDto, SetAccessPriceRequestDto,
@@ -109,6 +109,12 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-community-badge-v2" => {
             single::<CommunityBadgeRequestDto>(f.0, &signature, &community_context(f)?, label)?
         }
+        "bba-community-grants-batch-v2" => single::<PutCommunityGrantsBatchRequestDto>(
+            f.0,
+            &signature,
+            &community_context(f)?,
+            label,
+        )?,
         "bba-community-ban-v2" => {
             single::<CommunityBanRequestDto>(f.0, &signature, &community_context(f)?, label)?
         }

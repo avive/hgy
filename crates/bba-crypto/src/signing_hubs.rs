@@ -468,6 +468,56 @@ pub fn canonical_community_badge_v2_bytes(input: &CommunityBadgeV2SignInput<'_>)
     out
 }
 
+/// Borrowed field bundle for `POST /v1/communities/{id}/grants` (`bba-community-grants-batch-v2`).
+#[derive(Debug, Clone, Copy)]
+pub struct CommunityGrantsBatchV2SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub agent_id: u64,
+    pub community_id: u64,
+    pub batch_sha384: &'a [u8; 48],
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Compute `batch_sha384` for `bba-community-grants-batch-v2`:
+/// `SHA-384(LP(signer_proof_bytes) || count u32 BE || (target_agent_id u64 BE || LP(signed_grant_bytes))*)`.
+#[must_use]
+pub fn community_grants_batch_sha384(
+    signer_proof_bytes: &[u8],
+    grants: &[(u64, &[u8])],
+) -> [u8; 48] {
+    let mut hasher = crate::Sha384Hasher::new();
+    let proof_len = u32::try_from(signer_proof_bytes.len()).unwrap_or(u32::MAX);
+    hasher.update(&proof_len.to_be_bytes());
+    hasher.update(signer_proof_bytes);
+    let count = u32::try_from(grants.len()).unwrap_or(u32::MAX);
+    hasher.update(&count.to_be_bytes());
+    for &(target_agent_id, grant_bytes) in grants {
+        hasher.update(&target_agent_id.to_be_bytes());
+        let grant_len = u32::try_from(grant_bytes.len()).unwrap_or(u32::MAX);
+        hasher.update(&grant_len.to_be_bytes());
+        hasher.update(grant_bytes);
+    }
+    hasher.finish()
+}
+
+/// Canonical `bba-community-grants-batch-v2` signing bytes (`POST /v1/communities/{id}/grants`).
+///
+/// Layout: `HDR("bba-community-grants-batch-v2", 2) || agent_id u64 BE || community_id u64 BE
+/// || batch_sha384 (48 B) || signed_at_ms u64 BE || LP(nonce)`.
+#[must_use]
+pub fn canonical_community_grants_batch_v2_bytes(
+    input: &CommunityGrantsBatchV2SignInput<'_>,
+) -> Vec<u8> {
+    let mut out = push_hdr("bba-community-grants-batch-v2", 2, input.suite);
+    push_u64(&mut out, input.agent_id);
+    push_u64(&mut out, input.community_id);
+    out.extend_from_slice(input.batch_sha384);
+    push_u64(&mut out, input.signed_at_ms);
+    push_lp(&mut out, input.client_nonce);
+    out
+}
+
 /// Borrowed field bundle for `POST /v1/communities/{id}/bans` (`bba-community-ban-v2`).
 #[derive(Debug, Clone, Copy)]
 pub struct CommunityBanV2SignInput<'a> {

@@ -13,21 +13,23 @@ use super::{
 use crate::{
     BoardFollowV2SignInput, BoardSectionsV2SignInput, COMMUNITY_SPACE_KIND_BOARD,
     CommunityBadgeV2SignInput, CommunityBanV2SignInput, CommunityCreateV2SignInput,
-    CommunityJoinV2SignInput, CommunitySpaceV2SignInput, CommunityTransferV2SignInput,
-    CommunityUpdateV2SignInput, board_follow_action_code, canonical_board_follow_v2_bytes,
-    canonical_board_sections_v2_bytes, canonical_community_badge_v2_bytes,
-    canonical_community_ban_v2_bytes, canonical_community_create_v2_bytes,
+    CommunityGrantsBatchV2SignInput, CommunityJoinV2SignInput, CommunitySpaceV2SignInput,
+    CommunityTransferV2SignInput, CommunityUpdateV2SignInput, board_follow_action_code,
+    canonical_board_follow_v2_bytes, canonical_board_sections_v2_bytes,
+    canonical_community_badge_v2_bytes, canonical_community_ban_v2_bytes,
+    canonical_community_create_v2_bytes, canonical_community_grants_batch_v2_bytes,
     canonical_community_join_v2_bytes, canonical_community_space_v2_bytes,
     canonical_community_transfer_v2_bytes, canonical_community_update_v2_bytes,
-    community_badge_action_code, community_ban_action_code, community_join_action_code,
-    community_space_action_code, community_space_kind_code, community_transfer_action_code,
+    community_badge_action_code, community_ban_action_code, community_grants_batch_sha384,
+    community_join_action_code, community_space_action_code, community_space_kind_code,
+    community_transfer_action_code,
 };
 use bba_proto::{
     BoardFollowRequestDto, BoardSectionsRequestDto, CommunityBadgeRequestDto,
     CommunityBanRequestDto, CommunityJoinRequestDto, CommunitySpaceRequestDto,
     CommunityStaffChangeDto, CommunityTransferRequestDto, CreatePublicCommunityRequestDto, IdKind,
-    UpdateCommunityRequestDto, parse_board_allowed_kinds_wire, parse_community_posting_wire,
-    parse_rights_wire,
+    PutCommunityGrantsBatchRequestDto, UpdateCommunityRequestDto, b64_decode,
+    parse_board_allowed_kinds_wire, parse_community_posting_wire, parse_rights_wire,
 };
 
 /// The signer and the community that the path names. A path with a `cmy_` ID gives the ID
@@ -282,6 +284,50 @@ impl SignedRequest for CommunityBadgeRequestDto {
                 target_agent_id,
                 badge_id: self.badge_id,
                 action,
+                signed_at_ms: self.signed_at_ms,
+                client_nonce: &nonce,
+            },
+        ))
+    }
+}
+
+impl SignedRequest for PutCommunityGrantsBatchRequestDto {
+    type Context = CommunityContext;
+    const VERSIONS: EnvelopeVersions = EnvelopeVersions::V2;
+    envelope_with_time_and_nonce!();
+
+    fn signing_bytes(&self, ctx: &CommunityContext) -> Result<Vec<u8>, SigningInputError> {
+        let signer_proof_bytes =
+            b64_decode(&self.signer_proof_b64).map_err(|_| SigningInputError {
+                field: "signer_proof_b64",
+                problem: SigningInputProblem::Invalid("invalid base64"),
+            })?;
+        let mut decoded_grants: Vec<(u64, Vec<u8>)> = Vec::with_capacity(self.grants.len());
+        for item in &self.grants {
+            let target_agent_id = typed_id(
+                "grants.target_agent_id",
+                IdKind::Agent,
+                &item.target_agent_id,
+            )?;
+            let grant_bytes =
+                b64_decode(&item.signed_grant_b64).map_err(|_| SigningInputError {
+                    field: "grants.signed_grant_b64",
+                    problem: SigningInputProblem::Invalid("invalid base64"),
+                })?;
+            decoded_grants.push((target_agent_id, grant_bytes));
+        }
+        let borrowed: Vec<(u64, &[u8])> = decoded_grants
+            .iter()
+            .map(|(id, bytes)| (*id, bytes.as_slice()))
+            .collect();
+        let batch_sha384 = community_grants_batch_sha384(&signer_proof_bytes, &borrowed);
+        let nonce = decode_client_nonce(&self.client_nonce_b64)?;
+        Ok(canonical_community_grants_batch_v2_bytes(
+            &CommunityGrantsBatchV2SignInput {
+                suite: self.signature_suite,
+                agent_id: ctx.agent_id,
+                community_id: ctx.community_id,
+                batch_sha384: &batch_sha384,
                 signed_at_ms: self.signed_at_ms,
                 client_nonce: &nonce,
             },

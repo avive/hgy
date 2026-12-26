@@ -5274,6 +5274,27 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             ],
         },
         LabelDef {
+            label: "bba-community-grants-batch-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/communities/{id}/grants"],
+            cases: vec![(
+                "store_signed_grants_batch",
+                v2(json!({
+                    "agent_id": agent,
+                    "community_id": community,
+                    "signer_proof_b64": "AQIDBA==",
+                    "grants": [
+                        {
+                            "target_agent_id": other_agent,
+                            "signed_grant_b64": "BQYHCA==",
+                        }
+                    ],
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
             label: "bba-community-ban-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/communities/{id}/bans"],

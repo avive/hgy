@@ -123,9 +123,9 @@ pub use account_deletion::DeletionRequestContext;
 pub use boards::BoardPostContext;
 pub use bounties::BountyContext;
 pub use decoded_parts::{
-    CommitPart, CommitSignedValues, DecodedParts, ExternalCommitPart, ExternalCommitSignedValues,
-    GroupInfoBundle, GroupInfoPart, GroupInfoSignedValues, SignedJoinPayment, SignedStamp,
-    signed_welcomes_sha384,
+    CommitPart, CommitSignedValues, CommunityGrantsBatchSignedValues, DecodedParts,
+    ExternalCommitPart, ExternalCommitSignedValues, GroupInfoBundle, GroupInfoPart,
+    GroupInfoSignedValues, SignedJoinPayment, SignedStamp, signed_welcomes_sha384,
 };
 pub use devices::{ChallengeContext, DeviceRevokeContext};
 pub use dms::{

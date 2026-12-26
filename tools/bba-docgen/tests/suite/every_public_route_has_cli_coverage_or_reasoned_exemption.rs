@@ -120,6 +120,22 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "POST /v1/identities/release/finish",
         "Browser same-origin POST removing selected agents during accountless release (zero CLI equivalent).",
     ),
+    (
+        "POST /v1/communities/{id}/grants",
+        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
+    ),
+    (
+        "GET /v1/communities/{id}/grants/me",
+        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
+    ),
+    (
+        "GET /v1/communities/{id}/grants/holders",
+        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
+    ),
+    (
+        "GET /v1/communities/{id}/grants/{agent_id}",
+        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
+    ),
 ];
 
 /// Unused HTTP method twins (`DELETE` ↔ `POST .../delete|revoke|cancel`) whose partner route

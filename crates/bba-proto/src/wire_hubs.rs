@@ -372,12 +372,17 @@ pub struct CommunityMembersPageDto {
 }
 
 /// One staff change element in [`UpdateCommunityRequestDto`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct CommunityStaffChangeDto {
     pub agent_id: String,
     /// Right names from the 5 community staff rights; empty list removes the agent from staff.
     pub rights: Vec<String>,
+    /// Optional Base64 `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]`
+    /// (or `[CommunityGrant]` alone when an earlier entry in the same `PATCH` or stored
+    /// `bbs/cgp:` already supplies the signer's `DeviceProof`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_grant_b64: Option<String>,
 }
 
 /// `PATCH /v1/communities/{id}` request payload (`bba-community-update-v2`).
@@ -833,6 +838,10 @@ pub struct CommunityBadgeRequestDto {
     pub badge_id: u16,
     /// `"grant"` or `"revoke"`.
     pub action: String,
+    /// Optional Base64 `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]`
+    /// (allowed only when `action == "grant"` and caller is the community owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_grant_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -846,6 +855,7 @@ impl Default for CommunityBadgeRequestDto {
             target_agent_id: String::new(),
             badge_id: 0,
             action: String::new(),
+            signed_grant_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
@@ -859,6 +869,184 @@ impl Default for CommunityBadgeRequestDto {
 pub struct CommunityBadgeResponseDto {
     pub membership: CommunityMembershipDto,
     pub changed: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Community signed grants (batch write & Bearer-only reads)
+// ---------------------------------------------------------------------------
+
+/// Maximum signed grants accepted in one `POST /v1/communities/{id}/grants` batch.
+pub const COMMUNITY_GRANTS_BATCH_MAX_ITEMS: usize = 256;
+
+/// Maximum holder entries per `GET /v1/communities/{id}/grants/holders` page.
+pub const COMMUNITY_GRANT_HOLDERS_MAX_LIMIT: usize = 256;
+
+/// One signed grant item inside [`PutCommunityGrantsBatchRequestDto`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct CommunityGrantBatchItemDto {
+    /// Target agent ID (`agt_...`).
+    pub target_agent_id: String,
+    /// Base64 canonical 1-part `bba-group-statements-v1` carrying `[CommunityGrant]`.
+    pub signed_grant_b64: String,
+}
+
+/// `POST /v1/communities/{id}/grants` batch write request payload
+/// (`bba-community-grants-batch-v2`, mounted under `BodyClass::LargeE2ee`, community owner only).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PutCommunityGrantsBatchRequestDto {
+    #[serde(default = "default_protocol_version_v2")]
+    pub protocol_version: u16,
+    #[serde(default = "default_sig_suite")]
+    pub signature_suite: CipherSuiteId,
+    /// Base64 canonical 1-part `bba-group-statements-v1` carrying `[DeviceProof]`, sent once per
+    /// batch for all items signed by this device.
+    pub signer_proof_b64: String,
+    /// Between `1` and `256` signed grants to verify and store atomically.
+    pub grants: Vec<CommunityGrantBatchItemDto>,
+    pub signed_at_ms: u64,
+    pub client_nonce_b64: String,
+    pub signature_b64: String,
+}
+
+impl Default for PutCommunityGrantsBatchRequestDto {
+    fn default() -> Self {
+        Self {
+            protocol_version: WIRE_PROTOCOL_VERSION_V2,
+            signature_suite: CipherSuiteId::MlDsa87,
+            signer_proof_b64: String::new(),
+            grants: Vec::new(),
+            signed_at_ms: 0,
+            client_nonce_b64: String::new(),
+            signature_b64: String::new(),
+        }
+    }
+}
+
+/// `POST /v1/communities/{id}/grants` response payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PutCommunityGrantsBatchResponseDto {
+    /// Number of signed grants stored in this batch.
+    pub stored: usize,
+}
+
+/// One badge signed grant inside [`MyCommunityGrantsDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct MyBadgeSignedGrantDto {
+    pub badge_id: u16,
+    /// Ready-to-use Base64 `bba-group-statements-v1` carrying `[CommunityGrant, DeviceProof]`.
+    pub signed_grant_b64: String,
+}
+
+/// `GET /v1/communities/{id}/grants/me` response payload (Bearer-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct MyCommunityGrantsDto {
+    pub community_id: String,
+    /// Ready-to-use Base64 `bba-group-statements-v1` carrying `[CommunityGrant, DeviceProof]`
+    /// when the caller is active staff (never returned for open staff offers before accept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff_signed_grant_b64: Option<String>,
+    /// Ready-to-use badge signed grants held by the caller in this community.
+    #[serde(default)]
+    pub badge_signed_grants: Vec<MyBadgeSignedGrantDto>,
+}
+
+/// Query parameters for `GET /v1/communities/{id}/grants/{agent_id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct NamedCommunityGrantQuery {
+    /// `"staff"` or `"badge"`.
+    pub kind: String,
+    /// Required (`>= 1`) when `kind == "badge"`; omitted when `kind == "staff"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_id: Option<u16>,
+}
+
+/// `GET /v1/communities/{id}/grants/{agent_id}` response payload (Bearer-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct NamedCommunityGrantDto {
+    pub community_id: String,
+    pub agent_id: String,
+    /// `"staff"` or `"badge"`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_id: Option<u16>,
+    /// Ready-to-use Base64 `bba-group-statements-v1` carrying `[CommunityGrant, DeviceProof]`.
+    pub signed_grant_b64: String,
+}
+
+/// Query parameters for `GET /v1/communities/{id}/grants/holders` (community owner only).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct CommunityGrantHoldersQuery {
+    /// `"staff"` or `"badge"`.
+    pub kind: String,
+    /// Required (`>= 1`) when `kind == "badge"`; omitted when `kind == "staff"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_id: Option<u16>,
+    /// Exclusive rising agent ID cursor (`agt_...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// Maximum holders per page (`1..=256`, default `100`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// One holder row inside [`CommunityGrantHoldersPageDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct CommunityGrantHolderDto {
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Target agent's ML-DSA-87 Root public key (Base64).
+    pub root_pubkey_b64: String,
+    /// `true` for an unexpired open staff offer on `kind=staff`; `false` for active staff and
+    /// all badge holders.
+    pub pending_offer: bool,
+    /// Base64 canonical 1-part `bba-group-statements-v1` carrying `[CommunityGrant]`, when stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_grant_b64: Option<String>,
+    /// Signer device ID (`dev_...`) pointing into `signer_proofs`, when `signed_grant_b64` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_device_id: Option<String>,
+}
+
+/// One deduplicated signer `DeviceProof` emitted at most once per `/grants/holders` page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct CommunityGrantSignerProofDto {
+    pub signer_agent_id: String,
+    pub device_id: String,
+    /// Base64 canonical 1-part `bba-group-statements-v1` carrying `[DeviceProof]`.
+    pub signer_proof_b64: String,
+}
+
+/// `GET /v1/communities/{id}/grants/holders` paginated response (community owner only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct CommunityGrantHoldersPageDto {
+    pub community_id: String,
+    /// `"staff"` or `"badge"`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_id: Option<u16>,
+    /// All groups attached to this community (`grp_...`, `<= 16`, sorted ascending, without
+    /// filtering on `card_title` so private groups without public cards are included).
+    #[serde(default)]
+    pub attached_group_ids: Vec<String>,
+    pub items: Vec<CommunityGrantHolderDto>,
+    /// Deduplicated signer `DeviceProof` entries referenced by `items[*].signer_device_id`.
+    #[serde(default)]
+    pub signer_proofs: Vec<CommunityGrantSignerProofDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
 }
 
 /// Compact board reference inside [`AdministeredSpaceDto`].

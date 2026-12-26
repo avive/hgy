@@ -345,3 +345,54 @@ impl DecodedParts for ExternalCommitSignedValues<'_> {
         })
     }
 }
+
+/// Decoded batch payload for `POST /v1/communities/{id}/grants` (`bba-community-grants-batch-v2`)
+/// so the server decodes each Base64 grant once inside its blocking worker and verifies the outer
+/// signature without decoding the batch a second time.
+#[derive(Debug, Clone, Copy)]
+pub struct CommunityGrantsBatchSignedValues<'a> {
+    pub stamp: SignedStamp,
+    pub agent_id: u64,
+    pub community_id: u64,
+    pub signer_proof_bytes: &'a [u8],
+    pub grants: &'a [(u64, &'a [u8])],
+}
+
+impl DecodedParts for CommunityGrantsBatchSignedValues<'_> {
+    type Part = ();
+
+    fn stamp(&self) -> SignedStamp {
+        self.stamp
+    }
+
+    fn each_part<T, E>(
+        &self,
+        mut take: impl FnMut((), PartBytes) -> Result<T, E>,
+    ) -> Result<OneOrMore<T>, E> {
+        let batch_sha384 = crate::signing_hubs::community_grants_batch_sha384(
+            self.signer_proof_bytes,
+            self.grants,
+        );
+        let bytes = crate::signing_hubs::canonical_community_grants_batch_v2_bytes(
+            &crate::signing_hubs::CommunityGrantsBatchV2SignInput {
+                suite: self.stamp.suite,
+                agent_id: self.agent_id,
+                community_id: self.community_id,
+                batch_sha384: &batch_sha384,
+                signed_at_ms: self.stamp.signed_at_ms,
+                client_nonce: &self.stamp.client_nonce,
+            },
+        );
+        let first = take(
+            (),
+            PartBytes {
+                label: "bba-community-grants-batch-v2",
+                bytes,
+            },
+        )?;
+        Ok(OneOrMore {
+            first,
+            rest: Vec::new(),
+        })
+    }
+}

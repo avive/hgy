@@ -440,6 +440,10 @@ pub struct ErrorDetailsDto {
     /// `bba-group-statements-v1` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statements_b64: Option<String>,
+    /// Typed `agt_…` identifiers of targets that are no longer eligible in an atomic batch write
+    /// (such as `POST /v1/communities/{id}/grants` `409 CONFLICT`, since `0.1.21`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ids: Option<Vec<String>>,
 }
 
 impl ErrorDetailsDto {
