@@ -103,8 +103,6 @@ impl LeafVerdict {
 /// keys come from its keystore.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JudgedAgent {
-    /// This device had never met the agent.
-    pub first_contact: bool,
     pub devices: BTreeMap<u64, LeafVerdict>,
     /// The accepted devices whose HPKE key in this answer is the remembered one. A device that was
     /// met only in a group's member list isn't among them.
@@ -158,14 +156,14 @@ pub fn judge(
     }
 
     let today = day_of(now_ms);
-    let first_contact = remembered.is_none();
+    let never_met = remembered.is_none();
     let mut agent = remembered.cloned().unwrap_or_else(|| met_on(today));
     agent.identity_hash = agent.identity_hash.or(shown);
     agent.seen_here |= shown.is_some();
     let mut look = Look {
         agent_id: answer.agent_id,
         root: own_root.or(answer.root_pubkey.as_deref()),
-        open: first_contact || (answer.full_list && !agent.look_finished),
+        open: never_met || (answer.full_list && !agent.look_finished),
         full_list: answer.full_list,
         now_ms,
         agent: &mut agent,
@@ -209,19 +207,14 @@ pub fn judge(
     }
     agent.seen_day = today;
     limit_devices(&mut agent);
-    // The leaves of a deleted account name no Root key, and are no contact with anybody.
+    // The leaves of a deleted account name no Root key.
     let teaches = agent.identity_hash.is_some() || !agent.devices.is_empty();
     let changed = teaches && remembered != Some(&agent);
     if changed {
         memory.agents.insert(answer.agent_id, agent);
         limit_agents(memory, own, answer.agent_id);
     }
-    let judged = JudgedAgent {
-        first_contact: first_contact && teaches,
-        devices,
-        seal_to,
-    };
-    (Ok(judged), changed)
+    (Ok(JudgedAgent { devices, seal_to }), changed)
 }
 
 /// The verdict that this device remembers for a device, without an answer of the server. It is about
@@ -270,6 +263,7 @@ fn met_on(today: u32) -> RememberedAgent {
     RememberedAgent {
         identity_hash: None,
         seen_here: false,
+        code_shown: false,
         since_day: today,
         seen_day: today,
         look_finished: false,

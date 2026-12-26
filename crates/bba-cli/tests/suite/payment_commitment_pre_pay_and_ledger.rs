@@ -207,6 +207,7 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
     alice_ks.username = Some("alice".to_string());
     let alice_signer = alice_ks.device_signer().map_err(|e| e.to_string())?;
     let alice_sig_pk = alice_signer.public_key_bytes().to_vec();
+    let alice_root_pk = alice_ks.root_pubkey().unwrap_or_default();
 
     let bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
     let bob_signer = bob_ks.device_signer().map_err(|e| e.to_string())?;
@@ -330,7 +331,7 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
                     "200 OK",
                     serde_json::to_vec(&json!({
                         "agent_id": alice_srv,
-                        "root_pubkey_b64": b64_encode(&alice_sig_pk),
+                        "root_pubkey_b64": b64_encode(&alice_root_pk),
                         "active_devices": [{
                             "device_id": alice_dev_srv,
                             "signing_pubkey_b64": b64_encode(&alice_sig_pk),

@@ -142,6 +142,8 @@ pub struct RememberedAgent {
     /// This device has seen that Root key in an answer of the server, or a code confirmed it.
     /// `false` while it comes only from another device of this device's agent.
     pub seen_here: bool,
+    /// This device printed the line with the agent's key code.
+    pub code_shown: bool,
     pub since_day: u32,
     pub seen_day: u32,
     /// The agent's full device list was read once. From then on, a device that isn't in `devices`

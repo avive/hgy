@@ -12,7 +12,7 @@ use crate::cli_app::sign_request_with_device;
 use crate::client::CliError;
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::ctx::Ctx;
-use crate::key_check::recipients::{CheckedAgent, check_own_devices};
+use crate::key_check::recipients::{SentTo, check_own_devices};
 use crate::keystore::LocalKeystoreState;
 use bba_crypto::{
     HpkePrivateKey, PersonalStateContext, PersonalStateDeviceKey, PersonalStateError,
@@ -82,14 +82,14 @@ pub(crate) fn decrypt_slot_plain(
 }
 
 /// Seal `plaintext` for the active devices of the authenticated agent that this device accepts, and
-/// persist it via CAS-guarded `PUT /v1/state/<slot>` (`protocol_version = 2`). The checked devices come
-/// back with the answer.
+/// persist it via CAS-guarded `PUT /v1/state/<slot>` (`protocol_version = 2`). What the key check found
+/// comes back with the answer.
 pub(crate) async fn put_slot_plain(
     ctx: &mut Ctx<'_>,
     slot: &str,
     expected_version: u64,
     plaintext: &[u8],
-) -> Result<(PutPersonalStateResponseDto, CheckedAgent), CliError> {
+) -> Result<(PutPersonalStateResponseDto, SentTo), CliError> {
     let agent_id =
         ctx.ks.agent_id.clone().ok_or_else(|| {
             CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
@@ -144,7 +144,7 @@ pub(crate) async fn put_slot_plain(
     )?;
     let path = format!("/v1/state/{slot}");
     let resp = ctx.put_json(&path, &req).await?;
-    own.print_notes(None);
+    let own = own.sent(ctx, None).await;
     Ok((resp, own))
 }
 

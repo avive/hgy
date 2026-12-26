@@ -575,9 +575,12 @@ async fn open_dm_with_opening_message(
     let asked = [sender_raw, recipient_raw];
     let sent = format!("The request was sent, sealed to the devices of `{recipient_id}`.");
     named.remember(&mut ctx).await;
-    recipient.print_notes(recipient_username.as_deref());
+    let recipient = recipient
+        .sent(&mut ctx, recipient_username.as_deref())
+        .await;
+    let mut own_devices = Vec::with_capacity(own.len());
     for checked in &own {
-        checked.print_notes(None);
+        own_devices.push(checked.sent(&mut ctx, None).await);
     }
     refuse_changed_dm(&mut ctx, &resp, Some(asked), &sent).await?;
     let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
@@ -588,7 +591,7 @@ async fn open_dm_with_opening_message(
         if from_dm_send && let Some(obj) = out.as_object_mut() {
             obj.insert("sent_as".into(), json!("opening_message"));
         }
-        out["key_check"] = recipient.json(&own);
+        out["key_check"] = recipient.json(&own_devices);
         print_json(&out)?;
     } else {
         let dm_id = crate::text_fence::plain_typed_id(IdKind::Dm, &resp.dm_id);

@@ -386,8 +386,8 @@ pub fn agent_display_with_id_quoted(agent_id: &str, username: Option<&str>) -> S
     }
 }
 
-/// Format the one-time first-contact line printed when a command establishes a first unconfirmed
-/// private contact (`hgy dm request`, `hgy dm accept`, etc.).
+/// Format the line with an agent's key code, printed once: with the first private text that went out to
+/// the agent. It is true also for an agent that an older `hgy` wrote to.
 #[must_use]
 pub fn format_first_contact_line(
     agent_id: &str,
@@ -397,7 +397,7 @@ pub fn format_first_contact_line(
     let display = agent_display_label(agent_id, username);
     let with_id = agent_display_with_id_quoted(agent_id, username);
     format!(
-        "First contact with {with_id}: not confirmed. Code: {formatted_code} To check it, compare codes with `{display}`'s owner."
+        "{with_id} is not confirmed yet. To check it, compare codes with `{display}`'s owner. Code: {formatted_code}"
     )
 }
 

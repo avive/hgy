@@ -17,6 +17,7 @@ use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, perc
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
+use crate::key_check::recipients::show_code_once;
 use crate::keystore::load_keystore;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
@@ -1245,6 +1246,7 @@ async fn execute_mls_payload_send_inner(
                     }
                     MlsChatTarget::Channel { .. } => false,
                 };
+                let remembered_keys = session.remembered_keys.clone();
                 // The notes read public profiles: after the MLS state lock is released.
                 drop(session);
                 // Best-effort marker sync: record the committed outbound `msg_id` sparsely (and
@@ -1289,6 +1291,10 @@ async fn execute_mls_payload_send_inner(
                         None,
                         &format!("warning: {warn_msg}"),
                     );
+                }
+                // An agent that was asked for a DM writes to the other one for the first time here.
+                if let MlsChatTarget::Dm { peer_agent_id, .. } = target {
+                    show_code_once(&mut ctx, remembered_keys, peer_agent_id, None).await;
                 }
                 if !opts.json_output {
                     note_members_who_cannot_read(ctx.client(), &unreadable_by).await;

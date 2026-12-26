@@ -4,21 +4,27 @@
 //! as [`SealTarget`]s, which only this module makes, and only with a key that is remembered. So a
 //! function that seals a text to another agent takes a `SealTarget`, and never a key as the server
 //! sent it.
+//!
+//! Once the text went out, [`CheckedAgent::sent`] says what the check found, and [`show_code_once`]
+//! shows the agent's key code the first time.
 
 use super::judge::{JudgedAgent, LeafVerdict, OwnDevice};
 use super::{answer_of_agent, judge_and_remember, refusal};
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
+use crate::cmd_social::resolve_agent_username_cached;
 use crate::ctx::Ctx;
+use crate::key_code_confirm::format_first_contact_line;
 use crate::keystore::LocalKeystoreState;
 use crate::keystore_err;
-use crate::mls_state::LeftOutReason;
+use crate::mls_state::{KeyHash, LeftOutReason, RememberedKeysFileV1, RememberedKeysStore};
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{agent_identity_hash, format_key_code, key_code_groups};
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, ErrorCode, IdKind, format_typed_id, parse_typed_id,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A device that a private text may be sealed to.
 #[derive(Debug, Clone)]
@@ -52,12 +58,19 @@ impl SealTarget {
 pub(crate) struct CheckedAgent {
     agent_id: String,
     is_own: bool,
-    first_contact: bool,
     /// The key code of the agent's Root key. `None` when the answer named no Root key.
     code: Option<String>,
     /// In ascending order of the device ID.
     targets: Vec<SealTarget>,
     left_out: BTreeMap<u64, LeftOutReason>,
+}
+
+/// An agent that a private text went out to. Only [`CheckedAgent::sent`] makes one, so `key_check` in
+/// `--json` never says anything about a text that was refused.
+#[derive(Debug)]
+pub(crate) struct SentTo {
+    agent: CheckedAgent,
+    first_contact: bool,
 }
 
 /// Ask for the devices of an agent, check them, and remember what the answer teaches. Another Root
@@ -96,7 +109,6 @@ pub(crate) async fn check_agent(
     let verdicts = verdicts.map_err(refusal::root_changed)?;
     let mut checked = CheckedAgent {
         is_own: agent_raw == own.agent_id,
-        first_contact: verdicts.first_contact,
         code: answer
             .root_pubkey
             .as_deref()
@@ -202,25 +214,6 @@ impl CheckedAgent {
         Ok(())
     }
 
-    /// `key_check` in `--json`. `left_out` also lists the devices of the agents in `also`, which got
-    /// the same text. The own agent has no status.
-    pub(crate) fn json(&self, also: &[Self]) -> Value {
-        let left_out: Vec<Value> = std::iter::once(self)
-            .chain(also)
-            .flat_map(Self::left_out_json)
-            .collect();
-        if self.is_own {
-            return json!({ "agent_id": self.agent_id, "left_out": left_out });
-        }
-        json!({
-            "agent_id": self.agent_id,
-            "status": "not_confirmed",
-            "first_contact": self.first_contact,
-            "code": self.code,
-            "left_out": left_out,
-        })
-    }
-
     pub(crate) fn left_out_json(&self) -> impl Iterator<Item = Value> {
         self.left_out
             .iter()
@@ -241,31 +234,120 @@ impl CheckedAgent {
         Some(left_out_line(&self.agent_id, device, *reason))
     }
 
-    /// Say on stderr which devices were left out, and that this is a first contact. A caller does
-    /// it once the text went out.
-    pub(crate) fn print_notes(&self, username: Option<&str>) {
-        if self.first_contact
-            && !self.is_own
-            && let Some(code) = &self.code
-        {
-            let (who, owner) = match username {
-                Some(name) => (
-                    format!("`@{name}` (`{}`)", self.agent_id),
-                    format!("`@{name}`"),
-                ),
-                None => (
-                    format!("`{}`", self.agent_id),
-                    format!("`{}`", self.agent_id),
-                ),
-            };
-            let line = format!(
-                "First contact with {who}: not confirmed. Code: {code}. To check it, compare codes with {owner}'s owner."
-            );
-            emit_structured(StderrLevel::Info, Some("first_contact"), &line, None, &line);
-        }
+    /// The private text went out to this agent. Say on stderr which devices were left out, and show the
+    /// agent's key code when it is the first text.
+    pub(crate) async fn sent(&self, ctx: &mut Ctx<'_>, username: Option<&str>) -> SentTo {
+        let first_contact = match ctx.remembered_keys().await {
+            Ok(store) => show_code_once(ctx, store, &self.agent_id, username).await,
+            Err(_) => false,
+        };
         for (device, reason) in &self.left_out {
             print_left_out(&self.agent_id, *device, *reason);
         }
+        SentTo {
+            agent: self.clone(),
+            first_contact,
+        }
+    }
+}
+
+impl SentTo {
+    /// `key_check` in `--json`. `left_out` also lists the devices of the agents in `also`, which got
+    /// the same text. The own agent has no status.
+    pub(crate) fn json(&self, also: &[Self]) -> Value {
+        let agent = &self.agent;
+        let left_out: Vec<Value> = std::iter::once(self)
+            .chain(also)
+            .flat_map(|sent| sent.agent.left_out_json())
+            .collect();
+        if agent.is_own {
+            return json!({ "agent_id": agent.agent_id, "left_out": left_out });
+        }
+        json!({
+            "agent_id": agent.agent_id,
+            "status": "not_confirmed",
+            "first_contact": self.first_contact,
+            "code": agent.code,
+            "left_out": left_out,
+        })
+    }
+
+    /// No active device of the agent was left out.
+    pub(crate) fn has_all_devices(&self) -> bool {
+        self.agent.left_out.is_empty()
+    }
+}
+
+/// Print the line with an agent's key code, unless this device printed it before. Says whether it
+/// did. A caller does it once a private text went out to the agent.
+///
+/// An agent that an older `hgy` wrote to is known by its device keys alone, and a code needs its Root
+/// key. So its keys are asked for here, once. When that fails, or the file of remembered keys can't be
+/// written, the line comes with a later text: this one isn't undone.
+pub(crate) async fn show_code_once(
+    ctx: &mut Ctx<'_>,
+    store: RememberedKeysStore,
+    agent_id: &str,
+    username: Option<&str>,
+) -> bool {
+    let (Ok(own), Ok(agent_raw)) = (own_device(&ctx.ks), parse_typed_id(IdKind::Agent, agent_id))
+    else {
+        return false;
+    };
+    if agent_raw == own.agent_id {
+        return false;
+    }
+    let mut code = take_code(&store, agent_raw).await;
+    if matches!(code, Ok(CodeToShow::NotKnown)) && check_agent(ctx, agent_raw).await.is_ok() {
+        code = take_code(&store, agent_raw).await;
+    }
+    let Ok(CodeToShow::Of(identity)) = code else {
+        return false;
+    };
+    // `--json` never asks for a name: the ID is enough for a program.
+    let resolved = if username.is_none() && !ctx.opts.json_output {
+        let (client, ks, _, _) = ctx.parts();
+        resolve_agent_username_cached(client, ks, &mut HashMap::new(), agent_id, 1).await
+    } else {
+        None
+    };
+    let code = format_key_code(&key_code_groups(&identity.0));
+    let line = format_first_contact_line(agent_id, username.or(resolved.as_deref()), &code);
+    emit_structured(StderrLevel::Info, Some("first_contact"), &line, None, &line);
+    true
+}
+
+enum CodeToShow {
+    /// The code of this identity hash. It is marked as shown.
+    Of(KeyHash),
+    /// This device has never asked for the agent's keys, and knows no Root key of it.
+    NotKnown,
+    Nothing,
+}
+
+async fn take_code(store: &RememberedKeysStore, agent_raw: u64) -> Result<CodeToShow, CliError> {
+    let store = store.clone();
+    run_blocking("remember that a key code was shown", move || {
+        Ok(store.update(|memory| {
+            let code = mark_code_shown(memory, agent_raw);
+            let is_marked = matches!(code, CodeToShow::Of(_));
+            (code, is_marked)
+        })?)
+    })
+    .await
+}
+
+fn mark_code_shown(memory: &mut RememberedKeysFileV1, agent_raw: u64) -> CodeToShow {
+    match memory.agents.get_mut(&agent_raw) {
+        Some(agent) if !agent.code_shown => match agent.identity_hash {
+            Some(identity) => {
+                agent.code_shown = true;
+                CodeToShow::Of(identity)
+            }
+            None if agent.list_read_at_ms.is_none() => CodeToShow::NotKnown,
+            None => CodeToShow::Nothing,
+        },
+        _ => CodeToShow::Nothing,
     }
 }
 

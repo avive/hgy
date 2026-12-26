@@ -17,7 +17,7 @@ use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::key_check::recipients::CheckedAgent;
+use crate::key_check::recipients::SentTo;
 use crate::personal_state_slot::{decrypt_slot_plain, put_slot_plain};
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, parse_arg_err};
 use bba_crypto::MAX_PERSONAL_STATE_CIPHERTEXT_BYTES;
@@ -536,7 +536,7 @@ async fn cmd_state_sync(
 fn emit_sync_output(
     opts: &GlobalOpts,
     resp: &PutPersonalStateResponseDto,
-    own: &CheckedAgent,
+    own: &SentTo,
 ) -> Result<(), CliError> {
     if opts.json_output {
         crate::print_json(&json!({
@@ -546,7 +546,7 @@ fn emit_sync_output(
             "key_check": own.json(&[]),
         }))?;
     } else {
-        let devices = if own.left_out().is_empty() {
+        let devices = if own.has_all_devices() {
             "all active devices"
         } else {
             "your active devices, except the ones left out,"

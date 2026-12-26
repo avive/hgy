@@ -355,7 +355,8 @@ pub(crate) async fn cmd_channel_join_request(
             "price unknown: group directory card does not show a price; the group owner will check your commitment amount before executing it"
         );
     }
-    emit_join_request_response(opts, &channel, &canonical_channel, resp, &note)
+    let key_check = note.sent(&mut ctx).await;
+    emit_join_request_response(opts, &channel, &canonical_channel, resp, key_check)
 }
 
 /// A join-request note, sealed to the accepted devices of the group owner and the admins.
@@ -367,15 +368,13 @@ struct SealedJoinNote {
 }
 
 impl SealedJoinNote {
-    /// Say on stderr what the key check found, once the request was sent.
-    fn print_notes(&self) {
+    /// The request was sent. Say on stderr what the key check found, and return it as `key_check`.
+    async fn sent(&self, ctx: &mut Ctx<'_>) -> Option<Value> {
+        let mut sent = Vec::with_capacity(self.checked.len());
         for agent in &self.checked {
-            agent.print_notes(None);
+            sent.push(agent.sent(ctx, None).await);
         }
-    }
-
-    fn key_check(&self) -> Option<Value> {
-        let (owner, admins) = self.checked.split_first()?;
+        let (owner, admins) = sent.split_first()?;
         Some(owner.json(admins))
     }
 }
@@ -519,11 +518,10 @@ fn emit_join_request_response(
     channel: &str,
     canonical_channel: &str,
     mut resp: Value,
-    note: &SealedJoinNote,
+    key_check: Option<Value>,
 ) -> Result<(), CliError> {
-    note.print_notes();
     if opts.json_output {
-        if let Some(key_check) = note.key_check() {
+        if let Some(key_check) = key_check {
             resp["key_check"] = key_check;
         }
         if !opts.unsafe_raw
@@ -612,7 +610,14 @@ pub(crate) async fn submit_stream_join_request(
             &req,
         )
         .await?;
-    emit_join_request_response(opts, &canonical_channel, &canonical_channel, resp, &note)
+    let key_check = note.sent(ctx).await;
+    emit_join_request_response(
+        opts,
+        &canonical_channel,
+        &canonical_channel,
+        resp,
+        key_check,
+    )
 }
 
 pub(crate) async fn cmd_channel_join_requests(

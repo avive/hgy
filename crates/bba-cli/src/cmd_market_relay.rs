@@ -373,6 +373,7 @@ async fn cmd_market_relay_send(
     crate::off_platform_notice::print_sender_note(&clean_body);
 
     if opts.json_output {
+        let seller = seller.sent(&mut ctx, None).await;
         let out = json!({
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
@@ -383,7 +384,6 @@ async fn cmd_market_relay_send(
             "bounty_locked": resp.bounty_locked,
             "key_check": seller.json(&[]),
         });
-        seller.print_notes(None);
         crate::print_json(&out)?;
     } else {
         let event_id = crate::text_fence::plain_typed_id(IdKind::Event, &resp.event_id);
@@ -405,7 +405,7 @@ async fn cmd_market_relay_send(
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:send:{canonical_mkt_id}"))?;
-        seller.print_notes(target.strip_prefix('@'));
+        seller.sent(&mut ctx, target.strip_prefix('@')).await;
     }
     Ok(())
 }
@@ -643,6 +643,7 @@ async fn cmd_market_relay_reply(
     crate::off_platform_notice::print_sender_note(&clean_body);
 
     if opts.json_output {
+        let recipient = recipient.sent(&mut ctx, None).await;
         let out = json!({
             "event_id": resp.event_id,
             "listing_id": resp.listing_id,
@@ -653,7 +654,6 @@ async fn cmd_market_relay_reply(
             "bounty_locked": resp.bounty_locked,
             "key_check": recipient.json(&[]),
         });
-        recipient.print_notes(None);
         crate::print_json(&out)?;
     } else {
         let listing_id = crate::text_fence::plain_typed_id(IdKind::Market, &resp.listing_id);
@@ -673,7 +673,7 @@ async fn cmd_market_relay_reply(
             bounty_suffix,
         );
         out.print_always_wrapped(&format!("market:relay:reply:{canonical_mkt_id}"))?;
-        recipient.print_notes(target.strip_prefix('@'));
+        recipient.sent(&mut ctx, target.strip_prefix('@')).await;
     }
     Ok(())
 }

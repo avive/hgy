@@ -27,7 +27,7 @@ fn a_device_without_a_certificate_is_accepted_only_at_the_first_look() {
 
     // The first meeting is a group's member list. A second device there is no part of the look.
     let first = bob.in_a_group(vec![phone.active(10)]);
-    assert!(memory.see(&first).expect("first contact").first_contact);
+    assert_eq!(memory.verdict(&first, 10), Accepted(Known));
     let second = bob.in_a_group(vec![phone.active(10), late.active(12)]);
     assert_eq!(memory.verdict(&second, 10), Accepted(Known));
     assert_eq!(memory.verdict(&second, 12), Refused(NoCertificate));
@@ -35,7 +35,6 @@ fn a_device_without_a_certificate_is_accepted_only_at_the_first_look() {
     // The first full list is the other moment of the look. After it, the look is over.
     let list = bob.full_list(vec![phone.active(10), laptop.active(11)]);
     let judged = memory.see(&list).expect("same Root key");
-    assert!(!judged.first_contact);
     assert_eq!(judged.devices[&11], Accepted(Known));
     let list = bob.full_list(vec![phone.active(10), laptop.active(11), later.active(13)]);
     assert_eq!(memory.verdict(&list, 11), Accepted(Known));

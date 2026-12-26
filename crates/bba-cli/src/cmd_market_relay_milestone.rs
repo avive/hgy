@@ -331,7 +331,7 @@ pub(crate) async fn cmd_market_relay_milestone(
         }
     };
 
-    poster.print_notes(None);
+    let poster = poster.sent(&mut ctx, None).await;
     if opts.json_output {
         let mut out = json!({
             "event_id": resp.event_id,

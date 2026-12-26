@@ -1823,7 +1823,7 @@ pub(crate) async fn cmd_save(
         },
     )?;
     let resp: SavedInboxMessageResponseDto = ctx.post_json("/v1/inbox/saved", &req).await?;
-    own.print_notes(None);
+    let own = own.sent(&mut ctx, None).await;
     if opts.json_output {
         let mut out = serde_json::to_value(&resp).internal_err()?;
         out["key_check"] = own.json(&[]);
