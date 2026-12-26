@@ -40,6 +40,16 @@ pub const GRANT_HOLDERS_PAGE_LIMIT: usize = 256;
 /// Maximum attached groups per community inspected during number sync or badge retirement.
 pub(crate) const MAX_ATTACHED_GROUPS_PER_COMMUNITY: usize = 16;
 
+/// Whether `s` is a valid normalized community badge name: `1..=MAX_BADGE_NAME_BYTES` (24)
+/// lowercase ASCII letters, digits, or hyphens (`a-z`, `0-9`, `-`).
+#[must_use]
+pub(crate) fn is_valid_badge_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= bba_proto::MAX_BADGE_NAME_BYTES
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Convert a [`CommunityRuleAdmits`] into a [`CommunityGrantKindKey`], returning `None` for
 /// `Members` (which asks for no signed grant).
 #[must_use]

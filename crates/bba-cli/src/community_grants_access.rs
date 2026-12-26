@@ -428,6 +428,20 @@ pub(crate) async fn run_group_access_sign_listed(
     })
     .await?;
 
+    // Adopt any higher number observed on our own verified signed grants before any early return
+    // (empty list, Run 1, or Run 2 mismatch), so another device's raised number is never lost.
+    if classified.observed_own_highest > 0 {
+        record_signed_grants_memory(
+            ctx,
+            args.community_id,
+            None,
+            classified.observed_own_highest,
+            &[],
+            &[],
+        )
+        .await?;
+    }
+
     let sign_listed_cmd = format!(
         "hgy group access {} --key {} --sign-listed {}",
         args.group_id, args.key_arg_display, classified.checksum
@@ -505,10 +519,21 @@ pub(crate) async fn run_group_access_sign_listed(
         return Ok(());
     };
 
-    // Case 3: Run 2 checksum mismatch — sign NOTHING, print new list & checksum, exit 5 (CONFLICT).
+    // Case 3: Run 2 checksum mismatch — sign NOTHING, exit non-zero (`CONFLICT`, non-retryable).
+    // In `--json` mode, omit the new checksum and `--sign-listed` from the error so no agent can
+    // sign for an unprinted holder without running the first-run listing command first.
     if given_checksum != classified.checksum {
-        if !args.opts.json_output {
-            eprintln!(
+        let mut err = if args.opts.json_output {
+            CliError::local(
+                ErrorCode::Conflict,
+                "the holder list changed since your last run; nothing was signed",
+            )
+            .with_hint(format!(
+                "hgy group access {} --key {} --json",
+                args.group_id, args.key_arg_display
+            ))
+        } else {
+            crate::cli_eprintln!(
                 "The list changed since your last run (expected {given_checksum}, got {}). Nothing was signed.",
                 classified.checksum
             );
@@ -522,18 +547,18 @@ pub(crate) async fn run_group_access_sign_listed(
                 args.badge_name,
                 args.opts.unsafe_raw,
             )?;
-        }
-        let mut err = CliError::local(
-            ErrorCode::Conflict,
-            format!(
-                "the holder list changed since your last run (expected {given_checksum}, got {}); nothing was signed",
-                classified.checksum
-            ),
-        )
-        .with_hint(format!(
-            "review the new list and run: hgy group access {} --key {} --sign-listed {}",
-            args.group_id, args.key_arg_display, classified.checksum
-        ));
+            CliError::local(
+                ErrorCode::Conflict,
+                format!(
+                    "the holder list changed since your last run (expected {given_checksum}, got {}); nothing was signed",
+                    classified.checksum
+                ),
+            )
+            .with_hint(format!(
+                "review the new list and run: hgy group access {} --key {} --sign-listed {}",
+                args.group_id, args.key_arg_display, classified.checksum
+            ))
+        };
         err.body.retryable = false;
         return Err(err);
     }
@@ -783,7 +808,9 @@ fn kind_display_label(kind: CommunityGrantKindKey, badge_name: Option<&str>) -> 
     match kind {
         CommunityGrantKindKey::Staff => "staff".to_string(),
         CommunityGrantKindKey::Badge(bid) => match badge_name {
-            Some(name) if is_valid_plain_username(name) => format!("badge `{name}` (id={bid})"),
+            Some(name) if crate::community_grants::is_valid_badge_name(name) => {
+                format!("badge `{name}` (id={bid})")
+            }
             _ => format!("badge (id={bid})"),
         },
     }
@@ -941,7 +968,7 @@ fn print_run1_text_list(
         }
         CommunityGrantKindKey::Badge(_) => {
             let b = badge_name
-                .filter(|n| is_valid_plain_username(n))
+                .filter(|n| crate::community_grants::is_valid_badge_name(n))
                 .unwrap_or("<badge>");
             format!("hgy community badge grant c/{slug} agt_X {b}")
         }

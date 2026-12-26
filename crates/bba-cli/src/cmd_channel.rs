@@ -2047,10 +2047,15 @@ async fn cmd_channel_access(
 
     if let (Some(cmy_raw), Some(admits)) = (community_raw, desired_admits) {
         let signer = crate::community_grants::load_own_grant_signer(&ctx.ks)?;
-        let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
-        let newest = session
-            .newest_statements(&mut ctx, &channel, ShownIn::Group, &signer.agent())
-            .await?;
+        // Drop `session` right after `newest_statements` so `.bba-mls-state.lock` is released
+        // before `prepare_community_rule_for_group` calls `ctx.remembered_keys()` (which opens a
+        // session on a brand-new device that has no `remembered-keys.enc` yet).
+        let newest = {
+            let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+            session
+                .newest_statements(&mut ctx, &channel, ShownIn::Group, &signer.agent())
+                .await?
+        };
         let rule = crate::community_grants_access::prepare_community_rule_for_group(
             &mut ctx,
             &signer,
@@ -2089,6 +2094,20 @@ async fn cmd_channel_access(
     let (resp, active_rule, roles_owner) = if can_skip_put {
         let rule = prepared_rule.clone();
         let owner = existing_roles_owner.or_else(|| grant_signer.as_ref().map(|s| s.agent()));
+        if let Some(ref cur_rule) = rule
+            && let Some(kind) = crate::community_grants::kind_key_of_admits(cur_rule.admits)
+            && is_community_owner
+        {
+            crate::community_grants::record_signed_grants_memory(
+                &mut ctx,
+                cur_rule.community_id,
+                Some(kind),
+                cur_rule.number,
+                &[],
+                &[],
+            )
+            .await?;
+        }
         (current, rule, owner)
     } else {
         let community_rule_change = if clear_key {
@@ -2146,20 +2165,6 @@ async fn cmd_channel_access(
         if !opts.json_output || !wants_grant_list {
             print_group_access(&resp, opts)?;
         }
-        if let Some(ref rule) = signed_rule
-            && let Some(kind) = crate::community_grants::kind_key_of_admits(rule.admits)
-            && is_community_owner
-        {
-            crate::community_grants::record_signed_grants_memory(
-                &mut ctx,
-                rule.community_id,
-                Some(kind),
-                rule.number,
-                &[],
-                &[],
-            )
-            .await?;
-        }
         if !opts.json_output
             && let Some(ref rule) = signed_rule
         {
@@ -2185,7 +2190,7 @@ async fn cmd_channel_access(
                 CommunityRuleAdmits::Badge(bid) => {
                     let bname = resolved_badge_name
                         .as_deref()
-                        .filter(|n| crate::untrusted_fields::is_valid_plain_username(n))
+                        .filter(|n| crate::community_grants::is_valid_badge_name(n))
                         .unwrap_or("badge");
                     println!(
                         "Signed rule for {channel}: badge `{bname}` (id={bid}) of c/{slug} [{cmy_id_str}] (number={}).",
@@ -2194,8 +2199,24 @@ async fn cmd_channel_access(
                 }
             }
         }
+        // Commit (and drop `statements`'s `MlsSession`) BEFORE calling `record_signed_grants_memory`,
+        // so `.bba-mls-state.lock` is never held when `ctx.remembered_keys()` runs.
         if let Some(statements) = statements {
             statements.commit(&mut ctx).await;
+        }
+        if let Some(ref rule) = signed_rule
+            && let Some(kind) = crate::community_grants::kind_key_of_admits(rule.admits)
+            && is_community_owner
+        {
+            crate::community_grants::record_signed_grants_memory(
+                &mut ctx,
+                rule.community_id,
+                Some(kind),
+                rule.number,
+                &[],
+                &[],
+            )
+            .await?;
         }
         (resp, signed_rule, signed_owner)
     };
