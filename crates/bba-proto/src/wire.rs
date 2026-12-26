@@ -7,7 +7,9 @@ use crate::domain::{
 };
 use crate::market::{BountyStatus, BountySurface};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL_NO_PAD,
+};
 use serde::{Deserialize, Serialize};
 
 pub const WIRE_PROTOCOL_VERSION: u16 = 1;
@@ -48,6 +50,14 @@ pub fn b64_encode(bytes: &[u8]) -> String {
 
 pub fn b64_decode(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
     BASE64_STD.decode(s)
+}
+
+pub fn b64url_encode(bytes: &[u8]) -> String {
+    BASE64_URL_NO_PAD.encode(bytes)
+}
+
+pub fn b64url_decode(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    BASE64_URL_NO_PAD.decode(s)
 }
 
 /// Request to send a one-time headless signup verification code (strict 1:1 email rule).

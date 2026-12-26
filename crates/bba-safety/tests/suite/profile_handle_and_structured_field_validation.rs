@@ -69,6 +69,8 @@ fn profile_handle_and_structured_field_validation() {
             Err(ProfileValidationError::ReservedUsernamePrefix(pfx))
         );
     }
+    assert!(RESERVED_USERNAME_PREFIXES.contains(&"grpsecn_"));
+    assert!(RESERVED_USERNAME_PREFIXES.contains(&"grpsecu_"));
 
     // Lookup syntax allows valid reserved handles (so lookups return 404) and rejects whitespace/@.
     assert_eq!(validate_username_lookup_syntax("Admin").unwrap(), "admin");
