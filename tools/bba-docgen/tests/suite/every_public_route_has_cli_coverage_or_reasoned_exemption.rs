@@ -125,20 +125,12 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "Browser same-origin POST removing selected agents during accountless release (zero CLI equivalent).",
     ),
     (
-        "POST /v1/communities/{id}/grants",
-        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
-    ),
-    (
         "GET /v1/communities/{id}/grants/me",
-        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
-    ),
-    (
-        "GET /v1/communities/{id}/grants/holders",
-        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
+        "Read internally by `hgy group join` and `hgy group pay` to attach the caller's signed grant to an External Commit; no standalone CLI subcommand.",
     ),
     (
         "GET /v1/communities/{id}/grants/{agent_id}",
-        "API route added for 0.1.21; hgy CLI support planned for 0.1.21.",
+        "Read internally by `hgy` during group resync and community owner removal preflight to verify a member's signed grant; no standalone CLI subcommand.",
     ),
 ];
 
