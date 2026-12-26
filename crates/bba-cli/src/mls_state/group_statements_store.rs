@@ -308,6 +308,7 @@ impl GroupStatementsStore {
         &self,
         group_id: &str,
         statements_bytes: Vec<u8>,
+        last_accepted_join_rule_number: u64,
         pending_local_roles_number: Option<u64>,
         pending_local_join_rule_number: Option<u64>,
     ) -> Result<(), MlsStateError> {
@@ -321,6 +322,7 @@ impl GroupStatementsStore {
             trusted_origin: self.trusted_origin.clone(),
             group_id_typed: canon.clone(),
             statements_bytes,
+            last_accepted_join_rule_number,
             pending_local_roles_number,
             pending_local_join_rule_number,
         };

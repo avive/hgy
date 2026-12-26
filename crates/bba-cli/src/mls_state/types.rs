@@ -1056,9 +1056,14 @@ pub struct GroupStatementsFileV1 {
     pub trusted_origin: String,
     pub group_id_typed: String,
     /// Encoded `bba-group-statements-v1` bytes (`bba_crypto::encode_group_statements`) holding
-    /// the verified roles and/or join-rule statements in force and each signer's `DeviceProof`
-    /// (empty when neither statement is in force yet).
+    /// the verified active roles and/or join-rule statements in force and each signer's
+    /// `DeviceProof` (empty when neither statement is in force yet). An inactive join rule whose
+    /// signer lost `manage_spaces` is omitted here while its number is preserved in
+    /// `last_accepted_join_rule_number`.
     pub statements_bytes: Vec<u8>,
+    /// Highest accepted `join_rule` statement number seen for this group (`0` when none has been
+    /// accepted yet), preserved even when an inactive join rule is omitted from `statements_bytes`.
+    pub last_accepted_join_rule_number: u64,
     /// Highest `roles` statement number signed locally by this device, cleared once merged.
     pub pending_local_roles_number: Option<u64>,
     /// Highest `join_rule` statement number signed locally by this device, cleared once merged.

@@ -191,16 +191,24 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     let encoded = applied.in_force.encode_for_storage().unwrap();
 
     store
-        .write(&grp_a, encoded.clone(), Some(2), Some(3))
+        .write(
+            &grp_a,
+            encoded.clone(),
+            applied.in_force.highest_join_rule_number(),
+            Some(2),
+            Some(3),
+        )
         .unwrap();
     let loaded = store.read(&grp_a).unwrap().expect("file must exist");
     assert_eq!(loaded.statements_bytes, encoded);
+    assert_eq!(loaded.last_accepted_join_rule_number, 1);
     assert_eq!(loaded.pending_local_roles_number, Some(2));
     assert_eq!(loaded.pending_local_join_rule_number, Some(3));
     let decoded = GroupStatementsInForce::decode_verified(
         grp_a_raw,
         Some(&owner.identity),
         &loaded.statements_bytes,
+        loaded.last_accepted_join_rule_number,
     )
     .unwrap();
     assert_eq!(decoded, applied.in_force);
@@ -226,7 +234,7 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     assert_eq!(err.hint.as_deref(), Some(HINT_GROUP_STATEMENTS_CORRUPT));
 
     // Restore valid file, then test cross-group copy (AAD/subkey mismatch) fails closed.
-    store.write(&grp_a, encoded.clone(), None, None).unwrap();
+    store.write(&grp_a, encoded.clone(), 1, None, None).unwrap();
     let raw_a = std::fs::read(&path_a).unwrap();
     let path_b = store.path(&grp_b).unwrap();
     std::fs::write(&path_b, &raw_a).unwrap();
@@ -281,16 +289,61 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     }
 
     // Write valid again and delete cleanly.
-    store.write(&grp_a, encoded, None, None).unwrap();
+    store.write(&grp_a, encoded, 1, None, None).unwrap();
     assert!(store.read(&grp_a).unwrap().is_some());
     store.delete(&grp_a).unwrap();
     assert!(store.read(&grp_a).unwrap().is_none());
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+fn assert_persists_and_reloads_identically(
+    store: &GroupStatementsStore,
+    grp_typed: &str,
+    grp_raw: u64,
+    known_owner: Option<&AgentIdentity>,
+    state: &GroupStatementsInForce,
+) -> GroupStatementsInForce {
+    let encoded = state.encode_for_storage().unwrap();
+    store
+        .write(
+            grp_typed,
+            encoded,
+            state.highest_join_rule_number(),
+            None,
+            None,
+        )
+        .unwrap();
+    let loaded = store
+        .read(grp_typed)
+        .unwrap()
+        .expect("saved file must read");
+    let reloaded = GroupStatementsInForce::decode_verified(
+        grp_raw,
+        known_owner,
+        &loaded.statements_bytes,
+        loaded.last_accepted_join_rule_number,
+    )
+    .expect("reloaded state must verify cleanly");
+    assert_eq!(
+        &reloaded, state,
+        "saved and reloaded group statements must match in-memory state"
+    );
+    reloaded
+}
+
 #[test]
 fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence() {
+    let tmp = unique_test_dir("group-statements-roundtrip");
     let grp = 777u64;
+    let grp_typed = format_typed_id(IdKind::Channel, grp);
+    let store = GroupStatementsStore::new(
+        &tmp.join("mls-state.enc"),
+        &format_typed_id(IdKind::Agent, 10),
+        &format_typed_id(IdKind::Device, 101),
+        "https://hyperground.net",
+        [0x77u8; 32],
+    )
+    .unwrap();
     let owner = CertifiedAgent::new(10, 101);
     let bob = CertifiedAgent::new(20, 201);
     let mallory = CertifiedAgent::new(30, 301);
@@ -346,7 +399,13 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
     );
     assert!(out.roles_updated && out.join_rule_updated);
     assert!(out.roles_rejected.is_none() && out.join_rule_rejected.is_none());
-    let state1 = out.in_force;
+    let state1 = assert_persists_and_reloads_identically(
+        &store,
+        &grp_typed,
+        grp,
+        Some(&owner.identity),
+        &out.in_force,
+    );
     assert!(!state1.is_marked());
     assert_eq!(
         state1.effective_join_rule().map(|r| r.setting),
@@ -392,18 +451,20 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
     ]);
     let marked_out = apply_group_statements(grp, &state1, Some(&owner.identity), &mark_parts);
     assert!(marked_out.roles_updated);
-    assert!(marked_out.in_force.is_marked());
+    let state2 = assert_persists_and_reloads_identically(
+        &store,
+        &grp_typed,
+        grp,
+        Some(&owner.identity),
+        &marked_out.in_force,
+    );
+    assert!(state2.is_marked());
 
     let unmark_attempt = MlsParts(vec![
         MlsPart::Roles(owner.sign_roles(grp, 3, false, Vec::new())),
         MlsPart::DeviceProof(owner.proof.clone()),
     ]);
-    let unmark_out = apply_group_statements(
-        grp,
-        &marked_out.in_force,
-        Some(&owner.identity),
-        &unmark_attempt,
-    );
+    let unmark_out = apply_group_statements(grp, &state2, Some(&owner.identity), &unmark_attempt);
     assert!(!unmark_out.roles_updated);
     assert_eq!(
         unmark_out.roles_rejected,
@@ -428,22 +489,23 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         MlsPart::JoinRule(bob.sign_join_rule(grp, 2, JoinSetting::Open)),
         MlsPart::DeviceProof(bob.proof.clone()),
     ]);
-    let out = apply_group_statements(
-        grp,
-        &marked_out.in_force,
-        Some(&owner.identity),
-        &grant_and_open,
-    );
+    let out = apply_group_statements(grp, &state2, Some(&owner.identity), &grant_and_open);
     assert!(out.roles_updated && out.join_rule_updated);
+    let state3 = assert_persists_and_reloads_identically(
+        &store,
+        &grp_typed,
+        grp,
+        Some(&owner.identity),
+        &out.in_force,
+    );
     assert_eq!(
-        out.in_force.effective_join_rule().map(|r| r.setting),
+        state3.effective_join_rule().map(|r| r.setting),
         Some(JoinSetting::Open)
     );
-    let state3 = out.in_force;
 
-    // 8. Removing `bob` in roles #4 without a new join_rule causes `effective_join_rule()` to fall
-    //    back to None (`invite_only`, no links) while preserving watermark #2; `bob`'s join_rule #3
-    //    in the same commit is refused because roles #4 runs first.
+    // 8. Removing `bob` in roles #4 without a replacement join_rule drops the inactive join_rule
+    //    (falling back to invite-only) while preserving `last_accepted_join_rule_number == 2`,
+    //    and survives save -> read -> decode with roles #4 and the mark intact.
     let revoke_bob = MlsParts(vec![
         MlsPart::Roles(owner.sign_roles(grp, 4, true, Vec::new())),
         MlsPart::DeviceProof(owner.proof.clone()),
@@ -457,25 +519,113 @@ fn apply_group_statements_verifies_offline_enforces_owner_pin_mark_and_sequence(
         out.join_rule_rejected,
         Some(StatementRejection::UnauthorizedJoinRuleSigner)
     );
-    assert!(out.in_force.effective_join_rule().is_none());
+    let reloaded_fallback = assert_persists_and_reloads_identically(
+        &store,
+        &grp_typed,
+        grp,
+        Some(&owner.identity),
+        &out.in_force,
+    );
+    assert!(reloaded_fallback.is_marked());
+    assert_eq!(reloaded_fallback.roles.as_ref().unwrap().parsed.number, 4);
+    assert!(reloaded_fallback.join_rule.is_none());
+    assert!(reloaded_fallback.effective_join_rule().is_none());
     assert_eq!(
-        out.in_force.join_rule.as_ref().unwrap().parsed.number,
+        reloaded_fallback.highest_join_rule_number(),
         2,
-        "watermark must remain intact after signer loses manage_spaces"
+        "watermark must survive save and reload after inactive join_rule is dropped"
     );
 
-    // 9. Missing DeviceProof is refused cleanly.
+    // After reload, a join_rule with number <= 2 is still refused; number 3 succeeds and reloads.
+    let stale_owner_jr = MlsParts(vec![
+        MlsPart::JoinRule(owner.sign_join_rule(grp, 2, JoinSetting::Open)),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let stale_out = apply_group_statements(
+        grp,
+        &reloaded_fallback,
+        Some(&owner.identity),
+        &stale_owner_jr,
+    );
+    assert!(!stale_out.join_rule_updated);
+    assert_eq!(
+        stale_out.join_rule_rejected,
+        Some(StatementRejection::NumberNotHigher {
+            current: 2,
+            received: 2,
+        })
+    );
+
+    let fresh_owner_jr = MlsParts(vec![
+        MlsPart::JoinRule(owner.sign_join_rule(grp, 3, JoinSetting::Open)),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let fresh_out = apply_group_statements(
+        grp,
+        &reloaded_fallback,
+        Some(&owner.identity),
+        &fresh_owner_jr,
+    );
+    assert!(fresh_out.join_rule_updated);
+    let reloaded_fresh = assert_persists_and_reloads_identically(
+        &store,
+        &grp_typed,
+        grp,
+        Some(&owner.identity),
+        &fresh_out.in_force,
+    );
+    assert_eq!(
+        reloaded_fresh.effective_join_rule().map(|r| r.setting),
+        Some(JoinSetting::Open)
+    );
+
+    // 9. Same-commit replacement: starting from state3 (bob signed join_rule #2), owner removes
+    //    bob in roles #4 AND re-signs join_rule #3 (`Open`) in the same commit -> both accepted
+    //    and round-trip cleanly.
+    let same_commit_replace = MlsParts(vec![
+        MlsPart::Roles(owner.sign_roles(grp, 4, true, Vec::new())),
+        MlsPart::JoinRule(owner.sign_join_rule(grp, 3, JoinSetting::Open)),
+        MlsPart::DeviceProof(owner.proof.clone()),
+    ]);
+    let replaced_out =
+        apply_group_statements(grp, &state3, Some(&owner.identity), &same_commit_replace);
+    assert!(replaced_out.roles_updated && replaced_out.join_rule_updated);
+    let reloaded_replaced = assert_persists_and_reloads_identically(
+        &store,
+        &grp_typed,
+        grp,
+        Some(&owner.identity),
+        &replaced_out.in_force,
+    );
+    assert_eq!(
+        reloaded_replaced.effective_join_rule().map(|r| r.setting),
+        Some(JoinSetting::Open)
+    );
+    assert_eq!(
+        reloaded_replaced
+            .join_rule
+            .as_ref()
+            .unwrap()
+            .parsed
+            .signer
+            .agent_id,
+        owner.agent_id
+    );
+
+    // 10. Missing DeviceProof is refused cleanly.
     let no_proof = MlsParts(vec![MlsPart::Roles(owner.sign_roles(
         grp,
         5,
         true,
         Vec::new(),
     ))]);
-    let no_proof_out = apply_group_statements(grp, &out.in_force, Some(&owner.identity), &no_proof);
+    let no_proof_out =
+        apply_group_statements(grp, &reloaded_fallback, Some(&owner.identity), &no_proof);
     assert_eq!(
         no_proof_out.roles_rejected,
         Some(StatementRejection::MissingSignerProof)
     );
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

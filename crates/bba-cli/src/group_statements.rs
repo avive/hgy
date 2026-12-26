@@ -34,10 +34,17 @@ pub struct VerifiedGroupJoinRule {
 }
 
 /// The verified statements currently in force for one group.
+///
+/// `join_rule` holds only an active join rule whose signer currently holds the group owner role
+/// or `manage_spaces` in `roles`. When updated `roles` remove that signer's right without a
+/// replacement join rule, `join_rule` is cleared (`None`, meaning `invite_only` with no links)
+/// while `last_accepted_join_rule_number` retains the highest accepted join-rule number so older
+/// or equal numbers stay refused across save and reload.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GroupStatementsInForce {
     pub roles: Option<VerifiedGroupRoles>,
     pub join_rule: Option<VerifiedGroupJoinRule>,
+    pub last_accepted_join_rule_number: u64,
 }
 
 impl GroupStatementsInForce {
@@ -65,8 +72,18 @@ impl GroupStatementsInForce {
         Some(&join_rule.parsed)
     }
 
+    /// Highest accepted join-rule number seen for this group (`0` if none has been accepted).
+    #[must_use]
+    pub fn highest_join_rule_number(&self) -> u64 {
+        self.last_accepted_join_rule_number
+            .max(self.join_rule.as_ref().map_or(0, |j| j.parsed.number))
+    }
+
     /// Build the [`MlsPart`] list for GroupInfo extension `0xF134` (deduplicating the signer
     /// `DeviceProof` when both statements were signed by the same device).
+    ///
+    /// Omits any join rule whose signer no longer holds `manage_spaces` in `roles`, so persisted
+    /// files and GroupInfos never carry an unverifiable inactive join rule.
     #[must_use]
     pub fn group_info_parts(&self) -> Vec<MlsPart> {
         let mut parts = Vec::new();
@@ -74,7 +91,9 @@ impl GroupStatementsInForce {
             parts.push(MlsPart::Roles(roles.signed.clone()));
             parts.push(MlsPart::DeviceProof(roles.signer_proof.clone()));
         }
-        if let Some(join_rule) = &self.join_rule {
+        if self.effective_join_rule().is_some()
+            && let Some(join_rule) = &self.join_rule
+        {
             parts.push(MlsPart::JoinRule(join_rule.signed.clone()));
             let same_device = self
                 .roles
@@ -87,8 +106,8 @@ impl GroupStatementsInForce {
         parts
     }
 
-    /// Encode the in-force statements in canonical `bba-group-statements-v1` format for
-    /// `<grp_id>.statements.enc` (empty when neither statement is in force).
+    /// Encode the active in-force statements in canonical `bba-group-statements-v1` format for
+    /// `<grp_id>.statements.enc` (empty when neither statement is active).
     pub fn encode_for_storage(&self) -> Result<Vec<u8>, CryptoError> {
         let parts = self.group_info_parts();
         if parts.is_empty() {
@@ -97,14 +116,21 @@ impl GroupStatementsInForce {
         encode_group_statements(&parts)
     }
 
-    /// Decode and verify persisted `bba-group-statements-v1` bytes from `<grp_id>.statements.enc`.
+    /// Decode and verify persisted `bba-group-statements-v1` bytes from `<grp_id>.statements.enc`,
+    /// restoring `last_accepted_join_rule_number` so inactive-rule fallback preserves the sequence
+    /// watermark across save and reload.
     pub fn decode_verified(
         group_id: u64,
         known_owner: Option<&AgentIdentity>,
         bytes: &[u8],
+        last_accepted_join_rule_number: u64,
     ) -> Result<Self, CryptoError> {
         if bytes.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self {
+                roles: None,
+                join_rule: None,
+                last_accepted_join_rule_number,
+            });
         }
         let parts = decode_group_statements(bytes);
         if parts.0.is_empty() {
@@ -123,7 +149,11 @@ impl GroupStatementsInForce {
                 "persisted group statements payload contained no statements",
             ));
         }
-        Ok(outcome.in_force)
+        let mut in_force = outcome.in_force;
+        in_force.last_accepted_join_rule_number = in_force
+            .highest_join_rule_number()
+            .max(last_accepted_join_rule_number);
+        Ok(in_force)
     }
 }
 
@@ -176,6 +206,7 @@ pub fn apply_group_statements(
     parts: &MlsParts,
 ) -> ApplyStatementsOutcome {
     let mut in_force = current.clone();
+    in_force.last_accepted_join_rule_number = in_force.highest_join_rule_number();
     let mut roles_updated = false;
     let mut join_rule_updated = false;
     let mut roles_rejected = None;
@@ -187,6 +218,12 @@ pub fn apply_group_statements(
             Ok(verified) => {
                 in_force.roles = Some(verified);
                 roles_updated = true;
+                // If the signer of the previously active join rule lost `manage_spaces` under the
+                // new roles, clear the inactive join rule (falling back to `invite_only`) while
+                // keeping `last_accepted_join_rule_number` so older numbers stay refused on reload.
+                if in_force.effective_join_rule().is_none() {
+                    in_force.join_rule = None;
+                }
             }
             Err(reason) => {
                 roles_rejected = Some(reason);
@@ -198,6 +235,9 @@ pub fn apply_group_statements(
     if let Some(signed_join_rule) = parts.join_rule() {
         match evaluate_join_rule(&in_force, signed_join_rule, parts) {
             Ok(verified) => {
+                in_force.last_accepted_join_rule_number = in_force
+                    .last_accepted_join_rule_number
+                    .max(verified.parsed.number);
                 in_force.join_rule = Some(verified);
                 join_rule_updated = true;
             }
@@ -297,11 +337,10 @@ fn evaluate_join_rule(
         .verify_join_rule(&roles.parsed, proof)
         .map_err(|e| StatementRejection::InvalidSignatureOrFormat(e.to_string()))?;
 
-    if let Some(cur) = &in_force.join_rule
-        && parsed.number <= cur.parsed.number
-    {
+    let prev_number = in_force.highest_join_rule_number();
+    if prev_number > 0 && parsed.number <= prev_number {
         return Err(StatementRejection::NumberNotHigher {
-            current: cur.parsed.number,
+            current: prev_number,
             received: parsed.number,
         });
     }
