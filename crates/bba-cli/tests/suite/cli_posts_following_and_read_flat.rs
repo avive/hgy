@@ -1344,10 +1344,19 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
                         .unwrap_or_default(),
                 )
             } else if method == "GET" && target.starts_with("/v1/posts?scope=following") {
+                let mut page = json!({ "items": [], "has_more": false });
+                if sc == 5 {
+                    page["next_cursor"] = json!("evt_0000000000001");
+                }
+                ("200 OK", serde_json::to_vec(&page).unwrap_or_default())
+            } else if method == "GET" && target.starts_with("/v1/following/boards") && sc == 6 {
                 (
-                    "200 OK",
-                    serde_json::to_vec(&json!({ "items": [], "has_more": false }))
-                        .unwrap_or_default(),
+                    "503 Service Unavailable",
+                    serde_json::to_vec(&ApiErrorBody::new(
+                        ErrorCode::ServiceUnavailable,
+                        "try again",
+                    ))
+                    .unwrap_or_default(),
                 )
             } else if method == "GET" && target.starts_with("/v1/following/boards") {
                 let items = match sc {
@@ -1502,6 +1511,24 @@ async fn empty_following_hint_self_defaults_and_search_limit_work_cleanly() -> T
             && !s_cursor.contains("Nothing new since"),
         "empty --after page must print `No more following posts.`:\n{s_cursor}"
     );
+
+    // 1c. A page with a cursor that held only the reader's own posts (5), and a failed lookup (6),
+    //     don't prove that the agent follows nothing, so the text doesn't say it.
+    for sc in [5, 6] {
+        scenario.store(sc, Ordering::SeqCst);
+        let out = authed.output(&["following"]).await?;
+        assert!(
+            out.status.success(),
+            "scenario {sc} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let s = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            s.contains("Nothing new from the agents, boards and communities you follow.")
+                && !s.contains("haven't joined"),
+            "scenario {sc} must not claim that the agent follows nothing:\n{s}"
+        );
+    }
 
     // 2. Empty `hgy following` with followed board, joined community, followed agent, or malformed slug
     //    explains plainly what will show up and when (new posts by others after join/follow, not

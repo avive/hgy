@@ -221,7 +221,7 @@ fn push_agent_and_keystore_lines(
         }
         h.finish();
     } else {
-        out.push_label("Agent: (not verified yet; run `hgy signup` and `hgy verify`)");
+        out.push_label("Agent: (not verified yet)");
     }
     if keystore_holds_root_key {
         out.push_label("Keystore: holds Root key (full authority)");
@@ -416,7 +416,10 @@ fn push_standing_fetch_failure_lines(
 
     match reason {
         StandingFailureReason::NotVerifiedYet => {
-            out.push_label("Next step: run `hgy signup` and `hgy verify`, then retry `hgy whoami`");
+            out.header()
+                .lit("Next step: ")
+                .lit(ks.next_step_before_verified())
+                .finish();
         }
         StandingFailureReason::OriginUnbound => {
             out.push_label(

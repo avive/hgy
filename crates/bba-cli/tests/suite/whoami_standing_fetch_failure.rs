@@ -9,7 +9,7 @@
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
-use bba_cli::keystore::{LocalKeystoreState, save_keystore};
+use bba_cli::keystore::{LocalKeystoreState, PendingSignup, save_keystore};
 use bba_proto::{IdKind, format_typed_id};
 use serde_json::{Value, json};
 use std::fs;
@@ -498,6 +498,44 @@ async fn whoami_and_standing_fetch_errors_print_local_identity_and_guidance_with
             && inner_init.contains("hgy signup"),
         "unexpected unverified keystore whoami output:\n{init_only_stdout}"
     );
+
+    // 9. The next step fits the state: sign up first, and after `hgy signup` wait for the owner's
+    //    Confirm. `--json` names the same step as the text.
+    let mut ks_waiting = ks_unverified.clone();
+    ks_waiting
+        .bind_initial_signup_origin(&server_url)
+        .map_err(|e| e.to_string())?;
+    ks_waiting.pending_signup = Some(PendingSignup {
+        token: "pending-token-of-this-signup".to_string(),
+        username: "waiting_agent".to_string(),
+        origin: Some(server_url.clone()),
+        expires_at_ms: u64::MAX / 2,
+        verify_attempted_at_ms: None,
+        recovery_expires_at_ms: None,
+        last_verify_mode: None,
+    });
+    let ks_waiting_path = dir.join("ks-waiting-for-confirm.json");
+    save_keystore(&ks_waiting_path, pass, &ks_waiting).map_err(|e| e.to_string())?;
+    for (path, expected, wrong) in [
+        (&ks_unverified_path, "run `hgy signup`", "hgy trust-origin"),
+        (
+            &ks_waiting_path,
+            "press Confirm, then run `hgy verify --wait`",
+            "hgy signup",
+        ),
+    ] {
+        let text = run_hgy(&home, &server_url, path, &pass_file, &["whoami"]).await?;
+        let json = run_hgy(&home, &server_url, path, &pass_file, &["--json", "whoami"]).await?;
+        assert_eq!(json.status.code(), Some(3));
+        let text = String::from_utf8(text.stdout)?;
+        let message = parse_single_stderr_json(&json.stderr)?["message"].to_string();
+        for said in [&text, &message] {
+            assert!(
+                said.contains(expected) && !said.contains(wrong),
+                "expected `{expected}`, not `{wrong}`, in:\n{said}"
+            );
+        }
+    }
 
     tasks.abort_all();
     let _ = fs::remove_dir_all(&dir);

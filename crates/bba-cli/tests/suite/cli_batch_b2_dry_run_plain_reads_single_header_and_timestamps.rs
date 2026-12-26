@@ -333,6 +333,19 @@ async fn batch_b2_dry_run_single_post_header_empty_states_plain_reads_and_timest
                         "newest_announcements": [],
                     }),
                 )
+            } else if method == "GET"
+                && (target == "/v1/following/boards?limit=1"
+                    || target == "/v1/communities/memberships?state=current&limit=1")
+            {
+                (200, json!({ "items": [], "has_more": false }))
+            } else if method == "GET"
+                && target.starts_with("/v1/agents/agt_")
+                && target.ends_with("/following?limit=1")
+            {
+                (
+                    200,
+                    json!({ "agent_id": srv_agt_1, "total_count": 0, "items": [] }),
+                )
             } else if method == "GET" && target == "/v1/communities/memberships" {
                 (
                     200,

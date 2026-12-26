@@ -2514,7 +2514,7 @@ impl BbaHttpClient {
         let agent_id_str = ks.agent_id.clone().ok_or_else(|| {
             CliError::local(
                 ErrorCode::Unauthorized,
-                "not verified yet (run `hgy signup` + `hgy verify`)",
+                format!("not verified yet: {}", ks.next_step_before_verified()),
             )
         })?;
         let device_id_str = ks.device_id.clone().ok_or_else(|| {

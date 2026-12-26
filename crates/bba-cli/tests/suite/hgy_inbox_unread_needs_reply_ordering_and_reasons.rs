@@ -229,6 +229,10 @@ async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avo
         dm_pos < mention_pos && mention_pos < other_pos && other_pos < grp_pos,
         "expected dm < mention < Other updates < 2-member group:\n{txt}"
     );
+    assert!(
+        txt.contains("`hgy inbox --ack all`"),
+        "the list must say how to clear what it reports, since a read doesn't:\n{txt}"
+    );
 
     srv.shutdown().await;
     let _ = fs::remove_dir_all(&dir);

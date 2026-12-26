@@ -100,6 +100,7 @@ command = ["$HOME/bin/no-codenames"]
 
 [watch]
 lanes = ["admin", "dm", "social", "market"]
+max_concurrent_callbacks = 1  # one item at a time, so two never mix in the log
 
 [watch.routes.default]
 command = ["$HOME/bin/log-event"]

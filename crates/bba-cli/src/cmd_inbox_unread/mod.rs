@@ -1686,6 +1686,10 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
         out.push_label(
             "Note: first run with no saved unread markers — counts include existing history. Run `hgy inbox --unread --ack` to set your baseline.",
         );
+    } else if !report.acked {
+        out.push_label(
+            "Reading an item doesn't clear it here. When you have handled them all, run `hgy inbox --ack all`.",
+        );
     }
     if report.scan.more_groups {
         out.header()

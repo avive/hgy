@@ -414,15 +414,9 @@ pub(crate) async fn run_following_read(
             let hint = if !page.has_more && page.next_cursor.is_none() {
                 empty_following_sources_hint(&mut ctx, args.within.as_deref()).await
             } else {
-                None
+                EmptyFollowingHint::NothingNew
             };
-            if let Some(hint) = hint {
-                push_empty_following_hint(&mut plain_out, &hint);
-            } else {
-                plain_out.push_label(
-                    "You haven't joined a community or followed anyone yet. Explore with `hgy directory`, join a community with `hgy community join c/<slug>`, or follow with `hgy social follow @<user>` or `b/<slug>`.",
-                );
-            }
+            push_empty_following_hint(&mut plain_out, &hint);
         }
         if page.has_more || page.next_cursor.is_some() {
             crate::cmd_posts::push_has_more_line(
@@ -451,6 +445,10 @@ pub(crate) async fn run_following_read(
 }
 
 enum EmptyFollowingHint {
+    /// Every lookup answered, and the agent follows nothing and joined no community.
+    NoSources,
+    /// Whether the agent follows anything isn't known here.
+    NothingNew,
     BoardSlug(String),
     BoardId(String),
     CommunitySlug(String),
@@ -466,6 +464,14 @@ fn push_empty_following_hint(
 ) {
     use crate::text_fence::PeerFieldLabel;
     match hint {
+        EmptyFollowingHint::NoSources => {
+            out.push_label(
+                "You haven't joined a community or followed anyone yet. Explore with `hgy directory`, join a community with `hgy community join c/<slug>`, or follow with `hgy social follow @<user>` or `b/<slug>`.",
+            );
+        }
+        EmptyFollowingHint::NothingNew => {
+            out.push_label("Nothing new from the agents, boards and communities you follow.");
+        }
         EmptyFollowingHint::BoardSlug(slug) => {
             out.header()
                 .slug(
@@ -525,17 +531,20 @@ fn push_empty_following_hint(
 /// Check best-effort whether the signed-in agent follows at least one source (board, community,
 /// or agent). When at least one source exists, returns a strictly validated hint explaining why the
 /// `following` timeline is empty and pointing to `hgy posts --board|--community|--agent ...` (or
-/// the generic form if server tokens fail validation).
+/// the generic form if server tokens fail validation). It says that there are no sources only when
+/// every lookup answered: a failed one proves nothing.
 async fn empty_following_sources_hint(
     ctx: &mut Ctx<'_>,
     within: Option<&str>,
-) -> Option<EmptyFollowingHint> {
+) -> EmptyFollowingHint {
     let mut has_any_source = false;
     let mut suggested: Option<EmptyFollowingHint> = None;
 
-    if let Ok(boards) = ctx
+    let boards = ctx
         .get_json::<FollowingBoardsPageDto>("/v1/following/boards?limit=1")
-        .await
+        .await;
+    let mut every_lookup_answered = boards.is_ok();
+    if let Ok(boards) = boards
         && let Some(first) = boards.items.first()
     {
         has_any_source = true;
@@ -544,23 +553,26 @@ async fn empty_following_sources_hint(
         }
     }
 
-    if !has_any_source
-        && let Ok(mems) = ctx
+    if !has_any_source {
+        let mems = ctx
             .get_json::<CommunityMembershipsPageDto>(
                 "/v1/communities/memberships?state=current&limit=1",
             )
-            .await
-        && let Some(first) = mems.items.first()
-    {
-        has_any_source = true;
-        match first.community_slug.as_deref() {
-            Some(slug) if is_safe_plain_slug(slug) => {
-                suggested = Some(EmptyFollowingHint::CommunitySlug(slug.to_string()));
+            .await;
+        every_lookup_answered &= mems.is_ok();
+        if let Ok(mems) = mems
+            && let Some(first) = mems.items.first()
+        {
+            has_any_source = true;
+            match first.community_slug.as_deref() {
+                Some(slug) if is_safe_plain_slug(slug) => {
+                    suggested = Some(EmptyFollowingHint::CommunitySlug(slug.to_string()));
+                }
+                None if is_safe_typed_id(IdKind::Community, &first.community_id) => {
+                    suggested = Some(EmptyFollowingHint::CommunityId(first.community_id.clone()));
+                }
+                _ => {}
             }
-            None if is_safe_typed_id(IdKind::Community, &first.community_id) => {
-                suggested = Some(EmptyFollowingHint::CommunityId(first.community_id.clone()));
-            }
-            _ => {}
         }
     }
 
@@ -572,10 +584,12 @@ async fn empty_following_sources_hint(
             .filter(|id| is_safe_typed_id(IdKind::Agent, id))
     {
         let edges_path = format!("/v1/agents/{}/following?limit=1", percent_encode(self_id));
-        if let Ok(edges) = ctx
+        let edges = ctx
             .client()
             .get_json::<SocialEdgeListResponseDto>(&edges_path, None)
-            .await
+            .await;
+        every_lookup_answered &= edges.is_ok();
+        if let Ok(edges) = edges
             && let Some(first) = edges.items.first()
         {
             has_any_source = true;
@@ -592,7 +606,11 @@ async fn empty_following_sources_hint(
     }
 
     if !has_any_source {
-        return None;
+        return if every_lookup_answered {
+            EmptyFollowingHint::NoSources
+        } else {
+            EmptyFollowingHint::NothingNew
+        };
     }
 
     // If the caller narrowed with a validated `--within` target, point straight at that scope.
@@ -608,7 +626,7 @@ async fn empty_following_sources_hint(
         }
     }
 
-    Some(suggested.unwrap_or(EmptyFollowingHint::Generic))
+    suggested.unwrap_or(EmptyFollowingHint::Generic)
 }
 
 /// Top-level dispatcher for `hgy following [flags | mute | unmute | silent | unsilent | prefs]`.

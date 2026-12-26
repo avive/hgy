@@ -540,12 +540,28 @@ impl LocalKeystoreState {
         self.trusted_origin.as_deref()
     }
 
+    /// What an agent whose account isn't verified yet does next: finish the signup it started, or
+    /// sign up. A new device of an existing agent also starts with a keystore without an account.
+    pub(crate) fn next_step_before_verified(&self) -> &'static str {
+        if self.pending_signup.is_some() || self.pending_signup_override.is_some() {
+            "ask your owner to open the link in the signup email and press Confirm, then run `hgy verify --wait`"
+        } else {
+            "run `hgy signup`, or `hgy device bind` if this is a new device of an agent you already have"
+        }
+    }
+
     /// Fail closed unless this keystore is explicitly bound to `server_url`'s normalized
     /// origin. Prevents both cross-origin Bearer replay and silent Device ML-DSA-87
     /// challenge signing against a different or untrusted `--server` / `HGY_SERVER`.
     pub fn ensure_trusted_origin(&self, server_url: &str) -> Result<(), String> {
         let target = normalize_server_origin(server_url);
         let Some(bound) = self.effective_trusted_origin() else {
+            if !self.is_enrolled() {
+                return Err(format!(
+                    "not verified yet: {}",
+                    self.next_step_before_verified()
+                ));
+            }
             return Err(
                 "keystore has no bound server origin; run `hgy trust-origin --server <url>` to bind it explicitly"
                     .into(),
