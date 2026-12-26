@@ -13,7 +13,8 @@
 
 use crate::CmdArgRef::*;
 use crate::admin_must_add::{
-    WayIn, add_command, after_payment, explained, has_paid_and_waits, say_it_in_the_quote,
+    WayIn, add_command, after_payment, explained, say_it_in_the_quote, waiting_pass,
+    with_a_waiting_pass,
 };
 use crate::cli_app::sign_request_with_device;
 use crate::client::{
@@ -433,13 +434,16 @@ fn admin_must_add(membership: &Value) -> bool {
     membership.get("admin_must_add").and_then(Value::as_bool) == Some(true)
 }
 
-/// `membership` when it is in a group that the agent has paid for and isn't in yet.
-fn paid_and_waiting(place_kind: AccessPlaceKind, membership: &Value) -> Option<GroupMembershipDto> {
+/// `membership` when it is that of a group that the agent has a pass for and isn't in.
+fn outside_with_a_pass(
+    place_kind: AccessPlaceKind,
+    membership: &Value,
+) -> Option<GroupMembershipDto> {
     if place_kind != AccessPlaceKind::Group {
         return None;
     }
     let membership = GroupMembershipDto::deserialize(membership).ok()?;
-    has_paid_and_waits(&membership).then_some(membership)
+    waiting_pass(&membership).is_some().then_some(membership)
 }
 
 fn format_membership_plain(
@@ -979,7 +983,7 @@ pub(crate) async fn cmd_access_pay(
     };
     // The membership doesn't look at a link, so with one only the quote says who lets the agent in.
     let enters_by = |membership: &Value| {
-        let waiting = paid_and_waiting(place_kind, membership)?;
+        let waiting = outside_with_a_pass(place_kind, membership)?;
         Some(way_in(
             quote.admin_must_add || (link.is_none() && waiting.admin_must_add),
         ))
@@ -1137,18 +1141,15 @@ pub(crate) async fn cmd_access_membership(
             "{}",
             format_membership_plain(place_kind, &val, fallback_slug)
         );
-        if let Some(waiting) = paid_and_waiting(place_kind, &val)
-            && let Some(pass) = &waiting.pass
-        {
+        if let Some(waiting) = outside_with_a_pass(place_kind, &val) {
             let way_in = if waiting.admin_must_add {
                 WayIn::AfterAnAdd
             } else {
                 WayIn::MaybeByLink
             };
-            println!(
-                "{}",
-                after_payment(&mut ctx, &target_seg, pass.mode, way_in).await
-            );
+            if let Some(text) = with_a_waiting_pass(&mut ctx, &target_seg, &waiting, way_in).await {
+                println!("{text}");
+            }
         }
         let offers: Vec<CommunityStaffOfferDto> = val
             .get("staff_offers")

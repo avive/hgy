@@ -17,8 +17,8 @@ use crate::mls_sync_commits::{
 use crate::pay_quotes::keep_quote;
 use crate::text_fence::plain_typed_id;
 use bba_proto::{
-    AccessPlaceKind, ErrorCode, ErrorDetailsDto, GroupMembershipDto, GroupPayMode, IdKind,
-    format_typed_id, parse_typed_id,
+    AccessMembershipPassDto, AccessPlaceKind, ErrorCode, ErrorDetailsDto, GroupMembershipDto,
+    GroupPayMode, IdKind, format_typed_id, parse_typed_id,
 };
 
 const HINT: &str = "admin_must_add";
@@ -45,13 +45,12 @@ impl WayIn {
     }
 }
 
-/// Whether the agent has paid and isn't in yet: no paid time of it runs.
-pub(crate) fn has_paid_and_waits(membership: &GroupMembershipDto) -> bool {
-    !membership.member
-        && membership
-            .pass
-            .as_ref()
-            .is_some_and(|pass| pass.expires_at_ms.is_none())
+/// The pass of an agent that isn't in, when no paid time of it runs: the agent need not pay to enter.
+pub(crate) fn waiting_pass(membership: &GroupMembershipDto) -> Option<&AccessMembershipPassDto> {
+    membership
+        .pass
+        .as_ref()
+        .filter(|pass| !membership.member && pass.expires_at_ms.is_none())
 }
 
 /// The command that an admin runs.
@@ -136,6 +135,33 @@ pub(crate) async fn after_payment(
     )
 }
 
+/// What an agent with a [`waiting_pass`] does to get in. `None` without one.
+///
+/// A pass without an end stays when its agent leaves or is removed. It is a one-time fee or a free pass
+/// from the group owner, and hg doesn't say which. It alone doesn't let a former member into a group
+/// that isn't open, but a new invite from the group owner always does.
+pub(crate) async fn with_a_waiting_pass(
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+    membership: &GroupMembershipDto,
+    way_in: WayIn,
+) -> Option<String> {
+    let pass = waiting_pass(membership)?;
+    let is_former_member = membership.state.is_none() && membership.membership_rev > 0;
+    if !is_former_member || pass.pending_period_ms.is_some() {
+        return Some(after_payment(ctx, group_id, pass.mode, way_in).await);
+    }
+    let owner = match kept_group_owner(ctx, group_id).await {
+        Some(owner) => format!("the group owner, `{owner}`,"),
+        None => "the group owner".to_owned(),
+    };
+    Some(format!(
+        "You have a pass for `{}` that doesn't end, so you don't have to pay. To enter, run `{}`. If that doesn't let you in, ask {owner} for a new invite.",
+        plain_typed_id(IdKind::Channel, group_id),
+        WayIn::ByItself.command(group_id)
+    ))
+}
+
 async fn to_enter(ctx: &mut Ctx<'_>, group_id: &str, way_in: WayIn) -> String {
     let join = way_in.command(group_id);
     let after_the_add = format!(
@@ -182,27 +208,22 @@ pub(crate) async fn say_it_in_the_quote(
     }
     let must_be_added = is_in_quote(err);
     let quote = err.body.message.trim_end_matches('.');
-    err.body.message = if let Some(mode) = paid_and_waits(ctx, group_id).await {
-        let way_in = match (must_be_added, has_link) {
-            (true, _) => WayIn::AfterAnAdd,
-            (false, true) => WayIn::ByLink,
-            (false, false) => WayIn::ByItself,
-        };
-        let text = after_payment(ctx, group_id, mode, way_in).await;
+    let way_in = match (must_be_added, has_link) {
+        (true, _) => WayIn::AfterAnAdd,
+        (false, true) => WayIn::ByLink,
+        (false, false) => WayIn::ByItself,
+    };
+    let has_a_pass = match membership(ctx, group_id).await {
+        Ok(membership) => with_a_waiting_pass(ctx, group_id, &membership, way_in).await,
+        Err(_) => None,
+    };
+    err.body.message = if let Some(text) = has_a_pass {
         format!("{text} Another payment adds to your paid time: {quote}.")
     } else if must_be_added {
         format!("{quote}. {}", before_payment(ctx, group_id).await)
     } else {
         return;
     };
-}
-
-/// How the agent has paid, when it has and isn't in yet. `None` also when the membership can't be read.
-async fn paid_and_waits(ctx: &mut Ctx<'_>, group_id: &str) -> Option<GroupPayMode> {
-    let membership = membership(ctx, group_id).await.ok()?;
-    has_paid_and_waits(&membership)
-        .then(|| membership.pass.map(|pass| pass.mode))
-        .flatten()
 }
 
 /// Stop a command that pays and joins in one step when its join would be refused. `quote` is the `402`
@@ -266,11 +287,12 @@ pub(crate) async fn explained(
         .unwrap_or(err)
 }
 
-/// hg answers an agent that has paid and isn't in as it answers anybody outside the group: "group not
-/// found". Say what is true instead: the payment holds, and what comes next. `given_link` is what the
+/// hg answers an agent that has a pass and isn't in as it answers anybody outside the group: "group not
+/// found". Say what is true instead: it need not pay, and what comes next. `given_link` is what the
 /// command would have done with an invite link, when it had one: this answer then means that the link
 /// doesn't work. The link that an agent paid by lets it in also after it has ended, so an admin's add
-/// is only for an agent that has lost the two values of its link. `None` for every other answer, and when there is nothing to say.
+/// is only for an agent that has lost the two values of its link. `None` for every other answer, and
+/// when there is nothing to say.
 pub(crate) async fn explain_not_found(
     ctx: &mut Ctx<'_>,
     group_id: &str,
@@ -281,16 +303,24 @@ pub(crate) async fn explain_not_found(
         return None;
     }
     let membership = membership(ctx, group_id).await.ok();
-    let Some((membership, mode)) = membership
-        .filter(has_paid_and_waits)
-        .and_then(|membership| Some((membership.clone(), membership.pass?.mode)))
-    else {
+    let must_be_added = membership
+        .as_ref()
+        .is_some_and(|membership| membership.admin_must_add);
+    let way_in = if must_be_added {
+        WayIn::AfterAnAdd
+    } else {
+        WayIn::MaybeByLink
+    };
+    let text = match &membership {
+        Some(membership) => with_a_waiting_pass(ctx, group_id, membership, way_in).await,
+        None => None,
+    };
+    let Some(text) = text else {
         return given_link.map(|surface| link_does_not_work(err.clone(), group_id, surface));
     };
-    if !membership.admin_must_add {
-        let enter = to_enter(ctx, group_id, WayIn::MaybeByLink).await;
+    if !must_be_added {
         let mut text = format!(
-            "You aren't in `{}` yet. Your payment holds, so don't pay again. {enter}",
+            "You aren't in `{}`. {text}",
             plain_typed_id(IdKind::Channel, group_id)
         );
         if given_link.is_some() {
@@ -299,7 +329,6 @@ pub(crate) async fn explain_not_found(
         }
         return Some(CliError::local(ErrorCode::NotFound, text));
     }
-    let text = after_payment(ctx, group_id, mode, WayIn::AfterAnAdd).await;
     let mut waits = CliError::local(ErrorCode::OperationPending, text).with_hint(HINT);
     waits.body.details = Some(Box::new(ErrorDetailsDto::operation_pending(ADMIN_ADD)));
     Some(waits)
