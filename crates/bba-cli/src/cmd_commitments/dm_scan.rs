@@ -270,7 +270,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
 
         let check = copy
             .check_sender(ctx, &mut signers, dm, (init_id, recip_id))
-            .await;
+            .await?;
         if state.leaves_out(&check, init_id) {
             continue;
         }

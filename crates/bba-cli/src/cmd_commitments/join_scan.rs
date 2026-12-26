@@ -128,7 +128,7 @@ pub(super) async fn collect_join_request_commitments(
                 }
             }
 
-            let check = check_join_note(ctx, &mut signers, grp_raw, note.applicant, &req).await;
+            let check = check_join_note(ctx, &mut signers, grp_raw, note.applicant, &req).await?;
             if state.leaves_out(&check, note.applicant) {
                 continue;
             }

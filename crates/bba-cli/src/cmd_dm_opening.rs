@@ -140,7 +140,7 @@ pub(crate) async fn decrypt_and_render_dm_opening_with_wallet(
     };
     let check = copy
         .check_sender(ctx, signers, dm, (init_id, recip_id))
-        .await;
+        .await?;
     if !check.is_verified() {
         return Ok(Some(DmOpening::HeldBack(HeldBackDmOpening {
             dm_id: dm.dm_id.clone(),
@@ -244,7 +244,7 @@ impl OwnDmCopy {
         signers: &mut Signers,
         dm: &DmViewDto,
         agents: (u64, u64),
-    ) -> SenderCheck {
+    ) -> Result<SenderCheck, CliError> {
         let opened = SavedDeviceSealSignItem {
             device_id: self.device_id,
             cipher_suite: self.suite,

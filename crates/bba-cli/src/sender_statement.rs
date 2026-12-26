@@ -249,12 +249,12 @@ pub(crate) async fn check_dm_request(
     statement: Option<&SenderProofDto>,
     (sender, recipient_agent_id): (u64, u64),
     opened: &SavedDeviceSealSignItem<'_>,
-) -> SenderCheck {
+) -> Result<SenderCheck, CliError> {
     let Some(statement) = statement else {
-        return SenderCheck::NoStatement;
+        return Ok(SenderCheck::NoStatement);
     };
     let Some(copies) = named_copies(statement, &[sealed_copy_sha384(opened)]) else {
-        return SenderCheck::WrongStatement;
+        return Ok(SenderCheck::WrongStatement);
     };
     let subject = SenderProofSubject::DmRequest {
         recipient_agent_id,
@@ -271,18 +271,17 @@ pub(crate) async fn check_join_note(
     group_id: u64,
     applicant: u64,
     request: &GroupJoinRequestViewDto,
-) -> SenderCheck {
+) -> Result<SenderCheck, CliError> {
     let Some(statement) = &request.sender_proof else {
-        return SenderCheck::NoStatement;
+        return Ok(SenderCheck::NoStatement);
     };
     let seals = request.sealed_note_seals.clone();
-    let shown = match run_blocking("hash a note's copies", move || Ok(copy_digests(&seals))).await {
-        Ok(Ok(shown)) => shown,
-        Ok(Err(_)) => return SenderCheck::WrongStatement,
-        Err(error) => return SenderCheck::NotChecked(error),
+    let shown = run_blocking("hash a note's copies", move || Ok(copy_digests(&seals))).await?;
+    let Ok(shown) = shown else {
+        return Ok(SenderCheck::WrongStatement);
     };
     let Some(copies) = named_copies(statement, &shown) else {
-        return SenderCheck::WrongStatement;
+        return Ok(SenderCheck::WrongStatement);
     };
     let subject = SenderProofSubject::JoinNote {
         group_id,
@@ -318,7 +317,7 @@ pub(crate) async fn check_key_for_quotes(
     };
     let check = match &request.sender_proof {
         Some(statement) => {
-            check_statement(ctx, &mut Signers::default(), statement, buyer, &subject).await
+            check_statement(ctx, &mut Signers::default(), statement, buyer, &subject).await?
         }
         None => SenderCheck::NoStatement,
     };
@@ -336,20 +335,21 @@ pub(crate) async fn check_key_for_quotes(
 /// Checks a statement about `subject` under the key of the device that it names, which has to be an
 /// accepted device of `sender_agent_id`.
 ///
-/// Keys that can't be read now give [`SenderCheck::NotChecked`] and no error, so that one sender
-/// doesn't stop a read of many.
+/// Keys that the server doesn't give now are [`SenderCheck::NotChecked`] and no error, so that one
+/// sender doesn't stop a read of many. An error is about this device's own files, and reading again
+/// doesn't help.
 pub(crate) async fn check_statement(
     ctx: &mut Ctx<'_>,
     signers: &mut Signers,
     statement: &SenderProofDto,
     sender_agent_id: u64,
     subject: &SenderProofSubject<'_>,
-) -> SenderCheck {
+) -> Result<SenderCheck, CliError> {
     let (Ok(device_id), Ok(signature)) = (
         parse_typed_id(IdKind::Device, &statement.sender_device_id),
         b64_decode(&statement.signature_b64),
     ) else {
-        return SenderCheck::WrongStatement;
+        return Ok(SenderCheck::WrongStatement);
     };
     let signed_at_ms = statement.signed_at_ms;
     let signed = canonical_sender_proof_v1_bytes(
@@ -363,23 +363,23 @@ pub(crate) async fn check_statement(
         subject,
     );
     let Ok(signed) = signed else {
-        return SenderCheck::WrongStatement;
+        return Ok(SenderCheck::WrongStatement);
     };
     let signer = signers
         .check(ctx, sender_agent_id, device_id, signed_at_ms)
-        .await;
+        .await?;
     let signing_pubkey = match signer {
         // A device that was revoked later still signed this one while it was the sender's.
-        Ok(SignerCheck::Accepted { signing_pubkey, .. }) => signing_pubkey,
-        Ok(SignerCheck::Refused { .. }) => return SenderCheck::DeviceRefused,
-        Ok(SignerCheck::NotChecked(error)) | Err(error) => return SenderCheck::NotChecked(error),
+        SignerCheck::Accepted { signing_pubkey, .. } => signing_pubkey,
+        SignerCheck::Refused { .. } => return Ok(SenderCheck::DeviceRefused),
+        SignerCheck::NotChecked(error) => return Ok(SenderCheck::NotChecked(error)),
     };
     let verified = run_blocking("check a sender's statement", move || {
         Ok(verify_ml_dsa_87(&signing_pubkey, &signed, &signature).is_ok())
     });
-    match verified.await {
-        Ok(true) => SenderCheck::Verified,
-        Ok(false) => SenderCheck::WrongStatement,
-        Err(error) => SenderCheck::NotChecked(error),
-    }
+    Ok(if verified.await? {
+        SenderCheck::Verified
+    } else {
+        SenderCheck::WrongStatement
+    })
 }

@@ -710,7 +710,7 @@ pub(crate) async fn cmd_channel_join_requests(
         let check = match &note {
             JoinNote::Opened(note) => {
                 needs_self_wallet |= note.plain.starts_with(SEALED_MESSAGE_V3_PREFIX);
-                Some(check_join_note(&mut ctx, &mut signers, channel_raw, note.applicant, r).await)
+                Some(check_join_note(&mut ctx, &mut signers, channel_raw, note.applicant, r).await?)
             }
             JoinNote::None | JoinNote::NotForThisDevice | JoinNote::Unreadable => None,
         };
@@ -1084,7 +1084,7 @@ async fn check_note_before_approve(
         return Ok(());
     }
     let signers = &mut Signers::default();
-    match check_join_note(ctx, signers, group_id, applicant, &request).await {
+    match check_join_note(ctx, signers, group_id, applicant, &request).await? {
         SenderCheck::Verified => {}
         SenderCheck::NotChecked(unanswered) => return Err(unanswered),
         SenderCheck::NoStatement | SenderCheck::WrongStatement | SenderCheck::DeviceRefused => {

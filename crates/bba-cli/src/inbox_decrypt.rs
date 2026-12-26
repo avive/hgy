@@ -779,7 +779,7 @@ impl InboxDecryptContext {
                     encapsulated_key: &enc,
                     ciphertext: &ct,
                 };
-                let check = self.check_dm_sender(ctx, item, agents, &copy).await;
+                let check = self.check_dm_sender(ctx, item, agents, &copy).await?;
                 sender_verified = Some(check.is_verified());
                 held_back = (!check.is_verified()).then_some((agents.0, check));
             }
@@ -1020,7 +1020,7 @@ impl InboxDecryptContext {
         item: &SealedInboxItemDto,
         agents: (u64, u64),
         opened: &SavedDeviceSealSignItem<'_>,
-    ) -> SenderCheck {
+    ) -> Result<SenderCheck, CliError> {
         if !self.cache_sender_keys {
             self.signers = Signers::default();
         }
