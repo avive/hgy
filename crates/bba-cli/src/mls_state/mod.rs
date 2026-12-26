@@ -31,6 +31,7 @@ mod caches;
 pub mod commitment_pins;
 mod group_store;
 mod io;
+mod remembered_keys;
 mod types;
 
 pub use burned_spool::{
@@ -78,6 +79,11 @@ pub use io::{
     acquire_mls_state_lock_within, bundle_unpack_journal_path, check_bundle_unpack_not_in_progress,
     load_or_init_mls_state, resolve_mls_state_path, rotate_mls_state_for_device_recovery,
     save_mls_state_locked, wipe_mls_state_if_owned,
+};
+pub use remembered_keys::{
+    DeviceState, KeyHash, LeftOutReason, MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate, OwnKeys,
+    REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedKeysFileV1,
+    RememberedKeysLock, RememberedKeysStore, StoredKeys,
 };
 pub use types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,

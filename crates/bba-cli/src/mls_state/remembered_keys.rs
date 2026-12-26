@@ -1,0 +1,484 @@
+//! `<mls-state>.groups/<dev_id>/remembered-keys.enc`: the Root keys and device keys that this
+//! device remembers of other agents, so that a key that changes is noticed.
+//!
+//! The file is sealed like the other files of the group store, under a subkey of the local store
+//! key and bound to the agent, the device and the server address. The server can neither change it
+//! nor put an older one in its place.
+//!
+//! - It has its own lock, [`RememberedKeysStore::lock`]. Commands that open no MLS session use the
+//!   file too, and the lock of the MLS state is held across requests. Whoever needs both takes the
+//!   lock of the MLS state first.
+//! - It is written only once `mls-state.enc` is on disk, because that file holds the store key.
+//! - What the entries mean, and who may change them, is in [`crate::key_check`].
+
+use super::group_store::{
+    ContainerOpenOutcome, atomic_write_secret_file, build_scoped_aad,
+    ensure_private_dir_no_symlink, open_binary_container_plaintext, read_bounded_secret_file,
+    seal_binary_container, verify_existing_dir_no_symlink,
+};
+#[cfg(unix)]
+use super::io::apply_safe_secret_open_flags;
+use super::io::{ensure_private_parent_dir, sync_parent_dir};
+use super::types::MlsStateError;
+use crate::private_file::wait_for_lock;
+use bba_crypto::{
+    EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, agent_identity_hash,
+    derive_external_store_subkey, sha384,
+};
+use bba_proto::{CipherSuiteId, ErrorCode};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+/// The file's name inside `<mls-state>.groups/<dev_id>/`.
+pub const REMEMBERED_KEYS_FILE_NAME: &str = "remembered-keys.enc";
+/// Upper limit of the file. Full, with 10,000 agents, it has about 2.3 MB.
+pub const MAX_REMEMBERED_KEYS_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Magic of the container.
+pub const MAGIC_REMEMBERED_KEYS_V1: &[u8; 8] = b"BBARKY01";
+/// Version of the layout of [`RememberedKeysFileV1`].
+pub const REMEMBERED_KEYS_SCHEMA_VERSION: u16 = 1;
+
+const HKDF_SALT_REMEMBERED_KEYS_V1: &[u8] = b"bba-mls-remembered-keys-hkdf-v1";
+const AAD_PREFIX_REMEMBERED_KEYS: &[u8] = b"bba-mls-remembered-keys-v1:";
+const LABEL: &str = "remembered keys";
+/// Prefix of this file's temporary files, between `.bba-` and `-`.
+pub(super) const TMP_PREFIX: &str = "rky";
+/// How long a command waits for another one that has the file open for a change.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The SHA-384 that stands for a public key, or for an agent with its Root key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyHash(pub [u8; 48]);
+
+impl KeyHash {
+    #[must_use]
+    pub fn of(key: &[u8]) -> Self {
+        Self(sha384(key))
+    }
+
+    /// An agent's identity hash: its ID with its Root public key. A key code is made from it.
+    #[must_use]
+    pub fn of_identity(agent_id: u64, root_pubkey: &[u8]) -> Self {
+        Self(agent_identity_hash(agent_id, root_pubkey))
+    }
+}
+
+impl std::fmt::Debug for KeyHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KeyHash({:02x}{:02x}..)", self.0[0], self.0[1])
+    }
+}
+
+impl Serialize for KeyHash {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyHash {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<u8>::deserialize(deserializer)?
+            .try_into()
+            .map(Self)
+            .map_err(|_| serde::de::Error::custom("expected a 48-byte SHA-384"))
+    }
+}
+
+/// What this device remembers. Postcard writes the fields by position: once a release has written
+/// the file, a new field needs a new `schema_version`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedKeysFileV1 {
+    pub schema_version: u16,
+    pub agent_id: String,
+    pub device_id: String,
+    pub trusted_origin: String,
+    pub own: OwnKeys,
+    /// Other agents, and this device's own agent for its other devices, by agent ID.
+    pub agents: BTreeMap<u64, RememberedAgent>,
+}
+
+/// The keys of this device's own agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnKeys {
+    /// The agent's Root public key, from this device's keystore and never from the server.
+    pub root_pubkey: Option<Vec<u8>>,
+    /// This device's certificate, which a state bundle carries. While the computer runs, the one in
+    /// the keystore counts.
+    pub certificate: Option<OwnCertificate>,
+}
+
+/// This device's own certificate, as a state bundle carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnCertificate {
+    pub protocol_version: u16,
+    pub signature_suite: CipherSuiteId,
+    pub signature: Vec<u8>,
+    /// The server has shown it back.
+    pub on_server: bool,
+}
+
+/// What this device remembers of one agent. Days are counted from 1 January 1970, UTC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedAgent {
+    /// The agent's identity hash. `None` until an answer has named its Root key. It isn't the hash
+    /// of the Root key alone: a key code is made from this one, so a code can be compared with it
+    /// also while the server shows another key.
+    pub identity_hash: Option<KeyHash>,
+    /// This device has seen that Root key in an answer of the server, or a code confirmed it.
+    /// `false` while it comes only from another device of this device's agent.
+    pub seen_here: bool,
+    pub since_day: u32,
+    pub seen_day: u32,
+    /// The agent's full device list was read once. From then on, a device that isn't in `devices`
+    /// needs a certificate.
+    pub look_finished: bool,
+    /// When the full list was last read. `None`: never, or it has to be read again.
+    pub list_read_at_ms: Option<u64>,
+    /// By device ID.
+    pub devices: BTreeMap<u64, RememberedDevice>,
+}
+
+/// One device of an agent. The keys of an entry never change: a device keeps its keys for life.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedDevice {
+    /// `None` for a refused device, and for a revoked one whose key this device can't tell.
+    pub signing_sha384: Option<KeyHash>,
+    /// `None` while only the signing key is known, as from a group's member list. Nothing is sealed
+    /// to such a device.
+    pub hpke_sha384: Option<KeyHash>,
+    pub state: DeviceState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceState {
+    /// Seen with a valid certificate.
+    Certified,
+    /// Accepted without a certificate, at the first look at its agent.
+    Known,
+    Refused {
+        reason: LeftOutReason,
+        asked_at_ms: u64,
+    },
+    /// Revoked with a valid signature of the agent's Root key.
+    Revoked {
+        signed_at_ms: u64,
+        /// This device had accepted it before.
+        was_accepted: bool,
+    },
+}
+
+/// Why a device isn't used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeftOutReason {
+    NoCertificate,
+    /// It has a certificate that isn't its agent's Root key's signature over its keys.
+    BadCertificate,
+    /// Its key isn't the one that this device remembers for it.
+    OtherKey,
+    Revoked,
+    /// It is shown with the key of this other device of its agent.
+    KeyOfDevice(u64),
+}
+
+impl LeftOutReason {
+    /// The word in `--json`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoCertificate => "no_certificate",
+            Self::BadCertificate => "bad_certificate",
+            Self::OtherKey | Self::KeyOfDevice(_) => "other_key",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+
+/// What is on disk.
+#[derive(Debug)]
+pub enum StoredKeys {
+    Missing,
+    Ours(Box<RememberedKeysFileV1>),
+    /// Damaged, or sealed under another store key.
+    Unusable,
+}
+
+/// Held while the file is read, changed and written.
+pub struct RememberedKeysLock {
+    _file: File,
+}
+
+/// The file of one device. It can be cloned into a blocking worker.
+#[derive(Clone)]
+pub struct RememberedKeysStore {
+    lock_path: PathBuf,
+    groups_root: PathBuf,
+    device_dir: PathBuf,
+    agent_id: String,
+    device_id: String,
+    trusted_origin: String,
+    store_key: Zeroizing<[u8; EXTERNAL_STORE_KEY_LEN]>,
+    key_fp: [u8; EXTERNAL_STORE_KEY_FP_LEN],
+}
+
+/// The parts of [`super::MlsGroupStore`] that its file of remembered keys is bound to.
+pub(super) struct StoreIdentity<'a> {
+    pub mls_state_path: &'a Path,
+    pub groups_root: &'a Path,
+    pub device_dir: &'a Path,
+    pub agent_id: &'a str,
+    pub device_id: &'a str,
+    pub trusted_origin: &'a str,
+    pub store_key: &'a Zeroizing<[u8; EXTERNAL_STORE_KEY_LEN]>,
+    pub key_fp: [u8; EXTERNAL_STORE_KEY_FP_LEN],
+}
+
+pub(super) fn lock_path(mls_state_path: &Path) -> PathBuf {
+    let mut path: OsString = mls_state_path.as_os_str().to_os_string();
+    path.push(".remembered-keys.lock");
+    PathBuf::from(path)
+}
+
+/// Carry the file of a device over to the one that replaces it. The certificate stays behind: it is
+/// about the replaced device's keys.
+pub(super) fn carry_over(
+    old: &RememberedKeysStore,
+    new: &RememberedKeysStore,
+) -> Result<(), MlsStateError> {
+    let StoredKeys::Ours(file) = old.read()? else {
+        return Ok(());
+    };
+    let lock = new.lock()?;
+    let carried = RememberedKeysFileV1 {
+        own: OwnKeys {
+            root_pubkey: file.own.root_pubkey,
+            certificate: None,
+        },
+        agents: file.agents,
+        ..new.empty_file()
+    };
+    new.write(&carried, &lock)
+}
+
+fn internal(message: String) -> MlsStateError {
+    MlsStateError::new(ErrorCode::InternalError, message)
+}
+
+impl RememberedKeysStore {
+    pub(super) fn new(identity: &StoreIdentity<'_>) -> Self {
+        Self {
+            lock_path: lock_path(identity.mls_state_path),
+            groups_root: identity.groups_root.to_path_buf(),
+            device_dir: identity.device_dir.to_path_buf(),
+            agent_id: identity.agent_id.to_string(),
+            device_id: identity.device_id.to_string(),
+            trusted_origin: identity.trusted_origin.to_string(),
+            store_key: identity.store_key.clone(),
+            key_fp: identity.key_fp,
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
+        self.device_dir.join(REMEMBERED_KEYS_FILE_NAME)
+    }
+
+    /// A file that remembers nothing yet.
+    #[must_use]
+    pub fn empty_file(&self) -> RememberedKeysFileV1 {
+        RememberedKeysFileV1 {
+            schema_version: REMEMBERED_KEYS_SCHEMA_VERSION,
+            agent_id: self.agent_id.clone(),
+            device_id: self.device_id.clone(),
+            trusted_origin: self.trusted_origin.clone(),
+            own: OwnKeys::default(),
+            agents: BTreeMap::new(),
+        }
+    }
+
+    /// Whether this computer has had a file for this MLS state. The lock stays behind when the state
+    /// and its folder are removed, as `hgy`'s own repair hint says to do. A new device has none.
+    #[must_use]
+    pub fn had_a_file(&self) -> bool {
+        self.lock_path.exists()
+    }
+
+    /// Wait for the file's lock, for at most [`LOCK_TIMEOUT`].
+    pub fn lock(&self) -> Result<RememberedKeysLock, MlsStateError> {
+        let path = &self.lock_path;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            ensure_private_parent_dir(parent)?;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && !meta.file_type().is_file()
+        {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!("{LABEL} lock {} must be a regular file", path.display()),
+            ));
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+            apply_safe_secret_open_flags(&mut opts);
+        }
+        let file = opts
+            .open(path)
+            .map_err(|e| internal(format!("open {LABEL} lock {}: {e}", path.display())))?;
+        let locked = wait_for_lock(&file, LOCK_TIMEOUT)
+            .map_err(|e| internal(format!("lock {LABEL} {}: {e}", path.display())))?;
+        if locked {
+            return Ok(RememberedKeysLock { _file: file });
+        }
+        Err(internal(format!(
+            "another hgy has had {} open for {} seconds; nothing was sent",
+            self.path().display(),
+            LOCK_TIMEOUT.as_secs()
+        ))
+        .with_hint("run the command again")
+        .with_retryable(true))
+    }
+
+    /// Read the file. It is replaced by a rename, so a reader needs no lock.
+    pub fn read(&self) -> Result<StoredKeys, MlsStateError> {
+        if !verify_existing_dir_no_symlink(&self.groups_root, "mls-groups root")?
+            || !verify_existing_dir_no_symlink(&self.device_dir, "mls-groups device")?
+        {
+            return Ok(StoredKeys::Missing);
+        }
+        let path = self.path();
+        match read_bounded_secret_file(&path, MAX_REMEMBERED_KEYS_FILE_BYTES, LABEL) {
+            Ok(None) => Ok(StoredKeys::Missing),
+            Ok(Some(raw)) => self.open(&raw, &path),
+            Err(e) if e.code == ErrorCode::PayloadTooLarge => Ok(StoredKeys::Unusable),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Open the bytes of a file, from disk or from a state bundle.
+    pub fn open(&self, raw: &[u8], path: &Path) -> Result<StoredKeys, MlsStateError> {
+        let Ok(ContainerOpenOutcome::Ok(plain)) = open_binary_container_plaintext(
+            raw,
+            MAGIC_REMEMBERED_KEYS_V1,
+            &self.key_fp,
+            &*self.subkey()?,
+            &self.aad(),
+            path,
+            LABEL,
+        ) else {
+            return Ok(StoredKeys::Unusable);
+        };
+        if let Ok((version, _)) = postcard::take_from_bytes::<u16>(&plain)
+            && version > REMEMBERED_KEYS_SCHEMA_VERSION
+        {
+            return Err(MlsStateError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "{} was written by a newer hgy (layout {version}, this one reads {REMEMBERED_KEYS_SCHEMA_VERSION}); it was left as it is",
+                    path.display()
+                ),
+            )
+            .with_hint("run `hgy upgrade`, then run the command again"));
+        }
+        match postcard::take_from_bytes::<RememberedKeysFileV1>(&plain) {
+            Ok((file, [])) if self.is_ours(&file) => Ok(StoredKeys::Ours(Box::new(file))),
+            _ => Ok(StoredKeys::Unusable),
+        }
+    }
+
+    fn is_ours(&self, file: &RememberedKeysFileV1) -> bool {
+        file.agent_id == self.agent_id
+            && file.device_id == self.device_id
+            && crate::hooks_state::normalize_origin_key(&file.trusted_origin)
+                == crate::hooks_state::normalize_origin_key(&self.trusted_origin)
+    }
+
+    /// Replace the file on disk.
+    pub fn write(
+        &self,
+        file: &RememberedKeysFileV1,
+        _lock: &RememberedKeysLock,
+    ) -> Result<(), MlsStateError> {
+        ensure_private_dir_no_symlink(&self.groups_root, "mls-groups root")?;
+        ensure_private_dir_no_symlink(&self.device_dir, "mls-groups device")?;
+        let sealed = seal_binary_container(
+            MAGIC_REMEMBERED_KEYS_V1,
+            &self.key_fp,
+            &*self.subkey()?,
+            &self.aad(),
+            MAX_REMEMBERED_KEYS_FILE_BYTES,
+            file,
+            LABEL,
+            "",
+        )?;
+        atomic_write_secret_file(&self.path(), TMP_PREFIX, &sealed, LABEL)
+    }
+
+    /// Change the file under its lock. `change` says whether there is something to write. What it
+    /// returns comes back only once the file is on disk, so two commands at once can't both act on a
+    /// first look with different answers.
+    pub fn update<R>(
+        &self,
+        change: impl FnOnce(&mut RememberedKeysFileV1) -> (R, bool),
+    ) -> Result<R, MlsStateError> {
+        let lock = self.lock()?;
+        let StoredKeys::Ours(mut file) = self.read()? else {
+            return Err(internal(format!(
+                "{} was removed or replaced while this command ran; nothing was sent",
+                self.path().display()
+            ))
+            .with_hint("run the command again")
+            .with_retryable(true));
+        };
+        let (result, changed) = change(&mut file);
+        if changed {
+            self.write(&file, &lock)?;
+        }
+        Ok(result)
+    }
+
+    /// Move a file that can't be used aside, so that a new one can start.
+    pub fn move_aside(&self, now_ms: u64, _lock: &RememberedKeysLock) -> Result<(), MlsStateError> {
+        let path = self.path();
+        let aside = self
+            .device_dir
+            .join(format!("{REMEMBERED_KEYS_FILE_NAME}.damaged-{now_ms}"));
+        std::fs::rename(&path, &aside).map_err(|e| {
+            internal(format!(
+                "move {LABEL} {} to {}: {e}",
+                path.display(),
+                aside.display()
+            ))
+        })?;
+        sync_parent_dir(&self.device_dir)
+    }
+
+    fn subkey(&self) -> Result<Zeroizing<[u8; 32]>, MlsStateError> {
+        let info = format!(
+            "{}\0{}\0{}\0remembered-keys",
+            self.agent_id, self.device_id, self.trusted_origin
+        );
+        derive_external_store_subkey(
+            &self.store_key,
+            HKDF_SALT_REMEMBERED_KEYS_V1,
+            info.as_bytes(),
+        )
+        .map_err(|e| internal(e.to_string()))
+    }
+
+    fn aad(&self) -> Vec<u8> {
+        let scope = format!(
+            "{}|{}",
+            self.device_id,
+            crate::hooks_state::normalize_origin_key(&self.trusted_origin)
+        );
+        build_scoped_aad(AAD_PREFIX_REMEMBERED_KEYS, &scope, &self.key_fp)
+    }
+}

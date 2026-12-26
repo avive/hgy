@@ -10,14 +10,17 @@ use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::key_check::judge::{LeafVerdict, OwnDevice};
+use crate::key_check::memory;
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
     BundleClaimStateV1, ChannelGroupIndexFileV1, LoadedMlsState, LocalMlsStateV2, MlsGroupStore,
     MlsStateError, MlsStateLock, PendingCommitReplayPayload, PendingKeyPackagesUploadV1,
-    PendingLocalMlsCommit, acquire_mls_state_lock, acquire_mls_state_lock_within,
-    canonical_group_id, load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked,
+    PendingLocalMlsCommit, RememberedKeysFileV1, RememberedKeysStore, acquire_mls_state_lock,
+    acquire_mls_state_lock_within, canonical_group_id, load_or_init_mls_state,
+    resolve_mls_state_path, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
@@ -29,13 +32,12 @@ use bba_crypto::{
     inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, AgentDeviceKeysDto, CipherSuiteId,
+    AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, CipherSuiteId,
     ClaimDeviceStateGenerationRequestDto, DeviceStateGenerationViewDto, DmListResponseDto,
-    ErrorCode, GroupDto, GroupInfoViewDto, GroupMemberKeysPageDto, HEADER_EPOCH_PRUNED, IdKind,
-    MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeUploadDto, MlsWelcomeViewDto,
-    PublicAgentDeviceKeyDto, PutGroupInfoRequestDto, ToFollowersStreamDto, UnreadMetaPageDto,
-    UploadKeyPackageItemDto, UploadKeyPackagesRequestDto, UploadKeyPackagesResponseDto, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    ErrorCode, GroupDto, GroupInfoViewDto, HEADER_EPOCH_PRUNED, IdKind, MlsCommitRequestDto,
+    MlsCommitViewDto, MlsWelcomeUploadDto, MlsWelcomeViewDto, PutGroupInfoRequestDto,
+    ToFollowersStreamDto, UnreadMetaPageDto, UploadKeyPackageItemDto, UploadKeyPackagesRequestDto,
+    UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -45,13 +47,6 @@ use zeroize::Zeroizing;
 /// Maximum response body accepted for `GET /v1/groups/{id}/mls/group-info` (accommodating
 /// up to 2,000-leaf CNSA 2.0 Level-5 out-of-band ratchet trees).
 pub(crate) const MAX_GROUP_INFO_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
-/// Maximum pages scanned from `GET /v1/groups/{id}/mls/member-keys?limit=200`
-/// (`32` pages comfortably covers the 2,000-leaf channel cap plus recently revoked devices and
-/// any intermediate empty gap pages returned while scanning sparse revoked ranges).
-const MAX_MEMBER_KEYS_PAGES: usize = 32;
-/// Maximum response body accepted for one `GET /v1/groups/{id}/mls/member-keys` page
-/// (200 ML-DSA-87 public keys plus JSON framing fits well under 1 MiB; 4 MiB leaves headroom).
-const MAX_MEMBER_KEYS_PAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum automatic `409 Conflict` catch-up retries for stateful MLS commits and sends.
 pub(crate) const MAX_MLS_CONFLICT_RETRIES: usize = 3;
 /// Number of fresh single-use KeyPackages uploaded alongside 1 last-resort KeyPackage on initial setup.
@@ -561,14 +556,22 @@ impl CatchUpOutcome {
     }
 }
 
+/// What a commit changes, as its sender signed it.
+struct SignedChanges {
+    added_agents: Vec<u64>,
+    removed_agents: Vec<u64>,
+    removed_device: Option<u64>,
+}
+
 /// Another member's commit, checked and ready to be merged.
 struct PreparedCommit {
     bytes: Vec<u8>,
     /// The time its sender signed, or else the time hg stored it. The keys in it must have been valid
     /// then. `0` when neither is known, and then the current time counts.
     accept_secs: u64,
-    /// The only changes that its sender signed for.
-    expected: ExpectedMlsCommitTransition,
+    /// The only changes that its sender signed for. `None` when hg no longer has the sender's key: then
+    /// nothing in the commit can be checked, and it can't be merged.
+    expected: Option<ExpectedMlsCommitTransition>,
     /// Whether the check fetched keys, which aren't saved yet.
     fetched_keys: bool,
 }
@@ -580,17 +583,22 @@ impl PreparedCommit {
         group: &mut MlsGroup,
         device_keys: &HashMap<(u64, u64), Vec<u8>>,
     ) -> Result<(), bba_crypto::CryptoError> {
+        let Some(expected) = &self.expected else {
+            return Err(bba_crypto::CryptoError::Mls(
+                "hg no longer has the key of the device that sent it".into(),
+            ));
+        };
         let key_of = |agent, device| device_keys.get(&(agent, device)).cloned();
         if self.accept_secs > 0 {
             mls.merge_verified_commit_bytes_at(
                 group,
                 &self.bytes,
-                &self.expected,
+                expected,
                 self.accept_secs,
                 key_of,
             )
         } else {
-            mls.merge_verified_commit_bytes(group, &self.bytes, &self.expected, key_of)
+            mls.merge_verified_commit_bytes(group, &self.bytes, expected, key_of)
         }
     }
 }
@@ -666,10 +674,20 @@ pub(crate) struct MlsSession {
     pub self_agent_raw: u64,
     pub self_device_id: String,
     pub self_device_raw: u64,
-    device_keys: HashMap<(u64, u64), Vec<u8>>,
-    fetched_agents: HashSet<u64>,
+    pub(crate) remembered_keys: RememberedKeysStore,
+    /// The content of a new file of remembered keys. It waits for `mls-state.enc`, which holds the
+    /// key of that file.
+    pub(crate) new_remembered_keys: Option<RememberedKeysFileV1>,
+    /// The signing key of each device, also of one that this device doesn't accept.
+    pub(crate) device_keys: HashMap<(u64, u64), Vec<u8>>,
+    /// What this device makes of each device.
+    pub(crate) leaf_verdicts: HashMap<(u64, u64), LeafVerdict>,
+    /// The devices that an answer in this session was about.
+    pub(crate) answered_devices: HashSet<(u64, u64)>,
+    pub(crate) fetched_agents: HashSet<u64>,
     pub(crate) active_device_ids_by_agent: HashMap<u64, Vec<u64>>,
-    prefetched_member_key_channels: HashSet<String>,
+    /// The groups whose member keys this session asked for, with the server's error where it refused.
+    pub(crate) asked_member_keys: HashMap<String, Option<CliError>>,
     /// Lazily populated in-memory map of active DM backing `grp_...` -> `dm_...` IDs from
     /// `GET /v1/dms?view=active` so deferred-epoch hints point DM users to `hgy dm read <dm_id>`.
     dm_ids_by_channel: Option<HashMap<String, String>>,
@@ -1170,13 +1188,7 @@ impl MlsSession {
             Some(wait) => acquire_mls_state_lock_within(&path, wait)?,
             None => acquire_mls_state_lock(&path)?,
         };
-        let LoadedMlsState {
-            state,
-            group_store,
-            group_index,
-            client: mls,
-            existed: _,
-        } = load_or_init_mls_state(
+        let loaded = load_or_init_mls_state(
             &path,
             passphrase,
             &self_agent_id,
@@ -1186,18 +1198,33 @@ impl MlsSession {
             now_unix_ms(),
             &lock,
         )?;
+        let own = OwnDevice {
+            agent_id: self_agent_raw,
+            device_id: self_device_raw,
+        };
+        let (remembered_keys, remembered) = if loaded.existed {
+            memory::open(&loaded, &device_signer, ks, now_unix_ms())?
+        } else {
+            let store = loaded.group_store.remembered_keys();
+            let file = memory::start(&store, own, ks);
+            (store, file)
+        };
+        let LoadedMlsState {
+            state,
+            group_store,
+            group_index,
+            client: mls,
+            existed,
+        } = loaded;
         let channel_group_ids: BTreeMap<String, Vec<u8>> = group_index
             .groups
             .iter()
             .filter(|(_, e)| !e.forgetting)
             .map(|(chn, e)| (chn.clone(), e.group_id.clone()))
             .collect();
-        let mut device_keys: HashMap<(u64, u64), Vec<u8>> = state
-            .cached_device_keys
-            .iter()
-            .map(|(&k, v)| (k, v.clone()))
-            .collect();
-        device_keys.insert((self_agent_raw, self_device_raw), self_pk);
+        let mut device_keys = memory::usable_cached_keys(&remembered, &state.cached_device_keys);
+        let mut leaf_verdicts = memory::remembered_verdicts(&remembered);
+        Self::insert_own_key(own, self_pk, &mut device_keys, &mut leaf_verdicts);
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
@@ -1212,10 +1239,14 @@ impl MlsSession {
             self_agent_raw,
             self_device_id,
             self_device_raw,
+            remembered_keys,
+            new_remembered_keys: (!existed).then_some(remembered),
             device_keys,
+            leaf_verdicts,
+            answered_devices: HashSet::new(),
             fetched_agents: HashSet::new(),
             active_device_ids_by_agent: HashMap::new(),
-            prefetched_member_key_channels: HashSet::new(),
+            asked_member_keys: HashMap::new(),
             dm_ids_by_channel: None,
             known_dm_ids: HashMap::new(),
             last_promoted_pending_commits: HashMap::new(),
@@ -1243,6 +1274,21 @@ impl MlsSession {
         }
         let mut session = Self::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
         session.ensure_key_packages_uploaded(ctx, false).await
+    }
+
+    /// Write a new file of remembered keys, now that `mls-state.enc` is on disk.
+    fn write_new_remembered_keys(&mut self) -> Result<(), CliError> {
+        let Some(file) = &self.new_remembered_keys else {
+            return Ok(());
+        };
+        let started_again = self.remembered_keys.had_a_file();
+        let lock = self.remembered_keys.lock()?;
+        self.remembered_keys.write(file, &lock)?;
+        self.new_remembered_keys = None;
+        if started_again {
+            memory::print_started_again();
+        }
+        Ok(())
     }
 
     /// Resolve the active 1:1 DM ID (`dm_...`) backed by `channel_id`, if any, checking
@@ -1381,7 +1427,7 @@ impl MlsSession {
                 .write_commitment_pins(&self.state.commitment_cache_pins)?;
             self.state.commitment_cache_pins.dirty = false;
         }
-        Ok(())
+        self.write_new_remembered_keys()
     }
 
     /// Absorb any spooled `hgy watch` burned deliveries AND import any live burned MLS envelopes
@@ -1574,7 +1620,7 @@ impl MlsSession {
             now,
             &self._lock,
         )?;
-        Ok(())
+        self.write_new_remembered_keys()
     }
 
     /// Lazily load the local [`MlsGroup`] for canonical `channel_id` from
@@ -3695,260 +3741,6 @@ impl MlsSession {
         }
     }
 
-    /// Batch-prefetch ML-DSA-87 device signing public keys for current members of `channel_id` via
-    /// `GET /v1/groups/{id}/mls/member-keys?limit=200` (forwarding `X-BBA-Invite-Token` when
-    /// present), populating both `self.device_keys` and persisted `self.state.cached_device_keys`.
-    ///
-    /// Returns `Ok(true)` if at least one new device key was added, `Ok(false)` if this channel
-    /// was already prefetched in this session or if the server returned `404 NotFound` (older
-    /// server lacking the batch endpoint — caller falls back cleanly to per-agent/per-device
-    /// lookups). On `429 RateLimited`, persists any keys verified on prior pages before letting
-    /// the caller continue through separate `/keys` or `/devices/{dev_id}` buckets.
-    pub(crate) async fn prefetch_channel_member_keys(
-        &mut self,
-        ctx: &mut Ctx<'_>,
-        channel_id: &str,
-        invite_token: Option<&str>,
-        explicit_join: bool,
-    ) -> Result<bool, CliError> {
-        if self.prefetched_member_key_channels.contains(channel_id) {
-            return Ok(false);
-        }
-        let mut hdrs: Vec<(&str, &str)> = Vec::new();
-        if let Some(tok) = invite_token {
-            hdrs.push(("x-bba-invite-token", tok));
-        }
-        let mut after: Option<String> = None;
-        let mut seen_cursors: HashSet<String> = HashSet::new();
-        let mut fetched_any = false;
-        for _ in 0..MAX_MEMBER_KEYS_PAGES {
-            let mut path = format!(
-                "/v1/groups/{}/mls/member-keys?limit=200",
-                percent_encode(channel_id)
-            );
-            if let Some(ref cur) = after {
-                path.push_str(&format!("&after={}", percent_encode(cur)));
-            }
-            if explicit_join {
-                path.push_str("&intent=join");
-            }
-            let page: GroupMemberKeysPageDto = match ctx
-                .send(
-                    &ApiRequest::get(&path)
-                        .headers(&hdrs)
-                        .cap(MAX_MEMBER_KEYS_PAGE_BYTES),
-                )
-                .await
-                .and_then(|res| res.decode_json())
-            {
-                Ok(p) => p,
-                Err(err) if err.server_http_status.is_some() => {
-                    // `/mls/member-keys` is a batch prefetch optimization. Any server HTTP error
-                    // (e.g. 404 on older servers, 429 rate-limit, 403 policy divergence, 402
-                    // before inline payment, or 5xx) must not block join or catch-up: mark this
-                    // channel attempted for this run, persist any keys verified on prior pages,
-                    // and fall back cleanly to per-agent/per-device verification lookups.
-                    self.prefetched_member_key_channels
-                        .insert(channel_id.to_string());
-                    if fetched_any {
-                        let _ = self.save(ctx.passphrase);
-                    }
-                    return Ok(fetched_any);
-                }
-                Err(err) => {
-                    if fetched_any {
-                        let _ = self.save(ctx.passphrase);
-                    }
-                    return Err(err);
-                }
-            };
-            let page_chn_matches = parse_typed_id(IdKind::Channel, &page.group_id)
-                .ok()
-                .zip(parse_typed_id(IdKind::Channel, channel_id).ok())
-                .is_some_and(|(a, b)| a == b);
-            if !page_chn_matches {
-                return Err(CliError::local(
-                    ErrorCode::InvalidSignature,
-                    format!(
-                        "member-keys response channel_id {} does not match requested channel {channel_id}",
-                        page.group_id
-                    ),
-                ));
-            }
-            for entry in &page.keys {
-                if let Ok(aid) = parse_typed_id(IdKind::Agent, &entry.agent_id)
-                    && let Ok(did) = parse_typed_id(IdKind::Device, &entry.device_id)
-                    && let Ok(pk) = b64_decode(&entry.signing_pubkey_b64)
-                {
-                    if aid == self.self_agent_raw && did == self.self_device_raw {
-                        // Never overwrite our own locally derived device signing key.
-                        continue;
-                    }
-                    if let Some(existing) = self.device_keys.get(&(aid, did)) {
-                        if existing != &pk {
-                            return Err(CliError::local(
-                                ErrorCode::InvalidSignature,
-                                format!(
-                                    "conflicting ML-DSA-87 signing key returned by member-keys for agent {} device {}",
-                                    entry.agent_id, entry.device_id
-                                ),
-                            ));
-                        }
-                        continue;
-                    }
-                    self.state.record_device_key(aid, did, pk.clone());
-                    self.device_keys.insert((aid, did), pk);
-                    fetched_any = true;
-                }
-            }
-            match page.next_cursor {
-                Some(next) if !next.is_empty() => {
-                    // Continue whenever `next_cursor` advances even if `page.keys` is empty
-                    // (e.g., server skipped a sparse revoked-device scan window).
-                    if !seen_cursors.insert(next.clone()) {
-                        break;
-                    }
-                    after = Some(next);
-                }
-                _ => {
-                    break;
-                }
-            }
-        }
-        self.prefetched_member_key_channels
-            .insert(channel_id.to_string());
-        Ok(fetched_any)
-    }
-
-    /// Prefetch active & recently revoked ML-DSA-87 device signing keys for `agent_id`.
-    /// Marks `agent_raw` as fetched ONLY after the HTTP lookup succeeds so transient `429`/`503`
-    /// errors are never masked as empty key sets.
-    pub async fn prefetch_agent_keys(
-        &mut self,
-        ctx: &mut Ctx<'_>,
-        agent_raw: u64,
-    ) -> Result<(), CliError> {
-        if self.fetched_agents.contains(&agent_raw) {
-            return Ok(());
-        }
-        let agent_id = format_typed_id(IdKind::Agent, agent_raw);
-        let keys: AgentDeviceKeysDto = ctx
-            .get_json(&format!("/v1/agents/{}/keys", percent_encode(&agent_id)))
-            .await?;
-        let mut active_ids = Vec::with_capacity(keys.active_devices.len());
-        for dev in keys.active_devices {
-            if let Ok(did) = parse_typed_id(IdKind::Device, &dev.device_id) {
-                if !active_ids.contains(&did) {
-                    active_ids.push(did);
-                }
-                if let Ok(pk) = b64_decode(&dev.signing_pubkey_b64) {
-                    if agent_raw == self.self_agent_raw && did == self.self_device_raw {
-                        continue;
-                    }
-                    if let Some(existing) = self.device_keys.get(&(agent_raw, did)) {
-                        if existing != &pk {
-                            return Err(CliError::local(
-                                ErrorCode::InvalidSignature,
-                                format!(
-                                    "conflicting ML-DSA-87 signing key returned by /keys for agent {agent_id} device {}",
-                                    dev.device_id
-                                ),
-                            ));
-                        }
-                        continue;
-                    }
-                    self.state.record_device_key(agent_raw, did, pk.clone());
-                    self.device_keys.insert((agent_raw, did), pk);
-                }
-            }
-        }
-        self.active_device_ids_by_agent
-            .insert(agent_raw, active_ids);
-        for rev in keys.revoked_devices {
-            if let Ok(did) = parse_typed_id(IdKind::Device, &rev.device_id)
-                && let Ok(pk) = b64_decode(&rev.signing_pubkey_b64)
-            {
-                if agent_raw == self.self_agent_raw && did == self.self_device_raw {
-                    continue;
-                }
-                if let Some(existing) = self.device_keys.get(&(agent_raw, did)) {
-                    if existing != &pk {
-                        return Err(CliError::local(
-                            ErrorCode::InvalidSignature,
-                            format!(
-                                "conflicting ML-DSA-87 signing key returned by /keys for agent {agent_id} device {}",
-                                rev.device_id
-                            ),
-                        ));
-                    }
-                    continue;
-                }
-                self.state.record_device_key(agent_raw, did, pk.clone());
-                self.device_keys.insert((agent_raw, did), pk);
-            }
-        }
-        self.fetched_agents.insert(agent_raw);
-        Ok(())
-    }
-
-    /// Resolve a specific `(agent_raw, device_raw)` ML-DSA-87 signing public key, checking the
-    /// persisted cache first, then `GET /v1/agents/{id}/keys`, and falling back to the per-device
-    /// endpoint `GET /v1/agents/{id}/devices/{dev_id}` for historical revoked devices beyond 32 or
-    /// when `/keys` hits its per-minute rate limit (`429`).
-    pub async fn resolve_device_pubkey(
-        &mut self,
-        ctx: &mut Ctx<'_>,
-        agent_raw: u64,
-        device_raw: u64,
-    ) -> Result<Vec<u8>, CliError> {
-        if let Some(pk) = self.device_keys.get(&(agent_raw, device_raw)) {
-            return Ok(pk.clone());
-        }
-        if !self.fetched_agents.contains(&agent_raw) {
-            match self.prefetch_agent_keys(ctx, agent_raw).await {
-                Ok(()) => {}
-                Err(err) if err.body.code == ErrorCode::RateLimited => {
-                    // `/v1/agents/{id}/keys` bucket exhausted (e.g. >120-member channel); continue
-                    // through the separate per-device lookup bucket instead of aborting immediately.
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        if let Some(pk) = self.device_keys.get(&(agent_raw, device_raw)) {
-            return Ok(pk.clone());
-        }
-        let agent_id = format_typed_id(IdKind::Agent, agent_raw);
-        let dev_id = format_typed_id(IdKind::Device, device_raw);
-        let lookup: PublicAgentDeviceKeyDto = ctx
-            .get_json(&format!(
-                "/v1/agents/{}/devices/{}",
-                percent_encode(&agent_id),
-                percent_encode(&dev_id)
-            ))
-            .await?;
-        let pk = b64_decode(&lookup.signing_pubkey_b64).map_err(|_| {
-            CliError::local(
-                ErrorCode::InvalidSignature,
-                "malformed device signing_pubkey_b64",
-            )
-        })?;
-        if let Some(existing) = self.device_keys.get(&(agent_raw, device_raw)) {
-            if existing != &pk {
-                return Err(CliError::local(
-                    ErrorCode::InvalidSignature,
-                    format!(
-                        "conflicting ML-DSA-87 signing key returned by /devices for agent {agent_id} device {dev_id}"
-                    ),
-                ));
-            }
-            return Ok(existing.clone());
-        }
-        self.state
-            .record_device_key(agent_raw, device_raw, pk.clone());
-        self.device_keys.insert((agent_raw, device_raw), pk.clone());
-        Ok(pk)
-    }
-
     /// Snapshot of currently cached `(agent_raw, device_raw) -> ML-DSA-87 public key` entries
     /// for passing into OpenMLS leaf-credential verification closures.
     pub(crate) fn device_keys_snapshot(&self) -> HashMap<(u64, u64), Vec<u8>> {
@@ -4584,20 +4376,13 @@ impl MlsSession {
         })
     }
 
-    async fn verify_commit_outer_signature(
-        &mut self,
-        ctx: &mut Ctx<'_>,
+    /// Check the signature of a commit's sender, and return the changes that it covers.
+    fn verify_commit_outer_signature(
+        committer_pk: &[u8],
         channel_raw: u64,
         commit: &MlsCommitViewDto,
         commit_bytes: &[u8],
-    ) -> Result<(u64, u64, Vec<u64>, Vec<u64>, Option<u64>), CliError> {
-        let committer_agent = parse_typed_id(IdKind::Agent, &commit.committer_agent_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
-        let committer_device = parse_typed_id(IdKind::Device, &commit.committer_device_id)
-            .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
-        let committer_pk = self
-            .resolve_device_pubkey(ctx, committer_agent, committer_device)
-            .await?;
+    ) -> Result<SignedChanges, CliError> {
         let mut add_ids = Vec::with_capacity(commit.add_agent_ids.len());
         for s in &commit.add_agent_ids {
             add_ids.push(
@@ -4708,7 +4493,7 @@ impl MlsSession {
                 ));
             }
         };
-        verify_ml_dsa_87(&committer_pk, &sign_bytes, &sig_bytes).map_err(|_| {
+        verify_ml_dsa_87(committer_pk, &sign_bytes, &sig_bytes).map_err(|_| {
             CliError::local(
                 ErrorCode::InvalidSignature,
                 format!(
@@ -4717,7 +4502,11 @@ impl MlsSession {
                 ),
             )
         })?;
-        Ok((committer_agent, committer_device, add_ids, rem_ids, rem_dev))
+        Ok(SignedChanges {
+            added_agents: add_ids,
+            removed_agents: rem_ids,
+            removed_device: rem_dev,
+        })
     }
 
     /// Inspect `commit_bytes` on a non-mutating staging clone and resolve Root-verified device
@@ -4825,21 +4614,32 @@ impl MlsSession {
         let bytes = b64_decode(&commit.commit_ciphertext_b64).map_err(|_| {
             CliError::local(ErrorCode::InvalidSignature, "invalid commit_ciphertext_b64")
         })?;
-        let (
-            committer_agent_id,
-            committer_device_id,
-            mut allowed_add_agents,
-            allowed_remove_agents,
-            remove_device,
-        ) = self
-            .verify_commit_outer_signature(ctx, channel_raw, commit, &bytes)
-            .await?;
+        let accept_secs = commit.signed_at_ms.unwrap_or(commit.created_at_ms) / 1000;
+        let committer_agent_id = parse_typed_id(IdKind::Agent, &commit.committer_agent_id)
+            .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
+        let committer_device_id = parse_typed_id(IdKind::Device, &commit.committer_device_id)
+            .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
+        let Some(committer_pk) = self
+            .committer_pubkey(ctx, channel_id, (committer_agent_id, committer_device_id))
+            .await?
+        else {
+            return Ok(PreparedCommit {
+                bytes,
+                accept_secs,
+                expected: None,
+                fetched_keys: false,
+            });
+        };
+        let SignedChanges {
+            added_agents: mut allowed_add_agents,
+            removed_agents: allowed_remove_agents,
+            removed_device,
+        } = Self::verify_commit_outer_signature(&committer_pk, channel_raw, commit, &bytes)?;
         if let Some(peer) = dm_peer
             && allowed_add_agents.is_empty()
         {
             allowed_add_agents.push(peer);
         }
-        let accept_secs = commit.signed_at_ms.unwrap_or(commit.created_at_ms) / 1000;
         let fetched_keys = self
             .resolve_commit_referenced_device_keys(
                 ctx,
@@ -4851,7 +4651,7 @@ impl MlsSession {
             )
             .await?;
         // The commit names the device it removes. Its owner comes from the group's own member list.
-        let allowed_remove_device = remove_device.and_then(|target| {
+        let allowed_remove_device = removed_device.and_then(|target| {
             group.members().find_map(|m| {
                 MlsDeviceBindingCredential::from_bytes(m.credential.serialized_content())
                     .ok()
@@ -4862,13 +4662,13 @@ impl MlsSession {
         Ok(PreparedCommit {
             bytes,
             accept_secs,
-            expected: ExpectedMlsCommitTransition {
+            expected: Some(ExpectedMlsCommitTransition {
                 committer_agent_id,
                 committer_device_id,
                 allowed_add_agents,
                 allowed_remove_agents,
                 allowed_remove_device,
-            },
+            }),
             fetched_keys,
         })
     }

@@ -19,6 +19,10 @@ use super::io::{
     MlsStateLock, apply_safe_secret_open_flags, save_mls_state_core_locked, save_mls_state_locked,
     sync_parent_dir, trim_state_for_core_budget,
 };
+use super::remembered_keys::{
+    MAX_REMEMBERED_KEYS_FILE_BYTES, REMEMBERED_KEYS_FILE_NAME, RememberedKeysStore, StoreIdentity,
+    StoredKeys,
+};
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, ChannelGroupIndexEntry,
     ChannelGroupIndexFileV1, ChannelGroupStateFileV1, ChannelMessageSecretsFileV1,
@@ -136,7 +140,7 @@ pub(crate) fn has_pinned_messages(mls_state_path: &Path, device_id: &str) -> boo
         .is_ok_and(|dir| dir.join(FEED_PINS_FILE_NAME).exists())
 }
 
-enum ContainerOpenOutcome<T> {
+pub(super) enum ContainerOpenOutcome<T> {
     Ok(T),
     WrongKeyFingerprint,
 }
@@ -160,6 +164,7 @@ fn is_known_group_store_magic(prefix: &[u8]) -> bool {
                 | b"BBAFGR01"
                 | b"BBAGNM01"
                 | b"BBACMP01"
+                | b"BBARKY01"
         )
 }
 
@@ -177,6 +182,7 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-fgr-")
             || name.starts_with(".bba-gnm-")
             || name.starts_with(".bba-cmp-")
+            || name.starts_with(".bba-rky-")
             || name.starts_with(".bba-bcl-"))
 }
 
@@ -191,7 +197,7 @@ fn parse_group_state_filename(file_name: &str) -> Option<String> {
     (canon == stem).then_some(canon)
 }
 
-fn ensure_private_dir_no_symlink(dir: &Path, label: &str) -> Result<(), MlsStateError> {
+pub(super) fn ensure_private_dir_no_symlink(dir: &Path, label: &str) -> Result<(), MlsStateError> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -256,7 +262,10 @@ fn ensure_private_dir_no_symlink(dir: &Path, label: &str) -> Result<(), MlsState
     }
 }
 
-fn verify_existing_dir_no_symlink(dir: &Path, label: &str) -> Result<bool, MlsStateError> {
+pub(super) fn verify_existing_dir_no_symlink(
+    dir: &Path,
+    label: &str,
+) -> Result<bool, MlsStateError> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -407,7 +416,7 @@ fn random_hex_16() -> Result<String, MlsStateError> {
     Ok(hex)
 }
 
-fn atomic_write_secret_file(
+pub(super) fn atomic_write_secret_file(
     target: &Path,
     tmp_prefix: &str,
     bytes: &[u8],
@@ -471,7 +480,7 @@ fn unlink_regular_file_if_exists(
     clippy::too_many_arguments,
     reason = "private binary-container seal helper binds magic, key_fp, subkey, AAD, ceiling, value, label, and overflow hint"
 )]
-fn seal_binary_container<T: Serialize>(
+pub(super) fn seal_binary_container<T: Serialize>(
     magic: &[u8; 8],
     key_fp: &[u8; EXTERNAL_STORE_KEY_FP_LEN],
     subkey: &[u8; EXTERNAL_STORE_KEY_LEN],
@@ -557,7 +566,7 @@ struct GroupStoreRecordIdentity {
 
 /// Check a magic header, key fingerprint and AEAD tag, and return the authenticated plaintext;
 /// [`ContainerOpenOutcome::WrongKeyFingerprint`] for a file sealed under another key.
-fn open_binary_container_plaintext(
+pub(super) fn open_binary_container_plaintext(
     raw: &[u8],
     expected_magic: &[u8; 8],
     expected_key_fp: &[u8; EXTERNAL_STORE_KEY_FP_LEN],
@@ -601,7 +610,7 @@ fn open_binary_container_plaintext(
     Ok(ContainerOpenOutcome::Ok(plain))
 }
 
-fn build_scoped_aad(
+pub(super) fn build_scoped_aad(
     prefix: &[u8],
     scope_id: &str,
     key_fp: &[u8; EXTERNAL_STORE_KEY_FP_LEN],
@@ -714,6 +723,21 @@ impl MlsGroupStore {
     #[must_use]
     pub fn device_dir(&self) -> &Path {
         &self.device_dir
+    }
+
+    /// This device's file of remembered keys.
+    #[must_use]
+    pub fn remembered_keys(&self) -> RememberedKeysStore {
+        RememberedKeysStore::new(&StoreIdentity {
+            mls_state_path: &self.mls_state_path,
+            groups_root: &self.groups_root,
+            device_dir: &self.device_dir,
+            agent_id: &self.agent_id,
+            device_id: &self.device_id,
+            trusted_origin: &self.trusted_origin,
+            store_key: &self.external_store_key,
+            key_fp: self.key_fp,
+        })
     }
 
     /// Return `<mls-state-filename>.groups/<canonical_device_id>/index.enc`.
@@ -3774,6 +3798,7 @@ pub enum RecognizedGroupStoreFile {
     GroupName(String),
     FeedPins,
     CommitmentPins,
+    RememberedKeys,
     DmOpenings,
     ForegroundReads,
     BundleClaim,
@@ -3796,6 +3821,9 @@ pub fn classify_recognized_group_store_file(file_name: &str) -> Option<Recognize
     }
     if file_name == COMMITMENT_PINS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::CommitmentPins);
+    }
+    if file_name == REMEMBERED_KEYS_FILE_NAME {
+        return Some(RecognizedGroupStoreFile::RememberedKeys);
     }
     if file_name == DM_OPENINGS_FILE_NAME {
         return Some(RecognizedGroupStoreFile::DmOpenings);
@@ -4167,6 +4195,13 @@ impl MlsGroupStore {
                 }
                 matches!(self.open_commitment_pins_raw(raw, path), Ok(Some(_)))
             }
+            RecognizedGroupStoreFile::RememberedKeys => {
+                raw.len() as u64 <= MAX_REMEMBERED_KEYS_FILE_BYTES
+                    && matches!(
+                        self.remembered_keys().open(raw, path),
+                        Ok(StoredKeys::Ours(_))
+                    )
+            }
             RecognizedGroupStoreFile::DmOpenings => {
                 if raw.len() as u64 > MAX_DM_OPENINGS_FILE_BYTES {
                     return false;
@@ -4351,6 +4386,9 @@ impl MlsGroupStore {
             RecognizedGroupStoreFile::FeedPins => (MAX_FEED_PINS_FILE_BYTES, "mls feed pins"),
             RecognizedGroupStoreFile::CommitmentPins => {
                 (MAX_COMMITMENT_PINS_FILE_BYTES, "mls commitment pins")
+            }
+            RecognizedGroupStoreFile::RememberedKeys => {
+                (MAX_REMEMBERED_KEYS_FILE_BYTES, "remembered keys")
             }
             RecognizedGroupStoreFile::DmOpenings => (MAX_DM_OPENINGS_FILE_BYTES, "mls dm openings"),
             RecognizedGroupStoreFile::ForegroundReads => {

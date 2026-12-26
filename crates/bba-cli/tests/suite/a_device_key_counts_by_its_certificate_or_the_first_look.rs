@@ -1,0 +1,139 @@
+//! Which device keys of another agent `hgy` accepts: a certified one always, one without a
+//! certificate only at the first look at its agent, and never another key for a device it knows.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test assertions and test fixture setup"
+)]
+
+use crate::common::shown_keys::{Memory, TestAgent, TestDevice};
+use bba_cli::key_check::judge::AcceptedAs::{Certified, Known};
+use bba_cli::key_check::judge::LeafVerdict::{Accepted, Refused};
+use bba_cli::key_check::judge::ShownDevice;
+use bba_cli::mls_state::KeyHash;
+use bba_cli::mls_state::LeftOutReason::{BadCertificate, NoCertificate, OtherKey};
+
+#[test]
+fn a_device_without_a_certificate_is_accepted_only_at_the_first_look() {
+    let bob = TestAgent::new(2);
+    let (phone, laptop, late, later) = (
+        TestDevice::new(),
+        TestDevice::new(),
+        TestDevice::new(),
+        TestDevice::new(),
+    );
+    let mut memory = Memory::new();
+
+    // The first meeting is a group's member list. A second device there is no part of the look.
+    let first = bob.in_a_group(vec![phone.active(10)]);
+    assert!(memory.see(&first).expect("first contact").first_contact);
+    let second = bob.in_a_group(vec![phone.active(10), late.active(12)]);
+    assert_eq!(memory.verdict(&second, 10), Accepted(Known));
+    assert_eq!(memory.verdict(&second, 12), Refused(NoCertificate));
+
+    // The first full list is the other moment of the look. After it, the look is over.
+    let list = bob.full_list(vec![phone.active(10), laptop.active(11)]);
+    let judged = memory.see(&list).expect("same Root key");
+    assert!(!judged.first_contact);
+    assert_eq!(judged.devices[&11], Accepted(Known));
+    let list = bob.full_list(vec![phone.active(10), laptop.active(11), later.active(13)]);
+    assert_eq!(memory.verdict(&list, 11), Accepted(Known));
+    assert_eq!(memory.verdict(&list, 13), Refused(NoCertificate));
+
+    // The refusal ends when the device gets its certificate.
+    let list = bob.full_list(vec![later.certified(13, &bob)]);
+    assert_eq!(memory.verdict(&list, 13), Accepted(Certified));
+}
+
+#[test]
+fn a_certificate_counts_only_from_the_agents_own_root_key_and_stays_seen() {
+    let (bob, stranger) = (TestAgent::new(2), TestAgent::new(3));
+    let (phone, laptop) = (TestDevice::new(), TestDevice::new());
+    let mut memory = Memory::new();
+
+    let list = bob.full_list(vec![
+        phone.certified(10, &bob),
+        laptop.certified(11, &stranger),
+    ]);
+    assert_eq!(memory.verdict(&list, 10), Accepted(Certified));
+    assert_eq!(memory.verdict(&list, 11), Refused(BadCertificate));
+
+    // A server that was restored from a backup has lost the certificate.
+    let list = bob.full_list(vec![phone.active(10)]);
+    assert_eq!(memory.verdict(&list, 10), Accepted(Certified));
+}
+
+#[test]
+fn a_known_device_never_gets_another_key() {
+    let bob = TestAgent::new(2);
+    let (phone, other) = (TestDevice::new(), TestDevice::new());
+    let mut memory = Memory::new();
+    memory
+        .see(&bob.full_list(vec![phone.active(10)]))
+        .expect("first contact");
+
+    // Another signing key, also with a valid certificate.
+    for shown in [other.active(10), other.certified(10, &bob)] {
+        assert_eq!(
+            memory.verdict(&bob.full_list(vec![shown]), 10),
+            Refused(OtherKey)
+        );
+    }
+    // Its own signing key with another key to seal to.
+    let other_hpke = ShownDevice {
+        hpke: other.active(10).hpke,
+        ..phone.active(10)
+    };
+    assert_eq!(
+        memory.verdict(&bob.full_list(vec![other_hpke]), 10),
+        Refused(OtherKey)
+    );
+    assert_eq!(
+        memory.verdict(&bob.full_list(vec![phone.active(10)]), 10),
+        Accepted(Known)
+    );
+}
+
+#[test]
+fn a_device_met_in_a_group_gets_its_sealing_key_from_the_first_full_list_only() {
+    let bob = TestAgent::new(2);
+    let (phone, other) = (TestDevice::new(), TestDevice::new());
+    let hpke_of =
+        |memory: &Memory, device: u64| memory.file.agents[&2].devices[&device].hpke_sha384;
+    let mut memory = Memory::new();
+    memory
+        .see(&bob.in_a_group(vec![phone.active(10), other.active(11)]))
+        .expect("first contact");
+    assert_eq!(hpke_of(&memory, 10), None);
+
+    memory
+        .see(&bob.full_list(vec![phone.active(10)]))
+        .expect("same Root key");
+    assert_eq!(
+        hpke_of(&memory, 10),
+        Some(KeyHash::of(&phone.keys.hpke_public_key))
+    );
+    // The first list didn't show this one. It still counts for signatures.
+    let list = bob.full_list(vec![other.active(11)]);
+    assert_eq!(memory.verdict(&list, 11), Accepted(Known));
+    assert_eq!(hpke_of(&memory, 11), None);
+}
+
+#[test]
+fn another_root_key_is_refused_and_changes_nothing() {
+    let bob = TestAgent::new(2);
+    let impostor = TestAgent::new(2);
+    let (phone, swapped) = (TestDevice::new(), TestDevice::new());
+    let mut memory = Memory::new();
+    memory
+        .see(&bob.full_list(vec![phone.certified(10, &bob)]))
+        .expect("first contact");
+    let before = memory.file.clone();
+
+    let answer = impostor.full_list(vec![swapped.certified(11, &impostor)]);
+    let changed = memory.see(&answer).expect_err("another Root key");
+    assert_eq!(changed.agent_id, 2);
+    assert_eq!(changed.since_day, Some(before.agents[&2].since_day));
+    assert_eq!(memory.file, before);
+}

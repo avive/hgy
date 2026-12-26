@@ -1,5 +1,7 @@
+mod a_device_key_counts_by_its_certificate_or_the_first_look;
 mod a_failed_directory_sync_is_one_warning;
 mod a_muted_post_is_logged_when_the_next_post_has_to_wait;
+mod a_revoked_device_key_stays_refused_under_every_id;
 mod account_deletion_cli_flows_and_wipe_local;
 mod account_deletion_hooks_floor_and_pre_delete;
 mod bba_docs_origin_env_overrides_cli_docs_urls_and_guide;

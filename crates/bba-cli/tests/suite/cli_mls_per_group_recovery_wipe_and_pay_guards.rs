@@ -14,7 +14,9 @@
 
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::write_met_devices;
 use crate::common::signed_rows::stored_commit;
+use bba_cli::key_check::judge::OwnDevice;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     GroupAnnouncementVerdict, LocalFileWipeOutcome, MlsStateRotationOutcome,
@@ -3312,6 +3314,17 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         gmap.insert(chn_a.clone(), alice_a.group_id().as_slice().to_vec());
         gmap.insert(chn_b.clone(), alice_b.group_id().as_slice().to_vec());
         loaded.persist_self_groups_locked(&gmap, pass, 30_000, &lock)?;
+        write_met_devices(
+            &loaded.group_store.remembered_keys(),
+            OwnDevice {
+                agent_id: alice_raw,
+                device_id: alice_dev_raw,
+            },
+            &[
+                (bob_raw, bob_dev_raw, bob_signer.public_key_bytes()),
+                (carol_raw, carol_dev_raw, carol_signer.public_key_bytes()),
+            ],
+        )?;
         pre_sync_state_bytes = fs::read(&mls_path)?;
         pre_sync_group_b_bytes = fs::read(dev_dir.join(format!("{canon_b}.enc")))?;
 

@@ -383,6 +383,10 @@ pub(crate) fn verify_unified_home_layout(
             PathIdentity::resolve(&burned_watch_spool_lock_path(mls_state_path))?,
         ),
         (
+            "remembered keys lock",
+            PathIdentity::resolve(&super::remembered_keys::lock_path(mls_state_path))?,
+        ),
+        (
             "bundle unpack journal",
             PathIdentity::resolve(&journal_path)?,
         ),

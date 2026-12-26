@@ -48,9 +48,10 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Compute exact UTC `YYYY-MM` from Unix seconds using Howard Hinnant's civil-from-days formula.
-pub fn utc_year_month_from_secs(unix_secs: u64) -> String {
-    let z = (unix_secs / 86_400) as i64 + 719_468;
+/// The UTC year, month and day of a day counted from 1 January 1970, by Howard Hinnant's
+/// civil-from-days formula.
+pub(crate) fn civil_from_days(days: u64) -> (i64, u64, u64) {
+    let z = days as i64 + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
@@ -59,7 +60,13 @@ pub fn utc_year_month_from_secs(unix_secs: u64) -> String {
     let mp = (5 * doy + 2) / 153;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}")
+    (year, m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// The UTC `YYYY-MM` of a time in Unix seconds.
+pub fn utc_year_month_from_secs(unix_secs: u64) -> String {
+    let (year, month, _) = civil_from_days(unix_secs / 86_400);
+    format!("{year:04}-{month:02}")
 }
 
 /// Load the active layered `hooks.toml` configuration (cached once per command).

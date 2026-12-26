@@ -36,6 +36,7 @@ use super::io::{
     acquire_mls_state_lock, decode_mls_state_sealed_bytes_for_bundle, load_or_init_mls_state,
     resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
 };
+use super::remembered_keys::{REMEMBERED_KEYS_FILE_NAME, StoredKeys};
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1, BundleSlotV1,
     MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MAX_MLS_STATE_FILE_BYTES,
@@ -340,6 +341,15 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             claim
         }
     };
+
+    // The bundle leaves the keystore out. An agent app that restores an old copy of it gets the
+    // device's certificate and the agent's Root key back from the file of remembered keys.
+    let (remembered_keys, _) =
+        crate::key_check::memory::open(&loaded, &device_signer, &ks, now_ms)?;
+    remembered_keys.update(|file| {
+        let changed = crate::key_check::memory::take_own_certificate(file, &ks);
+        ((), changed)
+    })?;
 
     // Gather `mls-state.enc` and every live allowlisted group-store file (except `bundle-claim.enc`)
     // BEFORE closing/bumping the local claim so any missing `<grp>.enc`, missing/stale required
@@ -745,8 +755,10 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     //    existing destination files for foreign ownership BEFORE writing the restore journal.
     let _watch_lock = acquire_exclusive_watch_lock(&layout.home_dir)?;
     let ks_lock = acquire_keystore_lock_guard(&layout.keystore_path).internal_err()?;
-    let _mls_lock = acquire_mls_state_lock(&mls_state_path)?;
-    let _spool_lock = acquire_burned_spool_lock_for_bundle(&mls_state_path)?;
+    let mls_lock = acquire_mls_state_lock(&mls_state_path)?;
+    let spool_lock = acquire_burned_spool_lock_for_bundle(&mls_state_path)?;
+    let remembered_keys = verify_store.remembered_keys();
+    let remembered_keys_lock = remembered_keys.lock()?;
 
     let ks_locked = load_keystore_locked(&layout.keystore_path, pass, &ks_lock)
         .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
@@ -984,6 +996,22 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         )
     })?;
     sync_parent_dir(&layout.home_dir)?;
+
+    // 7. Give the keystore back what the bundle carries for it. It takes its own lock again, which
+    //    comes before the other three in the lock order.
+    drop(remembered_keys_lock);
+    drop(spool_lock);
+    drop(mls_lock);
+    drop(ks_lock);
+    if let Some(raw) = bundled_group_files.get(REMEMBERED_KEYS_FILE_NAME)
+        && let StoredKeys::Ours(file) = remembered_keys.open(raw, &remembered_keys.path())?
+    {
+        crate::keystore::update_keystore_if_changed(&layout.keystore_path, pass, |ks| {
+            let changed = crate::key_check::memory::give_back_to_keystore(&file, ks);
+            Ok((changed, ()))
+        })
+        .map_err(crate::keystore_err)?;
+    }
 
     let pending_resync_groups: Vec<String> =
         claim.resync_before_send_groups.iter().cloned().collect();
