@@ -235,10 +235,44 @@ pub fn verify_holder_grant_against_rule(
     Some(grant)
 }
 
+/// Observe any own-signed community rule present on `roles` into `state` and `active_badges`.
+fn observe_own_roles_rule(
+    state: &mut RememberedCommunityGrants,
+    active_badges: &mut BTreeSet<u16>,
+    community_id: u64,
+    own_identity: &AgentIdentity,
+    in_force: &GroupStatementsInForce,
+) -> bool {
+    let Some(roles) = in_force.roles.as_ref() else {
+        return false;
+    };
+    if roles.parsed.owner != *own_identity {
+        return false;
+    }
+    let Some(rule) = roles.parsed.community_rule.as_ref() else {
+        return false;
+    };
+    if rule.community_id != community_id {
+        return false;
+    }
+    let Some(kind) = kind_key_of_admits(rule.admits) else {
+        return false;
+    };
+    if let CommunityGrantKindKey::Badge(bid) = kind {
+        active_badges.insert(bid);
+    }
+    state.observe_higher_number(Some(kind), rule.number, active_badges)
+}
+
 /// Sync remembered community-grant numbers from `remembered-keys.enc`, locally persisted
 /// `<grp_id>.statements.enc` files owned by this agent, and (when `highest_number == 0`, e.g.
 /// after recovery) the community's attached groups via `/grants/holders?kind=staff&limit=1` +
 /// `GET /v1/groups/{id}?with=statements`.
+///
+/// Discovery on a fresh device (`highest_number == 0`) fails closed on server or network errors:
+/// only groups that are gone (`404`) or unreadable by this agent (`403`) are skipped. Both
+/// in-force and waiting own-signed rules are observed so a waiting kind change never hides a
+/// higher in-force grant number.
 pub(crate) async fn sync_community_numbers(
     ctx: &mut Ctx<'_>,
     community_id: u64,
@@ -276,25 +310,13 @@ pub(crate) async fn sync_community_numbers(
                     ) else {
                         continue;
                     };
-                    let Some(roles) = in_force.roles.as_ref() else {
-                        continue;
-                    };
-                    if roles.parsed.owner != own_id_copy {
-                        continue;
-                    }
-                    let Some(rule) = roles.parsed.community_rule.as_ref() else {
-                        continue;
-                    };
-                    if rule.community_id != community_id {
-                        continue;
-                    }
-                    if let Some(kind) = kind_key_of_admits(rule.admits) {
-                        if let CommunityGrantKindKey::Badge(bid) = kind {
-                            active_badges.insert(bid);
-                        }
-                        dirty |=
-                            state.observe_higher_number(Some(kind), rule.number, &active_badges);
-                    }
+                    dirty |= observe_own_roles_rule(
+                        &mut state,
+                        &mut active_badges,
+                        community_id,
+                        &own_id_copy,
+                        &in_force,
+                    );
                 }
             }
             Ok((state, active_badges, dirty))
@@ -303,11 +325,14 @@ pub(crate) async fn sync_community_numbers(
 
     // When this device still remembers no number for this community (e.g. after recovery),
     // inspect every attached group of the community (including private cardless groups from
-    // `attached_group_ids`) and adopt the highest number of any own-signed rule.
-    if state.highest_number == 0
-        && let Ok(page) =
-            fetch_grant_holders_page(ctx, community_id, CommunityGrantKindKey::Staff, None, 1).await
-    {
+    // `attached_group_ids`) and adopt the highest number of every own-signed rule (both in-force
+    // and waiting). Any transport, rate-limit, or server error aborts before signing or saving so
+    // an incomplete scan is never remembered as complete.
+    if state.highest_number == 0 {
+        let page =
+            fetch_grant_holders_page(ctx, community_id, CommunityGrantKindKey::Staff, None, 1)
+                .await?;
+        let mut fetched_groups: Vec<(u64, Option<String>, Option<String>)> = Vec::new();
         for grp_id in page
             .attached_group_ids
             .iter()
@@ -317,42 +342,59 @@ pub(crate) async fn sync_community_numbers(
                 continue;
             };
             let path = format!("/v1/groups/{}?with=statements", percent_encode(grp_id));
-            let Ok(group) = ctx.get_json::<GroupDto>(&path).await else {
-                continue;
-            };
-            let mut newest = GroupStatementsInForce::default();
-            for field in [
-                group.statements_b64.as_deref(),
-                group.waiting_statements_b64.as_deref(),
-            ] {
-                let Some(text) = field else {
-                    continue;
-                };
-                let Ok(bytes) = b64_decode(text) else {
-                    continue;
-                };
-                let parts = decode_group_statements(&bytes);
-                newest =
-                    apply_group_statements(grp_raw, &newest, Some(own_identity), &parts).in_force;
-            }
-            let Some(roles) = newest.roles.as_ref() else {
-                continue;
-            };
-            if roles.parsed.owner != *own_identity {
-                continue;
-            }
-            let Some(rule) = roles.parsed.community_rule.as_ref() else {
-                continue;
-            };
-            if rule.community_id != community_id {
-                continue;
-            }
-            if let Some(kind) = kind_key_of_admits(rule.admits) {
-                if let CommunityGrantKindKey::Badge(bid) = kind {
-                    active_badges.insert(bid);
+            match ctx.get_json::<GroupDto>(&path).await {
+                Ok(group) => fetched_groups.push((
+                    grp_raw,
+                    group.statements_b64,
+                    group.waiting_statements_b64,
+                )),
+                Err(err)
+                    if err.parsed_from_api_error
+                        && matches!(err.body.code, ErrorCode::NotFound | ErrorCode::Forbidden) =>
+                {
+                    // Group was deleted or is not readable by this agent.
                 }
-                dirty |= state.observe_higher_number(Some(kind), rule.number, &active_badges);
+                Err(err) => return Err(err),
             }
+        }
+
+        if !fetched_groups.is_empty() {
+            let own_id_verify = *own_identity;
+            let (verified_state, verified_badges, verified_dirty) =
+                run_blocking("verify attached group statements", move || {
+                    for (grp_raw, statements_b64, waiting_statements_b64) in fetched_groups {
+                        let mut newest = GroupStatementsInForce::default();
+                        for field in [statements_b64.as_deref(), waiting_statements_b64.as_deref()]
+                        {
+                            let Some(text) = field else {
+                                continue;
+                            };
+                            let Ok(bytes) = b64_decode(text) else {
+                                continue;
+                            };
+                            let parts = decode_group_statements(&bytes);
+                            newest = apply_group_statements(
+                                grp_raw,
+                                &newest,
+                                Some(&own_id_verify),
+                                &parts,
+                            )
+                            .in_force;
+                            dirty |= observe_own_roles_rule(
+                                &mut state,
+                                &mut active_badges,
+                                community_id,
+                                &own_id_verify,
+                                &newest,
+                            );
+                        }
+                    }
+                    Ok((state, active_badges, dirty))
+                })
+                .await?;
+            state = verified_state;
+            active_badges = verified_badges;
+            dirty = verified_dirty;
         }
     }
 
@@ -440,7 +482,11 @@ pub(crate) async fn prepare_direct_grant(
         agent: identity,
         signer: signer.signing_device(),
     };
-    let signed = signer.community_grant(grant)?;
+    let device_signer = ctx.ks.device_signer().internal_err()?;
+    let signed = run_blocking("sign community grant", move || {
+        grant.sign(&device_signer).internal_err()
+    })
+    .await?;
     Ok((signed, checked))
 }
 
@@ -559,10 +605,7 @@ pub(crate) struct FetchedGrantHolders {
 /// — verifying strictly rising `next_cursor` and item `agent_id` order, and fails closed if
 /// `has_more` remains `true` after [`MAX_GRANT_HOLDER_PAGES`] pages (never operating on a partial
 /// list).
-#[allow(
-    dead_code,
-    reason = "called by group access --key / --sign-listed in Pair 2"
-)]
+#[allow(dead_code, reason = "used by group access --key / --sign-listed")]
 pub(crate) async fn fetch_all_grant_holders(
     ctx: &mut Ctx<'_>,
     community_id: u64,
