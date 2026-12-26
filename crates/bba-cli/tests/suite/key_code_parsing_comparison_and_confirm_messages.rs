@@ -533,3 +533,60 @@ fn trailing_underscore_punctuation_before_at_and_invisible_chars_are_never_dropp
         CODE_A
     );
 }
+
+#[test]
+fn two_codes_table_catches_every_mixed_spacing_and_order_while_allowing_identical_repeats() {
+    let agt_a = format_typed_id(IdKind::Agent, 101);
+    let grouped_a = format_code_groups(CODE_A);
+    let grouped_b = format_code_groups(CODE_B);
+
+    let pairs: &[(&str, &str, bool)] = &[
+        // Same code twice (every combination of grouped / ungrouped) -> succeeds with CODE_A.
+        (CODE_A, CODE_A, true),
+        (CODE_A, &grouped_a, true),
+        (&grouped_a, CODE_A, true),
+        (&grouped_a, &grouped_a, true),
+        // Two different codes (both orders, every combination of grouped / ungrouped) -> question.
+        (CODE_A, CODE_B, false),
+        (CODE_B, CODE_A, false),
+        (CODE_A, &grouped_b, false),
+        (&grouped_b, CODE_A, false),
+        (&grouped_a, CODE_B, false),
+        (CODE_B, &grouped_a, false),
+        (&grouped_a, &grouped_b, false),
+        (&grouped_b, &grouped_a, false),
+    ];
+    let separators = [" ", "\n", "\nand also\n"];
+    let wrappers: &[(&str, &str)] = &[
+        ("", ""),
+        ("2026\n", "\n555-1234"),
+        ("Date 2026 ", " call 555-1234"),
+    ];
+
+    for &(first, second, expect_same) in pairs {
+        for &sep in &separators {
+            for &(prefix, suffix) in wrappers {
+                let text = format!("{agt_a}\n{prefix}{first}{sep}{second}{suffix}\n");
+                if expect_same {
+                    let parsed = parse_confirm_stdin(&text).unwrap_or_else(|e| {
+                        panic!("expected identical repeat to parse cleanly, got {e:?} for:\n{text}")
+                    });
+                    assert_eq!(parsed.digits, CODE_A, "for:\n{text}");
+                } else {
+                    let err = match parse_confirm_stdin(&text) {
+                        Err(e) => e,
+                        Ok(ok) => panic!(
+                            "expected two differing codes to stop with a question, got {ok:?} for:\n{text}"
+                        ),
+                    };
+                    assert_eq!(err.body.code, ErrorCode::InvalidInput, "for:\n{text}");
+                    assert!(
+                        err.body.message.contains("more than one 40-digit key code"),
+                        "unexpected message `{}` for:\n{text}",
+                        err.body.message
+                    );
+                }
+            }
+        }
+    }
+}

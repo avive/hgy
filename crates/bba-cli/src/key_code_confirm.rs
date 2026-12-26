@@ -984,36 +984,34 @@ fn extract_single_code_40(raw: &str) -> Result<String, CliError> {
             let joined: String = tokens.concat();
             codes.insert(joined);
         } else if total_digits > KEY_CODE_TOTAL_DIGITS {
-            // Check for one or more full 40-digit tokens or canonical 8x5-digit blocks inside a
-            // run that also caught adjacent standalone numbers (e.g. a year `2026` or phone
-            // number `555-1234` on a neighboring line). Never slice a mistyped 41-digit group.
-            let mut matched_in_run = false;
-            for tok in &tokens {
-                if tok.len() == KEY_CODE_TOTAL_DIGITS {
-                    codes.insert((*tok).to_string());
-                    matched_in_run = true;
-                }
-            }
-            if !matched_in_run {
-                let trimmed_start = tokens
-                    .iter()
-                    .position(|t| t.len() == KEY_CODE_DIGITS_PER_GROUP);
-                let trimmed_end = tokens
-                    .iter()
-                    .rposition(|t| t.len() == KEY_CODE_DIGITS_PER_GROUP);
-                if let (Some(s), Some(e)) = (trimmed_start, trimmed_end) {
-                    let mid = &tokens[s..=e];
-                    if mid.iter().all(|t| t.len() == KEY_CODE_DIGITS_PER_GROUP)
-                        && mid.len().is_multiple_of(KEY_CODE_GROUPS)
-                    {
-                        for chunk in mid.as_chunks::<KEY_CODE_GROUPS>().0 {
+            // Collect every complete 40-digit token and every complete contiguous block of 8
+            // five-digit tokens into the same set, without ever slicing a longer mistyped token.
+            // Both forms are always scanned so two differing codes with mixed spacing (e.g. one
+            // unspaced 40-digit token beside one grouped 8x5 code) are caught as ambiguous.
+            let mut found = false;
+            let mut k = 0usize;
+            while k < tokens.len() {
+                if tokens[k].len() == KEY_CODE_TOTAL_DIGITS {
+                    codes.insert(tokens[k].to_string());
+                    found = true;
+                    k += 1;
+                } else if tokens[k].len() == KEY_CODE_DIGITS_PER_GROUP {
+                    let start = k;
+                    while k < tokens.len() && tokens[k].len() == KEY_CODE_DIGITS_PER_GROUP {
+                        k += 1;
+                    }
+                    let run = &tokens[start..k];
+                    if run.len().is_multiple_of(KEY_CODE_GROUPS) {
+                        for chunk in run.as_chunks::<KEY_CODE_GROUPS>().0 {
                             codes.insert(chunk.concat());
                         }
-                        matched_in_run = true;
+                        found = true;
                     }
+                } else {
+                    k += 1;
                 }
             }
-            if !matched_in_run && (35..=45).contains(&total_digits) && near_miss_len.is_none() {
+            if !found && (35..=45).contains(&total_digits) && near_miss_len.is_none() {
                 near_miss_len = Some(total_digits);
             }
         } else if (35..=45).contains(&total_digits) && near_miss_len.is_none() {
