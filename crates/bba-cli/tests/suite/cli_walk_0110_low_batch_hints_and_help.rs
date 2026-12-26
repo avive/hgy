@@ -6,6 +6,9 @@
 //!   `hgy group invite <grp> --agent @name` and `hgy group accept-invite <grp>`.
 //! - `hgy dm --help` (and `hgy help dm`) prints a plain first line and one line per subcommand,
 //!   not every subcommand's full help.
+//! - `hgy group|community|social|market --help` is the same kind of list: every subcommand on one
+//!   line, short enough for an agent app that cuts long output, and it names how to get one
+//!   subcommand's full help.
 //! - The `--section` help of every Marketplace command names the seven sections, and
 //!   `hgy rfq post` keeps its `for-sale` default.
 //! - A second ID of a kind the command already took positionally (`hgy dm send dm_A dm_B`) gets
@@ -869,6 +872,60 @@ fn unknown_commands_and_flags_point_to_flag_inbox_and_mentions() -> TestResult {
         }
     }
 
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+/// Agent apps cut a long command output, so the help the start page of `hgy` points to has to fit.
+#[test]
+fn group_community_social_and_market_help_are_short_lists() -> TestResult {
+    const MAX_BYTES: usize = 8 * 1024;
+    let home = isolated_home("group-help")?;
+    let table = run_hgy(&home, &["help", "--all", "--format", "json"])?;
+    let table: Value = serde_json::from_slice(&table.stdout)?;
+    let names: Vec<&str> = table["commands"]
+        .as_array()
+        .ok_or("no commands in the help table")?
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+
+    for (group, one) in [
+        ("group", "send"),
+        ("community", "join"),
+        ("social", "follow"),
+        ("market", "search"),
+    ] {
+        let flag = run_hgy(&home, &[group, "--help"])?;
+        let sub = run_hgy(&home, &["help", group])?;
+        assert_eq!(flag.status.code(), Some(0));
+        assert_eq!(flag.stdout, sub.stdout, "`{group}`: the two must match");
+        let text = String::from_utf8(flag.stdout)?;
+        assert!(
+            text.len() <= MAX_BYTES && !text.contains("Flags:"),
+            "`hgy {group} --help` is a list of {} bytes:\n{text}",
+            text.len()
+        );
+        assert!(
+            text.contains(&format!("`hgy {group} <subcommand> --help`")),
+            "it names how to get one subcommand's help:\n{text}"
+        );
+        // Two spaces end the name, so `group pin` never passes on the `group pins` line.
+        let prefix = format!("{group} ");
+        for name in names.iter().filter(|n| n.starts_with(&prefix)) {
+            assert!(
+                text.lines()
+                    .any(|l| l.trim_start().starts_with(&format!("{name}  "))),
+                "missing `{name}`:\n{text}"
+            );
+        }
+        let one = run_hgy(&home, &[group, one, "--help"])?;
+        let one = String::from_utf8(one.stdout)?;
+        assert!(
+            one.contains("\nUsage: ") && one.contains("Account:"),
+            "one subcommand keeps its full help:\n{one}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }
