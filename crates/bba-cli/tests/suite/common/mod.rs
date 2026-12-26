@@ -1,4 +1,5 @@
 pub mod callback_capture;
+pub mod certified_keystore;
 pub mod connect_proxy_double;
 pub mod fence;
 pub mod files;

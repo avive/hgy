@@ -2460,8 +2460,14 @@ impl BbaHttpClient {
         ks_path: &Path,
         passphrase: &[u8],
     ) -> Result<String, CliError> {
-        self.authenticate_device_session_with_deadline(ks, ks_path, passphrase, None)
-            .await
+        let token = self
+            .authenticate_device_session_with_deadline(ks, ks_path, passphrase, None)
+            .await?;
+        crate::device_certificate::check_own_certificate(
+            self, &token, ks, ks_path, passphrase, true,
+        )
+        .await;
+        Ok(token)
     }
 
     #[inline(never)]
@@ -2756,11 +2762,28 @@ impl BbaHttpClient {
         let cached = ks
             .valid_session_for_origin(&canonical_origin, now_unix_ms())
             .map_err(|e| CliError::local(ErrorCode::Unauthorized, e))?;
-        if let Some(tok) = cached {
-            return Ok(tok.to_string());
+        let (token, signed_in_now) = match cached {
+            Some(token) => (token.to_string(), false),
+            None => {
+                let token = self
+                    .authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
+                    .await?;
+                (token, true)
+            }
+        };
+        // A step with a deadline of its own has no time to spare. The run's other requests check.
+        if deadline.is_none() {
+            crate::device_certificate::check_own_certificate(
+                self,
+                &token,
+                ks,
+                ks_path,
+                passphrase,
+                signed_in_now,
+            )
+            .await;
         }
-        self.authenticate_device_session_with_deadline(ks, ks_path, passphrase, deadline)
-            .await
+        Ok(token)
     }
 
     /// Send `req` with the caller's token, or without an account, and never sign in. A `GET` is

@@ -12,6 +12,7 @@
     reason = "shared HTTPS test double helpers used across separate proxy test suites"
 )]
 
+use super::certified_keystore::certify_own_device;
 use super::files::TempDir;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{HpkePublicKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config};
@@ -719,6 +720,7 @@ pub fn seed_enrolled_keystore_with_session(
         .unwrap_or_default()
         .as_millis() as u64;
     ks.set_session(origin, bearer_token.to_string(), now_ms + 3_600_000);
+    certify_own_device(&mut ks)?;
     let ks_path = dir.join("keystore.json");
     let pass_path = dir.join("pass.txt");
     write_private_file(&pass_path, format!("{passphrase}\n").as_bytes())?;

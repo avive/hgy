@@ -29,6 +29,11 @@ pub fn fill_release_tag(playbook: &str) -> String {
 /// (`Hgy-Min-Version`) and written to `generated/versions.json` (`cli.min_compatible_with_api_v1`).
 pub const HGY_MIN_COMPATIBLE: &str = "0.1.5";
 
+/// The day from which an `hgy` refuses a device without a certificate that it doesn't know yet, as
+/// the notice on such a device names it. The release that first shows the notice sets it to 90 days
+/// after its own date.
+pub const DEVICE_CERTIFICATES_REQUIRED_FROM: &str = "2027-03-31";
+
 /// HTTP response header carrying the running `bba-server` semver (`env!("CARGO_PKG_VERSION")`).
 pub const HEADER_SERVER_VERSION: &str = "hg-server-version";
 

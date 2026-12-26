@@ -73,9 +73,19 @@ fn precheck_state() -> &'static watch::Sender<BTreeMap<String, PrecheckSlot>> {
     PRECHECK_STATE.get_or_init(|| watch::channel(BTreeMap::new()).0)
 }
 
+/// Whether the last answer from `origin` named a server at least as new as this `hgy`. `false` when
+/// no answer has named a version yet.
+pub(crate) fn server_is_at_least_as_new(origin: &str) -> bool {
+    cached_report_for_origin(origin)
+        .server_version
+        .and_then(|server| compare_semver(&server, CLI_VERSION))
+        .is_some_and(Ordering::is_ge)
+}
+
 /// Reset per-invocation version-skew guards at CLI entry.
 pub(crate) fn reset_process_state() {
     OUTDATED_WARNED.store(false, AtomicOrdering::Release);
+    crate::device_certificate::reset_process_state();
     precheck_state().send_modify(|map| map.clear());
 }
 

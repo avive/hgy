@@ -13,6 +13,7 @@
 //!   later arrivals in one trailing `pending` slot, enforces `max_callbacks_per_min` on retries,
 //!   and recovers hints via periodic `live_heads` ticks.
 
+use crate::common::certified_keystore::certify_own_device;
 use crate::common::files::{now_unix_ms, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::HgyRun;
@@ -119,6 +120,7 @@ fn init_test_keystore(
         format!("bba_sess_{}", "w".repeat(64)),
         now_ms + 3_600_000,
     );
+    certify_own_device(&mut ks)?;
     let ks_path = hgy_home.join("keystore.json");
     save_keystore(&ks_path, pass.as_bytes(), &ks)?;
     Ok(ks_path)

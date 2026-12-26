@@ -11,7 +11,8 @@
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::device_certificate::{
-    bind_command_for_new_device, parse_identity_hash, root_pubkey_for_bind, sign_device_certificate,
+    bind_command_for_new_device, parse_identity_hash, root_pubkey_for_bind,
+    sign_before_seed_is_dropped, sign_device_certificate,
 };
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
@@ -654,6 +655,11 @@ async fn cmd_device_bind(
         identity.as_ref(),
     )
     .await?;
+    let certificate = if device_only {
+        sign_before_seed_is_dropped(&ks, root_pubkey.as_deref())?
+    } else {
+        None
+    };
 
     let server_url = opts.server_url.clone();
     let save_agent = canonical_agent.clone();
@@ -673,7 +679,10 @@ async fn cmd_device_bind(
             }
             latest.root_seed = None;
         }
-        latest.set_root_pubkey(root_pubkey.as_deref());
+        match (root_pubkey.as_deref(), certificate) {
+            (Some(root), Some(certificate)) => latest.keep_new_certificate(root, certificate),
+            (root, _) => latest.set_root_pubkey(root),
+        }
         latest.agent_id = Some(save_agent);
         latest.device_id = Some(save_device);
         latest.set_session(&server_url, token, expires_at_ms);

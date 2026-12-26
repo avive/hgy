@@ -211,7 +211,8 @@ pub struct LocalKeystoreState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     root_pubkey_b64: Option<String>,
     /// The Root key's certificate for `device`. It counts only while it verifies under the kept Root
-    /// public key over the keys in `device`.
+    /// public key over the keys in `device`. In a keystore without that public key it only records
+    /// that the server showed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device_certificate: Option<KeptDeviceCertificate>,
     pub device: DeviceKeyMaterial,
@@ -345,6 +346,15 @@ impl LocalKeystoreState {
     /// Keep `root_pubkey` as the agent's Root public key, or forget the one that is here.
     pub fn set_root_pubkey(&mut self, root_pubkey: Option<&[u8]>) {
         self.root_pubkey_b64 = root_pubkey.map(b64_encode);
+    }
+
+    #[must_use]
+    pub fn device_certificate(&self) -> Option<&KeptDeviceCertificate> {
+        self.device_certificate.as_ref()
+    }
+
+    pub fn set_device_certificate(&mut self, kept: KeptDeviceCertificate) {
+        self.device_certificate = Some(kept);
     }
 
     /// Keep a certificate that the Root with this public key just signed for the keystore's device,
