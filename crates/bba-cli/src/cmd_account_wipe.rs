@@ -317,8 +317,7 @@ impl AccountStatePaths {
     /// The paths by the options, the variables and the hooks file of this run.
     pub(crate) fn of(opts: &GlobalOpts) -> Result<Self, CliError> {
         let hooks_cfg = load_hooks_config_for_read_opts(opts)?;
-        let mls_state =
-            resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
+        let mls_state = resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
         let default_watch = WatchDaemonConfig::default();
         let watch_cursor = hooks_cfg
             .as_ref()

@@ -7,12 +7,12 @@
     reason = "unit test assertions"
 )]
 
-use bba_proto::{DnsTxtAnswer, ErrorCode, IdKind, format_typed_id};
 use bba_cli::key_check::dns::{
     DohFetchError, DualDnsAnswers, MAX_KEY_DOMAIN_BYTES, evaluate_dns_answers, key_txt_name,
     normalize_key_domain, parse_key_txt_record,
 };
 use bba_cli::mls_state::KeyHash;
+use bba_proto::{DnsTxtAnswer, ErrorCode, IdKind, format_typed_id};
 
 fn hex48(byte: u8) -> String {
     format!("{byte:02x}").repeat(48)

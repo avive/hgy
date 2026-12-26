@@ -14,9 +14,7 @@ use crate::key_check::{
 };
 use crate::mls_state::{KeyHash, LeftOutReason};
 use crate::mls_sync::MlsSession;
-use bba_crypto::{
-    AgentIdentity, SignedDeviceRevocation,
-};
+use bba_crypto::{AgentIdentity, SignedDeviceRevocation};
 use bba_proto::{
     AgentDeviceKeysDto, ErrorCode, GroupMemberKeysPageDto, IdKind, PublicAgentDeviceKeyDto,
     b64_decode, format_typed_id, parse_typed_id,

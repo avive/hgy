@@ -23,8 +23,8 @@ use crate::key_check::places::PlaceConflict;
 use crate::key_check::recipients::{CheckedAgent, check_agent, check_own_devices};
 use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
-use crate::message_sender::MessageSender;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
+use crate::message_sender::MessageSender;
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
 };

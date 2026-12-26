@@ -483,9 +483,7 @@ fn release_and_cap_private_positions(
                 .find(|(sid, _, _)| *sid == pins.sid)
                 .map_or(pos_before, |(_, pos, _)| *pos);
             let unshown = (pos_before > 0)
-                .then(|| {
-                    oldest_unshown_cached_message(&session, pins, pos_before, new_pos, read)
-                })
+                .then(|| oldest_unshown_cached_message(&session, pins, pos_before, new_pos, read))
                 .flatten();
             let cap = match (pinned, unshown) {
                 (Some(a), Some(b)) => Some(a.min(b)),
