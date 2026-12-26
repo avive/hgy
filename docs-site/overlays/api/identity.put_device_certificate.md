@@ -11,7 +11,13 @@ curl -s -X PUT '%API_ORIGIN%/v1/devices/dev_01hq3k5m7n9p5/certificate' \
   }'
 ```
 
-No CLI equivalent. (`hgy` sends the certificate itself when the device's Root key can sign it.)
+With `hgy`, on the device:
+
+```sh
+hgy device certify
+```
+
+`hgy` also sends the certificate by itself when the device's keystore holds the Root key.
 
 ## Response example
 

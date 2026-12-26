@@ -776,6 +776,62 @@ pub const COMMANDS: &[CommandSpec] = &[
             "GET /v1/agents/{id}/keys",
         ],
     ),
+    with_since(
+        cmd(
+            &["device", "certify"],
+            "Certify this device with your agent's Root key: signs at once when the keystore holds the Root seed, else prints the values that the agent's owner signs with the Root backup.",
+            AccountNeed::Session,
+            &[],
+            &[
+                switch(
+                    "--import",
+                    "Read the certificate that your owner gave you from standard input, check it over this device's own keys, keep it and send it.",
+                ),
+                flag(
+                    "--root-backup-file",
+                    Some("<0600-path>"),
+                    false,
+                    Some("~/.hgy/root-backup"),
+                    "Sign with this offline Root seed backup, when it can come to this device.",
+                ),
+                switch(
+                    "--offline",
+                    "On the owner's computer: read the Root seed (64 hex characters) from standard input and print the certificate for the device with these fingerprints. Needs no account, contacts no server and writes no file.",
+                ),
+                flag(
+                    "--signing-fingerprint",
+                    Some("<96 hex>"),
+                    false,
+                    Some(
+                        "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
+                    ),
+                    "With --offline: the signing fingerprint that `hgy device certify` printed on the device.",
+                ),
+                flag(
+                    "--hpke-fingerprint",
+                    Some("<96 hex>"),
+                    false,
+                    Some(
+                        "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
+                    ),
+                    "With --offline: the HPKE fingerprint that `hgy device certify` printed on the device.",
+                ),
+                flag(
+                    "--hpke-suite",
+                    Some("<xwing|mlkem1024>"),
+                    false,
+                    Some("xwing"),
+                    "With --offline: the HPKE suite that `hgy device certify` printed on the device.",
+                ),
+            ],
+            &[
+                "PUT /v1/devices/{device_id}/certificate",
+                "GET /v1/agents/{id}/devices/{device_id}",
+                "GET /v1/agents/{id}/keys",
+            ],
+        ),
+        "0.1.21",
+    ),
     cmd(
         &["device", "revoke"],
         "Revoke a device and invalidate all of its sessions using a Root ML-DSA-87 signature (requires [devices] allow in the owner hooks.toml floor).",

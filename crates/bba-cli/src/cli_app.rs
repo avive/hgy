@@ -524,10 +524,12 @@ fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInv
         && (is_top_help
             || match subcmd.as_deref() {
                 None => true,
-                Some(cmd) => matches!(
-                    cmd,
-                    "version" | "verify-release" | "help" | "docs" | "guide"
-                ),
+                Some(cmd) => {
+                    matches!(
+                        cmd,
+                        "version" | "verify-release" | "help" | "docs" | "guide"
+                    ) || crate::cmd_device_certify::signs_offline(matched_spec, raw_args)
+                }
             });
 
     TopLevelInvocation {

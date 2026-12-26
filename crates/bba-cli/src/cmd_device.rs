@@ -4,6 +4,7 @@
 //! - `hgy device add` (`POST /v1/devices` — Root-signed `DeviceAuthCert`)
 //! - `hgy device bind` (`POST /v1/auth/challenge` + `POST /v1/auth/session` — bind an externally
 //!   authorized device keystore to its `(agent_id, device_id)` and trusted origin)
+//! - `hgy device certify` (`PUT /v1/devices/{device_id}/certificate`): in `cmd_device_certify.rs`
 //! - `hgy device revoke` (`POST /v1/devices/{device_id}/revoke` — Root-signed revocation)
 //! - `hgy device recover` (`POST /v1/devices/recover/challenge` + `POST /v1/devices/recover` —
 //!   accountless offline Root recovery with optional atomic `protocol_version = 2` replacement)
@@ -76,7 +77,8 @@ fn validate_device_label_cli(raw: &str) -> Result<String, CliError> {
     Ok(trimmed)
 }
 
-fn parse_hpke_suite_flag(raw: &str) -> Result<CipherSuiteId, CliError> {
+/// Parse the value of `flag`, which names the suite of a device's HPKE key.
+pub(crate) fn parse_hpke_suite_flag(flag: &str, raw: &str) -> Result<CipherSuiteId, CliError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "xwing" | "hpke-xwing-chacha20poly1305" | "hpkexwingchacha20poly1305" => {
             Ok(CipherSuiteId::HpkeXwingChaCha20Poly1305)
@@ -86,7 +88,7 @@ fn parse_hpke_suite_flag(raw: &str) -> Result<CipherSuiteId, CliError> {
         | "hpke-mlkem1024-p384-aes256gcm"
         | "hpkemlkem1024p384aes256gcm" => Ok(CipherSuiteId::HpkeMlKem1024P384Aes256Gcm),
         other => Err(bad_input(format!(
-            "unsupported --device-hpke-suite `{other}` (use xwing or mlkem1024)"
+            "unsupported {flag} `{other}` (use xwing or mlkem1024)"
         ))),
     }
 }
@@ -109,7 +111,7 @@ fn validate_hpke_pubkey_for_suite(suite: CipherSuiteId, pk: &[u8]) -> Result<(),
     Ok(())
 }
 
-fn load_root_identity(
+pub(crate) fn load_root_identity(
     ks: Option<&LocalKeystoreState>,
     root_backup_file: Option<&Path>,
 ) -> Result<RootIdentity, CliError> {
@@ -219,10 +221,13 @@ fn dispatch_device_action<'a>(
         "list" | "ls" => Ok(box_cmd_future(|| cmd_device_list(opts, parser))),
         "add" => Ok(box_cmd_future(|| cmd_device_add(opts, parser))),
         "bind" => Ok(box_cmd_future(|| cmd_device_bind(opts, parser))),
+        "certify" => Ok(box_cmd_future(|| {
+            crate::cmd_device_certify::cmd_device_certify(opts, parser)
+        })),
         "revoke" => Ok(box_cmd_future(|| cmd_device_revoke(opts, parser))),
         "recover" => Ok(box_cmd_future(|| cmd_device_recover(opts, parser))),
         other => Err(bad_input(format!(
-            "unknown device action `{other}` (use list, add, bind, revoke, or recover)"
+            "unknown device action `{other}` (use list, add, bind, certify, revoke, or recover)"
         ))),
     }
 }
@@ -242,7 +247,7 @@ pub async fn cmd_device(
     }
     let Some(action) = action else {
         return Err(bad_input(
-            "usage: hgy device <list|add|bind|revoke|recover> ...",
+            "usage: hgy device <list|add|bind|certify|revoke|recover> ...",
         ));
     };
 
@@ -318,7 +323,10 @@ async fn cmd_device_add(
             Long("device-signing-pubkey-b64") => signing_pubkey_b64 = Some(next_str(parser)?),
             Long("device-hpke-pubkey-b64") => hpke_pubkey_b64 = Some(next_str(parser)?),
             Long("device-hpke-suite") => {
-                hpke_suite = Some(parse_hpke_suite_flag(&next_str(parser)?)?);
+                hpke_suite = Some(parse_hpke_suite_flag(
+                    "--device-hpke-suite",
+                    &next_str(parser)?,
+                )?);
             }
             Long("out-keystore") => {
                 out_keystore = Some(crate::expand_user_path(
@@ -950,7 +958,10 @@ async fn cmd_device_recover(
             Long("agent") => agent_id = Some(next_str(parser)?),
             Long("label") => label = Some(next_str(parser)?),
             Long("device-hpke-suite") => {
-                hpke_suite = Some(parse_hpke_suite_flag(&next_str(parser)?)?);
+                hpke_suite = Some(parse_hpke_suite_flag(
+                    "--device-hpke-suite",
+                    &next_str(parser)?,
+                )?);
             }
             Long("revoke-device") => revoke_device = Some(next_str(parser)?),
             Long("root-backup-file") => {

@@ -5,7 +5,8 @@
 //! send it with the device, and keep it with the Root's public key in the device's keystore.
 //!
 //! A device from before certificates, or one whose certificate didn't reach the server, puts that
-//! right by itself on a signed-in run: [`check_own_certificate`].
+//! right by itself on a signed-in run: [`check_own_certificate`]. `hgy device certify` does the same
+//! on request, and brings a certificate that was signed on another computer: [`keep_and_send`].
 //!
 //! The kept Root key is what this device checks its agent's certificates against, so it must not
 //! come from the server's word alone. `hgy device bind` often doesn't have the Root. Its rule is
@@ -14,6 +15,7 @@
 use crate::GlobalOpts;
 use crate::bad_input;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _};
+use crate::ctx::Ctx;
 use crate::key_check::refusal::identity_mismatch;
 use crate::keystore::{
     KeptDeviceCertificate, LocalKeystoreState, try_update_keystore_if_changed_within,
@@ -36,15 +38,35 @@ use tokio::time::Instant;
 
 /// How long the check of the own certificate may hold up a command.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long `hgy device certify` waits for another run to finish with the keystore.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// This run has checked the own certificate.
 static CHECKED: AtomicBool = AtomicBool::new(false);
 /// This run has printed that the device has no certificate.
 static NOTICE_PRINTED: AtomicBool = AtomicBool::new(false);
+/// This run is `hgy device certify`, which checks the own certificate itself.
+static LEFT_TO_COMMAND: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn reset_process_state() {
     CHECKED.store(false, Ordering::Release);
     NOTICE_PRINTED.store(false, Ordering::Release);
+    LEFT_TO_COMMAND.store(false, Ordering::Release);
+}
+
+/// Turn [`check_own_certificate`] off for this run, for the command that does the check itself.
+pub(crate) fn leave_check_to_command() {
+    LEFT_TO_COMMAND.store(true, Ordering::Release);
+}
+
+/// What a look at the own certificate found or did.
+pub(crate) enum OwnCertificate {
+    /// The server has it, and this device keeps it.
+    OnServer,
+    /// This device keeps it. The server didn't take it yet, for this reason.
+    NotSent(CliError),
+    /// There is none, and this keystore can't sign one.
+    Missing { has_seed_of_another_root: bool },
 }
 
 /// Sign the certificate of the device with these public keys.
@@ -60,7 +82,11 @@ pub(crate) fn sign_device_certificate(
     )
 }
 
-fn certify(root: &RootIdentity, keys: &DeviceKeyHashes) -> Result<DeviceCertificateDto, CliError> {
+/// Sign the certificate of the device whose public keys have these hashes.
+pub(crate) fn certify(
+    root: &RootIdentity,
+    keys: &DeviceKeyHashes,
+) -> Result<DeviceCertificateDto, CliError> {
     let signature = root.certify_device_keys(keys).internal_err()?;
     Ok(DeviceCertificateDto {
         signature_b64: b64_encode(&signature),
@@ -148,7 +174,9 @@ pub(crate) async fn check_own_certificate(
     passphrase: &[u8],
     signed_in_now: bool,
 ) {
-    if CHECKED.load(Ordering::Acquire) && !signed_in_now {
+    if LEFT_TO_COMMAND.load(Ordering::Acquire)
+        || (CHECKED.load(Ordering::Acquire) && !signed_in_now)
+    {
         return;
     }
     let Ok(origin) = client.validate_transport_policy() else {
@@ -164,9 +192,58 @@ pub(crate) async fn check_own_certificate(
         session_token,
         ks_path,
         passphrase,
-        deadline,
+        deadline: Some(deadline),
     };
-    let _ = tokio::time::timeout_at(deadline, check.run(ks, signed_in_now)).await;
+    let found = tokio::time::timeout_at(deadline, check.run(ks, signed_in_now)).await;
+    if let Ok(Ok(OwnCertificate::Missing {
+        has_seed_of_another_root,
+    })) = found
+    {
+        print_no_certificate_notice(has_seed_of_another_root);
+    }
+}
+
+/// [`check_own_certificate`] on request: whatever the server's version, and with its result. It
+/// signs in anew, so that a session which the server no longer knows doesn't stop it.
+pub(crate) async fn check_and_send(ctx: &mut Ctx<'_>) -> Result<OwnCertificate, CliError> {
+    let (client, ks, ks_path, passphrase) = ctx.parts();
+    let session_token = client
+        .authenticate_device_session(ks, ks_path, passphrase)
+        .await?;
+    let check = OwnCertificateCheck {
+        client,
+        session_token: &session_token,
+        ks_path,
+        passphrase,
+        deadline: None,
+    };
+    check.run(ks, true).await
+}
+
+/// Keep `certificate`, which verifies under the agent's Root key `root_pubkey` over this device's
+/// keys, and that key with it. Then send it.
+pub(crate) async fn keep_and_send(
+    ctx: &mut Ctx<'_>,
+    root_pubkey: &[u8],
+    certificate: DeviceCertificateDto,
+) -> Result<OwnCertificate, CliError> {
+    let (_, ks, ks_path, passphrase) = ctx.parts();
+    let kept = KeptDeviceCertificate {
+        certificate,
+        on_server: false,
+    };
+    save_certificate(
+        ks,
+        ks_path,
+        passphrase,
+        SAVE_TIMEOUT,
+        Some(root_pubkey),
+        kept,
+    )
+    .await?;
+    check_and_send(ctx)
+        .await
+        .or_else(|err| Ok(OwnCertificate::NotSent(err)))
 }
 
 struct OwnCertificateCheck<'a> {
@@ -174,17 +251,22 @@ struct OwnCertificateCheck<'a> {
     session_token: &'a str,
     ks_path: &'a Path,
     passphrase: &'a [u8],
-    deadline: Instant,
+    /// When the caller stops waiting, if it does.
+    deadline: Option<Instant>,
 }
 
 impl OwnCertificateCheck<'_> {
-    async fn run(&self, ks: &mut LocalKeystoreState, signed_in_now: bool) -> Result<(), CliError> {
+    async fn run(
+        &self,
+        ks: &mut LocalKeystoreState,
+        signed_in_now: bool,
+    ) -> Result<OwnCertificate, CliError> {
         let keys = own_key_hashes(ks)?;
         if let Some(kept) = kept_certificate(ks, &keys) {
             if kept.on_server {
                 // The server can lose it, for example in a restore from a backup.
                 if !signed_in_now || self.shown_by_server(ks).await?.certificate.is_some() {
-                    return Ok(());
+                    return Ok(OwnCertificate::OnServer);
                 }
             }
             let certificate = kept.certificate.clone();
@@ -218,14 +300,16 @@ impl OwnCertificateCheck<'_> {
                 certificate,
                 on_server: true,
             };
-            return self.keep(ks, own_root, kept).await;
+            self.keep(ks, own_root, kept).await?;
+            return Ok(OwnCertificate::OnServer);
         }
         if let Some(root) = own_root {
             let certificate = certify(root, &keys)?;
             return self.send_and_keep(ks, Some(root), &keys, certificate).await;
         }
-        print_no_certificate_notice(seed_root.is_some());
-        Ok(())
+        Ok(OwnCertificate::Missing {
+            has_seed_of_another_root: seed_root.is_some(),
+        })
     }
 
     /// This device as the server shows it to other agents.
@@ -249,26 +333,35 @@ impl OwnCertificateCheck<'_> {
         root: Option<&RootIdentity>,
         keys: &DeviceKeyHashes,
         certificate: DeviceCertificateDto,
-    ) -> Result<(), CliError> {
-        let kept = match self.send(ks, &certificate).await {
-            Ok(shown) => KeptDeviceCertificate {
-                certificate: shown,
-                on_server: true,
-            },
-            Err(_) => KeptDeviceCertificate {
-                certificate,
-                on_server: false,
-            },
+    ) -> Result<OwnCertificate, CliError> {
+        let (kept, outcome) = match self.send(ks, &certificate).await {
+            Ok(shown) => (
+                KeptDeviceCertificate {
+                    certificate: shown,
+                    on_server: true,
+                },
+                OwnCertificate::OnServer,
+            ),
+            Err(err) => (
+                KeptDeviceCertificate {
+                    certificate,
+                    on_server: false,
+                },
+                OwnCertificate::NotSent(err),
+            ),
         };
         let agent_root = root.map(|root| root.public_key_bytes().to_vec());
         let agent_root = agent_root.or_else(|| ks.root_pubkey());
         if agent_root.is_some_and(|root| !certificate_verifies(&root, keys, &kept.certificate)) {
-            return Ok(());
+            return Err(CliError::local(
+                ErrorCode::InternalError,
+                "the server answered with a certificate that isn't this device's",
+            ));
         }
-        if ks.device_certificate() == Some(&kept) {
-            return Ok(());
+        if ks.device_certificate() != Some(&kept) {
+            self.keep(ks, root, kept).await?;
         }
-        self.keep(ks, root, kept).await
+        Ok(outcome)
     }
 
     /// Put this device's certificate on the server. The answer is the one that the server keeps:
@@ -291,42 +384,65 @@ impl OwnCertificateCheck<'_> {
         Ok(as_kept(shown))
     }
 
-    /// Save `kept`, and the public key of `root` with it, unless the keystore was replaced meanwhile.
     async fn keep(
         &self,
         ks: &mut LocalKeystoreState,
         root: Option<&RootIdentity>,
         kept: KeptDeviceCertificate,
     ) -> Result<(), CliError> {
-        let path = self.ks_path.to_path_buf();
-        let passphrase = zeroize::Zeroizing::new(self.passphrase.to_vec());
-        let wait = self.deadline.saturating_duration_since(Instant::now());
-        let root_pubkey = root.map(|root| root.public_key_bytes().to_vec());
-        let device_id = ks.device_id.clone();
-        let hpke_public_key = ks.device.hpke_public_key.clone();
-        let saved = crate::blocking_io::run_blocking("keystore certificate save", move || {
-            try_update_keystore_if_changed_within(&path, &passphrase, wait, move |latest| {
-                let same_device = latest.device_id == device_id
-                    && latest.device.hpke_public_key == hpke_public_key;
-                if same_device {
-                    if root_pubkey.is_some() {
-                        latest.set_root_pubkey(root_pubkey.as_deref());
-                    }
-                    latest.set_device_certificate(kept);
-                }
-                Ok((same_device, same_device))
-            })
-            .map_err(crate::keystore_err)
-        })
-        .await?;
-        if let Some((state, true)) = saved {
-            *ks = state;
-        }
-        Ok(())
+        let wait = self.deadline.map_or(SAVE_TIMEOUT, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        let root_pubkey = root.map(RootIdentity::public_key_bytes);
+        save_certificate(ks, self.ks_path, self.passphrase, wait, root_pubkey, kept).await
     }
 }
 
-fn own_ids(ks: &LocalKeystoreState) -> Result<(&str, &str), CliError> {
+/// Save `kept`, and the Root public key with it. An error when the keystore stayed busy for `wait`,
+/// or holds another device by now.
+async fn save_certificate(
+    ks: &mut LocalKeystoreState,
+    ks_path: &Path,
+    passphrase: &[u8],
+    wait: Duration,
+    root_pubkey: Option<&[u8]>,
+    kept: KeptDeviceCertificate,
+) -> Result<(), CliError> {
+    let path = ks_path.to_path_buf();
+    let passphrase = zeroize::Zeroizing::new(passphrase.to_vec());
+    let root_pubkey = root_pubkey.map(<[u8]>::to_vec);
+    let device_id = ks.device_id.clone();
+    let hpke_public_key = ks.device.hpke_public_key.clone();
+    let saved = crate::blocking_io::run_blocking("keystore certificate save", move || {
+        try_update_keystore_if_changed_within(&path, &passphrase, wait, move |latest| {
+            let same_device =
+                latest.device_id == device_id && latest.device.hpke_public_key == hpke_public_key;
+            if same_device {
+                if root_pubkey.is_some() {
+                    latest.set_root_pubkey(root_pubkey.as_deref());
+                }
+                latest.set_device_certificate(kept);
+            }
+            Ok((same_device, same_device))
+        })
+        .map_err(crate::keystore_err)
+    })
+    .await?;
+    match saved {
+        Some((state, true)) => {
+            *ks = state;
+            Ok(())
+        }
+        Some((_, false)) => Err(crate::keystore_err(
+            "the keystore holds another device now, so the certificate was not kept",
+        )),
+        None => Err(crate::keystore_err(
+            "another hgy run is using the keystore, so the certificate was not kept",
+        )),
+    }
+}
+
+pub(crate) fn own_ids(ks: &LocalKeystoreState) -> Result<(&str, &str), CliError> {
     ks.agent_id
         .as_deref()
         .zip(ks.device_id.as_deref())
@@ -344,7 +460,7 @@ fn print_no_certificate_notice(has_seed_of_another_root: bool) {
         "this device has no certificate yet."
     };
     let message = format!(
-        "{what} Run `hgy device certify` and give your owner the block it prints. From {DEVICE_CERTIFICATES_REQUIRED_FROM}, agents that don't know you yet refuse this device. If the Root backup is lost, this device keeps working with agents that know it: plan a new agent for new contacts."
+        "{what} Run `hgy device certify` and give your owner the values it prints. From {DEVICE_CERTIFICATES_REQUIRED_FROM}, agents that don't know you yet refuse this device. If the Root backup is lost, this device keeps working with agents that know it: plan a new agent for new contacts."
     );
     let plain = format!("warning: {message}");
     emit_structured(
@@ -457,6 +573,10 @@ async fn root_pubkey_shown_by_server(
         .send(&ApiRequest::get(&path), Some(session_token))
         .await?
         .decode_json()?;
+    shown_root_pubkey(&keys)
+}
+
+fn shown_root_pubkey(keys: &AgentDeviceKeysDto) -> Result<Vec<u8>, CliError> {
     b64_decode(&keys.root_pubkey_b64)
         .ok()
         .filter(|key| key.len() == ML_DSA_87_PUBLIC_KEY_BYTES)
@@ -466,4 +586,15 @@ async fn root_pubkey_shown_by_server(
                 "the server returned an invalid Root key for the agent",
             )
         })
+}
+
+/// The Root key to check a certificate against that the agent's owner signed: the kept one, else
+/// the one that the server shows. The server's word is enough here: the owner's signature verifies
+/// only under the owner's Root key.
+pub(crate) async fn root_pubkey_to_check_with(ctx: &mut Ctx<'_>) -> Result<Vec<u8>, CliError> {
+    if let Some(kept) = ctx.ks.root_pubkey() {
+        return Ok(kept);
+    }
+    let path = format!("/v1/agents/{}/keys", own_ids(&ctx.ks)?.0);
+    shown_root_pubkey(&ctx.get_json(&path).await?)
 }

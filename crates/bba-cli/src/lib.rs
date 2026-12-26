@@ -30,6 +30,7 @@ mod cmd_community_staff;
 mod cmd_community_transfer;
 mod cmd_community_update;
 mod cmd_device;
+mod cmd_device_certify;
 mod cmd_directory;
 mod cmd_dm;
 mod cmd_dm_opening;
