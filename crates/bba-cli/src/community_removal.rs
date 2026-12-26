@@ -845,8 +845,16 @@ pub(crate) async fn finish_owner_removal(
                 .find(|t| t.agent_id == *target_id)
                 .map(safe_target_label)
                 .unwrap_or_else(|| format!("`{target_id}`"));
+            // After a community ban an invite lets nobody in, so the line doesn't name one.
+            let way_back = if args.is_ban {
+                String::new()
+            } else {
+                format!(
+                    " This also bans it from the group: if it should come back later, invite it with `hgy group invite {grp_id} --agent {target_id}`."
+                )
+            };
             println!(
-                "{label} is still in `{grp_id}`. To remove it: `hgy group remove-member {grp_id} --agent {target_id}`."
+                "{label} is still in `{grp_id}`. To remove it: `hgy group remove-member {grp_id} --agent {target_id}`.{way_back}"
             );
         }
     }
