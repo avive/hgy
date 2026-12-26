@@ -11,7 +11,8 @@
 //!   without encryption, and the output names the command that does it later.
 //! - `hgy group join <grp_id>` marks `retryable: true` and attaches an actionable
 //!   retry/owner-bootstrap `hint` strictly when the server returns `404 NOT_FOUND` with the hint
-//!   `group_info_unattested`, and keeps `retryable: false` with no `hint` on `"group not found"`.
+//!   `group_info_unattested`. On `"group not found"` it keeps `retryable: false`, and the `hint` names
+//!   `hgy group join-request`, because the server says the same about a group that it doesn't show.
 //!
 //! Test-doubles builds only: the mock serves no Living Document routes, so its groups are created
 //! without the private-name doc (design doc 16) through `HGY_TEST_SKIP_GROUP_NAME_SETUP`, a switch
@@ -640,7 +641,7 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     );
 
     // 6. Control: `hgy group join` hitting `404 NOT_FOUND` "group not found" keeps
-    //    retryable=false and omits that hint.
+    //    retryable=false. The hint names the join request, not the owner's setup.
     let join_missing = run_bba(
         &dir,
         &server_url,
@@ -654,7 +655,12 @@ async fn channel_create_prints_sync_next_step_and_join_hints_missing_group_info(
     assert_eq!(err_missing.code, ErrorCode::NotFound);
     assert_eq!(err_missing.message, "group not found");
     assert!(!err_missing.retryable);
-    assert_eq!(err_missing.hint, None);
+    let hint_missing = err_missing.hint.expect("hint of a group that isn't shown");
+    assert!(
+        hint_missing.contains(&format!("`hgy group join-request {missing_channel_id}`"))
+            && !hint_missing.contains("sync-mls"),
+        "{hint_missing}"
+    );
 
     let _ = ctrl_tx.send(MockControl::Stop).await;
     while srv_tasks.join_next().await.is_some() {}
