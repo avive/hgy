@@ -4,7 +4,8 @@ use super::judge::RootChanged;
 use super::places::{DmPlace, PlaceConflict, StreamPlaceConflict};
 use crate::client::CliError;
 use crate::mls_state::{GroupStop, StopReason};
-use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
+use bba_crypto::SigningDevice;
+use bba_proto::{ApiErrorBody, ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 
 /// Why a key check failed: `details.reason` of the error. The list is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +374,81 @@ pub(crate) fn no_signed_roles_in(channel_id: &str, context: NoSignedRolesContext
     );
     let hint = "Don't retry. Tell your owner.";
     key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// Names in one line: at most ten of them, and how many more there are.
+pub(crate) fn listed(names: &[String]) -> String {
+    crate::inbox_recovery::format_capped_metadata_list(names, 10)
+}
+
+/// The group's roles are signed by another group owner than the one that this device knows.
+pub(crate) fn group_owner_changed(channel_id: &str, known: u64, shown: u64) -> CliError {
+    let signer = format_typed_id(IdKind::Agent, shown);
+    let owner = format_typed_id(IdKind::Agent, known);
+    let message = if known == shown {
+        format!(
+            "The roles of `{channel_id}` are signed under another Root key of its group owner `{owner}` than the one this device knows. You did not join."
+        )
+    } else {
+        format!(
+            "The roles of `{channel_id}` are signed by `{signer}`. This device knows `{owner}` as its group owner. You did not join."
+        )
+    };
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// The group that this device would join again lacks signed settings that this device holds.
+pub(crate) fn group_statements_older(channel_id: &str) -> CliError {
+    let message = format!(
+        "`{channel_id}`, as hg hands it out, has no signed roles, or older ones than this device holds. This device did not join again. Nothing was sent."
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// This device would join a group again by itself, and can't tell how `devices` got there.
+pub(crate) fn cannot_account_for(channel_id: &str, devices: &[SigningDevice]) -> CliError {
+    let devices_named: Vec<String> = devices
+        .iter()
+        .map(|device| {
+            format!(
+                "`{}` (`{}`)",
+                format_typed_id(IdKind::Agent, device.agent_id),
+                format_typed_id(IdKind::Device, device.device_id)
+            )
+        })
+        .collect();
+    let joined = listed(&devices_named);
+    let joins = if devices.len() == 1 {
+        "that join"
+    } else {
+        "those joins"
+    };
+    let message = format!(
+        "This device is behind in `{channel_id}`, most likely because it was away for longer than hg keeps the group's history. {joined} joined since, and this device can't check {joins}. It did not join again. Nothing was sent."
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(
+        KeyCheckReason::JoinWithoutPermission,
+        channel_id,
+        message,
+        hint,
+    )
+}
+
+/// Add what happened to the money, when a join stopped after the payment because of whose group it is.
+pub(crate) fn say_that_the_payment_holds(error: &mut ApiErrorBody) {
+    let reason = error.details.as_deref().and_then(|d| d.reason.as_deref());
+    let stops_a_join = [
+        KeyCheckReason::GroupOwnerChanged,
+        KeyCheckReason::AgentChanged,
+    ]
+    .iter()
+    .any(|stop| reason == Some(stop.as_str()));
+    if error.code == ErrorCode::KeyCheckFailed && stops_a_join {
+        error.message.push_str(" Your payment holds.");
+    }
 }
 
 /// The agent is an admin at hg, and the group's signed roles don't name it yet.

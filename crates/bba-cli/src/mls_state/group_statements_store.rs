@@ -480,6 +480,7 @@ impl GroupStatementsStore {
             next_check_at_ms: record.next_check_at_ms,
             named_agents: record.named_agents.clone(),
             stopped: record.stopped,
+            not_checked_since: record.not_checked_since,
             unfinished_adds: record.unfinished_adds.clone(),
         };
         self.seal_and_write(&canon, &file)

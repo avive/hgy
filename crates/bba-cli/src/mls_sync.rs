@@ -36,8 +36,8 @@ use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_reque
 use bba_crypto::{
     CarriedParts, CommitFacts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
     GroupTargetContext, JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput,
-    MlsDeviceBindingCredential, MlsGroup, MlsParts, SigningDevice, WelcomeAckContext,
-    WelcomeJoinOutcome, canonical_mls_commit_expiry_cleanup_v2_bytes,
+    MlsDeviceBindingCredential, MlsGroup, MlsParts, MlsTreeLeafCredential, SigningDevice,
+    WelcomeAckContext, WelcomeJoinOutcome, canonical_mls_commit_expiry_cleanup_v2_bytes,
     canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
     inspect_mls_commit_message, inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch,
     sha384, verify_ml_dsa_87,
@@ -149,6 +149,8 @@ pub(crate) struct VerifiedGroupInfo {
     pub(crate) statements: MlsParts,
     /// Verified `(agent_id, device_id)` leaves currently present in the GroupInfo's ratchet tree.
     pub(crate) member_devices: Vec<(u64, u64)>,
+    /// The same leaves, each with its credential and MLS key.
+    pub(crate) leaves: Vec<MlsTreeLeafCredential>,
 }
 
 /// Optional inline `x402` payment fields for paid-group `hgy group join`.
@@ -4404,6 +4406,7 @@ impl MlsSession {
             add_follows: view.add_follows,
             statements: inspected.statements,
             member_devices: inspected.member_devices,
+            leaves: inspected.member_leaf_credentials,
         })
     }
 
@@ -4800,7 +4803,7 @@ impl MlsSession {
                             &group,
                             ctx.passphrase,
                         )?;
-                        self.keep_joined(ctx, &w.group_id, &in_force, &member_devices)
+                        self.keep_joined(ctx, &w.group_id, &in_force, &member_devices, None)
                             .await?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(ctx.passphrase)?;

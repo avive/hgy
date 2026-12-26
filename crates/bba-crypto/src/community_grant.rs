@@ -149,10 +149,20 @@ impl GroupRoles {
         signer: &DeviceProof,
         joiner: &DeviceProof,
     ) -> Result<CommunityGrant, CryptoError> {
-        let may_sign = self.may_sign(&CommunityGrant::from_signed_bytes(&grant.signed_bytes)?)?;
-        let grant = grant.verify_grant(may_sign, signer)?;
+        let grant = self.verify_grant_by_rule(grant, signer)?;
         joiner.verify(&grant.agent)?;
         Ok(grant)
+    }
+
+    /// Conditions 1 to 4 of [`Self::verify_joiner_grant`]: the grant counts in this group for the agent
+    /// that it names. Whether the joining device belongs to that agent is for the caller to check.
+    pub fn verify_grant_by_rule(
+        &self,
+        grant: &SignedGroupStatement,
+        signer: &DeviceProof,
+    ) -> Result<CommunityGrant, CryptoError> {
+        let may_sign = self.may_sign(&CommunityGrant::from_signed_bytes(&grant.signed_bytes)?)?;
+        grant.verify_grant(may_sign, signer)
     }
 
     /// Points 2 to 4 of [`Self::verify_joiner_grant`]. Returns who has to have signed the grant.

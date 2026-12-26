@@ -1334,8 +1334,10 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         &format_typed_id(IdKind::Channel, evicted_chn),
         invite_only,
     );
-    let pruned_parts = first_statements(&alice_ks, &pruned_chn_str, invite_only);
-    let acl_parts = first_statements(&bob_ks, &acl_chn_str, invite_only);
+    // Bob and Carol come in while Alice can't follow. She joins again by herself only when everybody
+    // may join.
+    let pruned_parts = first_statements(&alice_ks, &pruned_chn_str, JoinSetting::Open);
+    let acl_parts = first_statements(&bob_ks, &acl_chn_str, JoinSetting::Open);
     let rate_parts = first_statements(&bob_ks, &rate_chn_str, invite_only);
     let fake_add_parts = first_statements(&bob_ks, &fake_add_chn_str, invite_only);
     let unauth_add_parts = first_statements(&bob_ks, &unauth_add_chn_str, invite_only);

@@ -21,7 +21,7 @@ use crate::mls_chat::{
     MlsReadArgs, ingest_mls_channel_page,
 };
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit};
-use bba_proto::{IdKind, parse_typed_id};
+use bba_proto::{ErrorCode, IdKind, parse_typed_id};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -35,6 +35,7 @@ pub(super) struct GroupAttemptOutcome {
     pub(super) has_more_pages: bool,
     pub(super) hit_rate_limit: bool,
     pub(super) delivered_any: bool,
+    pub(super) failed_key_check: bool,
 }
 
 /// When a group message may no longer be shown.
@@ -241,6 +242,7 @@ impl GroupAttempt<'_> {
             }
             Ok(MlsIngestOutcome::Page(page)) => *page,
             Err(err) => {
+                self.outcome.failed_key_check = err.body.code == ErrorCode::KeyCheckFailed;
                 crate::cli_eprintln!(
                     "hgy watch: group read failed for {}: {}",
                     self.group_id,
@@ -259,6 +261,7 @@ impl GroupAttempt<'_> {
             .or(page.recovery_save_err);
         let commit = page.commit_handle.into_deferred_commit();
         if let Some(err) = state_err {
+            self.outcome.failed_key_check = err.body.code == ErrorCode::KeyCheckFailed;
             commit
                 .finish(&self.cfg.opts, &self.cfg.pass, false, &[], false)
                 .await;

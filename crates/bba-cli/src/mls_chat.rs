@@ -4270,6 +4270,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
 
     let unpinned_msg_ids: std::cell::RefCell<BTreeSet<String>> =
         std::cell::RefCell::new(BTreeSet::new());
+    let opened_messages = std::cell::RefCell::default();
 
     let epoch_rows = EpochRows {
         rows: &wire_msgs,
@@ -4294,6 +4295,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         sent_by_this_device_uncached: &sent_by_this_device_uncached_idx,
         past_generation_unreadable: &past_generation_unreadable_idx,
         unpinned: &unpinned_msg_ids,
+        opened: &opened_messages,
     };
     let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
                        state: &mut crate::mls_state::LocalMlsStateV2,
@@ -4779,6 +4781,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     session
         .state
         .prune_pending_undecrypted_below_epoch(channel_id, group_epoch_after);
+    // When this can't be kept, the group is only called "not checked" for longer.
+    let _ = session
+        .check_group_by_writers(ctx.passphrase, channel_id, &opened_messages.take())
+        .await;
 
     struct DecryptedRow {
         idx: usize,

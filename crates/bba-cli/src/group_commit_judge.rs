@@ -35,6 +35,8 @@ pub(crate) struct JudgedCommit {
     signers: Vec<SigningDevice>,
     /// The agent that signed roles which change nothing, because it isn't the group owner.
     not_the_owner: Option<u64>,
+    /// A device of the group owner or of an admin made the commit.
+    by_admin: bool,
 }
 
 /// What this device holds about a group when it judges a commit there.
@@ -78,11 +80,17 @@ impl HeldGroup {
             Some(StatementRejection::WrongGroupOwner { actual, .. }) => Some(actual.agent_id),
             _ => None,
         };
+        let committer = facts.committer.device.agent_id;
+        let by_admin = statements
+            .roles
+            .as_ref()
+            .is_some_and(|roles| roles.parsed.holder_of(committer, 0).is_some());
         Some(Ok(JudgedCommit {
             statements,
             allowed,
             signers,
             not_the_owner,
+            by_admin,
         }))
     }
 }
@@ -93,10 +101,15 @@ impl MlsSession {
         self.joined_by_hand = Some(Self::canonical_channel_key(channel_id));
     }
 
+    /// Whether this run is a join of the group by hand. No other command is one, also none that joins:
+    /// repeating an old `accept-invite` must not go around a refusal.
+    pub(crate) fn is_joined_by_hand(&self, channel_id: &str) -> bool {
+        self.joined_by_hand.as_deref() == Some(Self::canonical_channel_key(channel_id).as_str())
+    }
+
     /// An error while a refused commit stops the group on this device, except in a join by hand.
     pub(crate) async fn require_not_stopped(&self, channel_id: &str) -> Result<(), CliError> {
-        let canon = Self::canonical_channel_key(channel_id);
-        if self.joined_by_hand.as_deref() == Some(canon.as_str()) {
+        if self.is_joined_by_hand(channel_id) {
             return Ok(());
         }
         match self.statements_record(channel_id).await?.stopped {
@@ -195,6 +208,12 @@ impl MlsSession {
         let AllowedCommit { joined, left, .. } = &judged.allowed;
         self.keep_members(ctx.passphrase, channel_id, joined.clone(), left.clone())
             .await?;
+        if judged.by_admin {
+            self.change_statements_record(ctx.passphrase, channel_id, |record| {
+                record.not_checked_since = None;
+            })
+            .await?;
+        }
         for agent in &judged.allowed.other_root_key {
             print_other_root_key(channel_id, *agent);
         }
@@ -252,18 +271,22 @@ impl MlsSession {
 
     /// Keep the statements of a group that this device has just joined, by a Welcome or by its own
     /// commit. A stop ends here. What earlier commits named counts only for the agents in `leaves`,
-    /// which are in the group now.
+    /// which are in the group now. `by_itself` is the epoch in which it joined by its own commit.
     pub(crate) async fn keep_joined(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         in_force: &GroupStatementsInForce,
         leaves: &[(u64, u64)],
+        by_itself: Option<u64>,
     ) -> Result<(), CliError> {
         self.keep_statements(ctx, channel_id, in_force).await?;
+        // A DM has no group owner whose device could show that the group is the real one.
+        let not_checked_since = by_itself.filter(|_| in_force.roles.is_some());
         let members: BTreeSet<u64> = leaves.iter().map(|(member, _)| *member).collect();
         self.change_statements_record(ctx.passphrase, channel_id, move |record| {
             record.stopped = None;
+            record.not_checked_since = not_checked_since;
             record
                 .named_agents
                 .retain(|agent, _| members.contains(agent));
@@ -293,7 +316,7 @@ impl MlsSession {
     }
 
     /// The agent with the Root key that this device remembers for it.
-    fn remembered_identity(&self, agent_id: u64) -> Option<AgentIdentity> {
+    pub(crate) fn remembered_identity(&self, agent_id: u64) -> Option<AgentIdentity> {
         let key = self.remembered_identities.get(&agent_id)?;
         Some(named(agent_id, *key))
     }

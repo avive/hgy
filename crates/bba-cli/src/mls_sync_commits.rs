@@ -6,6 +6,7 @@ use crate::client::{
     ApiRequest, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext, percent_encode,
 };
 use crate::ctx::Ctx;
+use crate::group_join_check::{JoinedByItself, agents_with};
 use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
 use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
@@ -981,6 +982,7 @@ impl MlsSession {
                 add_follows,
                 statements,
                 member_devices,
+                leaves,
             } = self
                 .fetch_and_verify_group_info(ctx, channel_id, None, invite_token, explicit_join)
                 .await?;
@@ -1020,10 +1022,14 @@ impl MlsSession {
                 return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
             let in_force = self
-                .statements_in_force_with(channel_id, &statements)
+                .statements_to_join(ctx, channel_id, &statements)
                 .await?;
-            self.require_roles(ctx, channel_id, in_force.roles.is_some())
-                .await?;
+            let new_here = self.devices_new_here(channel_id, &leaves).await?;
+            let by_hand = self.is_joined_by_hand(channel_id);
+            if let Some(new_here) = new_here.as_ref().filter(|_| !by_hand) {
+                self.account_for_devices(ctx, channel_id, new_here, &in_force)
+                    .await?;
+            }
             let grant_parts = crate::community_grant_join::resolve_joiner_community_grant_parts(
                 ctx,
                 channel_id,
@@ -1129,9 +1135,25 @@ impl MlsSession {
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
-                    self.keep_joined(ctx, channel_id, &in_force, &member_devices)
-                        .await?;
+                    self.keep_joined(
+                        ctx,
+                        channel_id,
+                        &in_force,
+                        &member_devices,
+                        Some(join_epoch),
+                    )
+                    .await?;
                     self.save(ctx.passphrase)?;
+                    if in_force.roles.is_some() {
+                        JoinedByItself {
+                            channel_id,
+                            stream_agent: self.stream_agent_of(channel_id).as_deref(),
+                            agents: agents_with(&member_devices, self.self_agent_raw),
+                            new_here: new_here.as_ref(),
+                            by_hand,
+                        }
+                        .print();
+                    }
                     if !was_already_indexed {
                         self.record_first_join_epoch_best_effort(
                             ctx.opts, &ctx.ks, channel_id, join_epoch,

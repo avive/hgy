@@ -699,8 +699,12 @@ pub(crate) async fn cmd_channel_join(
         "joined_via": joined_via,
         "state_generation": session.state.generation,
     });
+    let group_check = session.group_check_json(&channel_id).await;
     let mut settled_plain_summary: Option<String> = None;
     if let Some(obj) = out.as_object_mut() {
+        if let Ok(group_check) = group_check {
+            obj.insert("group_check".into(), group_check);
+        }
         if pending_commits_deferred {
             obj.insert("pending_commits_deferred".into(), json!(true));
         }

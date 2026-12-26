@@ -304,7 +304,7 @@ pub struct SaveRecoveryOutcome {
 
 /// Format a capped metadata-only list (at most `cap` entries, appending `(+N more)` when cut).
 #[must_use]
-fn format_capped_metadata_list(items: &[String], cap: usize) -> String {
+pub(crate) fn format_capped_metadata_list(items: &[String], cap: usize) -> String {
     if items.len() <= cap {
         items.join(", ")
     } else {

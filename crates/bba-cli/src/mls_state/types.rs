@@ -1095,6 +1095,9 @@ pub struct GroupStatementsFileV1 {
     pub named_agents: BTreeMap<u64, KeyHash>,
     /// Set by a refused commit, and cleared only by a join that somebody ran by hand.
     pub stopped: Option<GroupStop>,
+    /// The epoch in which this device joined by itself. Until a device of the group owner or of an
+    /// admin commits or writes in that epoch or a later one, the group is not checked.
+    pub not_checked_since: Option<u64>,
     /// The agents that this device invited or approved and has not added yet.
     pub unfinished_adds: Vec<u64>,
 }
@@ -1135,6 +1138,8 @@ pub struct GroupStatementsRecord {
     pub named_agents: BTreeMap<u64, KeyHash>,
     /// See [`GroupStatementsFileV1::stopped`].
     pub stopped: Option<GroupStop>,
+    /// See [`GroupStatementsFileV1::not_checked_since`].
+    pub not_checked_since: Option<u64>,
     /// The agents that this device invited or approved and has not added yet.
     pub unfinished_adds: Vec<u64>,
 }
@@ -1151,6 +1156,7 @@ impl GroupStatementsFileV1 {
             next_check_at_ms: self.next_check_at_ms,
             named_agents: self.named_agents,
             stopped: self.stopped,
+            not_checked_since: self.not_checked_since,
             unfinished_adds: self.unfinished_adds,
         }
     }
@@ -1166,6 +1172,7 @@ impl GroupStatementsFileV1 {
             next_check_at_ms: self.next_check_at_ms,
             named_agents: self.named_agents.clone(),
             stopped: self.stopped,
+            not_checked_since: self.not_checked_since,
             unfinished_adds: self.unfinished_adds.clone(),
         }
     }

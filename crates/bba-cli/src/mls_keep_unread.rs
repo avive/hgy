@@ -452,6 +452,7 @@ impl MlsSession {
         let sent_by_this_device_uncached = RefCell::default();
         let past_generation_unreadable = RefCell::default();
         let unpinned = RefCell::default();
+        let opened = RefCell::default();
         let mut decrypted = vec![None; rows.len()];
         let (mut changed, mut deferred) = (false, BTreeSet::new());
         EpochRows {
@@ -475,6 +476,7 @@ impl MlsSession {
             sent_by_this_device_uncached: &sent_by_this_device_uncached,
             past_generation_unreadable: &past_generation_unreadable,
             unpinned: &unpinned,
+            opened: &opened,
         }
         .decrypt(
             &self.mls,
@@ -502,6 +504,8 @@ impl MlsSession {
         self.save_core_only(ctx.passphrase)?;
         self.save(ctx.passphrase)?;
         self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)?;
+        self.check_group_by_writers(ctx.passphrase, canon, &opened.take())
+            .await?;
         Ok(kept)
     }
 

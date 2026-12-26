@@ -1030,11 +1030,10 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
     let join_uw_v: Value = serde_json::from_slice(&join_uw.stdout)?;
     assert_eq!(join_uw_v["mls_epoch"], 5, "{join_uw_v}");
     let stderr_uw = String::from_utf8_lossy(&join_uw.stderr);
-    assert_eq!(stderr_uw.lines().count(), 1, "{stderr_uw}");
-    assert!(
-        stderr_uw.contains("could not record first join epoch"),
-        "{stderr_uw}"
-    );
+    let about_the_epoch = stderr_uw
+        .lines()
+        .filter(|line| line.contains("could not record first join epoch"));
+    assert_eq!(about_the_epoch.count(), 1, "{stderr_uw}");
     assert_eq!(
         fs::read(&target_uw)?,
         target_sentinel,
@@ -1122,11 +1121,10 @@ async fn join_epoch_recorded_write_once_across_rejoin_and_excluded_from_state_bu
     let join_lk_v: Value = serde_json::from_slice(&join_lk.stdout)?;
     assert_eq!(join_lk_v["mls_epoch"], 5, "{join_lk_v}");
     let stderr_lk = String::from_utf8_lossy(&join_lk.stderr);
-    assert_eq!(stderr_lk.lines().count(), 1, "{stderr_lk}");
-    assert!(
-        stderr_lk.contains("could not record first join epoch"),
-        "{stderr_lk}"
-    );
+    let about_the_epoch = stderr_lk
+        .lines()
+        .filter(|line| line.contains("could not record first join epoch"));
+    assert_eq!(about_the_epoch.count(), 1, "{stderr_lk}");
     assert!(
         !dir_lk.join("group-join-epochs.json").exists(),
         "held lock must prevent partial group-join-epochs.json write"

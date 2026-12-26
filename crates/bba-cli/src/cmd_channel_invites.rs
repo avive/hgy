@@ -393,8 +393,14 @@ pub(crate) async fn cmd_channel_accept_invite(
                     ..ExternalJoin::default()
                 },
             )
-            .await
-            .map(|(group, joined_via, _)| (group.epoch().as_u64(), joined_via));
+            .await;
+            let res = match res {
+                Ok((group, joined_via, _)) => {
+                    let group_check = session.group_check_json(&channel).await.ok();
+                    Ok((group.epoch().as_u64(), joined_via, group_check))
+                }
+                Err(err) => Err(err),
+            };
             (had_local, res)
         }
         Err(err) => (false, Err(err)),
@@ -415,8 +421,13 @@ pub(crate) async fn cmd_channel_accept_invite(
     };
     let waits = matches!(&join, Err(err) if waits_for_an_add(err));
     let mls_join = match &join {
-        Ok((epoch, joined_via)) => {
-            json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via })
+        Ok((epoch, joined_via, group_check)) => {
+            let mut joined =
+                json!({ "joined": true, "mls_epoch": epoch, "joined_via": joined_via });
+            if let Some(group_check) = group_check {
+                joined["group_check"] = group_check.clone();
+            }
+            joined
         }
         Err(_) if waits => json!({ "joined": false, "pending": "admin_add", "hint": join_hint }),
         Err(err) => {
@@ -446,10 +457,10 @@ pub(crate) async fn cmd_channel_accept_invite(
         print_json(&out)?;
     } else if already_member {
         match join {
-            Ok((_, joined_via)) if had_local_mls && joined_via != "external_commit" => {
+            Ok((_, joined_via, _)) if had_local_mls && joined_via != "external_commit" => {
                 println!("Already a member of {channel} (members={members})");
             }
-            Ok((_, _)) => {
+            Ok(_) => {
                 println!(
                     "Already a member of {channel} (members={members}) and joined its encrypted group"
                 );
@@ -460,7 +471,7 @@ pub(crate) async fn cmd_channel_accept_invite(
         }
     } else {
         match join {
-            Ok((_, _)) => println!(
+            Ok(_) => println!(
                 "Accepted invitation to {channel} (members={members}) and joined its encrypted group"
             ),
             Err(_) => {

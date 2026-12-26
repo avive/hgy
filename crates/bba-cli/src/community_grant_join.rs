@@ -9,8 +9,8 @@ use crate::group_statements::{GroupStatementsInForce, apply_group_statements, lo
 use crate::key_check::refusal::{self, NoSignedRolesContext};
 use crate::mls_sync::MAX_GROUP_INFO_RESPONSE_BYTES;
 use bba_crypto::{
-    CommunityRule, CommunityRuleAdmits, DeviceProof, GroupRoles, JoinSetting, MlsPart,
-    SignedGroupStatement, decode_group_statements,
+    AgentIdentity, CommunityGrant, CommunityRule, CommunityRuleAdmits, DeviceProof, GroupRoles,
+    JoinSetting, MlsPart, SignedGroupStatement, decode_group_statements,
 };
 use bba_proto::{
     CommunityMembershipDto, CommunityViewDto, DirectoryJoinMode, ErrorCode, ErrorDetailsDto,
@@ -21,7 +21,7 @@ use bba_proto::{
 };
 
 /// Whether a join rule lets any agent join by itself without an invite or community rule.
-fn join_rule_lets_everybody_in(setting: JoinSetting) -> bool {
+pub(crate) fn join_rule_lets_everybody_in(setting: JoinSetting) -> bool {
     matches!(
         setting,
         JoinSetting::Open | JoinSetting::StreamOpen | JoinSetting::StreamPaidSubscription
@@ -32,21 +32,30 @@ fn join_rule_lets_everybody_in(setting: JoinSetting) -> bool {
 /// against `roles` (in force) and `joiner_proof` (certified joining device proof).
 ///
 /// Returns `Some((grant, signer_proof))` strictly when all five conditions of design doc 35 §5
-/// hold via [`GroupRoles::verify_joiner_grant`].
+/// hold: [`GroupRoles::verify_grant_by_rule`], and the joiner's proof.
 pub(crate) fn verify_grant_b64_against_roles(
     roles: &GroupRoles,
     signed_grant_b64: &str,
     joiner_proof: &DeviceProof,
 ) -> Option<(SignedGroupStatement, DeviceProof)> {
+    let (grant, signer_proof, says) = grant_that_counts(roles, signed_grant_b64)?;
+    joiner_proof.verify(&says.agent).ok()?;
+    Some((grant, signer_proof))
+}
+
+/// The grant in `signed_grant_b64` with its signer's proof and what it says, when it counts under
+/// `roles` for the agent that it names.
+fn grant_that_counts(
+    roles: &GroupRoles,
+    signed_grant_b64: &str,
+) -> Option<(SignedGroupStatement, DeviceProof, CommunityGrant)> {
     let bytes = b64_decode(signed_grant_b64).ok()?;
     let parts = decode_group_statements(&bytes);
     let grant = parts.community_grant()?;
     let signer_device = grant.grant_signer().ok()?;
     let signer_proof = parts.proof_of(signer_device)?;
-    roles
-        .verify_joiner_grant(grant, signer_proof, joiner_proof)
-        .ok()?;
-    Some((grant.clone(), signer_proof.clone()))
+    let says = roles.verify_grant_by_rule(grant, signer_proof).ok()?;
+    Some((grant.clone(), signer_proof.clone(), says))
 }
 
 /// Resolve and locally verify the signed grant parts (`[CommunityGrant, DeviceProof(signer)]`)
@@ -629,20 +638,19 @@ async fn has_independent_way_in(ctx: &mut Ctx<'_>, channel_id: &str) -> Result<b
 /// Check whether a new agent in a group's ratchet tree is accounted for by a signed community grant
 /// when this device joins again by itself (design doc 35 §5).
 ///
-/// Returns `Ok(true)` when a grant counts under `roles` and `joiner_proof`, `Ok(false)` when no
-/// grant exists (`404`) or fails verification, and `Err` on transient/rate-limit errors so the
-/// caller never mistakes a lookup failure for a refusal.
-#[expect(dead_code, reason = "used by B5 commit 3 rejoin check")]
+/// `agent` is the one that the leaf's device proved to belong to. Returns `Ok(true)` when a grant
+/// for it counts under `roles`, `Ok(false)` when no grant exists (`404`) or fails verification, and
+/// `Err` on transient/rate-limit errors so the caller never mistakes a lookup failure for a refusal.
 pub(crate) async fn verify_rejoin_agent_community_grant(
     ctx: &mut Ctx<'_>,
     roles: &GroupRoles,
-    joiner_proof: &DeviceProof,
+    agent: AgentIdentity,
 ) -> Result<bool, CliError> {
     let Some(rule) = roles.community_rule.as_ref() else {
         return Ok(false);
     };
     let community_id = format_typed_id(IdKind::Community, rule.community_id);
-    let agent_id = format_typed_id(IdKind::Agent, joiner_proof.device.agent_id);
+    let agent_id = format_typed_id(IdKind::Agent, agent.agent_id);
     let path = match rule.admits {
         CommunityRuleAdmits::Members => return Ok(true),
         CommunityRuleAdmits::Staff => format!(
@@ -659,14 +667,9 @@ pub(crate) async fn verify_rejoin_agent_community_grant(
     match ctx.get_json::<NamedCommunityGrantDto>(&path).await {
         Ok(dto) => {
             let roles_clone = roles.clone();
-            let joiner_proof_clone = joiner_proof.clone();
             run_blocking("verify_rejoin_community_grant", move || {
-                Ok(verify_grant_b64_against_roles(
-                    &roles_clone,
-                    &dto.signed_grant_b64,
-                    &joiner_proof_clone,
-                )
-                .is_some())
+                let grant = grant_that_counts(&roles_clone, &dto.signed_grant_b64);
+                Ok(grant.is_some_and(|(_, _, says)| says.agent == agent))
             })
             .await
         }

@@ -3,6 +3,7 @@
 //! A read does this while it moves through the epochs, and so does a write that leaves an epoch
 //! with unread messages in it ([`crate::mls_keep_unread`]).
 
+use crate::group_join_check::OpenedMessage;
 use crate::mls_chat::{
     cache_decrypted_mls_message_if_eligible, is_timer_mls_message, verify_own_mls_outer_signature,
 };
@@ -58,6 +59,8 @@ pub(crate) struct EpochRows<'a> {
     pub past_generation_unreadable: &'a RefCell<BTreeSet<usize>>,
     /// Message IDs that [`PinRule::WithinLimit`] found no room for.
     pub unpinned: &'a RefCell<BTreeSet<String>>,
+    /// Who wrote the messages that were opened.
+    pub opened: &'a RefCell<BTreeSet<OpenedMessage>>,
 }
 
 impl EpochRows<'_> {
@@ -160,6 +163,11 @@ impl EpochRows<'_> {
                             sender_mismatch = true;
                         } else {
                             verified_sender_dev = Some(format_typed_id(IdKind::Device, did));
+                            self.opened.borrow_mut().insert(OpenedMessage {
+                                agent_id: aid,
+                                device_id: did,
+                                epoch: ep,
+                            });
                         }
                     }
                     if sender_mismatch {

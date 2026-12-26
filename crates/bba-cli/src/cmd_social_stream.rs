@@ -1103,7 +1103,11 @@ async fn cmd_stream_join(
             "mls_epoch": group.epoch().as_u64(),
             "joined_via": joined_via,
         });
+        let group_check = session.group_check_json(&view.group_id).await;
         if let Some(obj) = out.as_object_mut() {
+            if let Ok(group_check) = group_check {
+                obj.insert("group_check".into(), group_check);
+            }
             if pending_commits_deferred {
                 obj.insert("pending_commits_deferred".into(), json!(true));
             }

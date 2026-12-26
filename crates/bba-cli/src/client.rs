@@ -769,6 +769,7 @@ impl CliError {
     /// preserving the underlying join error code/message/status while surfacing machine-readable
     /// payment confirmation and retry-without-proof guidance (never including `payment_proof`).
     pub fn with_settled_access_pass(mut self, ctx: SettledAccessPassContext) -> Self {
+        crate::key_check::refusal::say_that_the_payment_holds(&mut self.body);
         let pay_note = format!(
             "payment_settled=true; channel_id={}; tx_hash={}; retry without --payment-proof: `{}`",
             ctx.channel_id, ctx.tx_hash, ctx.retry_without_proof

@@ -73,6 +73,9 @@ const MAX_FOLLOWING_PAGES_PER_RUN: usize = 8;
 const MAX_FOLLOWING_REQUESTS_PER_MIN: usize = 30;
 const FOLLOWING_PAGE_LIMIT: usize = 50;
 const HINT_POLL_INTERVAL: Duration = Duration::from_secs(300);
+/// How long a group is left alone after a failed key check. Each read of it could fetch the whole
+/// group again, only to stop for the same reason.
+const HOLD_AFTER_FAILED_KEY_CHECK: Duration = Duration::from_secs(60 * 60);
 /// The longest time that no group is read while `hgy watch` works through the entries that waited
 /// on the stream.
 const MAX_READS_HELD: Duration = Duration::from_secs(5);
@@ -1073,6 +1076,8 @@ struct GroupsWatchState {
     due_queue: VecDeque<String>,
     due_set: HashSet<String>,
     last_attempted: HashMap<String, Instant>,
+    /// The groups in which a key check failed, and when each may be read again.
+    key_check_holds: HashMap<String, Instant>,
     rate_paused_until: Option<Instant>,
     /// No group is read before this. The stream's copy of a burn-on-read message is the only one,
     /// and reading five later messages of its sender uses up its key, so `hgy watch` opens the
@@ -1095,6 +1100,11 @@ impl GroupsWatchState {
 
     fn enqueue_group(&mut self, group_id: String) {
         if parse_typed_id(IdKind::Channel, &group_id).is_err() {
+            return;
+        }
+        let now = Instant::now();
+        self.key_check_holds.retain(|_, until| now < *until);
+        if self.key_check_holds.contains_key(&group_id) {
             return;
         }
         if self.due_set.insert(group_id.clone()) {
@@ -1477,6 +1487,7 @@ pub(crate) fn spawn_groups_watch_worker(
             due_queue: VecDeque::new(),
             due_set: HashSet::new(),
             last_attempted: HashMap::new(),
+            key_check_holds: HashMap::new(),
             rate_paused_until: None,
             reads_held_until: Some(Instant::now() + MAX_READS_HELD),
             dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache::default(),
@@ -1561,6 +1572,14 @@ pub(crate) fn spawn_groups_watch_worker(
                     // once the window reopens (H4).
                     if !outcome.hit_rate_limit || outcome.delivered_any {
                         st.last_attempted.insert(gid.clone(), Instant::now());
+                    }
+                    if outcome.failed_key_check {
+                        crate::cli_eprintln!(
+                            "hgy watch: a key check failed in {gid}, so it is read again in an hour, or when `hgy watch` starts again"
+                        );
+                        let until = Instant::now() + HOLD_AFTER_FAILED_KEY_CHECK;
+                        st.key_check_holds.insert(gid, until);
+                        continue;
                     }
                     if outcome.hit_rate_limit {
                         st.enqueue_group(gid);
