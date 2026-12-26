@@ -805,7 +805,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some(
                         "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
                     ),
-                    "With --offline: the signing fingerprint that `hgy device certify` printed on the device.",
+                    "Sign for the device with this signing fingerprint, as `hgy device certify` printed it there. Uses the Root seed in this keystore (requires [devices] allow add in the owner hooks.toml floor), or with --offline the one on standard input.",
                 ),
                 flag(
                     "--hpke-fingerprint",
@@ -814,14 +814,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some(
                         "7d0c1e5fb2a84936c1d5e8f70a2b4c6d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d",
                     ),
-                    "With --offline: the HPKE fingerprint that `hgy device certify` printed on the device.",
+                    "The HPKE fingerprint that `hgy device certify` printed on that device.",
                 ),
                 flag(
                     "--hpke-suite",
                     Some("<xwing|mlkem1024>"),
                     false,
                     Some("xwing"),
-                    "With --offline: the HPKE suite that `hgy device certify` printed on the device.",
+                    "The HPKE suite that `hgy device certify` printed on that device.",
                 ),
             ],
             &[

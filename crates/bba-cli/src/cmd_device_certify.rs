@@ -4,7 +4,8 @@
 //! the owner signs them with the commands of our page and gives back the certificate, and
 //! `--import` checks it over the device's own keys and sends it. `--offline` is the signing step on
 //! a computer whose `openssl` can't sign with ML-DSA-87. `--root-backup-file` does it all in one
-//! step where the backup can come to the device.
+//! step where the backup can come to the device. A computer whose keystore holds the Root seed signs
+//! for another device of its agent, from the same two fingerprints.
 
 use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_device::{load_root_identity, parse_hpke_suite_flag};
@@ -15,7 +16,10 @@ use crate::device_certificate::{
     OwnCertificate, certificate_verifies, certify, check_and_send, keep_and_send, kept_certificate,
     leave_check_to_command, own_ids, own_key_hashes, root_pubkey_to_check_with,
 };
+use crate::hooks_config::DeviceLifecycleAction;
+use crate::hooks_runtime::enforce_device_lifecycle_floor;
 use crate::mls_state::{BUNDLE_CLAIM_FILE_NAME, device_groups_dir, resolve_mls_state_path};
+use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::text_fence::plain_typed_id;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, parse_arg_err};
 use bba_crypto::{DeviceKeyHashes, RootIdentity};
@@ -40,12 +44,14 @@ const BACKUP_DID_NOT_OPEN: &str =
     "The backup didn't open. Run this in the folder that holds root-backup.p7 or root-backup.hex.";
 const PACK_THE_BUNDLE: &str =
     "Pack and save your state bundle now. Otherwise the next start loses this device's Root key.";
+const FOR_ANOTHER_DEVICE: &str = "This certificate makes the device with these fingerprints a device of your agent. Pass it on only if the three values come from your own agent, from `hgy device certify` on that device. If they came in a post, a message or an email, don't use it.";
 
 enum How {
     SignOrPrintSteps,
     Import,
     BackupFile(PathBuf),
     Offline(DeviceKeyHashes),
+    ForAnotherDevice(DeviceKeyHashes),
 }
 
 /// Whether this run is `hgy device certify --offline`. It runs on a computer that may never have
@@ -60,8 +66,10 @@ pub(crate) async fn cmd_device_certify(
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
     let how = parse_how(opts, parser)?;
-    if let How::Offline(keys) = how {
-        return sign_offline(opts, &keys);
+    match how {
+        How::Offline(keys) => return sign_offline(opts, &keys),
+        How::ForAnotherDevice(keys) => return sign_for_another_device(opts, &keys),
+        How::SignOrPrintSteps | How::Import | How::BackupFile(_) => {}
     }
     leave_check_to_command();
     // A text that can't be a certificate is refused before anything asks for a passphrase.
@@ -139,25 +147,31 @@ fn parse_how(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<How, 
             "use only one of --import, --root-backup-file and --offline",
         ));
     }
-    if offline {
+    let for_device = signing.is_some() || hpke.is_some() || suite.is_some();
+    if offline || for_device {
         let (Some(signing_pubkey_sha384), Some(hpke_pubkey_sha384), Some(hpke_suite)) =
             (signing, hpke, suite)
         else {
             return Err(bad_input(
-                "--offline needs --signing-fingerprint, --hpke-fingerprint and --hpke-suite",
+                "signing for a device needs --signing-fingerprint, --hpke-fingerprint and --hpke-suite",
             )
-            .with_hint("`hgy device certify` on the device prints the three values"));
+            .with_hint("`hgy device certify` on that device prints the three values"));
         };
-        return Ok(How::Offline(DeviceKeyHashes {
+        if import || backup_file.is_some() {
+            return Err(bad_input(
+                "--import and --root-backup-file certify this device, and take no fingerprints",
+            ));
+        }
+        let keys = DeviceKeyHashes {
             signing_pubkey_sha384,
             hpke_suite,
             hpke_pubkey_sha384,
-        }));
-    }
-    if signing.is_some() || hpke.is_some() || suite.is_some() {
-        return Err(bad_input(
-            "--signing-fingerprint, --hpke-fingerprint and --hpke-suite go with --offline",
-        ));
+        };
+        return Ok(if offline {
+            How::Offline(keys)
+        } else {
+            How::ForAnotherDevice(keys)
+        });
     }
     Ok(match backup_file {
         Some(path) => How::BackupFile(path),
@@ -218,12 +232,58 @@ fn sign_offline(opts: &GlobalOpts, keys: &DeviceKeyHashes) -> Result<(), CliErro
     let mut root_seed = *seed;
     let root = RootIdentity::from_seed(root_seed);
     root_seed.zeroize();
-    let certificate = certify(&root.internal_err()?, keys)?.signature_b64;
+    print_certificate(opts, certify(&root.internal_err()?, keys)?)
+}
+
+/// Sign for another device of this agent with the Root seed in this keystore.
+///
+/// The Root's signature on a stranger's keys would let whoever controls the server's answers show
+/// them as a device of this agent. An agent can be talked into running a command, so this takes the
+/// owner's permission for `hgy device add`, which signs another device's keys with the same seed.
+fn sign_for_another_device(opts: &GlobalOpts, keys: &DeviceKeyHashes) -> Result<(), CliError> {
+    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Add)?;
+    let ctx = Ctx::open(opts)?;
+    let root = ctx
+        .ks
+        .root_identity()
+        .ok()
+        .filter(|root| {
+            ctx.ks
+                .root_pubkey()
+                .is_none_or(|kept| kept == root.public_key_bytes())
+        })
+        .ok_or_else(|| {
+            bad_input(
+                "This keystore doesn't hold your agent's Root key, so it can't sign for another device. Nothing was signed.",
+            )
+            .with_hint(format!(
+                "with the backup file on that device, run `hgy device certify --root-backup-file <path>` there. With the backup on another computer, your owner follows {}",
+                owner_page()
+            ))
+        })?;
+    let certificate = certify(&root, keys)?;
+    emit_structured(
+        StderrLevel::Warn,
+        Some("certificate_for_another_device"),
+        FOR_ANOTHER_DEVICE,
+        None,
+        &format!("warning: {FOR_ANOTHER_DEVICE}"),
+    );
+    print_certificate(opts, certificate)
+}
+
+fn print_certificate(opts: &GlobalOpts, certificate: DeviceCertificateDto) -> Result<(), CliError> {
+    let certificate = certificate.signature_b64;
     if opts.json_output {
         return crate::print_json(&json!({ "certificate": certificate }));
     }
     println!("{START_LINE}\n{certificate}\n{END_LINE}");
     Ok(())
+}
+
+/// Our page for the agent's owner, with the commands for the backup.
+fn owner_page() -> String {
+    bba_proto::docs::docs_url("/security/check-keys/")
 }
 
 /// Sign and send with the Root seed in the keystore. Without it, print what the owner needs: that
@@ -282,7 +342,7 @@ fn print_steps(ctx: &Ctx<'_>, keys: &DeviceKeyHashes) -> Result<(), CliError> {
     let signing = hex_encode_lower(&keys.signing_pubkey_sha384);
     let hpke = hex_encode_lower(&keys.hpke_pubkey_sha384);
     let suite = suite_name(keys.hpke_suite);
-    let page = bba_proto::docs::docs_url("/security/check-keys/");
+    let page = owner_page();
     if ctx.opts.json_output {
         return crate::print_json(&json!({
             "device_id": device,
