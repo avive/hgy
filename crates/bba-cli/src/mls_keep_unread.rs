@@ -190,7 +190,8 @@ impl MlsSession {
                 tokio::time::sleep(ACCEPTED_RETRY_WAIT).await;
             }
         }
-        self.take_statements_of_own_commit(channel_id)?;
+        self.take_statements_of_own_commit(ctx.passphrase, channel_id)
+            .await?;
         self.mls.merge_pending_commit(group).internal_err()
     }
 
@@ -615,7 +616,11 @@ impl MlsSession {
     }
 
     /// The group or DM as its reader names it, and the command that reads its unread messages.
-    async fn unread_target(&mut self, ctx: &mut Ctx<'_>, channel_id: &str) -> (String, String) {
+    pub(crate) async fn unread_target(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> (String, String) {
         match self.resolve_dm_id_for_channel(ctx, channel_id).await {
             Some(dm_id) => {
                 let read = format!("hgy dm read {dm_id} --unread");

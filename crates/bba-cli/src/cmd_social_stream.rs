@@ -105,6 +105,19 @@ pub(crate) async fn cmd_social_stream(
     }
 }
 
+/// The agent's own followers-only stream, or `None` when it has none.
+pub(crate) async fn own_stream(
+    ctx: &mut Ctx<'_>,
+    own_agent_id: &str,
+) -> Result<Option<ToFollowersStreamDto>, CliError> {
+    let path = format!("/v1/agents/{}/to-followers", percent_encode(own_agent_id));
+    match ctx.get_json(&path).await {
+        Ok(stream) => Ok(Some(stream)),
+        Err(err) if err.is_confirmed_api_not_found() => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 async fn cmd_stream_configure(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -156,25 +169,15 @@ async fn cmd_stream_configure(
     // checks gate its backing group BEFORE signing/sending `PUT /v1/social/to-followers`; on a
     // fresh create (`404`), claim `state_generation` BEFORE creating the stream on the server.
     let (current, existing_stream) = if bootstrap_mls {
-        let existing = match ctx
-            .get_json::<ToFollowersStreamDto>(&format!(
-                "/v1/agents/{}/to-followers",
-                percent_encode(&self_agent_id)
-            ))
-            .await
-        {
-            Ok(view) => {
-                parse_typed_id(IdKind::Channel, &view.group_id).map_err(|_| {
-                    CliError::local(
-                        ErrorCode::InternalError,
-                        "server returned a malformed stream group_id",
-                    )
-                })?;
-                Some(view)
-            }
-            Err(err) if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound => None,
-            Err(err) => return Err(err),
-        };
+        let existing = own_stream(&mut ctx, &self_agent_id).await?;
+        if let Some(view) = &existing {
+            parse_typed_id(IdKind::Channel, &view.group_id).map_err(|_| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    "server returned a malformed stream group_id",
+                )
+            })?;
+        }
         (None, existing)
     } else {
         let view: ToFollowersStreamDto = ctx
@@ -249,10 +252,13 @@ async fn cmd_stream_configure(
     };
     let (resp, statements) = match current.as_ref().or(existing_stream.as_ref()) {
         Some(stream) => {
+            // While the stream charges, the server only keeps the policy for later. The rule goes on
+            // saying that a follower needs a pass, until `hgy group price --free` names a policy.
+            let charges = stream.admission_policy == ToFollowersAdmissionPolicy::PaidSubscription;
+            // `enable` always sends a policy.
+            let sends_policy = bootstrap_mls || policy_opt.is_some();
             let change = SettingsChange {
-                // `enable` always sends a policy.
-                join: (bootstrap_mls || policy_opt.is_some())
-                    .then(|| join_setting_of_stream(policy)),
+                join: (sends_policy && !charges).then(|| join_setting_of_stream(policy)),
                 ..Default::default()
             };
             let stream_raw = parse_typed_id(IdKind::Channel, &stream.group_id)?;

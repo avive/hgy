@@ -165,14 +165,12 @@ impl MlsSession {
                     break;
                 }
                 if *commits_left == 0 {
-                    let pack = if self.is_bundle_managed()? {
-                        ", then pack the bundle"
-                    } else {
-                        ""
-                    };
+                    let has_unread = self.has_unread_group_messages(ctx, channel_id).await?;
+                    let bundle = self.bundle_standing(channel_id).await?;
                     crate::cli_eprintln!(
-                        "hgy mls: {}; remove it with `hgy group sync-mls {channel_id}`{pack}",
-                        why.still_hold_a_key(gone.len(), channel_id)
+                        "hgy mls: {}, and removing it takes a commit. {}",
+                        why.still_hold_a_key(gone.len(), channel_id),
+                        bundle.steps_to_commit(channel_id, has_unread)
                     );
                     return Ok(KeyRemovalEnd::LeftForLater);
                 }

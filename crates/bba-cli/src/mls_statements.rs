@@ -1,12 +1,13 @@
 //! A group's signed statements in a session: what this device holds, and what the GroupInfo that it
 //! makes carries.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_statement_signing::SignedStatements;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::mls_doc_rewrap::HookPassBreaker;
-use crate::mls_state::GroupStatementsRecord;
+use crate::mls_state::{GroupStatementsRecord, GroupStatementsStore};
 use crate::mls_sync::{
     CatchUpOptions, MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileMode,
 };
@@ -79,6 +80,15 @@ pub(crate) enum StatementsCommit {
     LeftForUnread,
 }
 
+/// Empty when there is no file for the group.
+fn record_in(
+    store: &GroupStatementsStore,
+    channel_id: &str,
+) -> Result<GroupStatementsRecord, CliError> {
+    let file = store.read(channel_id)?;
+    Ok(file.map(|file| file.into_record()).unwrap_or_default())
+}
+
 impl MlsSession {
     /// The newest statements of a group, for this device to sign the next ones: those that this
     /// device holds, that are in force at the server and that wait there, whichever has the highest
@@ -91,11 +101,11 @@ impl MlsSession {
         own: &AgentIdentity,
     ) -> Result<GroupStatementsInForce, CliError> {
         let shown = self.shown_statements(ctx, channel_id, shown_in).await?;
-        self.newest_of(channel_id, &shown, Some(own))
+        self.newest_of(channel_id, &shown, Some(own)).await
     }
 
     /// The same, from what the server has shown already.
-    pub(crate) fn newest_of(
+    pub(crate) async fn newest_of(
         &self,
         channel_id: &str,
         shown: &ShownStatements,
@@ -103,7 +113,7 @@ impl MlsSession {
     ) -> Result<GroupStatementsInForce, CliError> {
         let known_owner = own.filter(|own| own.agent_id == shown.owner_raw);
         let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
-        let held = self.statements_in_force(channel_id)?;
+        let held = self.statements_in_force(channel_id).await?;
         let newest = [&shown.in_force, &shown.waiting]
             .into_iter()
             .fold(held, |newest, shown| {
@@ -157,59 +167,74 @@ impl MlsSession {
         })
     }
 
-    /// Remember what this device signed and the server took, until a commit carries it.
-    pub(crate) fn note_signed(
+    /// Work with this device's statements files in a blocking worker: the files are read, decrypted,
+    /// checked and replaced there.
+    async fn in_statements_store<T: Send + 'static>(
         &self,
         channel_id: &str,
-        signed: &SignedStatements,
-    ) -> Result<(), CliError> {
-        let mut kept = self.statements_record(channel_id)?;
-        if let Some(roles) = &signed.roles {
-            kept.pending_local_roles_number = Some(roles.parsed.number);
-        }
-        if let Some(rule) = &signed.join_rule {
-            kept.pending_local_join_rule_number = Some(rule.parsed.number);
-        }
-        // The next command for the group commits it, without waiting for the hour.
-        kept.next_check_at_ms = 0;
-        self.write_statements_record(channel_id, &kept)
+        work: impl FnOnce(&GroupStatementsStore, &str) -> Result<T, CliError> + Send + 'static,
+    ) -> Result<T, CliError> {
+        let store = self.group_store.group_statements();
+        let channel_id = channel_id.to_owned();
+        run_blocking("group statements", move || work(&store, &channel_id)).await
     }
 
     /// What this device keeps about a group's statements. Empty when it has no file for the group.
-    pub(crate) fn statements_record(
+    pub(crate) async fn statements_record(
         &self,
         channel_id: &str,
     ) -> Result<GroupStatementsRecord, CliError> {
-        let file = self.group_store.group_statements().read(channel_id)?;
-        Ok(file.map(|file| file.into_record()).unwrap_or_default())
+        self.in_statements_store(channel_id, record_in).await
     }
 
-    fn write_statements_record(
-        &self,
+    async fn change_statements_record(
+        &mut self,
+        passphrase: &[u8],
         channel_id: &str,
-        next: &GroupStatementsRecord,
+        change: impl FnOnce(&mut GroupStatementsRecord) + Send + 'static,
     ) -> Result<(), CliError> {
-        self.group_store
-            .group_statements()
-            .write(channel_id, next)?;
-        Ok(())
+        self.ensure_store_key_on_disk(passphrase)?;
+        self.in_statements_store(channel_id, move |store, channel_id| {
+            let kept = record_in(store, channel_id)?;
+            let mut next = kept.clone();
+            change(&mut next);
+            if next != kept {
+                store.write(channel_id, &next)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Remember what this device signed and the server took, until a commit carries it.
+    pub(crate) async fn note_signed(
+        &mut self,
+        passphrase: &[u8],
+        channel_id: &str,
+        signed: &SignedStatements,
+    ) -> Result<(), CliError> {
+        let roles = signed.roles.as_ref().map(|roles| roles.parsed.number);
+        let join_rule = signed.join_rule.as_ref().map(|rule| rule.parsed.number);
+        self.change_statements_record(passphrase, channel_id, move |kept| {
+            kept.pending_local_roles_number = roles.or(kept.pending_local_roles_number);
+            kept.pending_local_join_rule_number = join_rule.or(kept.pending_local_join_rule_number);
+            // The next command for the group commits it, without waiting for the hour.
+            kept.next_check_at_ms = 0;
+        })
+        .await
     }
 
     /// When `hgy` looks at the group by itself again.
-    pub(crate) fn set_next_check(
-        &self,
+    pub(crate) async fn set_next_check(
+        &mut self,
+        passphrase: &[u8],
         channel_id: &str,
         next_check_at_ms: u64,
     ) -> Result<(), CliError> {
-        let kept = self.statements_record(channel_id)?;
-        if kept.next_check_at_ms == next_check_at_ms {
-            return Ok(());
-        }
-        let next = GroupStatementsRecord {
-            next_check_at_ms,
-            ..kept
-        };
-        self.write_statements_record(channel_id, &next)
+        self.change_statements_record(passphrase, channel_id, move |kept| {
+            kept.next_check_at_ms = next_check_at_ms;
+        })
+        .await
     }
 
     /// Bring the group to its newest epoch, unless a message is unread: a commit would make it
@@ -265,7 +290,7 @@ impl MlsSession {
         channel_id: &str,
         waiting: &MlsParts,
     ) -> Result<(), CliError> {
-        let newer = self.newer_than_in_force(channel_id, waiting)?;
+        let newer = self.newer_than_in_force(channel_id, waiting).await?;
         if newer.is_empty() {
             return Ok(());
         }
@@ -294,13 +319,13 @@ impl MlsSession {
     }
 
     /// The statements in `waiting` that would change what is in force, each with its signer's proof.
-    pub(crate) fn newer_than_in_force(
+    pub(crate) async fn newer_than_in_force(
         &self,
         channel_id: &str,
         waiting: &MlsParts,
     ) -> Result<Vec<MlsPart>, CliError> {
         let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
-        let held = self.statements_in_force(channel_id)?;
+        let held = self.statements_in_force(channel_id).await?;
         let judged = apply_group_statements(group_id, &held, None, waiting);
         let newer = SignedStatements {
             roles: judged.in_force.roles.filter(|_| judged.roles_updated),
@@ -314,30 +339,33 @@ impl MlsSession {
 
     /// The statements in force in a group, as this device took them from its commits. Empty in a
     /// group without statements.
-    pub(crate) fn statements_in_force(
+    pub(crate) async fn statements_in_force(
         &self,
         channel_id: &str,
     ) -> Result<GroupStatementsInForce, CliError> {
-        let Some(file) = self.group_store.group_statements().read(channel_id)? else {
-            return Ok(GroupStatementsInForce::default());
-        };
-        GroupStatementsInForce::decode_verified(
-            parse_typed_id(IdKind::Channel, channel_id)?,
-            None,
-            &file.statements_bytes,
-            file.last_accepted_join_rule_number,
-        )
-        .map_err(|err| CliError::local(ErrorCode::InvalidInput, err.to_string()))
+        self.in_statements_store(channel_id, |store, channel_id| {
+            let Some(file) = store.read(channel_id)? else {
+                return Ok(GroupStatementsInForce::default());
+            };
+            GroupStatementsInForce::decode_verified(
+                parse_typed_id(IdKind::Channel, channel_id)?,
+                None,
+                &file.statements_bytes,
+                file.last_accepted_join_rule_number,
+            )
+            .map_err(|err| CliError::local(ErrorCode::InvalidInput, err.to_string()))
+        })
+        .await
     }
 
     /// The statements in force once those that a commit or a GroupInfo carries are judged. One that
     /// doesn't count changes nothing. An older `hgy` carries none, so what this device holds stays.
-    pub(crate) fn statements_in_force_with(
+    pub(crate) async fn statements_in_force_with(
         &self,
         channel_id: &str,
         carried: &MlsParts,
     ) -> Result<GroupStatementsInForce, CliError> {
-        let held = self.statements_in_force(channel_id)?;
+        let held = self.statements_in_force(channel_id).await?;
         let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
         Ok(apply_group_statements(group_id, &held, None, carried).in_force)
     }
@@ -347,65 +375,72 @@ impl MlsSession {
     ///
     /// Call this before the group's own state is saved. Taking a statement twice changes nothing,
     /// and one that is lost comes back with no later commit.
-    pub(crate) fn keep_statements(
-        &self,
+    pub(crate) async fn keep_statements(
+        &mut self,
+        passphrase: &[u8],
         channel_id: &str,
         in_force: &GroupStatementsInForce,
     ) -> Result<(), CliError> {
-        let kept = self.statements_record(channel_id)?;
         let roles_number = in_force.roles.as_ref().map_or(0, |r| r.parsed.number);
         let rule_number = in_force.highest_join_rule_number();
-        let next = GroupStatementsRecord {
-            statements_bytes: in_force
-                .encode_for_storage()
-                .map_err(|err| CliError::local(ErrorCode::InternalError, err.to_string()))?,
-            last_accepted_join_rule_number: rule_number,
-            pending_local_roles_number: kept
+        let statements_bytes = in_force
+            .encode_for_storage()
+            .map_err(|err| CliError::local(ErrorCode::InternalError, err.to_string()))?;
+        self.change_statements_record(passphrase, channel_id, move |kept| {
+            kept.statements_bytes = statements_bytes;
+            kept.last_accepted_join_rule_number = rule_number;
+            kept.pending_local_roles_number = kept
                 .pending_local_roles_number
-                .filter(|signed| *signed > roles_number),
-            pending_local_join_rule_number: kept
+                .filter(|signed| *signed > roles_number);
+            kept.pending_local_join_rule_number = kept
                 .pending_local_join_rule_number
-                .filter(|signed| *signed > rule_number),
-            next_check_at_ms: kept.next_check_at_ms,
-        };
-        if next != kept {
-            self.write_statements_record(channel_id, &next)?;
-        }
-        Ok(())
+                .filter(|signed| *signed > rule_number);
+        })
+        .await
     }
 
     /// Take the statements that a commit carries, as [`Self::keep_statements`] keeps them.
-    pub(crate) fn take_statements(
-        &self,
+    pub(crate) async fn take_statements(
+        &mut self,
+        passphrase: &[u8],
         channel_id: &str,
         carried: &MlsParts,
     ) -> Result<(), CliError> {
         if carried.roles().is_none() && carried.join_rule().is_none() {
             return Ok(());
         }
-        let in_force = self.statements_in_force_with(channel_id, carried)?;
-        self.keep_statements(channel_id, &in_force)
+        let in_force = self.statements_in_force_with(channel_id, carried).await?;
+        self.keep_statements(passphrase, channel_id, &in_force)
+            .await
     }
 
     /// Take the statements of our own staged commit, which the server has accepted.
-    pub(crate) fn take_statements_of_own_commit(&self, channel_id: &str) -> Result<(), CliError> {
-        let Some(staged) = self.load_pending_commit_payload(channel_id) else {
+    pub(crate) async fn take_statements_of_own_commit(
+        &mut self,
+        passphrase: &[u8],
+        channel_id: &str,
+    ) -> Result<(), CliError> {
+        let Some(staged) = self.load_pending_commit_payload(channel_id).await else {
             return Ok(());
         };
-        let carried = inspect_mls_commit_message(&staged.commit_bytes)
-            .internal_err()?
-            .parts;
-        self.take_statements(channel_id, &carried)
+        let carried = run_blocking("read our own commit", move || {
+            let commit = inspect_mls_commit_message(&staged.commit_bytes).internal_err()?;
+            Ok(commit.parts)
+        })
+        .await?;
+        self.take_statements(passphrase, channel_id, &carried).await
     }
 
     /// What the GroupInfo of a commit carries, so that a joining device needs nothing else to check
     /// the group: the statements in force after the commit, which itself carries `signed_now`.
-    pub(crate) fn statements_for_group_info(
+    pub(crate) async fn statements_for_group_info(
         &self,
         channel_id: &str,
         signed_now: &[MlsPart],
     ) -> Result<Vec<MlsPart>, CliError> {
-        let in_force = self.statements_in_force_with(channel_id, &MlsParts(signed_now.to_vec()))?;
+        let in_force = self
+            .statements_in_force_with(channel_id, &MlsParts(signed_now.to_vec()))
+            .await?;
         Ok(in_force.group_info_parts())
     }
 }

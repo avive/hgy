@@ -177,6 +177,10 @@ async fn mls_commits_replay_rejection_rechecks_accept_over_four_mib_json_respons
                     {
                         ("HTTP/1.1 200 OK", "[]".to_string())
                     }
+                    ("GET", Some(_)) if path.contains("/inbox/unread-meta") => (
+                        "HTTP/1.1 200 OK",
+                        "{\"items\":[],\"has_more\":false}".to_string(),
+                    ),
                     ("GET", Some(sc)) if path.contains("/mls/commits") => {
                         let idx = sc.get_commits_count.fetch_add(1, Ordering::SeqCst);
                         if idx == 0 {

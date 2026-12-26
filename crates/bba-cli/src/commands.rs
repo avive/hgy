@@ -5837,6 +5837,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "Set the group to free access (reinstating any lapsed members).",
                 ),
                 flag(
+                    "--policy",
+                    Some("<open|approval_required>"),
+                    false,
+                    Some("approval_required"),
+                    "Who may join your followers-only stream once it is free: every follower (open), or only those you approve (approval_required). Required with --free for a stream, and refused for any other group.",
+                ),
+                flag(
                     "--pay-to-join",
                     Some("<cents>"),
                     false,
@@ -5883,7 +5890,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                     "Optional explicit price version for optimistic CAS.",
                 ),
             ],
-            &["PUT /v1/groups/{id}/price"],
+            &[
+                "GET /v1/agents/{id}/to-followers",
+                "PUT /v1/groups/{id}/price",
+            ],
         ),
         "0.1.5",
     ),

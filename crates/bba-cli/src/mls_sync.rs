@@ -247,6 +247,45 @@ pub(crate) enum PendingCommitReconcileMode {
     /// [`MlsSession::commit_remove_agents_with_breaker`], whichever command calls them: a commit
     /// whose answer was lost must be sent again. A read never sends a commit again.
     ReplayIfUndecided,
+    /// The same, but the commit stays staged while a message from another agent is unread. For what
+    /// `hgy` does for a group by itself, and for `hgy group sync-mls`.
+    ReplayUnlessUnread,
+}
+
+/// How a device keeps its state for one group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BundleStanding {
+    /// On its own disk.
+    NoBundle,
+    /// In a state bundle that has the group's epoch.
+    UpToDate,
+    /// In a state bundle, and the last commit in the group isn't in it yet. No other commit goes out
+    /// before the agent has packed and unpacked a new one.
+    NeedsNewBundle,
+}
+
+impl BundleStanding {
+    /// What the agent does so that a commit of the group goes out, as commands in the order in which
+    /// they work.
+    pub(crate) fn steps_to_commit(self, channel_id: &str, has_unread: bool) -> String {
+        let mut steps = Vec::new();
+        if has_unread {
+            steps.push(format!(
+                "read its messages with `hgy group read {channel_id} --unread`"
+            ));
+        }
+        if self == Self::NeedsNewBundle {
+            steps.push(
+                "pack a new state bundle with `hgy bundle pack --out <path>`, save it, and unpack it with `hgy bundle unpack --in <path>`"
+                    .to_owned(),
+            );
+        }
+        steps.push(format!("run `hgy group sync-mls {channel_id}`"));
+        if self != Self::NoBundle {
+            steps.push("pack and save the bundle again".to_owned());
+        }
+        format!("To send it, {}.", steps.join(", then "))
+    }
 }
 
 /// Options controlling how [`MlsSession::reconcile_pending_commit`] reconciles a staged
@@ -1578,6 +1617,15 @@ impl MlsSession {
         &self.keystore_path
     }
 
+    /// Save the state when it has never been saved. It holds the random key that seals the files
+    /// beside it: a file under a key that is on no disk could never be opened again.
+    pub(crate) fn ensure_store_key_on_disk(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+        if self.state.generation == 0 {
+            self.save_core_only(passphrase)?;
+        }
+        Ok(())
+    }
+
     /// Persist ONLY `mls-state.enc` core state (kept set `pending_undecrypted_messages`,
     /// `cached_messages`, and watermarks) WITHOUT touching per-group OpenMLS ratchet files
     /// (`<grp>.enc` / `<grp>.secrets.enc`). Used by Steps 1, 2, and 4 of doc 05 §4.3 so the
@@ -1817,6 +1865,36 @@ impl MlsSession {
         Ok(grp)
     }
 
+    /// Take a group into memory with its files read in a blocking worker, for work beside other tasks
+    /// of `hgy watch`. [`Self::load_channel_group`] finds it there. Nothing for a group that this
+    /// device doesn't have.
+    pub(crate) async fn load_channel_group_in_worker(
+        &mut self,
+        channel_id: &str,
+    ) -> Result<(), CliError> {
+        let canon = Self::canonical_channel_key(channel_id);
+        let entry = self.group_index.groups.get(&canon).cloned();
+        let Some(entry) = entry.filter(|entry| !entry.forgetting) else {
+            return Ok(());
+        };
+        if self.mls.has_loaded_group(&entry.group_id) {
+            return Ok(());
+        }
+        let store = self.group_store.for_reading();
+        let name = canon.clone();
+        let files =
+            run_blocking("read a group", move || Ok(store.read_group_files(&name)?)).await?;
+        let (_, reconciled) = self.group_store.insert_group_files(
+            &mut self.group_index,
+            &mut self.mls,
+            &canon,
+            &entry,
+            files,
+        )?;
+        self.group_index_dirty |= reconciled;
+        Ok(())
+    }
+
     /// Delete this device's keys, cached messages and cached Living Documents of a group it left.
     pub(crate) fn forget_group(
         &mut self,
@@ -1943,23 +2021,26 @@ impl MlsSession {
     }
 
     /// Best-effort read of a staged commit's persisted replay payload from `.pending.enc` (returning
-    /// `None` if absent, corrupt, or mismatched against `pending_commits[channel_id]`).
-    pub(crate) fn load_pending_commit_payload(
+    /// `None` if absent, corrupt, or mismatched against `pending_commits[channel_id]`). The file is
+    /// read and decrypted in a blocking worker.
+    pub(crate) async fn load_pending_commit_payload(
         &self,
         channel_id: &str,
     ) -> Option<PendingCommitReplayPayload> {
         let canon = Self::canonical_channel_key(channel_id);
-        let file = self
-            .group_store
-            .read_pending_commit(&canon)
-            .ok()
-            .flatten()?;
-        if let Some(header) = self.pending_commit_header(&canon)
-            && file.commit_sha384 != header.commit_sha384
-        {
-            return None;
-        }
-        Some(file.payload.clone())
+        let wanted = self
+            .pending_commit_header(&canon)
+            .map(|header| header.commit_sha384.clone());
+        let store = self.group_store.for_reading();
+        let file = run_blocking("read the staged commit", move || {
+            Ok(store.read_pending_commit(&canon)?)
+        })
+        .await
+        .ok()
+        .flatten()?;
+        wanted
+            .is_none_or(|wanted| file.commit_sha384 == wanted)
+            .then(|| file.payload.clone())
     }
 
     /// Persist a newly merged staged commit in exact crash-safe order: write `<grp>.enc` (`E+1`)
@@ -2021,6 +2102,34 @@ impl MlsSession {
     /// Return `true` iff this device is state-bundle-managed (`bundle-claim.enc` exists).
     pub fn is_bundle_managed(&self) -> Result<bool, CliError> {
         Ok(self.read_bundle_claim()?.is_some())
+    }
+
+    /// [`Self::is_bundle_managed`] with the file read in a blocking worker.
+    pub(crate) async fn has_state_bundle(&self) -> Result<bool, CliError> {
+        let store = self.group_store.for_reading();
+        run_blocking("read the bundle claim", move || {
+            Ok(store.read_bundle_claim()?.is_some())
+        })
+        .await
+    }
+
+    /// How this device keeps its state for a group, with the file read in a blocking worker.
+    pub(crate) async fn bundle_standing(
+        &self,
+        channel_id: &str,
+    ) -> Result<BundleStanding, CliError> {
+        let store = self.group_store.for_reading();
+        let canon = Self::canonical_channel_key(channel_id);
+        run_blocking("read the bundle claim", move || {
+            Ok(match store.read_bundle_claim()? {
+                None => BundleStanding::NoBundle,
+                Some(claim) if claim.unconfirmed_epoch_groups.contains(&canon) => {
+                    BundleStanding::NeedsNewBundle
+                }
+                Some(_) => BundleStanding::UpToDate,
+            })
+        })
+        .await
     }
 
     /// Centralized new-epoch durability hook for state-bundle-managed devices: record `channel_id`
@@ -3192,7 +3301,10 @@ impl MlsSession {
     ///   - Under [`PendingCommitReconcileMode::ObserveOnly`], leaves staged state intact without
     ///     replaying and returns `Ok(false)` so read-only / non-commit commands never replay stale
     ///     admin commits or fail on a paused commit endpoint.
-    ///   - Under [`PendingCommitReconcileMode::ReplayIfUndecided`], replays the persisted staged
+    ///   - Under [`PendingCommitReconcileMode::ReplayUnlessUnread`] it does the same while a message
+    ///     from another agent is unread.
+    ///   - Otherwise it claims the device's state generation when the device has a state bundle. Then
+    ///     it replays the persisted staged
     ///     commit via `POST /mls/commit` (re-signed fresh): `200 OK` merges; CAS `409` (`actual=`)
     ///     rechecks the commit log; any structured non-5xx refusal without `actual=` (excluding
     ///     `429`) rechecks the commit log and clears staged state when `target_epoch` remains
@@ -3563,11 +3675,24 @@ impl MlsSession {
                 // continue at the current epoch without advancing or mutating membership.
                 return Ok(false);
             }
+            None if options.mode == PendingCommitReconcileMode::ReplayUnlessUnread
+                && self.has_unread_group_messages(ctx, channel_id).await? =>
+            {
+                return Ok(false);
+            }
             None => {}
+        }
+        // A state bundle can be an older copy, and only the copy that holds the device's state
+        // generation may change a group. A refused claim is the error, and leaves the commit staged.
+        // Looking whether the server has the commit, above, needs no claim.
+        if self.is_bundle_managed()? {
+            let (_, next_read_cmd) = self.unread_target(ctx, channel_id).await;
+            self.claim_device_state_generation_for_write(ctx, Some(channel_id), &next_read_cmd)
+                .await?;
         }
 
         // `target_epoch` is still empty on the server (the original in-flight POST may still be
-        // executing or may have been lost before reaching the server). Under `ReplayIfUndecided`,
+        // executing or may have been lost before reaching the server). In the modes that replay,
         // replay the verified `.pending.enc` payload until `target_epoch` reaches a definitive
         // outcome.
         let replay_payload = verified_payload;
@@ -4569,8 +4694,11 @@ impl MlsSession {
                             &group,
                             ctx.passphrase,
                         )?;
-                        let in_force = self.statements_in_force_with(&w.group_id, &statements)?;
-                        self.keep_statements(&w.group_id, &in_force)?;
+                        let in_force = self
+                            .statements_in_force_with(&w.group_id, &statements)
+                            .await?;
+                        self.keep_statements(ctx.passphrase, &w.group_id, &in_force)
+                            .await?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(ctx.passphrase)?;
                         if !was_already_indexed {
@@ -5567,7 +5695,8 @@ impl MlsSession {
                 }
                 // Before anything of the new epoch is read or saved: its messages are judged by the
                 // statements of the commit that began it.
-                self.take_statements(channel_id, &carried)?;
+                self.take_statements(ctx.passphrase, channel_id, &carried)
+                    .await?;
                 // Apply staged outgoing-epoch pending re-wrap marks strictly AFTER the commit
                 // merged into the successor epoch so failed merges never leave current-epoch docs
                 // pinned.
@@ -5657,9 +5786,13 @@ impl MlsSession {
                 // Pre-fence `bundle-claim.enc` strictly BEFORE persisting the bootstrapped epoch
                 // to `<grp>.enc` so a failed sidecar write or crash in between can never leave an
                 // unmarked new epoch on disk.
-                let kept = self
-                    .mark_unconfirmed_epoch_if_bundle_managed(channel_id)
-                    .and_then(|_| self.keep_statements(channel_id, &first_statements));
+                let kept = match self.mark_unconfirmed_epoch_if_bundle_managed(channel_id) {
+                    Ok(_) => {
+                        self.keep_statements(ctx.passphrase, channel_id, &first_statements)
+                            .await
+                    }
+                    Err(err) => Err(err),
+                };
                 if let Err(err) = kept {
                     self.mls.remove_group_provider(&gid);
                     return Err(err);

@@ -173,8 +173,11 @@ impl SettingsStatements {
         shown_in: ShownIn,
         change: SettingsChange,
     ) -> Result<Self, CliError> {
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+        // The check of a new admin's keys opens that file while this session holds the state's lock.
+        session.ensure_remembered_keys_file(ctx.passphrase)?;
         Ok(Self {
-            session: MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?,
+            session,
             signer,
             channel_raw,
             channel_id: format_typed_id(IdKind::Channel, channel_raw),
@@ -269,6 +272,16 @@ impl SettingsStatements {
         if self.signed.parts().is_empty() {
             return None;
         }
+        if !self.session.is_in_group(&self.channel_id) {
+            // Nothing is kept here for a later commit: a join takes what waits on the server.
+            let group = &self.channel_id;
+            let sync = format!("hgy group sync-mls {group}");
+            let next = format!(
+                "This device is not in the encrypted group yet. `{sync}` lets it in and sends the change."
+            );
+            print_change_waits(group, &next);
+            return Some(sync);
+        }
         let committed = self.commit_signed(ctx).await;
         let group = &self.channel_id;
         let read = self.shown_in.read_command(group);
@@ -281,13 +294,11 @@ impl SettingsStatements {
                 read,
             ),
             Ok(None) => {
-                let sync = format!("hgy group sync-mls {group}");
-                (
-                    format!(
-                        "This device keeps its state in a state bundle. Run `{sync}`, then pack the bundle."
-                    ),
-                    sync,
-                )
+                let next = match self.session.bundle_standing(group).await {
+                    Ok(bundle) => bundle.steps_to_commit(group, false),
+                    Err(err) => err.body.message,
+                };
+                (next, format!("hgy group sync-mls {group}"))
             }
             Err(err) => (
                 format!(
@@ -309,7 +320,9 @@ impl SettingsStatements {
         ctx: &mut Ctx<'_>,
     ) -> Result<Option<StatementsCommit>, CliError> {
         let parts = MlsParts(self.newest.group_info_parts());
-        self.session.note_signed(&self.channel_id, &self.signed)?;
+        self.session
+            .note_signed(ctx.passphrase, &self.channel_id, &self.signed)
+            .await?;
         if self.session.is_bundle_managed()? {
             return Ok(None);
         }

@@ -18,7 +18,11 @@ use crate::client::{
 };
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_community::{normalize_community_target, now_unix_ms};
+use crate::cmd_social_stream::own_stream;
 use crate::ctx::Ctx;
+use crate::group_settings_statements::send_setting;
+use crate::group_statement_changes::{SettingsChange, join_setting_of_stream};
+use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
     extract_saved_quote_from_402, load_and_verify_quote_for_proof, remove_pay_quote,
     save_pay_quote, should_keep_pay_quote_on_error, signed_payment_on_quote,
@@ -29,7 +33,8 @@ use bba_proto::{
     AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind, AccessPriceDto,
     CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto, CommunityViewDto,
     ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
-    SetAccessPriceRequestDto, ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
+    SetAccessPriceRequestDto, ToFollowersAdmissionPolicy, b64_decode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::sanitize_pure_text;
 use http::Method;
@@ -104,7 +109,30 @@ async fn resolve_place_target_online(
     }
 }
 
-/// `hgy group|community price <grp_id|c/slug> (--free | --pay-to-join <cents> | --subscription <cents> --period-days <n>) [--asset USDC|USDC-BASE] [--grandfather | --notice-days <n>] [--expected-version <n>]`
+/// The policy that a followers-only stream has once it stops charging.
+fn parse_free_policy(raw: &str) -> Result<ToFollowersAdmissionPolicy, CliError> {
+    match raw {
+        "open" => Ok(ToFollowersAdmissionPolicy::Open),
+        "approval_required" => Ok(ToFollowersAdmissionPolicy::ApprovalRequired),
+        other => Err(bad_input(format!(
+            "invalid --policy `{other}` (use open|approval_required)"
+        ))),
+    }
+}
+
+/// While a stream charges, the server doesn't show its free policy. `hgy` signs who may join only
+/// from a command, so the command has to say it.
+fn free_stream_needs_a_policy(group_id: &str) -> CliError {
+    bad_input(format!(
+        "this group is your followers-only stream, so say who may join it once it is free. \
+         `hgy group price {group_id} --free --policy open` lets every follower join by itself. \
+         `hgy group price {group_id} --free --policy approval_required` makes each new follower ask, \
+         and you approve it. Ask your owner which one it should be. Nothing has changed yet"
+    ))
+    .with_hint("stream_policy_required")
+}
+
+/// `hgy group|community price <grp_id|c/slug> (--free [--policy <open|approval_required>] | --pay-to-join <cents> | --subscription <cents> --period-days <n>) [--asset USDC|USDC-BASE] [--grandfather | --notice-days <n>] [--expected-version <n>]`
 pub(crate) async fn cmd_access_price(
     place_kind: AccessPlaceKind,
     opts: &mut GlobalOpts,
@@ -121,11 +149,15 @@ pub(crate) async fn cmd_access_price(
     let mut grandfather = false;
     let mut notice_days: Option<u32> = None;
     let mut expected_version_override: Option<u64> = None;
+    let mut free_policy: Option<ToFollowersAdmissionPolicy> = None;
 
     while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
             Long("group") if place_kind == AccessPlaceKind::Group => {
                 set_channel_arg(&mut target, next_str(parser)?)?;
+            }
+            Long("policy") if place_kind == AccessPlaceKind::Group => {
+                free_policy = Some(parse_free_policy(&next_str(parser)?)?);
             }
             Long("free") => mode_free = true,
             Long("pay-to-join") => pay_to_join_cents = Some(next_parse(parser)?),
@@ -169,6 +201,11 @@ pub(crate) async fn cmd_access_price(
     if mode_count != 1 {
         return Err(bad_input(
             "specify exactly one of --free, --pay-to-join <cents>, or --subscription <cents>",
+        ));
+    }
+    if free_policy.is_some() && !mode_free {
+        return Err(bad_input(
+            "--policy goes only with --free: while a followers-only stream charges, a follower needs a pass",
         ));
     }
     if grandfather && notice_days.is_some() {
@@ -253,34 +290,40 @@ pub(crate) async fn cmd_access_price(
 
     let (target_id, target_raw, _) =
         resolve_place_target_online(place_kind, &raw_target, ctx.client()).await?;
-    // A followers-only stream charges by subscription only (`free` or `paid_subscription`);
-    // check the caller's stream BEFORE signing so `--pay-to-join` fails fast with no signature.
-    if place_kind == AccessPlaceKind::Group
-        && mode == GroupPayMode::PayToJoin
-        && let Ok(stream) = ctx
-            .get_json::<ToFollowersStreamDto>(&format!(
-                "/v1/agents/{}/to-followers",
-                percent_encode(&agent_id_str)
-            ))
-            .await
-        && parse_typed_id(IdKind::Channel, &stream.group_id).ok() == Some(target_raw)
-    {
-        let mut err = CliError::local(
-            ErrorCode::InvalidInput,
-            "a followers-only stream charges by subscription only; use --subscription <cents> --period-days <days> or --free",
-        );
-        err.body.hint = Some("stream_subscription_only".to_string());
-        return Err(err);
-    }
+    let is_own_stream = place_kind == AccessPlaceKind::Group
+        && own_stream(&mut ctx, &agent_id_str)
+            .await?
+            .is_some_and(|stream| {
+                parse_typed_id(IdKind::Channel, &stream.group_id).ok() == Some(target_raw)
+            });
+    // The join rule of a stream says who may join it now, so it changes together with the price.
+    let stream_policy = match (is_own_stream, mode) {
+        (true, GroupPayMode::PayToJoin) => {
+            return Err(bad_input(
+                "a followers-only stream charges by subscription only; use --subscription <cents> --period-days <days> or --free",
+            )
+            .with_hint("stream_subscription_only"));
+        }
+        (true, GroupPayMode::PaidSubscription) => {
+            Some(ToFollowersAdmissionPolicy::PaidSubscription)
+        }
+        (true, GroupPayMode::Free) => {
+            Some(free_policy.ok_or_else(|| free_stream_needs_a_policy(&target_id))?)
+        }
+        (false, _) if free_policy.is_some() => {
+            return Err(bad_input(format!(
+                "--policy is only for your followers-only stream; who may join a group is `hgy group update {target_id} --join-mode <mode>`"
+            )));
+        }
+        (false, _) => None,
+    };
     let path = format!(
         "/v1/{}/{}/price",
         route_collection(place_kind),
         percent_encode(&target_id)
     );
 
-    let send_once = |expected_version: u64,
-                     ks: &mut crate::keystore::LocalKeystoreState|
-     -> Result<SetAccessPriceRequestDto, CliError> {
+    let send_once = async |ctx: &mut Ctx<'_>, expected_version: u64, waiting: Option<String>| {
         let mut req = SetAccessPriceRequestDto {
             expected_version,
             mode,
@@ -289,10 +332,11 @@ pub(crate) async fn cmd_access_price(
             period_days,
             existing_members,
             notice_period_days: notice_days,
+            waiting_statements_b64: waiting,
             ..Default::default()
         };
         sign_request_with_device(
-            ks,
+            &ctx.ks,
             &mut req,
             &AccessPriceContext {
                 agent_id: agent_raw,
@@ -300,32 +344,36 @@ pub(crate) async fn cmd_access_price(
                 target_id: target_raw,
             },
         )?;
-        Ok(req)
+        ctx.put_json::<_, AccessPriceDto>(&path, &req).await
     };
-
-    let initial_version = expected_version_override.unwrap_or(0);
-    let req = send_once(initial_version, &mut ctx.ks)?;
-    let resp: AccessPriceDto = match ctx.put_json(&path, &req).await {
-        Ok(v) => v,
-        Err(err)
-            if expected_version_override.is_none()
-                && err.parsed_from_api_error
-                && err.body.code == ErrorCode::StaleVersion
-                && err.body.details.as_ref().and_then(|d| d.object.as_deref())
-                    == Some("access_price") =>
-        {
-            let cur_ver = err
-                .body
-                .details
-                .as_ref()
-                .and_then(|d| d.current_version.as_deref())
-                .and_then(|s| s.parse::<u64>().ok())
-                .ok_or(err)?;
-            let retry_req = send_once(cur_ver, &mut ctx.ks)?;
-            ctx.put_json(&path, &retry_req).await?
+    let send = async |ctx: &mut Ctx<'_>, waiting: Option<String>| {
+        let first = expected_version_override.unwrap_or(0);
+        match send_once(ctx, first, waiting.clone()).await {
+            Err(err)
+                if expected_version_override.is_none()
+                    && err.parsed_from_api_error
+                    && err.body.code == ErrorCode::StaleVersion
+                    && err.body.details.as_ref().and_then(|d| d.object.as_deref())
+                        == Some("access_price") =>
+            {
+                let current = err
+                    .body
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.current_version.as_deref())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or(err)?;
+                send_once(ctx, current, waiting).await
+            }
+            answer => answer,
         }
-        Err(err) => return Err(err),
     };
+    let change = SettingsChange {
+        join: stream_policy.map(join_setting_of_stream),
+        ..Default::default()
+    };
+    let (resp, statements) =
+        send_setting(&mut ctx, target_raw, ShownIn::OwnStream, change, send).await?;
 
     if opts.json_output {
         crate::print_json(&resp)?;
@@ -350,6 +398,9 @@ pub(crate) async fn cmd_access_price(
                 resp.asset
             ),
         }
+    }
+    if let Some(statements) = statements {
+        statements.commit(&mut ctx).await;
     }
     Ok(())
 }

@@ -402,6 +402,15 @@ pub struct SetAccessPriceRequestDto {
     /// omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_period_days: Option<u32>,
+    /// The new join rule of a followers-only stream whose price starts or stops, as the Base64 of one
+    /// `bba-group-statements-v1` list (since `0.1.21`), with the proof of the device that signed it.
+    /// While the stream charges the rule says `paid_subscription`. When it stops, the rule says
+    /// `open` or `approval_required`, and the server stores that as the stream's policy. The server
+    /// keeps the rule until the MLS commit that carries it. A rule whose number isn't above the
+    /// newest one gives `409`. Refused for any other group and for a community. This request's own
+    /// signature doesn't cover the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_statements_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -419,6 +428,7 @@ impl Default for SetAccessPriceRequestDto {
             period_days: None,
             existing_members: None,
             notice_period_days: None,
+            waiting_statements_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),

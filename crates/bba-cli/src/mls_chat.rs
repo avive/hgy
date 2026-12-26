@@ -1877,7 +1877,7 @@ impl DeferredMlsReadCommit {
         drain_recovered_ids: &[String],
         should_drain_recovered: bool,
     ) {
-        if let Ok(session) = MlsSession::open(opts, &self.ks, pass) {
+        if let Ok(session) = MlsSession::open_async(opts, &self.ks, pass).await {
             let handle = MlsReadCommitHandle {
                 session,
                 client: self.client,

@@ -6,7 +6,7 @@ use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::ctx::Ctx;
 use crate::group_add::{Added, GroupAdd};
-use crate::group_upkeep::Upkeep;
+use crate::group_upkeep::{Upkeep, print_commit_waits};
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -895,6 +895,20 @@ fn is_permanent_prior_channel_skip(err: &CliError) -> bool {
     }
 }
 
+/// What a sync does with a commit that this device made and got no answer for, where it may send it
+/// again.
+fn staged_commit_mode(
+    session: &MlsSession,
+    channel_id: &str,
+    skip_unread: bool,
+) -> PendingCommitReconcileMode {
+    if skip_unread || session.dm_of(channel_id).is_some() {
+        PendingCommitReconcileMode::ReplayIfUndecided
+    } else {
+        PendingCommitReconcileMode::ReplayUnlessUnread
+    }
+}
+
 pub(crate) async fn cmd_channel_sync_mls(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -974,12 +988,13 @@ pub(crate) async fn cmd_channel_sync_mls(
         } else {
             0
         };
+        let mode = staged_commit_mode(&session, chn, skip_unread);
         let replayed_pending = session
             .reconcile_pending_commit(
                 &mut ctx,
                 chn,
                 PendingCommitReconcileOptions {
-                    mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                    mode,
                     unread: if skip_unread {
                         UnreadOnLeave::GiveUp
                     } else {
@@ -1102,10 +1117,18 @@ pub(crate) async fn cmd_channel_sync_mls(
         let mut left_members = LeftMemberKeys::default();
         let mut skipped_capture_docs_all: std::collections::BTreeSet<String> =
             std::collections::BTreeSet::new();
+        // Each commit needs a new bundle. So a device with one sends its commit again only when its
+        // agent asks for that group.
+        let has_bundle = session.has_state_bundle().await?;
         for chn in known_channels {
             session.group_store.ensure_not_poisoned()?;
             let allow_external_commit =
                 !stopped_early && !paused_welcome_channels.contains_key(&chn);
+            let pending_commit = if has_bundle {
+                PendingCommitReconcileMode::ObserveOnly
+            } else {
+                staged_commit_mode(&session, &chn, skip_unread)
+            };
             let sync_res = if skip_unread {
                 let mut skip_breaker =
                     crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
@@ -1115,7 +1138,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                         &chn,
                         CatchUpOptions {
                             allow_external_commit,
-                            pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
+                            pending_commit,
                             unread: UnreadOnLeave::GiveUp,
                             breaker: Some(&mut skip_breaker),
                         },
@@ -1132,7 +1155,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                         &chn,
                         DeferUnreadOptions {
                             allow_external_commit,
-                            pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
+                            pending_commit,
                             ..DeferUnreadOptions::default()
                         },
                     )
@@ -1156,6 +1179,19 @@ pub(crate) async fn cmd_channel_sync_mls(
                                 &mut ctx, &chn,
                             )
                             .await;
+                    }
+                    // The upkeep says it for a group, and doesn't run for a DM or while unread
+                    // messages are given up.
+                    if pending_commit == PendingCommitReconcileMode::ObserveOnly
+                        && session.has_pending_commit(&chn)
+                        && (skip_unread || session.dm_of(&chn).is_some())
+                    {
+                        print_commit_waits(
+                            &chn,
+                            "A commit that this device has made",
+                            session.bundle_standing(&chn).await?,
+                            false,
+                        );
                     }
                     if !catch_up.deferred_for_unread && !skip_unread {
                         session

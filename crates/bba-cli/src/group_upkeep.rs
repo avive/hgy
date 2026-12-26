@@ -20,9 +20,11 @@ use crate::group_statement_changes::{
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::mls_left_members::{KeyRemovalEnd, LeftMemberKeys};
+use crate::mls_state::GroupStatementsRecord;
 use crate::mls_statements::{ShownIn, ShownStatements, StatementsCommit, print_change_waits};
 use crate::mls_sync::{
-    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, now_unix_ms,
+    BundleStanding, MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions,
+    now_unix_ms,
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{AgentIdentity, CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
@@ -92,10 +94,13 @@ fn warn(code: &'static str, line: &str) {
 }
 
 impl MlsSession {
-    /// Whether this device holds the keys of a group.
-    pub(crate) fn is_in_group(&mut self, channel_id: &str) -> bool {
-        self.load_channel_group(channel_id)
-            .is_ok_and(|group| group.is_some_and(|group| group.is_active()))
+    /// Whether this device holds the keys of a group. The list of its groups says it, so no group is
+    /// loaded for it.
+    pub(crate) fn is_in_group(&self, channel_id: &str) -> bool {
+        self.group_index
+            .groups
+            .get(&Self::canonical_channel_key(channel_id))
+            .is_some_and(|entry| entry.is_active && !entry.forgetting)
     }
 
     /// Do what waits for a group. Every failure is one line on stderr, and the command that calls
@@ -110,17 +115,27 @@ impl MlsSession {
         if !self.is_in_group(channel_id) || self.dm_of(channel_id).is_some() {
             return;
         }
-        let has_bundle = self.is_bundle_managed().unwrap_or(true);
+        // Before the hour has passed, and with nothing waiting, this one file is all that is read:
+        // `hgy watch` comes here after each page.
+        let kept = self.statements_record(channel_id).await.ok();
+        let is_asked = upkeep != Upkeep::WhenDue;
+        let has_staged_commit = self.has_pending_commit(channel_id);
+        let is_due_with = |staged| {
+            kept.as_ref()
+                .is_some_and(|kept| is_due(kept.next_check_at_ms, now_unix_ms(), staged))
+        };
+        let had_own_change = kept.as_ref().is_some_and(has_own_change_waiting);
+        if !is_asked && !had_own_change && !is_due_with(has_staged_commit) {
+            return;
+        }
+        let bundle = self.bundle_standing(channel_id).await;
+        let has_bundle = !matches!(bundle, Ok(BundleStanding::NoBundle));
         let mut commits_left = match (has_bundle, upkeep) {
             (false, _) => MAX_COMMITS,
             (true, Upkeep::AskedForThisGroup) => 1,
             (true, Upkeep::WhenDue | Upkeep::Now) => 0,
         };
-        let is_wanted = upkeep != Upkeep::WhenDue
-            || self.statements_record(channel_id).is_ok_and(|kept| {
-                let has_staged_commit = commits_left > 0 && self.has_pending_commit(channel_id);
-                is_due(kept.next_check_at_ms, now_unix_ms(), has_staged_commit)
-            });
+        let is_wanted = is_asked || is_due_with(has_staged_commit && commits_left > 0);
         let mut has_unread = false;
         if is_wanted {
             let ended = self
@@ -141,28 +156,29 @@ impl MlsSession {
                 RunEnd::Failed => now_unix_ms() + NEXT_RUN_AFTER_FAILURE_MS,
             };
             has_unread = ended == RunEnd::LeftForUnread;
-            if let Err(err) = self.set_next_check(channel_id, next_run_at_ms) {
+            if let Err(err) = self
+                .set_next_check(ctx.passphrase, channel_id, next_run_at_ms)
+                .await
+            {
                 crate::cli_eprintln!(
                     "warning: could not save when {channel_id} was looked at ({})",
                     err.body.message
                 );
             }
         }
-        let is_waiting = self.statements_record(channel_id).is_ok_and(|kept| {
-            kept.pending_local_roles_number.is_some()
-                || kept.pending_local_join_rule_number.is_some()
-        });
+        let kept = self.statements_record(channel_id).await;
+        let is_waiting = kept.is_ok_and(|kept| has_own_change_waiting(&kept))
+            || (has_unread && self.has_pending_commit(channel_id));
         if is_waiting {
-            let sends = match (has_bundle, has_unread) {
-                (true, true) => format!(
-                    "Read its messages first with `hgy group read {channel_id} --unread`. Then run `hgy group sync-mls {channel_id}`, and pack the bundle."
-                ),
-                (true, false) => {
-                    format!("Run `hgy group sync-mls {channel_id}`, then pack the bundle.")
+            // Read again: a commit of this run changes what comes next.
+            let next = match self.bundle_standing(channel_id).await {
+                Ok(BundleStanding::NoBundle) if !has_unread => {
+                    "hgy tries again after each command for this group.".to_owned()
                 }
-                (false, _) => "hgy tries again after each command for this group.".to_owned(),
+                Ok(bundle) => bundle.steps_to_commit(channel_id, has_unread),
+                Err(err) => err.body.message,
             };
-            print_change_waits(channel_id, &sends);
+            print_change_waits(channel_id, &next);
         }
     }
 
@@ -174,16 +190,16 @@ impl MlsSession {
         commits_left: &mut usize,
         report: &mut LeftMemberKeys,
     ) -> Result<RunEnd, CliError> {
+        // Everything after this finds the group in memory.
+        self.load_channel_group_in_worker(channel_id).await?;
         if self.has_pending_commit(channel_id) {
             if *commits_left == 0 {
-                print_commit_waits(channel_id, "A commit that this device has made");
+                self.print_commit_waits(ctx, channel_id, "A commit that this device has made")
+                    .await?;
                 return Ok(RunEnd::Finished);
             }
-            if self.has_unread_group_messages(ctx, channel_id).await? {
-                return Ok(RunEnd::LeftForUnread);
-            }
             let options = PendingCommitReconcileOptions {
-                mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                mode: PendingCommitReconcileMode::ReplayUnlessUnread,
                 ..PendingCommitReconcileOptions::default()
             };
             if self
@@ -191,6 +207,8 @@ impl MlsSession {
                 .await?
             {
                 *commits_left -= 1;
+            } else if self.has_pending_commit(channel_id) {
+                return Ok(RunEnd::LeftForUnread);
             }
         }
         let Some(group) = self.managed_group(ctx, channel_id).await? else {
@@ -215,7 +233,9 @@ impl MlsSession {
             let agent_id = self.self_agent_raw;
             AgentIdentity::of(agent_id, &root)
         });
-        let newest = self.newest_of(channel_id, &group.shown, own.as_ref())?;
+        let newest = self
+            .newest_of(channel_id, &group.shown, own.as_ref())
+            .await?;
         let waiting = MlsParts(newest.group_info_parts());
         if let Some(end) = self
             .commit_in_upkeep(ctx, &group, &waiting, upkeep, commits_left)
@@ -329,11 +349,16 @@ impl MlsSession {
         commits_left: &mut usize,
     ) -> Result<Option<RunEnd>, CliError> {
         let channel_id = &group.channel_id;
-        if self.newer_than_in_force(channel_id, parts)?.is_empty() {
+        if self
+            .newer_than_in_force(channel_id, parts)
+            .await?
+            .is_empty()
+        {
             return Ok(None);
         }
         if *commits_left == 0 {
-            print_commit_waits(channel_id, "A signed change");
+            self.print_commit_waits(ctx, channel_id, "A signed change")
+                .await?;
             return Ok(None);
         }
         // With a state bundle the group is at its newest epoch too, and only a read moves it on.
@@ -353,6 +378,37 @@ impl MlsSession {
         *commits_left -= 1;
         Ok(None)
     }
+
+    async fn print_commit_waits(
+        &self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        what: &str,
+    ) -> Result<(), CliError> {
+        let has_unread = self.has_unread_group_messages(ctx, channel_id).await?;
+        let bundle = self.bundle_standing(channel_id).await?;
+        print_commit_waits(channel_id, what, bundle, has_unread);
+        Ok(())
+    }
+}
+
+/// For a device with a state bundle: what waits for a commit, and the commands that make it.
+pub(crate) fn print_commit_waits(
+    channel_id: &str,
+    what: &str,
+    bundle: BundleStanding,
+    has_unread: bool,
+) {
+    let steps = bundle.steps_to_commit(channel_id, has_unread);
+    let line = format!(
+        "{what} of {channel_id} waits for a commit. This device keeps its state in a state bundle. {steps}"
+    );
+    warn("group_commit_waits", &line);
+}
+
+/// Whether a change that this device signed still waits for its commit.
+const fn has_own_change_waiting(kept: &GroupStatementsRecord) -> bool {
+    kept.pending_local_roles_number.is_some() || kept.pending_local_join_rule_number.is_some()
 }
 
 /// The statements that this device signs because the server has less than they say.
@@ -407,12 +463,4 @@ fn community_key_of(
     };
     let community = parse_typed_id(IdKind::Community, &key.community_id)?;
     Ok(Some((community, admits)))
-}
-
-/// For a device with a state bundle: what waits for a commit, and the command that makes it.
-fn print_commit_waits(channel_id: &str, what: &str) {
-    let line = format!(
-        "{what} of {channel_id} waits for a commit. This device keeps its state in a state bundle, so run `hgy group sync-mls {channel_id}`, then pack the bundle."
-    );
-    warn("group_commit_waits", &line);
 }

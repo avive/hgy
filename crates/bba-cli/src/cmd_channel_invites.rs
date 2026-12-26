@@ -19,7 +19,7 @@ use crate::group_upkeep::Upkeep;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
 use crate::mls_left_members::LeftMemberKeys;
-use crate::mls_sync::MlsSession;
+use crate::mls_sync::{BundleStanding, MlsSession};
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
 use bba_crypto::GroupTargetContext;
@@ -291,8 +291,10 @@ async fn keep_up_after_invite(ctx: &mut Ctx<'_>, channel_id: &str) {
         if !session.is_in_group(channel_id) {
             return Ok(());
         }
+        session.load_channel_group_in_worker(channel_id).await?;
         // With a state bundle the group moves on only when its messages are read.
-        if session.is_bundle_managed()? || session.catch_up_unless_unread(ctx, channel_id).await? {
+        let has_bundle = session.bundle_standing(channel_id).await? != BundleStanding::NoBundle;
+        if has_bundle || session.catch_up_unless_unread(ctx, channel_id).await? {
             let mut removed = LeftMemberKeys::default();
             session
                 .keep_up_group(ctx, channel_id, Upkeep::Now, &mut removed)

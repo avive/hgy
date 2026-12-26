@@ -947,7 +947,9 @@ impl MlsSession {
             {
                 return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
-            let in_force = self.statements_in_force_with(channel_id, &statements)?;
+            let in_force = self
+                .statements_in_force_with(channel_id, &statements)
+                .await?;
             let grant_parts = crate::community_grant_join::resolve_joiner_community_grant_parts(
                 ctx,
                 channel_id,
@@ -1055,7 +1057,8 @@ impl MlsSession {
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
-                    self.keep_statements(channel_id, &in_force)?;
+                    self.keep_statements(ctx.passphrase, channel_id, &in_force)
+                        .await?;
                     self.save(ctx.passphrase)?;
                     if !was_already_indexed {
                         self.record_first_join_epoch_best_effort(
@@ -1235,7 +1238,7 @@ impl MlsSession {
                 group,
                 &kp_refs,
                 Vec::new(),
-                self.statements_for_group_info(channel_id, &[])?,
+                self.statements_for_group_info(channel_id, &[]).await?,
             )
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
             if staged.per_target_welcomes.len() != pending_targets.len() {
@@ -1491,6 +1494,7 @@ impl MlsSession {
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_add_agents: Option<Vec<String>> = self
             .load_pending_commit_payload(channel_id)
+            .await
             .map(|p| p.add_agent_ids)
             .or_else(|| prior_promoted.as_ref().map(|p| p.add_agent_ids.clone()));
         let replayed_pending = self
@@ -2132,6 +2136,7 @@ impl MlsSession {
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_removed_agents: Option<Vec<String>> = self
             .load_pending_commit_payload(channel_id)
+            .await
             .map(|p| p.remove_agent_ids)
             .or_else(|| prior_promoted.as_ref().map(|p| p.remove_agent_ids.clone()));
         let replayed_pending = if bundle_managed {
@@ -2320,7 +2325,8 @@ impl MlsSession {
                 &mut group,
                 &targets,
                 statements.to_vec(),
-                self.statements_for_group_info(channel_id, statements)?,
+                self.statements_for_group_info(channel_id, statements)
+                    .await?,
             )
             .internal_err()?;
             // Persist the staged Remove commit + SHA-384 intent + isolated `.pending.enc` replay

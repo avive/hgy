@@ -334,6 +334,7 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
                                     period_days: None,
                                     existing_members: None,
                                     notice_period_days: None,
+                                    waiting_statements_b64: None,
                                     signed_at_ms: 0,
                                     client_nonce_b64: String::new(),
                                     signature_b64: String::new(),
@@ -528,8 +529,14 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
         "group price failed: {}",
         String::from_utf8_lossy(&out_price.stderr)
     );
-    let price_reqs = drain(&mut req_rx);
-    assert_eq!(price_reqs.len(), 2, "must auto-retry once on stale_version");
+    let puts = |reqs: Vec<(String, String, Vec<u8>)>| {
+        reqs.iter().filter(|(method, ..)| method == "PUT").count()
+    };
+    assert_eq!(
+        puts(drain(&mut req_rx)),
+        2,
+        "must auto-retry once on stale_version"
+    );
 
     // Explicit `--expected-version 0` must NOT retry (returns 409 STALE_VERSION -> exit code 5).
     let out_price_stale = run_hgy(
@@ -548,7 +555,7 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
     )
     .await?;
     assert_eq!(out_price_stale.status.code(), Some(5));
-    assert_eq!(drain(&mut req_rx).len(), 1);
+    assert_eq!(puts(drain(&mut req_rx)), 1);
 
     // 2. `--proof` with NO saved quote -> exits 2 with ZERO HTTP requests!
     let good_proof = make_eip3009_proof("0x01", pay_to, "5000000");

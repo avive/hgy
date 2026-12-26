@@ -646,7 +646,30 @@ pub struct MlsGroupStore {
     core_tx_poisoned: AtomicBool,
 }
 
+/// What a group's files hold, read and decrypted, before [`MlsGroupStore::insert_group_files`] takes
+/// it into memory.
+pub(crate) struct GroupFiles {
+    group_file: ChannelGroupStateFileV1,
+    overlay: ResolvedSecretsOverlay,
+}
+
 impl MlsGroupStore {
+    /// The same store for a blocking worker that only reads. It doesn't know whether a commit of this
+    /// session was left half written, so it must not write.
+    pub(crate) fn for_reading(&self) -> Self {
+        Self {
+            mls_state_path: self.mls_state_path.clone(),
+            groups_root: self.groups_root.clone(),
+            device_dir: self.device_dir.clone(),
+            agent_id: self.agent_id.clone(),
+            device_id: self.device_id.clone(),
+            trusted_origin: self.trusted_origin.clone(),
+            external_store_key: self.external_store_key.clone(),
+            key_fp: self.key_fp,
+            core_tx_poisoned: AtomicBool::new(false),
+        }
+    }
+
     /// Construct a device-scoped per-group store bound to `state`'s `external_store_key`.
     pub fn from_state(
         mls_state_path: &Path,
@@ -3167,7 +3190,13 @@ impl MlsGroupStore {
                 .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
             return Ok((grp, false));
         }
-        let group_file = match self.read_group_state_file_raw(&canon)? {
+        let files = self.read_group_files(&canon)?;
+        self.insert_group_files(index, mls, &canon, &entry, files)
+    }
+
+    /// Read and decrypt the files of a group that `index.enc` lists.
+    pub(crate) fn read_group_files(&self, canon: &str) -> Result<GroupFiles, MlsStateError> {
+        let group_file = match self.read_group_state_file_raw(canon)? {
             None => {
                 return Err(MlsStateError::new(
                     ErrorCode::InvalidInput,
@@ -3188,6 +3217,26 @@ impl MlsGroupStore {
             }
             Some(ContainerOpenOutcome::Ok(g)) => g,
         };
+        let overlay = self.resolve_secrets_overlay(canon, &group_file)?;
+        Ok(GroupFiles {
+            group_file,
+            overlay,
+        })
+    }
+
+    /// Check a group's files against its `entry` in `index.enc`, and take them into memory.
+    pub(crate) fn insert_group_files(
+        &self,
+        index: &mut ChannelGroupIndexFileV1,
+        mls: &mut MlsAgentClient,
+        canon: &str,
+        entry: &ChannelGroupIndexEntry,
+        files: GroupFiles,
+    ) -> Result<(Option<MlsGroup>, bool), MlsStateError> {
+        let GroupFiles {
+            group_file,
+            overlay: (effective_ratchet_gen, overlay, updated_at_ms),
+        } = files;
         if group_file.group.group_id != entry.group_id {
             return Err(MlsStateError::new(
                 ErrorCode::InvalidInput,
@@ -3197,8 +3246,6 @@ impl MlsGroupStore {
                 ),
             ));
         }
-        let (effective_ratchet_gen, overlay, updated_at_ms) =
-            self.resolve_secrets_overlay(&canon, &group_file)?;
         let disk_ver = (
             group_file.mls_epoch,
             group_file.state_generation,
@@ -3220,7 +3267,7 @@ impl MlsGroupStore {
         }
         let mut reconciled = false;
         if disk_ver > idx_ver || group_file.is_active != entry.is_active {
-            if let Some(slot) = index.groups.get_mut(&canon) {
+            if let Some(slot) = index.groups.get_mut(canon) {
                 slot.mls_epoch = group_file.mls_epoch;
                 slot.state_generation = group_file.state_generation;
                 slot.ratchet_generation = effective_ratchet_gen;
