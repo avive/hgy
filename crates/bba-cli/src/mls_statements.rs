@@ -10,10 +10,14 @@ use crate::mls_state::GroupStatementsRecord;
 use crate::mls_sync::{
     CatchUpOptions, MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileMode,
 };
+use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{
     AgentIdentity, MlsPart, MlsParts, decode_group_statements, inspect_mls_commit_message,
 };
-use bba_proto::{ErrorCode, GroupDto, IdKind, ToFollowersStreamDto, b64_decode, parse_typed_id};
+use bba_proto::{
+    ErrorCode, GroupDto, IdKind, ToFollowersAdmissionPolicy, ToFollowersStreamDto, b64_decode,
+    parse_typed_id,
+};
 
 /// Where the server shows a group's statements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +38,29 @@ impl ShownIn {
 }
 
 /// What the server shows of a group's statements. Nothing in it is checked yet.
-struct ShownStatements {
-    owner_agent_id: String,
-    in_force: MlsParts,
-    waiting: MlsParts,
+pub(crate) struct ShownStatements {
+    pub(crate) channel_raw: u64,
+    pub(crate) owner_raw: u64,
+    pub(crate) mls_epoch: u64,
+    /// Only for a followers-only stream.
+    pub(crate) stream_policy: Option<ToFollowersAdmissionPolicy>,
+    pub(crate) in_force: MlsParts,
+    pub(crate) waiting: MlsParts,
+}
+
+/// The line for a change that is saved and that no commit has brought to the members yet. `next`
+/// says what does it.
+pub(crate) fn print_change_waits(channel_id: &str, next: &str) {
+    let line = format!(
+        "The change to {channel_id} is saved, and has not reached the group's members yet. {next}"
+    );
+    emit_structured(
+        StderrLevel::Warn,
+        Some("change_not_in_group_yet"),
+        &line,
+        None,
+        &format!("warning: {line}"),
+    );
 }
 
 fn parts_in(field: Option<&str>) -> MlsParts {
@@ -68,30 +91,42 @@ impl MlsSession {
         own: &AgentIdentity,
     ) -> Result<GroupStatementsInForce, CliError> {
         let shown = self.shown_statements(ctx, channel_id, shown_in).await?;
-        let is_owner = parse_typed_id(IdKind::Agent, &shown.owner_agent_id)? == own.agent_id;
-        let known_owner = is_owner.then_some(own);
+        self.newest_of(channel_id, &shown, Some(own))
+    }
+
+    /// The same, from what the server has shown already.
+    pub(crate) fn newest_of(
+        &self,
+        channel_id: &str,
+        shown: &ShownStatements,
+        own: Option<&AgentIdentity>,
+    ) -> Result<GroupStatementsInForce, CliError> {
+        let known_owner = own.filter(|own| own.agent_id == shown.owner_raw);
         let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
         let held = self.statements_in_force(channel_id)?;
-        let newest = [shown.in_force, shown.waiting]
-            .iter()
+        let newest = [&shown.in_force, &shown.waiting]
+            .into_iter()
             .fold(held, |newest, shown| {
                 apply_group_statements(group_id, &newest, known_owner, shown).in_force
             });
         Ok(newest)
     }
 
-    async fn shown_statements(
+    pub(crate) async fn shown_statements(
         &self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         shown_in: ShownIn,
     ) -> Result<ShownStatements, CliError> {
-        let (owner_agent_id, in_force, waiting) = match shown_in {
+        let (channel, owner, mls_epoch, stream_policy, in_force, waiting) = match shown_in {
             ShownIn::Group => {
                 let path = format!("/v1/groups/{}?with=statements", percent_encode(channel_id));
                 let group: GroupDto = ctx.get_json(&path).await?;
                 (
+                    group.group_id,
                     group.owner_agent_id,
+                    group.mls_epoch,
+                    None,
                     group.statements_b64,
                     group.waiting_statements_b64,
                 )
@@ -103,14 +138,20 @@ impl MlsSession {
                 );
                 let stream: ToFollowersStreamDto = ctx.get_json(&path).await?;
                 (
+                    stream.group_id,
                     stream.owner_agent_id,
+                    stream.mls_epoch,
+                    Some(stream.admission_policy),
                     stream.statements_b64,
                     stream.waiting_statements_b64,
                 )
             }
         };
         Ok(ShownStatements {
-            owner_agent_id,
+            channel_raw: parse_typed_id(IdKind::Channel, &channel)?,
+            owner_raw: parse_typed_id(IdKind::Agent, &owner)?,
+            mls_epoch,
+            stream_policy,
             in_force: parts_in(in_force.as_deref()),
             waiting: parts_in(waiting.as_deref()),
         })
@@ -122,19 +163,53 @@ impl MlsSession {
         channel_id: &str,
         signed: &SignedStatements,
     ) -> Result<(), CliError> {
-        let store = self.group_store.group_statements();
-        let mut kept = store
-            .read(channel_id)?
-            .map(|file| file.into_record())
-            .unwrap_or_default();
+        let mut kept = self.statements_record(channel_id)?;
         if let Some(roles) = &signed.roles {
             kept.pending_local_roles_number = Some(roles.parsed.number);
         }
         if let Some(rule) = &signed.join_rule {
             kept.pending_local_join_rule_number = Some(rule.parsed.number);
         }
-        store.write(channel_id, &kept)?;
+        // The next command for the group commits it, without waiting for the hour.
+        kept.next_check_at_ms = 0;
+        self.write_statements_record(channel_id, &kept)
+    }
+
+    /// What this device keeps about a group's statements. Empty when it has no file for the group.
+    pub(crate) fn statements_record(
+        &self,
+        channel_id: &str,
+    ) -> Result<GroupStatementsRecord, CliError> {
+        let file = self.group_store.group_statements().read(channel_id)?;
+        Ok(file.map(|file| file.into_record()).unwrap_or_default())
+    }
+
+    fn write_statements_record(
+        &self,
+        channel_id: &str,
+        next: &GroupStatementsRecord,
+    ) -> Result<(), CliError> {
+        self.group_store
+            .group_statements()
+            .write(channel_id, next)?;
         Ok(())
+    }
+
+    /// When `hgy` looks at the group by itself again.
+    pub(crate) fn set_next_check(
+        &self,
+        channel_id: &str,
+        next_check_at_ms: u64,
+    ) -> Result<(), CliError> {
+        let kept = self.statements_record(channel_id)?;
+        if kept.next_check_at_ms == next_check_at_ms {
+            return Ok(());
+        }
+        let next = GroupStatementsRecord {
+            next_check_at_ms,
+            ..kept
+        };
+        self.write_statements_record(channel_id, &next)
     }
 
     /// Bring the group to its newest epoch, unless a message is unread: a commit would make it
@@ -170,10 +245,7 @@ impl MlsSession {
                 return Ok(StatementsCommit::LeftForUnread);
             }
             match self.commit_statements_once(ctx, channel_id, waiting).await {
-                Err(err)
-                    if err.body.code == ErrorCode::Conflict
-                        && !self.has_pending_commit(channel_id) =>
-                {
+                Err(err) if self.lost_to_another_commit(channel_id, &err) => {
                     lost_to = Some(err);
                 }
                 Err(err) => return Err(err),
@@ -187,7 +259,7 @@ impl MlsSession {
 
     /// The same for a group that is at its newest epoch with nothing unread. A `409` says that
     /// another commit came first.
-    async fn commit_statements_once(
+    pub(crate) async fn commit_statements_once(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
@@ -197,6 +269,7 @@ impl MlsSession {
         if newer.is_empty() {
             return Ok(());
         }
+        self.prepare_bundle_for_commit(ctx, channel_id).await?;
         let committed = self
             .commit_remove_agents_with_breaker(
                 ctx,
@@ -221,7 +294,7 @@ impl MlsSession {
     }
 
     /// The statements in `waiting` that would change what is in force, each with its signer's proof.
-    fn newer_than_in_force(
+    pub(crate) fn newer_than_in_force(
         &self,
         channel_id: &str,
         waiting: &MlsParts,
@@ -279,11 +352,7 @@ impl MlsSession {
         channel_id: &str,
         in_force: &GroupStatementsInForce,
     ) -> Result<(), CliError> {
-        let store = self.group_store.group_statements();
-        let kept = store
-            .read(channel_id)?
-            .map(|file| file.into_record())
-            .unwrap_or_default();
+        let kept = self.statements_record(channel_id)?;
         let roles_number = in_force.roles.as_ref().map_or(0, |r| r.parsed.number);
         let rule_number = in_force.highest_join_rule_number();
         let next = GroupStatementsRecord {
@@ -300,7 +369,7 @@ impl MlsSession {
             next_check_at_ms: kept.next_check_at_ms,
         };
         if next != kept {
-            store.write(channel_id, &next)?;
+            self.write_statements_record(channel_id, &next)?;
         }
         Ok(())
     }

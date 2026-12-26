@@ -362,6 +362,7 @@ impl GroupAttempt<'_> {
         if !keep.is_empty() {
             commit.keep_out_of_step4(&keep);
         }
+        commit.keep_up_group();
         commit
             .finish(&self.cfg.opts, &self.cfg.pass, is_complete, &[], false)
             .await;

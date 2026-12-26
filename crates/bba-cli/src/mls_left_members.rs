@@ -15,8 +15,6 @@ use bba_proto::{
 
 /// Agents removed by one commit, and the page size of a list.
 const LEFT_MEMBERS_PAGE: usize = 200;
-/// A group holds at most 2,000 devices, so ten full pages cover every agent that can be listed.
-const MAX_LEFT_MEMBER_COMMITS: usize = 10;
 /// List pages read to find the next agents, as the server may return an empty page with a cursor.
 const MAX_LEFT_MEMBER_PAGES: usize = 10;
 
@@ -62,8 +60,8 @@ pub(crate) enum KeyRemovalEnd {
     /// Nothing is left to remove. Also when the caller is neither the group owner nor an admin, and
     /// while a commit of this device waits for its answer: then nothing was looked up.
     Done,
-    /// Keys are left: messages have to be read first, this device uses state bundles, or one run has
-    /// made as many commits as it may.
+    /// Keys are left: messages have to be read first, another commit came first, or one run has made
+    /// as many commits as it may.
     LeftForLater,
     /// A request or a commit failed. It was reported on stderr.
     Failed,
@@ -109,13 +107,22 @@ impl MlsSession {
     /// Remove the keys of agents that are no longer in `channel_id`, when the caller is its owner or
     /// an admin. The caller has just synced the group. A failure is reported on stderr and never
     /// fails the command: the agents are already cut off, and the next run tries again.
+    ///
+    /// Each commit takes one from `commits_left`. At 0 what is left is only named. With `catch_up`,
+    /// a commit that lost to another one is made again on top of it. Without, that is left for the
+    /// command that reads the group next.
     pub(crate) async fn sync_left_member_keys(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         report: &mut LeftMemberKeys,
+        commits_left: &mut usize,
+        catch_up: bool,
     ) -> KeyRemovalEnd {
-        let end = match self.remove_left_member_keys(ctx, channel_id, report).await {
+        let removed = self
+            .remove_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
+            .await;
+        let end = match removed {
             Ok(end) => end,
             Err(err) => {
                 crate::cli_eprintln!(
@@ -139,6 +146,8 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         report: &mut LeftMemberKeys,
+        commits_left: &mut usize,
+        catch_up: bool,
     ) -> Result<KeyRemovalEnd, CliError> {
         let holds_other_devices = self
             .load_channel_group(channel_id)?
@@ -146,9 +155,6 @@ impl MlsSession {
         if !holds_other_devices || self.has_pending_commit(channel_id) {
             return Ok(KeyRemovalEnd::Done);
         }
-        let bundle_managed = self.is_bundle_managed()?;
-        let mut end = KeyRemovalEnd::Done;
-        let mut commits = 0usize;
         let mut conflicts = 0usize;
         for why in WhyGone::ALL {
             loop {
@@ -158,21 +164,17 @@ impl MlsSession {
                 if gone.is_empty() {
                     break;
                 }
-                if commits >= MAX_LEFT_MEMBER_COMMITS {
-                    return Ok(KeyRemovalEnd::LeftForLater);
-                }
-                if bundle_managed {
+                if *commits_left == 0 {
+                    let pack = if self.is_bundle_managed()? {
+                        ", then pack the bundle"
+                    } else {
+                        ""
+                    };
                     crate::cli_eprintln!(
-                        "hgy mls: {}; this device uses state bundles, so remove them with `hgy group remove-member {channel_id} --agent <agt_id> --expired-only` ({})",
-                        why.still_hold_a_key(gone.len(), channel_id),
-                        gone.iter()
-                            .take(5)
-                            .map(|(_, id)| id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        "hgy mls: {}; remove it with `hgy group sync-mls {channel_id}`{pack}",
+                        why.still_hold_a_key(gone.len(), channel_id)
                     );
-                    end = KeyRemovalEnd::LeftForLater;
-                    break;
+                    return Ok(KeyRemovalEnd::LeftForLater);
                 }
                 if self.has_unread_group_messages(ctx, channel_id).await? {
                     crate::cli_eprintln!(
@@ -181,6 +183,7 @@ impl MlsSession {
                     );
                     return Ok(KeyRemovalEnd::LeftForLater);
                 }
+                self.prepare_bundle_for_commit(ctx, channel_id).await?;
                 let (ids, names): (Vec<u64>, Vec<String>) = gone.into_iter().unzip();
                 let mut hook_breaker = HookPassBreaker::new();
                 match self
@@ -198,7 +201,7 @@ impl MlsSession {
                     .await
                 {
                     Ok(outcome) => {
-                        commits += 1;
+                        *commits_left -= 1;
                         report.add_removed(why, ids.len());
                         if let Some(err) = outcome.rewrap_error {
                             crate::cli_eprintln!(
@@ -211,10 +214,12 @@ impl MlsSession {
                     // Another admin moved the group on, or a listed agent is back. Read the commits
                     // and the list again before anything else is staged.
                     Err(err)
-                        if err.body.code == ErrorCode::Conflict
-                            && conflicts < MAX_MLS_CONFLICT_RETRIES
-                            && !self.has_pending_commit(channel_id) =>
+                        if conflicts < MAX_MLS_CONFLICT_RETRIES
+                            && self.lost_to_another_commit(channel_id, &err) =>
                     {
+                        if !catch_up {
+                            return Ok(KeyRemovalEnd::LeftForLater);
+                        }
                         conflicts += 1;
                         let synced = self
                             .sync_channel_commits_defer_unread(
@@ -234,7 +239,7 @@ impl MlsSession {
                 }
             }
         }
-        Ok(end)
+        Ok(KeyRemovalEnd::Done)
     }
 
     /// Whether moving `channel_id` to a new epoch would lose a message from another agent that this

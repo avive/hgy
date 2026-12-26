@@ -90,6 +90,7 @@ mod group_settings_statements;
 pub mod group_statement_changes;
 mod group_statement_signing;
 pub mod group_statements;
+pub mod group_upkeep;
 mod help;
 pub mod hooks_config;
 pub mod hooks_path_guard;

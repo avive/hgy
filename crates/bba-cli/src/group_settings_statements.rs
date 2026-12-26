@@ -15,9 +15,8 @@ use crate::group_statement_changes::SettingsChange;
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::key_check::recipients::{check_agent, show_code_once};
-use crate::mls_statements::{ShownIn, StatementsCommit};
+use crate::mls_statements::{ShownIn, StatementsCommit, print_change_waits};
 use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession};
-use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{AgentIdentity, MlsParts, encode_group_statements};
 use bba_proto::{ErrorCode, IdKind, WIRE_RIGHT_MANAGE_SPACES, b64_encode, format_typed_id};
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -96,7 +95,7 @@ impl SettingsStatements {
     }
 
     /// The field `waiting_statements_b64` of the next request. `None` when no statement changes, and
-    /// in a group that has none: its first ones come from the group owner's next read.
+    /// in a group that has none in force.
     async fn sign(&mut self, ctx: &mut Ctx<'_>) -> Result<Option<String>, CliError> {
         let newest = self
             .session
@@ -197,16 +196,7 @@ impl SettingsStatements {
                 )
             }
         };
-        let line = format!(
-            "The change to {group} is saved, and has not reached the group's members yet. {next}"
-        );
-        emit_structured(
-            StderrLevel::Warn,
-            Some("change_not_in_group_yet"),
-            &line,
-            None,
-            &format!("warning: {line}"),
-        );
+        print_change_waits(group, &next);
     }
 
     /// `None` on a device that packs its state into a bundle after each commit: there only a command

@@ -25,17 +25,18 @@ use bba_crypto::{
 };
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto,
-    DmListResponseDto, DmStatus, DmViewDto, DocKind, EncryptedGroupMessageViewDto, ErrorCode,
-    ExportGroupMembershipDto, ExportSection, GroundingKind, GroupAdminRightsResponseDto, GroupDto,
-    GroupInfoViewDto, GroupJoinRequestViewDto, GroupJoinRequestsResponseDto,
-    GroupMemberKeysPageDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto,
-    PendingGroupInviteDto, PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1,
-    PersonalMutesStateV1, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
-    PublicDeviceKeyDto, PublicRefDto, PutGroupInfoRequestDto, ReadTier, ReplyPolicy,
-    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto,
-    SendEncryptedGroupMsgDto, SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto,
-    UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
-    encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
+    DirectoryJoinMode, DmListResponseDto, DmStatus, DmViewDto, DocKind,
+    EncryptedGroupMessageViewDto, ErrorCode, ExportGroupMembershipDto, ExportSection,
+    GroundingKind, GroupAccessDto, GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto,
+    GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
+    LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto, PendingGroupInviteDto,
+    PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1, PersonalMutesStateV1,
+    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicDeviceKeyDto,
+    PublicRefDto, PutGroupInfoRequestDto, ReadTier, ReplyPolicy, ReputationBreakdownDto,
+    ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
+    SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto, UnreadMetaPageDto,
+    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2,
+    format_typed_id, parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
@@ -1114,6 +1115,25 @@ fn dispatch_json(
             let resp = GroupAdminRightsResponseDto {
                 group_id: gid.to_string(),
                 admin_rights: Vec::new(),
+            };
+            (
+                "200 OK",
+                Vec::new(),
+                serde_json::to_string(&resp).unwrap_or_default(),
+            )
+        }
+        ("GET", p) if p.starts_with("/v1/groups/") && p.ends_with("/access") => {
+            let gid = p
+                .trim_start_matches("/v1/groups/")
+                .trim_end_matches("/access");
+            let resp = GroupAccessDto {
+                group_id: gid.to_string(),
+                community_id: None,
+                version: 0,
+                join_mode: DirectoryJoinMode::InviteOnly,
+                key: None,
+                key_generation: 0,
+                admins_only_send: false,
             };
             (
                 "200 OK",

@@ -1,5 +1,6 @@
 mod a_device_key_counts_by_its_certificate_or_the_first_look;
 mod a_failed_directory_sync_is_one_warning;
+mod a_group_is_looked_at_once_an_hour;
 mod a_muted_post_is_logged_when_the_next_post_has_to_wait;
 mod a_remembered_dm_keeps_its_agent_and_its_group;
 mod a_removed_file_of_remembered_keys_is_not_filled_from_the_groups;

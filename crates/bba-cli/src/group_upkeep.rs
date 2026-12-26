@@ -1,0 +1,418 @@
+//! What `hgy` does by itself for a group, on a device of its group owner or of an admin:
+//!
+//! 1. It settles a commit that this device staged and got no answer for.
+//! 2. It commits signed statements that wait on the server.
+//! 3. It removes the keys of agents that are no longer in the group.
+//! 4. It takes out of the statements what the server no longer has, such as an admin that left. It
+//!    never signs a right because the server lists it.
+//!
+//! It runs at the end of a command that left the group at its newest epoch, and does nothing while a
+//! message is unread, as a commit would make it unreadable. It never changes the result of that
+//! command. A device that packs its state into a bundle commits only when its agent asks for that
+//! group, because the bundle has to be packed and unpacked before the next commit.
+
+use crate::client::{CliError, percent_encode};
+use crate::ctx::Ctx;
+use crate::group_statement_changes::{
+    ServerSettings, join_rule_without_lost_openness, join_setting_of_group, join_setting_of_stream,
+    loses_its_signer, roles_without_lost_rights,
+};
+use crate::group_statement_signing::{SignedStatements, StatementSigner};
+use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
+use crate::mls_left_members::{KeyRemovalEnd, LeftMemberKeys};
+use crate::mls_statements::{ShownIn, ShownStatements, StatementsCommit, print_change_waits};
+use crate::mls_sync::{
+    MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, now_unix_ms,
+};
+use crate::stderr_out::{StderrLevel, emit_structured};
+use bba_crypto::{AgentIdentity, CommunityRuleAdmits, GroupJoinRule, GroupRoles, MlsParts};
+use bba_proto::{
+    ErrorCode, GroupAccessDto, GroupAdminRightsResponseDto, GroupKeyKind, IdKind,
+    WIRE_RIGHT_MANAGE_SPACES, parse_rights_wire, parse_typed_id,
+};
+use std::collections::BTreeMap;
+
+/// The commits of one run.
+const MAX_COMMITS: usize = 10;
+/// How long a group isn't looked at again after a run that finished.
+const NEXT_RUN_AFTER_MS: u64 = 60 * 60 * 1_000;
+/// The same after a run that failed.
+const NEXT_RUN_AFTER_FAILURE_MS: u64 = 5 * 60 * 1_000;
+
+/// Which command asks for the upkeep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Upkeep {
+    /// A read or a send. The group is looked at when it is due.
+    WhenDue,
+    /// An invite, and `hgy group sync-mls` for all groups.
+    Now,
+    /// `hgy group sync-mls <grp_id>`. The one command after which a device with a state bundle makes
+    /// a commit.
+    AskedForThisGroup,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunEnd {
+    Finished,
+    /// Messages have to be read first.
+    LeftForUnread,
+    /// Another commit came first. The next command goes on.
+    LeftForNextCommand,
+    /// It was reported on stderr.
+    Failed,
+}
+
+/// A group that this device's agent owns or is an admin of, as the server shows it.
+struct ManagedGroup {
+    channel_id: String,
+    channel_raw: u64,
+    shown: ShownStatements,
+    settings: ServerSettings,
+}
+
+/// Whether the group is looked at now. `next_run_at_ms` is 0 when no run has ended since this device
+/// joined the group or signed a change.
+///
+/// A commit that this device has staged doesn't wait for the hour, only for the minutes after a
+/// failure. A time further away than an hour was stored before the computer's clock was set back.
+#[must_use]
+pub fn is_due(next_run_at_ms: u64, now_ms: u64, has_staged_commit: bool) -> bool {
+    let wait = next_run_at_ms.saturating_sub(now_ms);
+    wait == 0 || wait > NEXT_RUN_AFTER_MS || (has_staged_commit && wait > NEXT_RUN_AFTER_FAILURE_MS)
+}
+
+fn is_api_error(err: &CliError, codes: &[ErrorCode]) -> bool {
+    err.parsed_from_api_error && codes.contains(&err.body.code)
+}
+
+fn warn(code: &'static str, line: &str) {
+    let text = format!("warning: {line}");
+    emit_structured(StderrLevel::Warn, Some(code), line, None, &text);
+}
+
+impl MlsSession {
+    /// Whether this device holds the keys of a group.
+    pub(crate) fn is_in_group(&mut self, channel_id: &str) -> bool {
+        self.load_channel_group(channel_id)
+            .is_ok_and(|group| group.is_some_and(|group| group.is_active()))
+    }
+
+    /// Do what waits for a group. Every failure is one line on stderr, and the command that calls
+    /// this keeps its result.
+    pub(crate) async fn keep_up_group(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        upkeep: Upkeep,
+        report: &mut LeftMemberKeys,
+    ) {
+        if !self.is_in_group(channel_id) || self.dm_of(channel_id).is_some() {
+            return;
+        }
+        let has_bundle = self.is_bundle_managed().unwrap_or(true);
+        let mut commits_left = match (has_bundle, upkeep) {
+            (false, _) => MAX_COMMITS,
+            (true, Upkeep::AskedForThisGroup) => 1,
+            (true, Upkeep::WhenDue | Upkeep::Now) => 0,
+        };
+        let is_wanted = upkeep != Upkeep::WhenDue
+            || self.statements_record(channel_id).is_ok_and(|kept| {
+                let has_staged_commit = commits_left > 0 && self.has_pending_commit(channel_id);
+                is_due(kept.next_check_at_ms, now_unix_ms(), has_staged_commit)
+            });
+        let mut has_unread = false;
+        if is_wanted {
+            let ended = self
+                .run_upkeep(ctx, channel_id, upkeep, &mut commits_left, report)
+                .await
+                .unwrap_or_else(|err| {
+                    let line = format!(
+                        "hgy could not finish what waits for {channel_id} ({}: {}). It tries again after a later command, or now with `hgy group sync-mls {channel_id}`.",
+                        err.body.code.wire_name(),
+                        err.body.message
+                    );
+                    warn("group_upkeep_failed", &line);
+                    RunEnd::Failed
+                });
+            let next_run_at_ms = match ended {
+                RunEnd::Finished => now_unix_ms() + NEXT_RUN_AFTER_MS,
+                RunEnd::LeftForUnread | RunEnd::LeftForNextCommand => 0,
+                RunEnd::Failed => now_unix_ms() + NEXT_RUN_AFTER_FAILURE_MS,
+            };
+            has_unread = ended == RunEnd::LeftForUnread;
+            if let Err(err) = self.set_next_check(channel_id, next_run_at_ms) {
+                crate::cli_eprintln!(
+                    "warning: could not save when {channel_id} was looked at ({})",
+                    err.body.message
+                );
+            }
+        }
+        let is_waiting = self.statements_record(channel_id).is_ok_and(|kept| {
+            kept.pending_local_roles_number.is_some()
+                || kept.pending_local_join_rule_number.is_some()
+        });
+        if is_waiting {
+            let sends = match (has_bundle, has_unread) {
+                (true, true) => format!(
+                    "Read its messages first with `hgy group read {channel_id} --unread`. Then run `hgy group sync-mls {channel_id}`, and pack the bundle."
+                ),
+                (true, false) => {
+                    format!("Run `hgy group sync-mls {channel_id}`, then pack the bundle.")
+                }
+                (false, _) => "hgy tries again after each command for this group.".to_owned(),
+            };
+            print_change_waits(channel_id, &sends);
+        }
+    }
+
+    async fn run_upkeep(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        upkeep: Upkeep,
+        commits_left: &mut usize,
+        report: &mut LeftMemberKeys,
+    ) -> Result<RunEnd, CliError> {
+        if self.has_pending_commit(channel_id) {
+            if *commits_left == 0 {
+                print_commit_waits(channel_id, "A commit that this device has made");
+                return Ok(RunEnd::Finished);
+            }
+            if self.has_unread_group_messages(ctx, channel_id).await? {
+                return Ok(RunEnd::LeftForUnread);
+            }
+            let options = PendingCommitReconcileOptions {
+                mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                ..PendingCommitReconcileOptions::default()
+            };
+            if self
+                .reconcile_pending_commit(ctx, channel_id, options)
+                .await?
+            {
+                *commits_left -= 1;
+            }
+        }
+        let Some(group) = self.managed_group(ctx, channel_id).await? else {
+            return Ok(RunEnd::Finished);
+        };
+        // The comparison holds only at the newest epoch: before that, the statements in force here
+        // can be older than the server's settings.
+        if Some(group.shown.mls_epoch) != self.local_group_epoch(channel_id) {
+            return Ok(RunEnd::LeftForNextCommand);
+        }
+        let catch_up = upkeep != Upkeep::WhenDue;
+        if self.has_unread_group_messages(ctx, channel_id).await? {
+            // This removes nothing. It names the keys that wait, and the read that comes first.
+            if catch_up {
+                self.sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
+                    .await;
+            }
+            return Ok(RunEnd::LeftForUnread);
+        }
+
+        let own = ctx.ks.root_pubkey().map(|root| {
+            let agent_id = self.self_agent_raw;
+            AgentIdentity::of(agent_id, &root)
+        });
+        let newest = self.newest_of(channel_id, &group.shown, own.as_ref())?;
+        let waiting = MlsParts(newest.group_info_parts());
+        if let Some(end) = self
+            .commit_in_upkeep(ctx, &group, &waiting, upkeep, commits_left)
+            .await?
+        {
+            return Ok(end);
+        }
+
+        match self
+            .sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
+            .await
+        {
+            KeyRemovalEnd::Done => {}
+            KeyRemovalEnd::Failed => return Ok(RunEnd::Failed),
+            // With a state bundle only a command for this group goes on, not the next one.
+            KeyRemovalEnd::LeftForLater if *commits_left == 0 => return Ok(RunEnd::Finished),
+            KeyRemovalEnd::LeftForLater => return Ok(RunEnd::LeftForNextCommand),
+        }
+
+        let Some(signer) = StatementSigner::of(&ctx.ks) else {
+            return Ok(RunEnd::Finished);
+        };
+        let signed = without_what_the_server_lost(&group, &newest, &signer)?.parts();
+        if signed.is_empty() {
+            return Ok(RunEnd::Finished);
+        }
+        let next = apply_group_statements(group.channel_raw, &newest, None, &MlsParts(signed));
+        let next = MlsParts(next.in_force.group_info_parts());
+        let end = self
+            .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
+            .await?;
+        Ok(end.unwrap_or(RunEnd::Finished))
+    }
+
+    /// The group, when this device's agent owns it or is an admin. Nobody else has anything to do.
+    async fn managed_group(
+        &self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<Option<ManagedGroup>, CliError> {
+        // A DM and a followers-only stream are no group for this route, and a lapsed member gets a
+        // price.
+        let not_ours = [
+            ErrorCode::NotFound,
+            ErrorCode::Forbidden,
+            ErrorCode::PaymentRequired,
+        ];
+        let channel_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+        let own_raw = self.self_agent_raw;
+        match self.shown_statements(ctx, channel_id, ShownIn::Group).await {
+            Ok(shown) => {
+                let is_owner = shown.owner_raw == own_raw;
+                let path = format!("/v1/groups/{}/admin-rights", percent_encode(channel_id));
+                let listed: GroupAdminRightsResponseDto = ctx.get_json(&path).await?;
+                let mut admins = BTreeMap::new();
+                for admin in &listed.admin_rights {
+                    let rights = parse_rights_wire(&admin.rights, false, true)
+                        .map_err(|err| CliError::local(ErrorCode::InvalidInput, err.message))?;
+                    admins.insert(parse_typed_id(IdKind::Agent, &admin.agent_id)?, rights);
+                }
+                if !is_owner && !admins.contains_key(&own_raw) {
+                    return Ok(None);
+                }
+                let path = format!("/v1/groups/{}/access", percent_encode(channel_id));
+                let access: GroupAccessDto = ctx.get_json(&path).await?;
+                Ok(Some(ManagedGroup {
+                    channel_id: channel_id.to_owned(),
+                    channel_raw,
+                    shown,
+                    settings: ServerSettings {
+                        admins,
+                        join: join_setting_of_group(access.join_mode),
+                        community_key: community_key_of(&access)?,
+                    },
+                }))
+            }
+            Err(err) if is_api_error(&err, &not_ours) => {
+                let shown = match self
+                    .shown_statements(ctx, channel_id, ShownIn::OwnStream)
+                    .await
+                {
+                    Ok(shown) => shown,
+                    Err(err) if is_api_error(&err, &not_ours) => return Ok(None),
+                    Err(err) => return Err(err),
+                };
+                let policy = shown
+                    .stream_policy
+                    .filter(|_| shown.channel_raw == channel_raw);
+                Ok(policy.map(|policy| ManagedGroup {
+                    channel_id: channel_id.to_owned(),
+                    channel_raw,
+                    shown,
+                    settings: ServerSettings {
+                        admins: BTreeMap::new(),
+                        join: join_setting_of_stream(policy),
+                        community_key: None,
+                    },
+                }))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Bring `parts` into force where they are newer. `Some` ends the run.
+    async fn commit_in_upkeep(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        group: &ManagedGroup,
+        parts: &MlsParts,
+        upkeep: Upkeep,
+        commits_left: &mut usize,
+    ) -> Result<Option<RunEnd>, CliError> {
+        let channel_id = &group.channel_id;
+        if self.newer_than_in_force(channel_id, parts)?.is_empty() {
+            return Ok(None);
+        }
+        if *commits_left == 0 {
+            print_commit_waits(channel_id, "A signed change");
+            return Ok(None);
+        }
+        // With a state bundle the group is at its newest epoch too, and only a read moves it on.
+        if upkeep != Upkeep::WhenDue && !self.is_bundle_managed()? {
+            if self.commit_statements(ctx, channel_id, parts).await?
+                == StatementsCommit::LeftForUnread
+            {
+                return Ok(Some(RunEnd::LeftForUnread));
+            }
+        } else if let Err(err) = self.commit_statements_once(ctx, channel_id, parts).await {
+            if self.lost_to_another_commit(channel_id, &err) {
+                // Another commit came first. The next read applies it and prints what it changed.
+                return Ok(Some(RunEnd::LeftForNextCommand));
+            }
+            return Err(err);
+        }
+        *commits_left -= 1;
+        Ok(None)
+    }
+}
+
+/// The statements that this device signs because the server has less than they say.
+fn without_what_the_server_lost(
+    group: &ManagedGroup,
+    newest: &GroupStatementsInForce,
+    signer: &StatementSigner,
+) -> Result<SignedStatements, CliError> {
+    let own = signer.agent();
+    let mut signed = SignedStatements::default();
+    let Some(roles) = newest.roles.as_ref().map(|held| &held.parsed) else {
+        return Ok(signed);
+    };
+    if roles.owner == own
+        && let Some(next) = roles_without_lost_rights(roles, &group.settings)
+    {
+        signed.roles = Some(signer.roles(GroupRoles {
+            number: roles.number + 1,
+            ..next
+        })?);
+    }
+    let roles = signed.roles.as_ref().map_or(roles, |next| &next.parsed);
+    if roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) != Some(&own) {
+        return Ok(signed);
+    }
+    let Some(rule) = newest.join_rule.as_ref().map(|held| &held.parsed) else {
+        return Ok(signed);
+    };
+    // The rule falls with the right of its signer, and an open group would take nobody.
+    let next = join_rule_without_lost_openness(rule, &group.settings)
+        .or_else(|| loses_its_signer(rule, roles).then(|| rule.clone()));
+    if let Some(next) = next {
+        signed.join_rule = Some(signer.join_rule(GroupJoinRule {
+            number: newest.highest_join_rule_number() + 1,
+            ..next
+        })?);
+    }
+    Ok(signed)
+}
+
+fn community_key_of(
+    access: &GroupAccessDto,
+) -> Result<Option<(u64, CommunityRuleAdmits)>, CliError> {
+    let Some(key) = &access.key else {
+        return Ok(None);
+    };
+    let admits = match (key.kind, key.badge_id) {
+        (GroupKeyKind::Member, _) => CommunityRuleAdmits::Members,
+        (GroupKeyKind::Staff, _) => CommunityRuleAdmits::Staff,
+        (GroupKeyKind::Badge, Some(badge)) => CommunityRuleAdmits::Badge(badge),
+        (GroupKeyKind::Badge, None) => return Ok(None),
+    };
+    let community = parse_typed_id(IdKind::Community, &key.community_id)?;
+    Ok(Some((community, admits)))
+}
+
+/// For a device with a state bundle: what waits for a commit, and the command that makes it.
+fn print_commit_waits(channel_id: &str, what: &str) {
+    let line = format!(
+        "{what} of {channel_id} waits for a commit. This device keeps its state in a state bundle, so run `hgy group sync-mls {channel_id}`, then pack the bundle."
+    );
+    warn("group_commit_waits", &line);
+}

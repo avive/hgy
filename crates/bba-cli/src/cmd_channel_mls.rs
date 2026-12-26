@@ -6,6 +6,7 @@ use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::ctx::Ctx;
 use crate::group_add::{Added, GroupAdd};
+use crate::group_upkeep::Upkeep;
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -1043,7 +1044,12 @@ pub(crate) async fn cmd_channel_sync_mls(
         }
         if rep.deferred_groups.is_empty() && !skip_unread {
             session
-                .sync_left_member_keys(&mut ctx, chn, &mut rep.left_members)
+                .keep_up_group(
+                    &mut ctx,
+                    chn,
+                    Upkeep::AskedForThisGroup,
+                    &mut rep.left_members,
+                )
                 .await;
             rep.mls_epoch = session.local_group_epoch(chn).or(rep.mls_epoch);
         }
@@ -1137,7 +1143,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     }
                     if !catch_up.deferred_for_unread && !skip_unread {
                         session
-                            .sync_left_member_keys(&mut ctx, &chn, &mut left_members)
+                            .keep_up_group(&mut ctx, &chn, Upkeep::Now, &mut left_members)
                             .await;
                     }
                 }

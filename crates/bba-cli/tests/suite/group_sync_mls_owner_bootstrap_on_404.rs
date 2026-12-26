@@ -231,7 +231,10 @@ async fn spawn_mock(
                     if p.starts_with("/v1/groups/") && !p["/v1/groups/".len()..].contains('/') =>
                 {
                     let chn_id = p.trim_start_matches("/v1/groups/");
-                    stats.group_get_channels.push(chn_id.to_string());
+                    // The upkeep of the group reads it once more, with its statements.
+                    if raw_target == path {
+                        stats.group_get_channels.push(chn_id.to_string());
+                    }
                     if chn_id == cfg.owner_default_grp || chn_id == cfg.owner_skip_unread_grp {
                         (
                             StatusCode::OK,

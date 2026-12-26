@@ -25,19 +25,6 @@ pub struct ServerSettings {
     pub community_key: Option<(u64, CommunityRuleAdmits)>,
 }
 
-/// Something that the server has and the statements don't. Nobody signed it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotSigned {
-    Admin(u64),
-    /// Rights of an admin that the roles statement names with fewer.
-    Rights {
-        admin: u64,
-        rights: u8,
-    },
-    Join(JoinSetting),
-    CommunityKey,
-}
-
 /// What a command changes of the settings that a signed statement says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingsChange {
@@ -224,35 +211,4 @@ pub fn loses_its_signer(rule: &GroupJoinRule, roles: &GroupRoles) -> bool {
     roles
         .holder_of(rule.signer.agent_id, WIRE_RIGHT_MANAGE_SPACES)
         .is_none()
-}
-
-/// What the server has and the statements don't, for the lines that name the command.
-#[must_use]
-pub fn not_signed(
-    roles: &GroupRoles,
-    rule: Option<&GroupJoinRule>,
-    server: &ServerSettings,
-) -> Vec<NotSigned> {
-    let mut found = Vec::new();
-    for (&admin, &rights) in &server.admins {
-        match roles.admins.iter().find(|a| a.agent.agent_id == admin) {
-            None => found.push(NotSigned::Admin(admin)),
-            Some(signed) if rights & !signed.rights != 0 => {
-                found.push(NotSigned::Rights { admin, rights });
-            }
-            Some(_) => {}
-        }
-    }
-    let signed_setting = rule.map_or(JoinSetting::InviteOnly, |rule| rule.setting);
-    if openness(server.join) > openness(signed_setting) {
-        found.push(NotSigned::Join(server.join));
-    }
-    let signed_key = roles
-        .community_rule
-        .as_ref()
-        .map(|rule| (rule.community_id, rule.admits));
-    if server.community_key.is_some() && server.community_key != signed_key {
-        found.push(NotSigned::CommunityKey);
-    }
-    found
 }

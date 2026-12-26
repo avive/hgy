@@ -16,11 +16,13 @@ use crate::cli_app::sign_request_with_device;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
 use crate::ctx::Ctx;
+use crate::group_upkeep::Upkeep;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::recipients::sent_in_dm;
 use crate::keystore::load_keystore;
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
+use crate::mls_left_members::LeftMemberKeys;
 use crate::mls_payload_codec::{
     InboundRenderOptions, MlsCodecError, OutboundMlsMessageInput, OutboundMlsMessageV3Input,
     OutboundMlsQuoteInput, OutboundMlsReplyInput, RenderedMlsMessageTolerant,
@@ -1202,6 +1204,12 @@ async fn execute_mls_payload_send_inner(
                             &mut ctx, channel_id,
                         )
                         .await;
+                    if verb == "send" {
+                        let mut removed = LeftMemberKeys::default();
+                        session
+                            .keep_up_group(&mut ctx, channel_id, Upkeep::WhenDue, &mut removed)
+                            .await;
+                    }
                 }
                 // Extract proven-read device state strictly BEFORE releasing the MLS session lock:
                 // own outbound sends advance contiguous unread cursors ONLY up to what interactive
@@ -1452,6 +1460,8 @@ pub struct MlsReadCommitHandle {
     /// awaiting post-ingest lookups/hooks: scrubbed from kept set and cache without printing.
     expired_dropped_ids: Vec<String>,
     skip_living_doc_rewrap: bool,
+    /// Whether this read goes on with what `hgy` does for a group by itself.
+    keeps_up_group: bool,
     mls_rec_agent_id: String,
     mls_rec_device_id: String,
     mls_rec_origin: String,
@@ -1558,6 +1568,7 @@ impl MlsReadCommitHandle {
             retried_hook_deferred_ids: Vec::new(),
             expired_dropped_ids: Vec::new(),
             skip_living_doc_rewrap: false,
+            keeps_up_group: false,
             mls_rec_agent_id,
             mls_rec_device_id,
             mls_rec_origin,
@@ -1594,6 +1605,7 @@ impl MlsReadCommitHandle {
             dm_opening_rendered_dm_id: self.dm_opening_rendered_dm_id,
             now_ms: self.now_ms,
             step1_failed: self.step1_failed,
+            keeps_up_group: self.keeps_up_group,
         }
     }
 
@@ -1776,19 +1788,22 @@ impl MlsReadCommitHandle {
 
         // Bundle-managed devices defer automatic cached Living Doc re-sealing during reads so
         // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state.
-        if output_flushed
-            && !self.step1_failed
-            && !self.skip_living_doc_rewrap
-            && self.dm_peer_raw.is_none()
-            && !self.session.is_bundle_managed().unwrap_or(true)
-        {
+        if output_flushed && !self.step1_failed && self.dm_peer_raw.is_none() {
             let mut ctx = Ctx::from_parts(opts, pass, self.client, self.ks);
-            self.session
-                .best_effort_rewrap_cached_living_docs_after_epoch_advance(
-                    &mut ctx,
-                    &self.channel_id,
-                )
-                .await;
+            if !self.skip_living_doc_rewrap && !self.session.is_bundle_managed().unwrap_or(true) {
+                self.session
+                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(
+                        &mut ctx,
+                        &self.channel_id,
+                    )
+                    .await;
+            }
+            if self.keeps_up_group {
+                let mut removed = LeftMemberKeys::default();
+                self.session
+                    .keep_up_group(&mut ctx, &self.channel_id, Upkeep::WhenDue, &mut removed)
+                    .await;
+            }
         }
     }
 }
@@ -1816,9 +1831,15 @@ pub(crate) struct DeferredMlsReadCommit {
     dm_opening_rendered_dm_id: Option<String>,
     now_ms: u64,
     step1_failed: bool,
+    keeps_up_group: bool,
 }
 
 impl DeferredMlsReadCommit {
+    /// Go on, once the read is done, with what `hgy` does for a group by itself.
+    pub(crate) fn keep_up_group(&mut self) {
+        self.keeps_up_group = true;
+    }
+
     /// Keep the messages `ids` out of Step 4: they stay kept until a later read or their own
     /// deadline (`hgy watch` holds a targeted copy it claimed and is still sending).
     pub(crate) fn keep_out_of_step4(&mut self, ids: &BTreeSet<String>) {
@@ -1868,6 +1889,7 @@ impl DeferredMlsReadCommit {
                 retried_hook_deferred_ids: self.retried_hook_deferred_ids,
                 expired_dropped_ids: Vec::new(),
                 skip_living_doc_rewrap: false,
+                keeps_up_group: self.keeps_up_group,
                 mls_rec_agent_id: self.mls_rec_agent_id,
                 mls_rec_device_id: self.mls_rec_device_id,
                 mls_rec_origin: self.mls_rec_origin,
@@ -3319,6 +3341,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                             retried_hook_deferred_ids: Vec::new(),
                             expired_dropped_ids: Vec::new(),
                             skip_living_doc_rewrap: false,
+                            keeps_up_group: false,
                             mls_rec_agent_id,
                             mls_rec_device_id,
                             mls_rec_origin,
@@ -6160,6 +6183,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             retried_hook_deferred_ids,
             expired_dropped_ids: Vec::new(),
             skip_living_doc_rewrap: false,
+            keeps_up_group: false,
             mls_rec_agent_id,
             mls_rec_device_id,
             mls_rec_origin,
@@ -6547,6 +6571,11 @@ pub(crate) async fn emit_and_finish_mls_read(
     handle.retain_printed_timer_ids(|id| surviving_ids.contains(id));
     handle.set_expired_dropped_ids(expired_dropped_ids);
     handle.set_skip_living_doc_rewrap(input.offline_partial);
+    // After a read that is incomplete, the group waits for the next one.
+    handle.keeps_up_group = !input.offline_partial
+        && !input.suppress_empty_on_err
+        && !input.epoch_advance_deferred
+        && !input.topic_epoch_advance_deferred;
     handle.set_foreground_proof_eval(fg_proof_eval);
     if stdout_ok && !handle.step1_failed {
         handle.release_latest_pins(|id| surviving_ids.contains(id));

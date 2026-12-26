@@ -2321,7 +2321,8 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
     write_file_0600(&mls_path, &backup_core_with_a);
     let _ = commits_tx.send(Vec::new());
     let _ = drain_posted(&mut posted_rx);
-    // 2a: Read-only `hgy group read` (`ObserveOnly`) MUST NOT clear B or unlink `B.pending.enc`!
+    // 2a: `hgy group read` keeps B while it reads (`ObserveOnly`). What it does for the group at its
+    //     end then replays B's exact commit bytes once, and merges to epoch 2.
     let out2a = run_hgy(
         dir.path(),
         &server_url,
@@ -2337,11 +2338,18 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
         "ObserveOnly read with undecided B failed: {}",
         String::from_utf8_lossy(&out2a.stderr)
     );
-    assert!(
-        dev_dir.join(format!("{canon_chn}.pending.enc")).exists(),
-        "ObserveOnly must preserve B.pending.enc when B is undecided"
+    let posted_2a = drain_posted(&mut posted_rx);
+    assert_eq!(
+        posted_2a.len(),
+        1,
+        "the read must keep B and replay it once"
     );
-    assert!(drain_posted(&mut posted_rx).is_empty());
+    assert_eq!(posted_2a[0].expected_epoch, 1);
+    assert_eq!(
+        b64_decode(&posted_2a[0].commit_ciphertext_b64)?,
+        staged_b_commit_bytes
+    );
+    assert!(!dev_dir.join(format!("{canon_chn}.pending.enc")).exists());
     {
         let lock = acquire_mls_state_lock(&mls_path)?;
         let mut loaded = load_or_init_mls_state(
@@ -2355,12 +2363,11 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
             &lock,
         )?;
         let g = loaded.load_channel_group(&chn_id)?.expect("group loaded");
-        assert_eq!(g.epoch().as_u64(), 1);
-        assert!(
-            g.pending_commit().is_some(),
-            "ObserveOnly must preserve B's OpenMLS staged pending commit"
-        );
+        assert_eq!(g.epoch().as_u64(), 2);
+        assert!(g.pending_commit().is_none());
     }
+    restore_dir_snapshot(&dev_dir, &staged_b_dir_snapshot)?;
+    write_file_0600(&mls_path, &backup_core_with_a);
     // 2b: Explicit `hgy group sync-mls` (`ReplayIfUndecided`) replays B's exact commit bytes and
     //     merges to epoch 2!
     let out2b = run_hgy(
@@ -2584,8 +2591,8 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
     // 6a: Canonical `pending_commits[chn_id]` + mixed-case CLI arg (`mixed_chn`):
     //     Under H-11, `hgy` refuses non-canonical uppercase Crockford CLI arguments locally
     //     (`INVALID_ID_PREFIX`, exit 2, 0 POSTs) without touching staged state; canonical
-    //     `&chn_id` then preserves the undecided stage on `group read` (0 POSTs) and replays
-    //     exact commit B bytes on `group sync-mls`, merging to epoch 2 and cleaning up.
+    //     `&chn_id` then replays exact commit B bytes, merging to epoch 2 and cleaning up, both at
+    //     the end of `group read` and on `group sync-mls`.
     restore_dir_snapshot(&dev_dir, &staged_b_dir_snapshot)?;
     write_file_0600(&mls_path, &staged_b_canon_core);
     let _ = commits_tx.send(Vec::new());
@@ -2632,14 +2639,17 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
         "canonical ObserveOnly group read with tracked undecided commit failed: {}",
         String::from_utf8_lossy(&out6a_read.stderr)
     );
-    assert!(
-        drain_posted(&mut posted_rx).is_empty(),
-        "canonical ObserveOnly read must not POST /mls/commit"
+    let posted_6a_read = drain_posted(&mut posted_rx);
+    assert_eq!(
+        posted_6a_read.len(),
+        1,
+        "the read must keep the tracked commit, not discard it as a headerless orphan, and replay it once"
     );
-    assert!(
-        dev_dir.join(format!("{canon_chn}.pending.enc")).exists(),
-        "canonical ObserveOnly read must preserve tracked .pending.enc instead of discarding as headerless orphan"
+    assert_eq!(
+        b64_decode(&posted_6a_read[0].commit_ciphertext_b64)?,
+        staged_b_commit_bytes
     );
+    assert!(!dev_dir.join(format!("{canon_chn}.pending.enc")).exists());
     {
         let lock = acquire_mls_state_lock(&mls_path)?;
         let mut loaded = load_or_init_mls_state(
@@ -2653,16 +2663,12 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
             &lock,
         )?;
         let g = loaded.load_channel_group(&chn_id)?.expect("group loaded");
-        assert_eq!(g.epoch().as_u64(), 1);
-        assert!(
-            g.pending_commit().is_some(),
-            "canonical ObserveOnly read must preserve OpenMLS staged pending commit"
-        );
-        assert!(
-            loaded.state.pending_commits.contains_key(&chn_id),
-            "canonical ObserveOnly read must preserve canonical pending_commits header"
-        );
+        assert_eq!(g.epoch().as_u64(), 2);
+        assert!(g.pending_commit().is_none());
+        assert!(loaded.state.pending_commits.is_empty());
     }
+    restore_dir_snapshot(&dev_dir, &staged_b_dir_snapshot)?;
+    write_file_0600(&mls_path, &staged_b_canon_core);
     let out6a_sync = run_hgy(
         dir.path(),
         &server_url,
@@ -2708,8 +2714,8 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
     }
 
     // 6b: Reverse — persisted mixed-case `pending_commits[mixed_chn]` header + canonical CLI arg:
-    //     Observe-only `group read` MUST preserve the stage (0 POSTs), and explicit `group sync-mls`
-    //     MUST replay commit B, merge to epoch 2, and remove the mixed-case header key.
+    //     both `group read` at its end and explicit `group sync-mls` MUST replay commit B, merge to
+    //     epoch 2, and remove the mixed-case header key.
     restore_dir_snapshot(&dev_dir, &staged_b_dir_snapshot)?;
     write_file_0600(&mls_path, &staged_b_mixed_core);
     let _ = commits_tx.send(Vec::new());
@@ -2729,11 +2735,18 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
         "canonical ObserveOnly read with mixed-case pending_commits header failed: {}",
         String::from_utf8_lossy(&out6b_read.stderr)
     );
-    assert!(drain_posted(&mut posted_rx).is_empty());
-    assert!(
-        dev_dir.join(format!("{canon_chn}.pending.enc")).exists(),
-        "canonical ObserveOnly read must match mixed-case pending_commits header and keep .pending.enc"
+    let posted_6b_read = drain_posted(&mut posted_rx);
+    assert_eq!(
+        posted_6b_read.len(),
+        1,
+        "the read must match the mixed-case pending_commits header and replay commit B once"
     );
+    assert_eq!(
+        b64_decode(&posted_6b_read[0].commit_ciphertext_b64)?,
+        staged_b_commit_bytes
+    );
+    restore_dir_snapshot(&dev_dir, &staged_b_dir_snapshot)?;
+    write_file_0600(&mls_path, &staged_b_mixed_core);
     let out6b_sync = run_hgy(
         dir.path(),
         &server_url,

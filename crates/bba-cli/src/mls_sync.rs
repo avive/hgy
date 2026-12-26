@@ -1852,6 +1852,15 @@ impl MlsSession {
         self.pending_commit_header(channel_id).is_some()
     }
 
+    /// Whether the server refused a commit of this device because another one came first. `hgy`
+    /// refuses commits with the same code on a device with a state bundle, and those say what the
+    /// agent has to do.
+    pub(crate) fn lost_to_another_commit(&self, channel_id: &str, err: &CliError) -> bool {
+        err.parsed_from_api_error
+            && err.body.code == ErrorCode::Conflict
+            && !self.has_pending_commit(channel_id)
+    }
+
     fn remove_pending_commit_header(&mut self, channel_id: &str) -> bool {
         let canon = Self::canonical_channel_key(channel_id);
         let mut removed = self.state.pending_commits.remove(&canon).is_some();
@@ -2587,6 +2596,32 @@ impl MlsSession {
             }
             Ok((group, false))
         }
+    }
+
+    /// The checks and the generation claim that a commit needs on a state-bundle-managed device.
+    /// Nothing on another device. A claim makes the last saved bundle outdated, so call this only
+    /// when a commit follows.
+    pub(crate) async fn prepare_bundle_for_commit(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<(), CliError> {
+        if !self.is_bundle_managed()? {
+            return Ok(());
+        }
+        let preflight = BundleWritePreflight {
+            next_read_cmd: format!("hgy group read {channel_id} --unread"),
+            since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+            is_dm: false,
+            dm_peer_agent_id: None,
+            bootstrap_policy: BootstrapPolicy::Deny,
+            allow_external_join: false,
+            pause_after_new_epoch_bootstrap: true,
+            non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+        };
+        self.prepare_channel_group_for_write(ctx, channel_id, &preflight, None)
+            .await?;
+        Ok(())
     }
 
     /// Final pre-encrypt / pre-write invariant check on state-bundle-managed devices (for instance
