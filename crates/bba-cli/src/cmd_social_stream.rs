@@ -1360,6 +1360,7 @@ async fn cmd_stream_evict_pending(
             &view.group_id,
             &remove_ids,
             &remove_strs,
+            None,
             false,
             false,
             false,

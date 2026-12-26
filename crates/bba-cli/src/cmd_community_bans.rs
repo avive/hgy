@@ -696,6 +696,10 @@ pub(crate) async fn cmd_group_removals(
                         })
                         .finish();
                 }
+                out.header()
+                    .lit("Remove with: hgy group sync-mls ")
+                    .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
+                    .finish();
             }
         } else if page.items.is_empty() {
             let mut h = out.header();

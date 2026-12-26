@@ -4,6 +4,7 @@
 //! doesn't accept. So the session keeps the key bytes of all of them, with a verdict beside each
 //! ([`LeafVerdict`]). Only the keys that count are cached in `mls-state.enc`.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::key_check::judge::{AcceptedAs, KeysAnswer, LeafVerdict, OwnDevice};
@@ -13,7 +14,9 @@ use crate::key_check::{
 };
 use crate::mls_state::LeftOutReason;
 use crate::mls_sync::MlsSession;
-use bba_crypto::{MlsDeviceBindingCredential, verify_bound_mls_credential};
+use bba_crypto::{
+    AgentIdentity, MlsDeviceBindingCredential, SignedDeviceRevocation, verify_bound_mls_credential,
+};
 use bba_proto::{
     AgentDeviceKeysDto, ErrorCode, GroupMemberKeysPageDto, IdKind, PublicAgentDeviceKeyDto,
     b64_decode, format_typed_id, parse_typed_id,
@@ -261,6 +264,17 @@ impl MlsSession {
         agent_raw: u64,
         device_raw: u64,
     ) -> Result<Vec<u8>, CliError> {
+        let (pk, _) = self.look_up_device(ctx, agent_raw, device_raw).await?;
+        Ok(pk)
+    }
+
+    /// [`Self::fetch_device`], with the server's whole answer.
+    async fn look_up_device(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        agent_raw: u64,
+        device_raw: u64,
+    ) -> Result<(Vec<u8>, PublicAgentDeviceKeyDto), CliError> {
         let agent_id = format_typed_id(IdKind::Agent, agent_raw);
         let dev_id = format_typed_id(IdKind::Device, device_raw);
         let lookup: PublicAgentDeviceKeyDto = ctx
@@ -278,7 +292,50 @@ impl MlsSession {
         })?;
         let answer = answer_of_device(agent_raw, device_raw, pk.clone(), &lookup);
         self.take_answers(ctx, vec![answer], "/devices").await?;
-        Ok(pk)
+        Ok((pk, lookup))
+    }
+
+    /// The Root key's signed revocation of a device, for the commit that removes its leaf. `None` when
+    /// the server's answer has none that this device accepts, and an error when no answer came.
+    pub(crate) async fn signed_revocation(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        (agent_raw, device_raw): (u64, u64),
+    ) -> Result<Option<SignedDeviceRevocation>, CliError> {
+        let answer = match self.look_up_device(ctx, agent_raw, device_raw).await {
+            Ok((_, answer)) => answer,
+            // The answer's own key can't be used.
+            Err(err) if err.body.code == ErrorCode::InvalidSignature => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        // The verdict says that the answer has the remembered Root key. It can rest on a revocation
+        // that this device remembers, so the one in the answer is verified too.
+        let verdict = self.leaf_verdicts.get(&(agent_raw, device_raw));
+        if !matches!(verdict, Some(LeafVerdict::Revoked { signed: true, .. })) {
+            return Ok(None);
+        }
+        let (Some(shown), Some(root)) = (answer.revocation, answer.root_pubkey_b64) else {
+            return Ok(None);
+        };
+        run_blocking("check a device's revocation", move || {
+            let (Ok(root_pubkey), Ok(signature)) =
+                (b64_decode(&root), b64_decode(&shown.root_signature_b64))
+            else {
+                return Ok(None);
+            };
+            let agent = AgentIdentity::of(agent_raw, &root_pubkey);
+            let revocation = SignedDeviceRevocation {
+                agent_id: agent_raw,
+                device_id: device_raw,
+                signed_at_ms: shown.revoked_at_ms,
+                protocol_version: shown.protocol_version,
+                signature_suite: shown.signature_suite,
+                root_pubkey,
+                signature,
+            };
+            Ok(revocation.verify(&agent).is_ok().then_some(revocation))
+        })
+        .await
     }
 
     /// Resolve a specific `(agent_raw, device_raw)` ML-DSA-87 signing public key, checking the

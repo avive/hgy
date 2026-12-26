@@ -80,6 +80,9 @@ pub(crate) struct LeftMemberKeys {
     /// Deleted accounts whose keys were removed.
     #[serde(skip_serializing_if = "is_zero")]
     pub removed_deleted_accounts: usize,
+    /// Revoked devices whose keys were removed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub removed_revoked_devices: usize,
     /// Groups where keys of any of these still have to be removed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_members_pending_groups: Vec<String>,
@@ -99,6 +102,14 @@ impl LeftMemberKeys {
             WhyGone::MemberLeft => self.removed_left_members += agents,
             WhyGone::InviteEnded => self.removed_ended_invites += agents,
             WhyGone::AccountDeleted => self.removed_deleted_accounts += agents,
+        }
+    }
+
+    /// Name the group once, also when both agents and devices are left there.
+    pub(crate) fn keys_are_left_in(&mut self, channel_id: &str) {
+        let groups = &mut self.left_members_pending_groups;
+        if !groups.iter().any(|group| group == channel_id) {
+            groups.push(channel_id.to_string());
         }
     }
 }
@@ -134,9 +145,7 @@ impl MlsSession {
             }
         };
         if end != KeyRemovalEnd::Done {
-            report
-                .left_members_pending_groups
-                .push(channel_id.to_string());
+            report.keys_are_left_in(channel_id);
         }
         end
     }
@@ -190,6 +199,7 @@ impl MlsSession {
                         channel_id,
                         &ids,
                         &names,
+                        None,
                         true,
                         false,
                         true,

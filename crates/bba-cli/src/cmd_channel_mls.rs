@@ -1478,13 +1478,14 @@ pub(crate) async fn cmd_channel_sync_mls(
             );
         }
         let removed = &report.left_members;
-        for (name, agents) in [
+        for (name, count) in [
             ("removed_left_members", removed.removed_left_members),
             ("removed_ended_invites", removed.removed_ended_invites),
             ("removed_deleted_accounts", removed.removed_deleted_accounts),
+            ("removed_revoked_devices", removed.removed_revoked_devices),
         ] {
-            if agents > 0 {
-                let _ = write!(&mut summary, ", {name}={agents}");
+            if count > 0 {
+                let _ = write!(&mut summary, ", {name}={count}");
             }
         }
         summary.push(')');
@@ -1803,6 +1804,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
             channel_id,
             remove_ids,
             remove_strs,
+            None,
             remove_if_expired_only,
             !remove_if_expired_only,
             false,

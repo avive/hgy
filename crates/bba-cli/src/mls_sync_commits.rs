@@ -2152,8 +2152,11 @@ impl MlsSession {
     /// When `return_on_conflict` is `true`, losing the epoch to another commit returns the conflict
     /// instead of staging the same targets again, so the caller can read its target list again.
     ///
-    /// The commit carries `statements`, which this device signed or which waited on the server. With
-    /// them `remove_agents` may be empty: the commit then only brings the statements into force.
+    /// `remove_device` is one device whose leaf goes, by agent and device ID. Then `remove_agents` is
+    /// empty.
+    ///
+    /// The commit carries `statements`, which this device signed or which waited on the server, or the
+    /// revocation of `remove_device`. With statements alone the commit only brings them into force.
     ///
     /// Once the `Remove` commit has been accepted by the server and merged locally, any post-commit
     /// doc re-seal failure is returned in `RemoveCommitOutcome::rewrap_error` (never as `Err`) so
@@ -2168,6 +2171,7 @@ impl MlsSession {
         channel_id: &str,
         remove_agents: &[u64],
         remove_strs: &[String],
+        remove_device: Option<(u64, u64)>,
         remove_if_expired_only: bool,
         allow_keyless_group_members: bool,
         return_on_conflict: bool,
@@ -2177,6 +2181,8 @@ impl MlsSession {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         self.set_removing_agents(remove_agents);
+        let remove_device_id =
+            remove_device.map(|(_, device)| format_typed_id(IdKind::Device, device));
         let bundle_managed = self.is_bundle_managed()?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_removed_agents: Option<Vec<String>> = self
@@ -2261,7 +2267,8 @@ impl MlsSession {
                 total_leaves = total_leaves.saturating_add(1);
                 if let Ok(cred) =
                     MlsDeviceBindingCredential::from_bytes(m.credential.serialized_content())
-                    && remove_agents.contains(&cred.agent_id)
+                    && (remove_agents.contains(&cred.agent_id)
+                        || remove_device == Some((cred.agent_id, cred.device_id)))
                 {
                     leaf_agents.insert(cred.agent_id);
                     targets.push((cred.agent_id, cred.device_id));
@@ -2274,6 +2281,7 @@ impl MlsSession {
                 .filter(|aid| !leaf_agents.contains(aid) && seen_missing.insert(*aid))
                 .collect();
             if targets.is_empty()
+                && remove_device.is_none()
                 && statements.is_empty()
                 && attempt == 0
                 && replayed_pending
@@ -2387,7 +2395,7 @@ impl MlsSession {
                 new_active_device_leaves: new_leaves,
                 add_agent_ids: Vec::new(),
                 remove_agent_ids: remove_strs.to_vec(),
-                remove_device_id: None,
+                remove_device_id: remove_device_id.clone(),
                 remove_if_expired_only,
                 commit_bytes: staged.commit_bytes.clone(),
                 group_info_bytes: staged.group_info_bytes.clone(),
@@ -2404,6 +2412,7 @@ impl MlsSession {
                 expected_epoch,
                 new_active_device_leaves: new_leaves,
                 remove_agent_ids: remove_strs.to_vec(),
+                remove_device_id: remove_device_id.clone(),
                 remove_if_expired_only,
                 commit_ciphertext_b64: b64_encode(&staged.commit_bytes),
                 new_group_info_b64: Some(b64_encode(&staged.group_info_bytes)),

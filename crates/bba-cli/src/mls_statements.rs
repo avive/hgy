@@ -44,6 +44,8 @@ pub(crate) struct ShownStatements {
     pub(crate) channel_raw: u64,
     pub(crate) owner_raw: u64,
     pub(crate) mls_epoch: u64,
+    /// The group's members. `None` for a followers-only stream: the server doesn't list them.
+    pub(crate) members: Option<BTreeSet<u64>>,
     /// Only for a followers-only stream.
     pub(crate) stream_policy: Option<ToFollowersAdmissionPolicy>,
     pub(crate) in_force: MlsParts,
@@ -73,6 +75,12 @@ fn parts_in(field: Option<&str>) -> MlsParts {
         .and_then(|text| b64_decode(text).ok())
         .map(|bytes| decode_group_statements(&bytes))
         .unwrap_or_default()
+}
+
+fn agent_ids(ids: &[String]) -> Result<BTreeSet<u64>, CliError> {
+    ids.iter()
+        .map(|id| Ok(parse_typed_id(IdKind::Agent, id)?))
+        .collect()
 }
 
 /// A hash that can't be read is an error: a link that is only missing here would count as ended.
@@ -152,7 +160,7 @@ impl MlsSession {
         channel_id: &str,
         shown_in: ShownIn,
     ) -> Result<ShownStatements, CliError> {
-        let (channel, owner, mls_epoch, stream_policy, in_force, waiting, active_links) =
+        let (channel, owner, mls_epoch, members, stream_policy, in_force, waiting, active_links) =
             match shown_in {
                 ShownIn::Group => {
                     let path = format!("/v1/groups/{}?with=statements", percent_encode(channel_id));
@@ -162,6 +170,7 @@ impl MlsSession {
                         group.group_id,
                         group.owner_agent_id,
                         group.mls_epoch,
+                        Some(agent_ids(&group.member_agent_ids)?),
                         None,
                         group.statements_b64,
                         group.waiting_statements_b64,
@@ -178,6 +187,7 @@ impl MlsSession {
                         stream.group_id,
                         stream.owner_agent_id,
                         stream.mls_epoch,
+                        None,
                         Some(stream.admission_policy),
                         stream.statements_b64,
                         stream.waiting_statements_b64,
@@ -189,6 +199,7 @@ impl MlsSession {
             channel_raw: parse_typed_id(IdKind::Channel, &channel)?,
             owner_raw: parse_typed_id(IdKind::Agent, &owner)?,
             mls_epoch,
+            members,
             stream_policy,
             in_force: parts_in(in_force.as_deref()),
             waiting: parts_in(waiting.as_deref()),
@@ -330,6 +341,7 @@ impl MlsSession {
                 channel_id,
                 &[],
                 &[],
+                None,
                 false,
                 true,
                 true,

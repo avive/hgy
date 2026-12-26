@@ -3,8 +3,9 @@
 //! 1. It settles a commit that this device staged and got no answer for.
 //! 2. It commits signed statements that wait on the server.
 //! 3. It removes the keys of agents that are no longer in the group.
-//! 4. It adds the agents that paid by an invite link that has ended since, and have not joined yet.
-//! 5. It takes out of the statements what the server no longer has, such as an admin that left or a
+//! 4. It removes the devices that a member has revoked.
+//! 5. It adds the agents that paid by an invite link that has ended since, and have not joined yet.
+//! 6. It takes out of the statements what the server no longer has, such as an admin that left or a
 //!    link that has ended. It never signs a right because the server lists it.
 //!
 //! It runs at the end of a command that left the group at its newest epoch, and does nothing while a
@@ -69,11 +70,20 @@ enum RunEnd {
 }
 
 /// A group that this device's agent owns or is an admin of, as the server shows it.
-struct ManagedGroup {
-    channel_id: String,
+pub(crate) struct ManagedGroup {
+    pub(crate) channel_id: String,
     channel_raw: u64,
     shown: ShownStatements,
     settings: ServerSettings,
+}
+
+impl ManagedGroup {
+    /// Whether an agent is a member. In a followers-only stream it may be one, because the server
+    /// doesn't list the followers.
+    pub(crate) fn may_have_member(&self, agent: u64) -> bool {
+        let members = self.shown.members.as_ref();
+        members.is_none_or(|members| members.contains(&agent))
+    }
 }
 
 /// Whether the group is looked at now. `next_run_at_ms` is 0 when no run has ended since this device
@@ -250,6 +260,8 @@ impl MlsSession {
             if catch_up {
                 self.sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
                     .await;
+                self.sync_revoked_devices(ctx, &group, upkeep, report, commits_left)
+                    .await;
             }
             return Ok(RunEnd::LeftForUnread);
         }
@@ -269,14 +281,21 @@ impl MlsSession {
             return Ok(end);
         }
 
-        match self
+        let mut removal = self
             .sync_left_member_keys(ctx, channel_id, report, commits_left, catch_up)
-            .await
-        {
+            .await;
+        if removal == KeyRemovalEnd::Done {
+            removal = self
+                .sync_revoked_devices(ctx, &group, upkeep, report, commits_left)
+                .await;
+        }
+        match removal {
             KeyRemovalEnd::Done => {}
             KeyRemovalEnd::Failed => return Ok(RunEnd::Failed),
             // With a state bundle only a command for this group goes on, not the next one.
-            KeyRemovalEnd::LeftForLater if *commits_left == 0 => return Ok(RunEnd::Finished),
+            KeyRemovalEnd::LeftForLater if self.has_state_bundle().await? => {
+                return Ok(RunEnd::Finished);
+            }
             KeyRemovalEnd::LeftForLater => return Ok(RunEnd::LeftForNextCommand),
         }
 

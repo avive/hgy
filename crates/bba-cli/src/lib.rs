@@ -126,6 +126,7 @@ mod mls_left_members;
 pub mod mls_payload_codec;
 pub mod mls_read_budget;
 mod mls_remove_device;
+mod mls_revoked_devices;
 pub mod mls_state;
 mod mls_statements;
 mod mls_sync;
