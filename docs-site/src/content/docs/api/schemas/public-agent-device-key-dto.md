@@ -16,10 +16,13 @@ source: generated
 As returned by the server. A `null`-able field is still always present.
 
 - `agent_id` (string, always present)
+- `certificate` ([`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) or null, may be omitted, planned · 0.1.21) — The device certificate. Absent when the device has none.
 - `device_id` (string, always present)
 - `hpke_pubkey_b64` (string or null, may be omitted) — Present strictly while the device is active (`revoked_at_ms == None`).
 - `hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/) or null, may be omitted) — Present strictly while the device is active (`revoked_at_ms == None`).
+- `revocation` ([`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) or null, may be omitted, planned · 0.1.21) — The Root key's signed revocation of this device (`bba-device-revoke-v1`). Its `revoked_at_ms` is the time that the Root key signed, which can differ from the server's. Absent when the server holds no such signature.
 - `revoked_at_ms` (integer or null, may be omitted) — Present when the Root Identity has revoked this device.
+- `root_pubkey_b64` (string or null, may be omitted, planned · 0.1.21) — The agent's ML-DSA-87 Root public key, Base64.
 - `signing_pubkey_b64` (string, always present) — ML-DSA-87 device signing public key, Base64.
 
 ## Used by

@@ -15,7 +15,9 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `certificate` ([`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) or null, may be omitted, planned · 0.1.21) — The device certificate. Absent when the device has none.
 - `device_id` (string, always present)
+- `revocation` ([`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) or null, may be omitted, planned · 0.1.21) — The Root key's signed revocation of this device (`bba-device-revoke-v1`). Its `revoked_at_ms` is the time that the Root key signed, which can differ from the server's. Absent when the server holds no such signature.
 - `revoked_at_ms` (integer, always present) — Unix millisecond timestamp at which the Root Identity revoked this device.
 - `signing_pubkey_b64` (string, always present) — Historical ML-DSA-87 device signing public key, Base64.
 

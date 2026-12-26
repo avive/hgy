@@ -61,6 +61,7 @@ Sent as a JSON string, one of:
 - `NAME_UNAVAILABLE`
 - `USE_OTHER_ROUTE`
 - `SIGNUP_NOT_CONFIRMED`
+- `KEY_CHECK_FAILED` *(planned · 0.1.21)*
 
 ## Used by
 

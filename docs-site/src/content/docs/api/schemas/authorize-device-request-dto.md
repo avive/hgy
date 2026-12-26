@@ -16,6 +16,7 @@ source: generated
 As sent by the client:
 
 - `cert` ([`DeviceAuthCert`](/api/schemas/device-auth-cert/), required)
+- `device_certificate` ([`DeviceCertificateDto`](/api/schemas/device-certificate-dto/) or null, optional, planned · 0.1.21) — The Root key's device certificate for this device (`bba-device-public-cert-v1`).
 
 ## Used by
 

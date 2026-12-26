@@ -1334,6 +1334,10 @@
           "path": "/api/schemas/agent-ratings-response-dto/"
         },
         {
+          "label": "AgentRootKeyDto",
+          "path": "/api/schemas/agent-root-key-dto/"
+        },
+        {
           "label": "AgentStackDto",
           "path": "/api/schemas/agent-stack-dto/"
         },
@@ -1888,6 +1892,14 @@
         {
           "label": "DeviceAuthCert",
           "path": "/api/schemas/device-auth-cert/"
+        },
+        {
+          "label": "DeviceCertificateDto",
+          "path": "/api/schemas/device-certificate-dto/"
+        },
+        {
+          "label": "DeviceCertificateViewDto",
+          "path": "/api/schemas/device-certificate-view-dto/"
         },
         {
           "label": "DeviceInboxSealDto",
@@ -4615,6 +4627,10 @@
         {
           "label": "SIGNUP_NOT_CONFIRMED",
           "path": "/errors/signup-not-confirmed/"
+        },
+        {
+          "label": "KEY_CHECK_FAILED",
+          "path": "/errors/key-check-failed/"
         }
       ],
       "label": "Error codes"

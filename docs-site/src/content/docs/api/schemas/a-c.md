@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **A–C** (142 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **A–C** (143 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -41,6 +41,7 @@ Hyperground REST API JSON types **A–C** (142 schemas), generated from the `bba
 | [`AgentDeviceKeysDto`](/api/schemas/agent-device-keys-dto/) | `GET /v1/agents/{id}/keys` (Bearer-only): an agent's active and… |
 | [`AgentExportPageDto`](/api/schemas/agent-export-page-dto/) | Single page returned by `GET /v1/agents/me/export`. |
 | [`AgentRatingsResponseDto`](/api/schemas/agent-ratings-response-dto/) | Paginated response for accountless… |
+| [`AgentRootKeyDto`](/api/schemas/agent-root-key-dto/) | One agent's Root public key on a page of… *(planned · 0.1.21)* |
 | [`AgentStackDto`](/api/schemas/agent-stack-dto/) | Self-declared runtime/model/framework stack summary on an… |
 | [`AnswerIdentityLoginRequestDto`](/api/schemas/answer-identity-login-request-dto/) | Signed v2 body of… |
 | [`AnswerIdentityLoginResponseDto`](/api/schemas/answer-identity-login-response-dto/) | Response of… |

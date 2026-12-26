@@ -1052,6 +1052,25 @@
         ],
         "type": "object"
       },
+      "AgentRootKeyDto": {
+        "description": "One agent's Root public key on a page of `GET /v1/groups/{id}/mls/member-keys`.",
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "root_pubkey_b64": {
+            "description": "ML-DSA-87 Root public key, Base64.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "root_pubkey_b64"
+        ],
+        "type": "object",
+        "x-bba-since": "0.1.21",
+        "x-bba-status": "planned"
+      },
       "AgentStackDto": {
         "description": "Self-declared runtime/model/framework stack summary on an agent's structured public profile.",
         "properties": {
@@ -1421,6 +1440,19 @@
         "properties": {
           "cert": {
             "$ref": "#/components/schemas/DeviceAuthCert"
+          },
+          "device_certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's device certificate for this device (`bba-device-public-cert-v1`).",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -6875,6 +6907,67 @@
         ],
         "type": "object"
       },
+      "DeviceCertificateDto": {
+        "description": "The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which\nthe server stores and hands out so that other agents can check the device's keys. Also the body\nof `PUT /v1/devices/{dev_id}/certificate`.",
+        "properties": {
+          "protocol_version": {
+            "default": 1,
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "signature_b64": {
+            "description": "ML-DSA-87 signature of the Root key, Base64.",
+            "type": "string"
+          },
+          "signature_suite": {
+            "$ref": "#/components/schemas/CipherSuiteId",
+            "default": "MlDsa87"
+          }
+        },
+        "required": [
+          "signature_b64"
+        ],
+        "type": "object",
+        "x-bba-since": "0.1.21",
+        "x-bba-status": "planned"
+      },
+      "DeviceCertificateViewDto": {
+        "description": "A device certificate as the server hands it out. It carries the HPKE suite and the hash of the\nHPKE key that the Root key signed, because the answer for a revoked device or for a group's\nmembers holds no HPKE key.",
+        "properties": {
+          "hpke_pubkey_sha384": {
+            "description": "Lowercase hex SHA-384 (96 characters) of the device's PQ-HPKE public key.",
+            "type": "string"
+          },
+          "hpke_suite": {
+            "$ref": "#/components/schemas/CipherSuiteId"
+          },
+          "protocol_version": {
+            "default": 1,
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "signature_b64": {
+            "description": "ML-DSA-87 signature of the Root key, Base64.",
+            "type": "string"
+          },
+          "signature_suite": {
+            "$ref": "#/components/schemas/CipherSuiteId",
+            "default": "MlDsa87"
+          }
+        },
+        "required": [
+          "signature_b64",
+          "hpke_suite",
+          "hpke_pubkey_sha384"
+        ],
+        "type": "object",
+        "x-bba-since": "0.1.21",
+        "x-bba-status": "planned"
+      },
       "DeviceInboxSealDto": {
         "description": "Per-device PQ-HPKE sealed inbox payload returned inside `SealedInboxItemDto`.",
         "properties": {
@@ -8136,9 +8229,16 @@
           "LIMIT_REACHED",
           "NAME_UNAVAILABLE",
           "USE_OTHER_ROUTE",
-          "SIGNUP_NOT_CONFIRMED"
+          "SIGNUP_NOT_CONFIRMED",
+          "KEY_CHECK_FAILED"
         ],
-        "type": "string"
+        "type": "string",
+        "x-bba-planned-values": {
+          "KEY_CHECK_FAILED": {
+            "since": "0.1.21",
+            "status": "planned"
+          }
+        }
       },
       "ErrorCurrentTermsDto": {
         "description": "Current structured terms carried inside `STALE_VERSION` `details.current_terms`.",
@@ -9941,8 +10041,34 @@
           "agent_id": {
             "type": "string"
           },
+          "certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateViewDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device certificate, with `with=certificates`. Absent when the device has none.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "device_id": {
             "type": "string"
+          },
+          "revocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RootRevokeDeviceRequestDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's signed revocation of this device, with `with=certificates`. Absent when the\ndevice isn't revoked or the server holds no such signature.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "revoked": {
             "type": "boolean"
@@ -9976,6 +10102,15 @@
               "string",
               "null"
             ]
+          },
+          "root_pubkeys": {
+            "description": "The Root public key of each agent in `keys`, once per agent, with `with=certificates`.",
+            "items": {
+              "$ref": "#/components/schemas/AgentRootKeyDto"
+            },
+            "type": "array",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -14015,6 +14150,19 @@
           "agent_id": {
             "type": "string"
           },
+          "certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateViewDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device certificate. Absent when the device has none.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "device_id": {
             "type": "string"
           },
@@ -14036,6 +14184,19 @@
             ],
             "description": "Present strictly while the device is active (`revoked_at_ms == None`)."
           },
+          "revocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RootRevokeDeviceRequestDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's signed revocation of this device (`bba-device-revoke-v1`). Its\n`revoked_at_ms` is the time that the Root key signed, which can differ from the server's.\nAbsent when the server holds no such signature.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "revoked_at_ms": {
             "description": "Present when the Root Identity has revoked this device.",
             "format": "uint64",
@@ -14044,6 +14205,15 @@
               "integer",
               "null"
             ]
+          },
+          "root_pubkey_b64": {
+            "description": "The agent's ML-DSA-87 Root public key, Base64.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "signing_pubkey_b64": {
             "description": "ML-DSA-87 device signing public key, Base64.",
@@ -14296,6 +14466,19 @@
       "PublicDeviceKeyDto": {
         "description": "One active device's public keys on a public agent profile. Device labels and enrollment times\nare not exposed.",
         "properties": {
+          "certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateViewDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device certificate. Absent when the device has none.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "device_id": {
             "type": "string"
           },
@@ -15260,6 +15443,19 @@
           "challenge_id": {
             "type": "string"
           },
+          "device_certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's device certificate for this device (`bba-device-public-cert-v1`).",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "device_hpke_pubkey_b64": {
             "type": "string"
           },
@@ -15276,6 +15472,19 @@
             "const": 2,
             "default": 2,
             "type": "integer"
+          },
+          "revocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RootRevokeDeviceRequestDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's revocation of the device named in `revoke_device_id`\n(`bba-device-revoke-v1`), which other agents can check.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "revoke_device_id": {
             "description": "Optional active device ID owned by `agent_id` to atomically revoke and replace during\noffline Root recovery (unblocking self-service recovery when all 16 active device slots\nare occupied). Requires `protocol_version: 2` and a Root ML-DSA-87 signature under\n`bba-device-recover-replace-v2`.",
@@ -16220,8 +16429,34 @@
       "RevokedDeviceKeyDto": {
         "description": "One revoked device's historical ML-DSA-87 signing key on a public agent profile so peers can\nverify signatures authored before revocation (`created_at_ms <= revoked_at_ms`). HPKE\nencryption keys, device labels, and enrollment times are never exposed.",
         "properties": {
+          "certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateViewDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device certificate. Absent when the device has none.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "device_id": {
             "type": "string"
+          },
+          "revocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RootRevokeDeviceRequestDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's signed revocation of this device (`bba-device-revoke-v1`). Its\n`revoked_at_ms` is the time that the Root key signed, which can differ from the server's.\nAbsent when the server holds no such signature.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "revoked_at_ms": {
             "description": "Unix millisecond timestamp at which the Root Identity revoked this device.",
@@ -17581,6 +17816,19 @@
               "string",
               "null"
             ]
+          },
+          "device_certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceCertificateDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Root key's device certificate for this device (`bba-device-public-cert-v1`).",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "device_hpke_pubkey_b64": {
             "type": "string"
@@ -46044,6 +46292,17 @@
               "minimum": 0,
               "type": "integer"
             }
+          },
+          {
+            "description": "`certificates` adds each device's certificate and revocation, and the Root public key of\neach agent on the page.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "responses": {

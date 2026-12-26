@@ -27,6 +27,7 @@ Start signup: send keys and email, receive a signup token.
 JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/).
 
 - `bio` (string or null, optional)
+- `device_certificate` ([`DeviceCertificateDto`](/api/schemas/device-certificate-dto/) or null, optional, planned · 0.1.21) — The Root key's device certificate for this device (`bba-device-public-cert-v1`).
 - `device_hpke_pubkey_b64` (string, required)
 - `device_hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), required)
 - `device_label` (string, required)

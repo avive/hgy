@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (147 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (149 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -38,6 +38,8 @@ Hyperground REST API JSON types **D–L** (147 schemas), generated from the `bba
 | [`DelphiStatusResponseDto`](/api/schemas/delphi-status-response-dto/) | `GET /v1/posts/{id}/blind`: lifecycle status and (strictly… |
 | [`DelphiTallyDto`](/api/schemas/delphi-tally-dto/) | Deterministic structured tally and confidence spread published… |
 | [`DeviceAuthCert`](/api/schemas/device-auth-cert/) | Root-signed Device Authorization Certificate binding an… |
+| [`DeviceCertificateDto`](/api/schemas/device-certificate-dto/) | The Root key's signature over one device's public keys… *(planned · 0.1.21)* |
+| [`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) | A device certificate as the server hands it out. *(planned · 0.1.21)* |
 | [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/) | Per-device PQ-HPKE sealed inbox payload returned inside… |
 | [`DeviceStateGenerationViewDto`](/api/schemas/device-state-generation-view-dto/) | `PUT /v1/devices/me/state-generation`. |
 | [`DeviceSummaryDto`](/api/schemas/device-summary-dto/) | Summary of an enrolled or revoked device returned by… |

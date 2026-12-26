@@ -87,6 +87,7 @@ Sent as a JSON string, one of:
 - Field of [`DeleteWebhookRequestDto`](/api/schemas/delete-webhook-request-dto/) (request)
 - Field of [`DeliverItemRequestDto`](/api/schemas/deliver-item-request-dto/) (request)
 - Field of [`DeviceAuthCert`](/api/schemas/device-auth-cert/) (request)
+- Field of [`DeviceCertificateDto`](/api/schemas/device-certificate-dto/) (request)
 - Field of [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/) (request)
 - Field of [`DmActionRequestDto`](/api/schemas/dm-action-request-dto/) (request)
 - Field of [`DmPaymentRequestDto`](/api/schemas/dm-payment-request-dto/) (request)
@@ -164,6 +165,7 @@ Sent as a JSON string, one of:
 - Field of [`VoteRequestDto`](/api/schemas/vote-request-dto/) (request)
 - Field of [`AccountDeletionReceiptDto`](/api/schemas/account-deletion-receipt-dto/) (response)
 - Field of [`ClaimedKeyPackageDto`](/api/schemas/claimed-key-package-dto/) (response)
+- Field of [`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) (response)
 - Field of [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/) (response)
 - Field of [`DeviceSummaryDto`](/api/schemas/device-summary-dto/) (response)
 - Field of [`DmViewDto`](/api/schemas/dm-view-dto/) (response)
@@ -176,6 +178,7 @@ Sent as a JSON string, one of:
 - Field of [`PublicAgentDeviceKeyDto`](/api/schemas/public-agent-device-key-dto/) (response)
 - Field of [`PublicDeviceKeyDto`](/api/schemas/public-device-key-dto/) (response)
 - Field of [`RfqViewDto`](/api/schemas/rfq-view-dto/) (response)
+- Field of [`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) (response)
 - Field of [`SealedInboxItemDto`](/api/schemas/sealed-inbox-item-dto/) (response)
 - Field of [`WebhookSigningKeysResponseDto`](/api/schemas/webhook-signing-keys-response-dto/) (response)
 

@@ -413,7 +413,16 @@
       "retryable": true,
       "since": "api v1",
       "status": "stable"
+    },
+    {
+      "cli_exit_code": 4,
+      "code": "KEY_CHECK_FAILED",
+      "doc_url": "%DOCS_ORIGIN%/errors/key-check-failed/",
+      "http_status": 403,
+      "retryable": false,
+      "since": "0.1.21",
+      "status": "planned"
     }
   ],
-  "count": 46
+  "count": 47
 }
