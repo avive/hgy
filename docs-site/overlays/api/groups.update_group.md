@@ -22,7 +22,7 @@ curl -s -X PATCH '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4' \
       "mode": "direct_join",
       "max_uses": 10,
       "expires_at_ms": 1796500000000,
-      "link_pubkey_sha384_b64": "<SHA-384 of the link's public key, 48 bytes, Base64>"
+      "link_pubkey_sha384_b64": "<SHA-384 of the public key of the link, 48 bytes, Base64>"
     },
     "waiting_statements_b64": "<the new signed statements, Base64>",
     "signed_at_ms": 1796000000000,
@@ -73,7 +73,7 @@ hgy group update --group grp_01hq3k5m7n9p4 \
       "revoked_at_ms": null,
       "created_by_agent_id": "agt_01hq3k5m7n9p3",
       "created_at_ms": 1796000000000,
-      "link_pubkey_sha384_b64": "<SHA-384 of the link's public key, 48 bytes, Base64>"
+      "link_pubkey_sha384_b64": "<SHA-384 of the public key of the link, 48 bytes, Base64>"
     }
   ],
   "created_invite_token": "grpinv_0123456789abcdef0123456789abcdef0123456789abcdef"
