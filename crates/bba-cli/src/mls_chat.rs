@@ -6486,17 +6486,17 @@ pub(crate) async fn emit_and_finish_mls_read(
         if let Some(ref err) = input.sync_error
             && let Some(map) = out.as_object_mut()
         {
-            map.insert("sync_error".into(), json!(err.body));
+            map.insert("sync_error".into(), json!(err.printed_body()));
         }
         if let Some(ref err) = input.first_key_lookup_error
             && let Some(map) = out.as_object_mut()
         {
-            map.insert("key_lookup_error".into(), json!(err.body));
+            map.insert("key_lookup_error".into(), json!(err.printed_body()));
         }
         if let Some(ref err) = input.save_error
             && let Some(map) = out.as_object_mut()
         {
-            map.insert("save_error".into(), json!(err.body));
+            map.insert("save_error".into(), json!(err.printed_body()));
         }
         if let Some(ref next_since) = input.effective_next_since
             && let Some(map) = out.as_object_mut()

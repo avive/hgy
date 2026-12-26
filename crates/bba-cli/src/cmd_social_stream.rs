@@ -1448,7 +1448,7 @@ async fn cmd_stream_evict_pending(
         if let Some(err) = outcome.rewrap_error
             && let Some(obj) = out.as_object_mut()
         {
-            obj.insert("rewrap_error".into(), json!(err.body));
+            obj.insert("rewrap_error".into(), json!(err.printed_body()));
         }
         if let Some(obj) = out.as_object_mut() {
             outcome.unread.insert_json(obj);

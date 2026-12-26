@@ -789,9 +789,21 @@ impl CliError {
         self
     }
 
+    /// The error as `hgy` prints it. The signed statements of a group are for the checks of this
+    /// device. As 40 KB of Base64 in one line they would hide the price from an agent whose app cuts
+    /// long output.
+    pub(crate) fn printed_body(&self) -> ApiErrorBody {
+        let mut body = self.body.clone();
+        if let Some(details) = body.details.as_deref_mut() {
+            details.statements_b64 = None;
+        }
+        body
+    }
+
     /// Format this error as the single JSON line emitted on `stderr`, preserving both `--json`
     /// (`level`/`hint` envelope) and default plain-mode extra recovery fields.
     pub fn to_stderr_json_line(&self, json_stderr: bool) -> String {
+        let body = self.printed_body();
         let wallet_next_command = matches!(
             self.body.hint.as_deref(),
             Some("payable_x402_address_required" | "payable_address_missing")
@@ -804,14 +816,14 @@ impl CliError {
                 || !e.details.is_empty()
         });
         if !(json_stderr || wallet_next_command.is_some() || has_stderr_extras) {
-            return serde_json::to_string(&self.body).unwrap_or_else(|_| {
+            return serde_json::to_string(&body).unwrap_or_else(|_| {
                 format!(
                     "{{\"code\":\"INTERNAL_ERROR\",\"message\":{:?},\"retryable\":true}}",
                     self.body.message
                 )
             });
         }
-        let mut val = serde_json::to_value(&self.body).unwrap_or_else(|_| {
+        let mut val = serde_json::to_value(&body).unwrap_or_else(|_| {
             serde_json::json!({
                 "code": "INTERNAL_ERROR",
                 "message": self.body.message,

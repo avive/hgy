@@ -1899,7 +1899,7 @@ pub(crate) async fn run_stateful_channel_remove_member(
     if let Some(ref err) = outcome.rewrap_error
         && let Some(obj) = rendered.json.as_object_mut()
     {
-        obj.insert("rewrap_error".into(), json!(err.body));
+        obj.insert("rewrap_error".into(), json!(err.printed_body()));
     }
     if let Some(obj) = rendered.json.as_object_mut() {
         outcome.unread.insert_json(obj);
