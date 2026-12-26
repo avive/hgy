@@ -16,12 +16,13 @@ use bba_cli::group_statements::{
 use bba_cli::keystore::{KeptDeviceCertificate, LocalKeystoreState};
 use bba_cli::mls_state::{
     GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT, HINT_GROUP_STATEMENTS_NEWER_VERSION,
-    MAX_GROUP_STATEMENTS_FILE_BYTES,
+    HKDF_SALT_GROUP_STATEMENTS_V1, MAGIC_GROUP_STATEMENTS_V1, MAX_GROUP_STATEMENTS_FILE_BYTES,
 };
 use bba_crypto::{
     AgentIdentity, DeviceKeyHashes, DeviceProof, ExpectedMlsDeviceIdentity, GroupAdminRole,
     GroupJoinRule, GroupRoles, JoinSetting, MlsAgentClient, MlsPart, MlsParts, PROTOCOL_VERSION,
-    RootIdentity, SigningDevice, inspect_and_verify_member_commit,
+    RootIdentity, SigningDevice, aes256_gcm_seal, derive_external_store_key_fingerprint,
+    derive_external_store_subkey, inspect_and_verify_member_commit,
     inspect_mls_group_info_with_tree, sha384,
 };
 use bba_proto::{
@@ -260,15 +261,18 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
         schema_version: u16,
         agent_id: String,
     }
-    store
-        .write_raw_payload_for_tests(
-            &grp_a,
-            &FutureStatementsFile {
-                schema_version: 99,
-                agent_id: agent_id.clone(),
-            },
-        )
-        .unwrap();
+    let future_raw = seal_group_statements_for_test(
+        &store_key,
+        &agent_id,
+        &device_id,
+        "https://hyperground.net",
+        &grp_a,
+        &FutureStatementsFile {
+            schema_version: 99,
+            agent_id: agent_id.clone(),
+        },
+    );
+    std::fs::write(&path_a, &future_raw).unwrap();
     let err = store.read(&grp_a).unwrap_err();
     assert_eq!(
         err.hint.as_deref(),
@@ -294,6 +298,36 @@ fn group_statements_file_round_trips_and_fails_closed_on_damage_or_limits() {
     store.delete(&grp_a).unwrap();
     assert!(store.read(&grp_a).unwrap().is_none());
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn seal_group_statements_for_test<T: Serialize>(
+    store_key: &[u8; 32],
+    agent_id: &str,
+    device_id: &str,
+    trusted_origin: &str,
+    group_id: &str,
+    value: &T,
+) -> Vec<u8> {
+    let key_fp =
+        derive_external_store_key_fingerprint(store_key, agent_id, device_id, trusted_origin)
+            .unwrap();
+    let info = format!("{agent_id}\0{device_id}\0{trusted_origin}\0{group_id}");
+    let subkey =
+        derive_external_store_subkey(store_key, HKDF_SALT_GROUP_STATEMENTS_V1, info.as_bytes())
+            .unwrap();
+    let mut aad = Vec::new();
+    aad.extend_from_slice(b"bba-mls-group-statements-v1:");
+    aad.extend_from_slice(group_id.as_bytes());
+    aad.push(0x00);
+    aad.extend_from_slice(&key_fp);
+    let plain = postcard::to_allocvec(value).unwrap();
+    let (nonce, ct) = aes256_gcm_seal(&subkey, &aad, &plain).unwrap();
+    let mut out = Vec::with_capacity(8 + key_fp.len() + nonce.len() + ct.len());
+    out.extend_from_slice(MAGIC_GROUP_STATEMENTS_V1);
+    out.extend_from_slice(&key_fp);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    out
 }
 
 fn assert_persists_and_reloads_identically(

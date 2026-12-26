@@ -27,8 +27,6 @@ use bba_crypto::{
     decode_group_statements, derive_external_store_key_fingerprint, derive_external_store_subkey,
 };
 use bba_proto::ErrorCode;
-#[cfg(feature = "test-doubles")]
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -327,18 +325,6 @@ impl GroupStatementsStore {
             pending_local_join_rule_number,
         };
         self.seal_and_write(&canon, &file)
-    }
-
-    /// Seal an arbitrary Postcard payload as `<grp_id>.statements.enc` for testing newer schema
-    /// versions or corrupted inner payloads.
-    #[cfg(feature = "test-doubles")]
-    pub fn write_raw_payload_for_tests<T: Serialize>(
-        &self,
-        group_id: &str,
-        value: &T,
-    ) -> Result<(), MlsStateError> {
-        let canon = canonical_group_id(group_id)?;
-        self.seal_and_write(&canon, value)
     }
 
     fn seal_and_write<T: serde::Serialize>(
