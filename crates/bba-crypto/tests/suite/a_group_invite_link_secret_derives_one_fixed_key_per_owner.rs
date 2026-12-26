@@ -22,7 +22,8 @@ const OWNER_A_HEX: &str = "\
 const OWNER_B_HEX: &str = "\
     ffe869d7a7c5f0d136fa7b0ad2fa885c88b4818c4e37a95ce342e37788f3cb431181ba3a8c08f45212e90188ed08848e";
 
-const SECRET_B64URL: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+const NAMED_SECRET_B64URL: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh-pmBX2";
+const UNNAMED_SECRET_B64URL: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh_HMuq5";
 
 const KAT1_PUB_PREFIX_HEX: &str = "bd161320713d609aea10b7ddf97461b6";
 const KAT1_PUB_SHA384_HEX: &str = "\
@@ -116,7 +117,7 @@ fn link_secret_text_form_round_trips_both_prefixes_and_refuses_swapped_tokens_or
     let named_text = format_group_invite_secret(&secret, true);
     assert_eq!(
         named_text.as_str(),
-        format!("{GROUP_INVITE_SECRET_NAMED_PREFIX}{SECRET_B64URL}")
+        format!("{GROUP_INVITE_SECRET_NAMED_PREFIX}{NAMED_SECRET_B64URL}")
     );
     assert!(!named_text.starts_with("grpinv_"));
     assert!(is_group_invite_secret_prefix(&named_text));
@@ -124,7 +125,7 @@ fn link_secret_text_form_round_trips_both_prefixes_and_refuses_swapped_tokens_or
     let unnamed_text = format_group_invite_secret(&secret, false);
     assert_eq!(
         unnamed_text.as_str(),
-        format!("{GROUP_INVITE_SECRET_UNNAMED_PREFIX}{SECRET_B64URL}")
+        format!("{GROUP_INVITE_SECRET_UNNAMED_PREFIX}{UNNAMED_SECRET_B64URL}")
     );
     assert!(!unnamed_text.starts_with("grpinv_"));
     assert!(is_group_invite_secret_prefix(&unnamed_text));
@@ -140,10 +141,46 @@ fn link_secret_text_form_round_trips_both_prefixes_and_refuses_swapped_tokens_or
     assert_eq!(parsed_unnamed.secret_bytes(), &secret);
     assert_ne!(parsed_named, parsed_unnamed);
 
+    // Changing the prefix alone (`grpsecn_` <-> `grpsecu_`) breaks the checksum.
+    let swapped_to_unnamed = format!("{GROUP_INVITE_SECRET_UNNAMED_PREFIX}{NAMED_SECRET_B64URL}");
+    let prefix_err = parse_group_invite_secret(&swapped_to_unnamed)
+        .expect_err("swapped prefix must fail checksum");
+    assert_eq!(prefix_err, GroupInviteSecretError::BadChecksum);
+    assert_eq!(
+        prefix_err.to_string(),
+        "this secret has a typing mistake, copy it again"
+    );
+    let swapped_to_named = format!("{GROUP_INVITE_SECRET_NAMED_PREFIX}{UNNAMED_SECRET_B64URL}");
+    assert_eq!(
+        parse_group_invite_secret(&swapped_to_named).unwrap_err(),
+        GroupInviteSecretError::BadChecksum
+    );
+
+    // Changing ANY single base64url character at every position (0..48) in either prefix is
+    // refused with `BadChecksum`.
+    for (prefix, body) in [
+        (GROUP_INVITE_SECRET_NAMED_PREFIX, NAMED_SECRET_B64URL),
+        (GROUP_INVITE_SECRET_UNNAMED_PREFIX, UNNAMED_SECRET_B64URL),
+    ] {
+        let bytes = body.as_bytes();
+        assert_eq!(bytes.len(), 48);
+        for pos in 0..bytes.len() {
+            let mut mutated = bytes.to_vec();
+            mutated[pos] = if mutated[pos] == b'A' { b'B' } else { b'A' };
+            let mutated_body = String::from_utf8(mutated).expect("ascii");
+            let candidate = format!("{prefix}{mutated_body}");
+            assert_eq!(
+                parse_group_invite_secret(&candidate).unwrap_err(),
+                GroupInviteSecretError::BadChecksum,
+                "mutating position {pos} under {prefix} must fail checksum"
+            );
+        }
+    }
+
     // Debug output of parsed secret must redact the secret bytes.
     let parsed_dbg = format!("{parsed_named:?}");
     assert!(parsed_dbg.contains("<redacted>"));
-    assert!(!parsed_dbg.contains(SECRET_B64URL));
+    assert!(!parsed_dbg.contains(NAMED_SECRET_B64URL));
 
     // Swapped server invite token (`grpinv_...`) is refused with a dedicated, clear error.
     let swapped = parse_group_invite_secret("grpinv_AbCdEf0123456789")
@@ -161,44 +198,42 @@ fn link_secret_text_form_round_trips_both_prefixes_and_refuses_swapped_tokens_or
     assert!(is_group_invite_secret_prefix("GRPSECN_anything"));
     assert!(is_group_invite_secret_prefix("GRPSECU_anything"));
 
-    // Empty, unknown prefix, oversized, wrong length, padding, standard base64, and non-zero
-    // trailing bits are all rejected.
+    // Empty, unknown prefix, oversized, wrong length, padding, and standard base64 are rejected.
     assert_eq!(
         parse_group_invite_secret("   ").unwrap_err(),
         GroupInviteSecretError::Empty
     );
     assert_eq!(
-        parse_group_invite_secret(&format!("grpsec_{SECRET_B64URL}")).unwrap_err(),
+        parse_group_invite_secret(&format!("grpsec_{NAMED_SECRET_B64URL}")).unwrap_err(),
         GroupInviteSecretError::UnknownPrefix
     );
     assert_eq!(
         parse_group_invite_secret(&"a".repeat(129)).unwrap_err(),
         GroupInviteSecretError::TooLong
     );
-    // Padded base64url (44 chars with `=`).
+    // Padded base64url (49 chars with `=`).
     assert_eq!(
         parse_group_invite_secret(&format!(
-            "{GROUP_INVITE_SECRET_NAMED_PREFIX}{SECRET_B64URL}="
+            "{GROUP_INVITE_SECRET_NAMED_PREFIX}{NAMED_SECRET_B64URL}="
         ))
         .unwrap_err(),
         GroupInviteSecretError::InvalidEncoding
     );
-    // Too short (42 chars).
+    // Too short (47 chars) or old unchecksummed 43-char length.
     assert_eq!(
         parse_group_invite_secret(&format!(
             "{GROUP_INVITE_SECRET_NAMED_PREFIX}{}",
-            &SECRET_B64URL[..42]
+            &NAMED_SECRET_B64URL[..47]
         ))
         .unwrap_err(),
         GroupInviteSecretError::InvalidEncoding
     );
-    // Non-canonical trailing bits in 43rd character (`9` = 61 has low bit 1; `8` = 60 has low 2 bits 0).
-    let non_canonical = format!(
-        "{GROUP_INVITE_SECRET_NAMED_PREFIX}{}9",
-        &SECRET_B64URL[..42]
-    );
     assert_eq!(
-        parse_group_invite_secret(&non_canonical).unwrap_err(),
+        parse_group_invite_secret(&format!(
+            "{GROUP_INVITE_SECRET_NAMED_PREFIX}{}",
+            &NAMED_SECRET_B64URL[..43]
+        ))
+        .unwrap_err(),
         GroupInviteSecretError::InvalidEncoding
     );
     // Standard base64 `+` and `/` are rejected in favor of base64url `-` and `_`.
