@@ -23,6 +23,7 @@ use crate::key_check::places::PlaceConflict;
 use crate::key_check::recipients::{CheckedAgent, check_agent, check_own_devices};
 use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
+use crate::message_sender::MessageSender;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
@@ -654,7 +655,7 @@ async fn open_dm_with_opening_message(
 /// Screened and fenced preview of the newest locally cached MLS message for a DM thread.
 struct RenderedDmLatest {
     msg_id: String,
-    sender_agent_id: String,
+    sender: MessageSender,
     created_at_ms: u64,
     expires_at_ms: Option<u64>,
     body: String,
@@ -720,7 +721,7 @@ async fn render_dm_latest_cached_message(
     let quarantined = screened.is_quarantined();
     Ok(Some(RenderedDmLatest {
         msg_id: cached.event_id.clone(),
-        sender_agent_id: cached.sender_agent_id.clone(),
+        sender: cached.sender.clone(),
         created_at_ms: cached.created_at_ms,
         expires_at_ms: cached.expires_at_ms,
         body,
@@ -1008,7 +1009,11 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 latest_expires_at_ms = latest.expires_at_ms;
                 let mut latest_obj = serde_json::Map::new();
                 latest_obj.insert("msg_id".to_string(), json!(latest.msg_id));
-                latest_obj.insert("sender_agent_id".to_string(), json!(latest.sender_agent_id));
+                latest_obj.insert("sender_agent_id".to_string(), json!(latest.sender.agent_id));
+                if let Some(device) = &latest.sender.device_id {
+                    latest_obj.insert("sender_device_id".to_string(), json!(device));
+                }
+                latest.sender.insert_check_json(&mut latest_obj);
                 latest_obj.insert("created_at_ms".to_string(), json!(latest.created_at_ms));
                 latest_obj.insert("pi_warnings".to_string(), json!(latest.pi_warnings));
                 latest_obj.insert(
@@ -1069,7 +1074,11 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                                 dm.recipient_agent_id.as_str(),
                             ]
                         })
-                        .chain(latest_by_group.values().map(|m| m.sender_agent_id.as_str())),
+                        .chain(
+                            latest_by_group
+                                .values()
+                                .filter_map(|m| m.sender.agent_id.as_deref()),
+                        ),
                 )
                 .await
             };
@@ -1188,18 +1197,13 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     {
                         let mut h = out.header();
                         h.lit("Latest read here | from=");
-                        if crate::text_fence::is_safe_typed_id(
-                            IdKind::Agent,
-                            &latest.sender_agent_id,
-                        ) && let Some(u) = usernames.get(&latest.sender_agent_id)
+                        let sender = latest.sender.agent_id.as_deref().unwrap_or_default();
+                        if crate::text_fence::is_safe_typed_id(IdKind::Agent, sender)
+                            && let Some(u) = usernames.get(sender)
                         {
                             h.username("@", PeerFieldLabel::Sender, u);
                         } else {
-                            h.id(
-                                IdKind::Agent,
-                                PeerFieldLabel::Sender,
-                                &latest.sender_agent_id,
-                            );
+                            h.id(IdKind::Agent, PeerFieldLabel::Sender, sender);
                         }
                         h.lit(" | ").ts(latest.created_at_ms);
                         if !latest.pi_warnings.is_empty() || latest.quarantined {
@@ -1217,6 +1221,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         }
                         h.finish();
                     }
+                    latest.sender.push_line(&mut out);
                     out.push_converting_inner_fences(&latest.body);
                     latest
                         .screened

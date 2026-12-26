@@ -6,6 +6,7 @@ use crate::dm_places::{compare_dms, shown_dm};
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
+use crate::message_sender::MessageSender;
 use crate::mls_payload_codec::{
     InboundRenderOptions, render_inbound_mls_payload_tolerant,
     render_inbound_sealed_opening_or_note,
@@ -302,7 +303,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                         dm_id: Some(dm.dm_id.clone()),
                         msg_id: None,
                         group_id: None,
-                        sender_agent_id: dm.initiator_agent_id.clone(),
+                        sender: MessageSender::of_checked_request(dm.initiator_agent_id.clone()),
                         created_at_ms: dm.created_at_ms,
                         same_nonce_as: Vec::new(),
                         payment_commitment: pc,
@@ -319,7 +320,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
         dm_id: String,
         channel_id: String,
         msg_id: String,
-        sender_agent_id: String,
+        sender: MessageSender,
         created_at_ms: u64,
         raw_payload_bytes: Zeroizing<Vec<u8>>,
     }
@@ -406,7 +407,11 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 dm_id: dm_id.clone(),
                 channel_id: cached.channel_id.clone(),
                 msg_id: cached.event_id.clone(),
-                sender_agent_id: cached.sender_agent_id.clone(),
+                sender: session.saved_text_judge().sender(
+                    &cached.sender_agent_id,
+                    cached.sender_device_id.as_deref(),
+                    cached.created_at_ms,
+                ),
                 created_at_ms: cached.created_at_ms,
                 raw_payload_bytes: Zeroizing::new(cached.raw_payload_bytes.clone()),
             });
@@ -484,7 +489,11 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                     dm_id: dm_id.clone(),
                     channel_id: chn_id.clone(),
                     msg_id: kept.msg_id.clone(),
-                    sender_agent_id: wire.sender_agent_id.clone(),
+                    sender: session.saved_text_judge().sender(
+                        &wire.sender_agent_id,
+                        kept.decrypted_sender_device_id.as_deref(),
+                        wire.created_at_ms,
+                    ),
                     created_at_ms: wire.created_at_ms,
                     raw_payload_bytes: Zeroizing::new(plain.clone()),
                 });
@@ -552,7 +561,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                         dm_id: Some(item.dm_id),
                         msg_id: Some(item.msg_id),
                         group_id: None,
-                        sender_agent_id: item.sender_agent_id,
+                        sender: item.sender,
                         created_at_ms: item.created_at_ms,
                         same_nonce_as: Vec::new(),
                         payment_commitment: pc,

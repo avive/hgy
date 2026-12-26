@@ -74,16 +74,23 @@ pub(super) fn print_commitments(
             .candidates
             .iter()
             .map(|c| {
-                json!({
+                let mut item = json!({
                     "source": c.source,
                     "dm_id": c.dm_id,
                     "msg_id": c.msg_id,
                     "group_id": c.group_id,
-                    "sender_agent_id": c.sender_agent_id,
+                    "sender_agent_id": c.sender.agent_id,
                     "created_at_ms": c.created_at_ms,
                     "same_nonce_as": c.same_nonce_as,
                     "payment_commitment": c.payment_commitment.to_json_value(),
-                })
+                });
+                if let Some(item) = item.as_object_mut() {
+                    if let Some(device) = &c.sender.device_id {
+                        item.insert("sender_device_id".into(), json!(device));
+                    }
+                    c.sender.insert_check_json(item);
+                }
+                item
             })
             .collect();
         let out = json!({
@@ -134,7 +141,11 @@ pub(super) fn print_commitments(
                     h.lit(" | ")
                         .lit(c.source)
                         .lit(" | from=")
-                        .id(IdKind::Agent, PeerFieldLabel::Sender, &c.sender_agent_id)
+                        .id(
+                            IdKind::Agent,
+                            PeerFieldLabel::Sender,
+                            c.sender.agent_id.as_deref().unwrap_or_default(),
+                        )
                         .lit(" | ")
                         .ident(PeerFieldLabel::Asset, &pc.amount_usdc)
                         .lit(" USDC on ")
@@ -153,6 +164,7 @@ pub(super) fn print_commitments(
                     }
                     h.finish();
                 }
+                c.sender.push_line(&mut text_out);
                 if !c.same_nonce_as.is_empty() {
                     let mut h = text_out.header();
                     h.lit("same_nonce_as=");

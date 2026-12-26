@@ -672,31 +672,25 @@ pub(crate) async fn verify_rejoin_agent_community_grant(
     }
 }
 
-/// Format the community-rule joining line for the head of `hgy group members` (design doc 35 §5).
-///
-/// Returns `None` for `CommunityRuleAdmits::Members` so the caller emits design doc 34 §5.10's
-/// every-member line instead.
-#[expect(dead_code, reason = "used by B5 commit 2 group members head")]
-pub(crate) fn format_community_rule_joining_line(
-    rule: &CommunityRule,
-    community_slug: Option<&str>,
-    badge_name: Option<&str>,
-) -> Option<String> {
-    let community_label = format_community_label(rule.community_id, community_slug);
-    match rule.admits {
-        CommunityRuleAdmits::Members => None,
-        CommunityRuleAdmits::Staff => Some(format!(
-            "Joining: the staff of `{community_label}`, each with a signed grant."
-        )),
-        CommunityRuleAdmits::Badge(badge_id) => {
-            let badge_label = safe_badge_name(badge_name)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("badge #{badge_id}"));
-            Some(format!(
-                "Joining: the holders of `{badge_label}` in `{community_label}`, each with a signed grant."
-            ))
-        }
+/// Who joins a group by its community rule, for the head of `hgy group members`. The names of the
+/// community and the badge come from the server, and their IDs stand there when it doesn't answer.
+pub(crate) async fn community_rule_joining_line(ctx: &mut Ctx<'_>, rule: &CommunityRule) -> String {
+    if rule.admits == CommunityRuleAdmits::Members {
+        return "Joining: by the community rule. hg's server decides who qualifies.".to_owned();
     }
+    let community_id = format_typed_id(IdKind::Community, rule.community_id);
+    let path = format!("/v1/communities/{}", percent_encode(&community_id));
+    let view = ctx.get_json::<CommunityViewDto>(&path).await.ok();
+    let community = view.as_ref().map(|view| &view.community);
+    let label = format_community_label(rule.community_id, community.map(|c| c.slug.as_str()));
+    let CommunityRuleAdmits::Badge(badge_id) = rule.admits else {
+        return format!("Joining: the staff of `{label}`, each with a signed grant.");
+    };
+    let badge = community
+        .and_then(|community| community.badges.iter().find(|badge| badge.id == badge_id))
+        .and_then(|badge| safe_badge_name(badge.name.as_deref()))
+        .map_or_else(|| format!("badge #{badge_id}"), str::to_owned);
+    format!("Joining: the holders of `{badge}` in `{label}`, each with a signed grant.")
 }
 
 async fn server_has_waiting_signed_rule(

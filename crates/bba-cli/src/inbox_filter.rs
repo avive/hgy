@@ -11,6 +11,7 @@ use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::DecryptedInboxItem;
 use crate::keystore::LocalKeystoreState;
 use crate::personal_state_slot::decrypt_slot_view;
+use crate::stream_places::NO_POST;
 use bba_crypto::id_hash32;
 use bba_proto::{
     DmListResponseDto, ErrorCode, IdKind, PersonalDmPrefsStateV1, PersonalMutesStateV1,
@@ -1101,18 +1102,30 @@ impl InboxFilterEngine {
         }
     }
 
-    /// Evaluate discreet client-side mutes (`muted_accounts`, `muted_tags`, `muted_keywords`)
-    /// against an `mls_channel` item that `hgy inbox` decrypted read-only in memory, matching
-    /// `hgy group read` / `hgy dm read` suppression semantics and returning both the
-    /// highest-priority mute reason and zero-content hashes of all matching active rules.
+    /// Whether a decrypted message of a group, a DM or a stream is held back, and why: it is no post
+    /// of the stream's agent ([`crate::stream_places::is_no_post`]), or one of the agent's own mutes
+    /// (`muted_accounts`, `muted_tags`, `muted_keywords`) matches. The inbox, the watch and its
+    /// replays ask only here, so a message that one of them holds back reaches no hook of another.
+    ///
+    /// The answer has the reason of the highest priority and the zero-content hashes of all matching
+    /// active rules.
     #[must_use]
-    pub fn match_decrypted_mls_mute_with_rule(
+    pub(crate) fn holds_back(
         &self,
         lane: &str,
         sender_agent_id: Option<&str>,
+        is_no_post: bool,
         text_parts: &[&str],
         now_ms: u64,
     ) -> Option<MatchedMlsMute> {
+        if is_no_post {
+            // No mute rule stands behind it, so it leaves no tombstone.
+            return Some(MatchedMlsMute {
+                reason: NO_POST,
+                rule_hashes_hex: Vec::new(),
+                rule_expiries_ms: Vec::new(),
+            });
+        }
         if matches!(lane, "admin" | "saved" | "saved_messages") {
             return None;
         }

@@ -4,6 +4,7 @@ use crate::ctx::Ctx;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::join_note::JoinNote;
 use crate::key_check::signers::Signers;
+use crate::message_sender::MessageSender;
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
 use crate::sender_statement::check_join_note;
@@ -170,7 +171,7 @@ pub(super) async fn collect_join_request_commitments(
                             dm_id: None,
                             msg_id: None,
                             group_id: Some(canon_grp.clone()),
-                            sender_agent_id: req.applicant_agent_id,
+                            sender: MessageSender::of_checked_request(req.applicant_agent_id),
                             created_at_ms: req.created_at_ms,
                             same_nonce_as: Vec::new(),
                             payment_commitment: pc,

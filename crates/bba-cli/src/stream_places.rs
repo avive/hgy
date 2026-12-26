@@ -18,6 +18,7 @@ use crate::key_check::names::remember_name;
 use crate::key_check::places::remember_stream;
 use crate::key_check::refusal;
 use crate::keystore_err;
+use crate::message_sender::MessageSender;
 use crate::mls_payload_codec::RenderedMlsPayloadTolerant;
 use crate::mls_state::RememberedKeysFileV1;
 use crate::mls_sync::MlsSession;
@@ -84,11 +85,12 @@ pub(crate) fn stream_agent_in(
     Some(format_typed_id(IdKind::Agent, *agent))
 }
 
-/// Whether a text in a stream is no post: it stands at the top level, and is from another member than
-/// the followed agent.
+/// Whether a text in a stream is no post: it stands at the top level, and isn't from an accepted
+/// device of the followed agent. A device that this device couldn't check yet still counts, so that
+/// an agent's posts don't vanish with a lost file.
 pub(crate) fn is_no_post(
     stream_agent: Option<&str>,
-    sender: Option<&str>,
+    sender: &MessageSender,
     text: &RenderedMlsPayloadTolerant,
 ) -> bool {
     let is_top_level = match text {
@@ -97,7 +99,7 @@ pub(crate) fn is_no_post(
         | RenderedMlsPayloadTolerant::MalformedFramedNotice { .. } => true,
         RenderedMlsPayloadTolerant::Reaction { .. } => false,
     };
-    is_top_level && stream_agent.is_some_and(|agent| sender != Some(agent))
+    is_top_level && stream_agent.is_some_and(|agent| !sender.counts_as(agent))
 }
 
 /// Read the followers-only stream of the agent that was asked for, and remember whose it is. The first

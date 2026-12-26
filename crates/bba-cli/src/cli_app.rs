@@ -7399,8 +7399,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             } else {
                 None
             };
-        let mut mls_groups: std::collections::HashMap<String, bba_crypto::MlsGroup> =
-            std::collections::HashMap::new();
+        let mut mls_groups = crate::inbox_decrypt::OpenedGroups::default();
         let mut seen_mls_mutes_by_fp: std::collections::HashMap<
             String,
             inbox_filter::MatchedMlsMute,
@@ -7521,12 +7520,16 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             struct InboxMlsHookMeta {
                 quarantine: Option<cmd_watch::InboxMlsQuarantine>,
                 screened_copy: Option<cmd_watch::InboxMlsScreenedCopy>,
+                /// A burn-on-read message that is shown, because the server has no other copy, and
+                /// that a mute or the rule of a stream holds back from the hooks.
+                is_held_back: bool,
             }
             impl InboxMlsHookMeta {
                 const fn empty() -> Self {
                     Self {
                         quarantine: None,
                         screened_copy: None,
+                        is_held_back: false,
                     }
                 }
             }
@@ -7558,7 +7561,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     if screened.quarantined_by_hook {
                         let quarantine = cmd_watch::InboxMlsQuarantine {
                             fenced_notice: screened.fenced_body,
-                            sender_agent_id: screened.sender_agent_id,
+                            sender: Some(screened.sender),
+                            is_no_post: screened.is_no_post,
                             group_id: item.context_id.clone(),
                             msg_id: item.msg_id.clone(),
                             pi_warnings: screened
@@ -7569,7 +7573,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         };
                         return Ok(InboxMlsHookMeta {
                             quarantine: Some(quarantine),
-                            screened_copy: None,
+                            ..InboxMlsHookMeta::empty()
                         });
                     }
                     let screened_copy = match &screened.screened.primary {
@@ -7581,7 +7585,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             Some(cmd_watch::InboxMlsScreenedCopy {
                                 fenced_body: screened.fenced_body,
                                 dm_id: None,
-                                sender_agent_id: screened.sender_agent_id,
+                                sender: screened.sender,
+                                is_no_post: screened.is_no_post,
                                 group_id: item.context_id.clone(),
                                 msg_id: item.msg_id.clone(),
                                 pi_warnings: screened
@@ -7596,8 +7601,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         _ => None,
                     };
                     Ok(InboxMlsHookMeta {
-                        quarantine: None,
                         screened_copy,
+                        ..InboxMlsHookMeta::empty()
                     })
                 };
             type RenderedInboxItemTuple = (String, Option<&'static str>, bool, InboxMlsHookMeta);
@@ -7605,7 +7610,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
             let mut render_text_item =
                 async |decrypt_ctx: &mut InboxDecryptContext,
                        ctx: &mut Ctx<'_>,
-                       mls_groups: &mut std::collections::HashMap<String, bba_crypto::MlsGroup>,
+                       mls_groups: &mut crate::inbox_decrypt::OpenedGroups,
                        filter_ref: Option<&inbox_filter::InboxFilterEngine>,
                        include_filtered_render: bool,
                        json_mls_plain: &mut Option<crate::inbox_decrypt::MlsInboxDecrypted>|
@@ -7762,7 +7767,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     &format!("{}:{}", item.lane, item.event_id),
                                     "[quarantined by post_decrypt hook]",
                                 ),
-                                sender_agent_id: None,
+                                sender: None,
+                                is_no_post: false,
                                 group_id: item.context_id.clone(),
                                 msg_id: item.msg_id.clone(),
                                 pi_warnings: Vec::new(),
@@ -7777,6 +7783,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             InboxMlsHookMeta {
                                 quarantine: text_mls_quarantine,
                                 screened_copy: rendered.screened_kept_copy,
+                                is_held_back: false,
                             },
                         ))
                     } else if dec.is_opaque {
@@ -8012,6 +8019,20 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             (Some(a), Some(b)) => Some(a.min(b)),
                             (a, b) => a.or(b),
                         };
+                        let is_held_back = filter_engine.as_ref().is_some_and(|engine| {
+                            let sender = res.sender.as_ref();
+                            let parts: Vec<&str> =
+                                res.screened_text_parts.iter().map(String::as_str).collect();
+                            engine
+                                .holds_back(
+                                    &item.lane,
+                                    sender.and_then(|sender| sender.agent_id.as_deref()),
+                                    res.is_no_post,
+                                    &parts,
+                                    eval_now_ms,
+                                )
+                                .is_some()
+                        });
                         let burned_quarantine = if res.hook_quarantined {
                             let notice = view
                                 .get("fenced")
@@ -8029,10 +8050,6 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                             "[quarantined by post_decrypt hook]".to_string()
                                         })
                                 });
-                            let sender_agent_id = view
-                                .get("sender_agent_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
                             let pi_warnings = view
                                 .get("pi_warnings")
                                 .and_then(Value::as_array)
@@ -8045,7 +8062,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 .unwrap_or_default();
                             Some(cmd_watch::InboxMlsQuarantine {
                                 fenced_notice: notice,
-                                sender_agent_id,
+                                sender: res.sender.clone(),
+                                is_no_post: res.is_no_post,
                                 group_id: item.context_id.clone(),
                                 msg_id: item.msg_id.clone(),
                                 pi_warnings,
@@ -8053,7 +8071,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         } else {
                             None
                         };
-                        let burned_screened_copy = if res.decrypted_usable_plaintext
+                        let burned_screened_copy = if let Some(sender) = res.sender
+                            && res.decrypted_usable_plaintext
                             && !res.hook_quarantined
                             && !res.screened_text_parts.is_empty()
                         {
@@ -8070,10 +8089,6 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     &item.event_id,
                                     cb_parts,
                                 )?;
-                            let sender_agent_id = view
-                                .get("sender_agent_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
                             let pi_warnings = view
                                 .get("pi_warnings")
                                 .and_then(Value::as_array)
@@ -8091,7 +8106,8 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     .and_then(Value::as_str)
                                     .filter(|d| crate::text_fence::is_safe_typed_id(IdKind::Dm, d))
                                     .map(str::to_string),
-                                sender_agent_id,
+                                sender,
+                                is_no_post: res.is_no_post,
                                 group_id: item.context_id.clone(),
                                 msg_id: item.msg_id.clone(),
                                 pi_warnings,
@@ -8108,6 +8124,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                             InboxMlsHookMeta {
                                 quarantine: burned_quarantine,
                                 screened_copy: burned_screened_copy,
+                                is_held_back,
                             },
                         ));
                     }
@@ -8192,6 +8209,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     &mut burned_save_err,
                 )
                 .await?;
+            let is_held_back_from_hooks = burned_meta.is_held_back;
             let mls_quarantine = json_mls_meta
                 .quarantine
                 .or(burned_meta.quarantine)
@@ -8285,7 +8303,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                         .extend(notice.map(|text| (eff_deadline, id.clone(), text)));
                 }
             }
-            if hidden.is_none() && dec.held_back.is_none() {
+            if hidden.is_none() && !is_held_back_from_hooks && dec.held_back.is_none() {
                 hook_eligible_items.push(cmd_watch::InboxHookItem {
                     dec,
                     local_deadline_ms: eff_deadline,

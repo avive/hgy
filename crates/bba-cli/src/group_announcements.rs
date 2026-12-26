@@ -1142,6 +1142,17 @@ async fn local_announcement_items(
         let mut obj = serde_json::Map::new();
         obj.insert("msg_id".into(), json!(id));
         obj.insert("sender_agent_id".into(), json!(cached.sender_agent_id));
+        if let Some(device) = &cached.sender_device_id {
+            obj.insert("sender_device_id".into(), json!(device));
+        }
+        session
+            .saved_text_judge()
+            .sender(
+                &cached.sender_agent_id,
+                cached.sender_device_id.as_deref(),
+                cached.created_at_ms,
+            )
+            .insert_check_json(&mut obj);
         obj.insert("mls_epoch".into(), json!(cached.mls_epoch));
         obj.insert("created_at_ms".into(), json!(cached.created_at_ms));
         obj.insert("announcement".into(), json!(true));
@@ -1260,6 +1271,7 @@ fn print_local_announcements(
             h.finish();
         }
         if let Some(body) = item["body"].as_str() {
+            crate::message_sender::push_line_of_json(&mut text_out, item);
             text_out.push_converting_inner_fences(body);
         }
         entry

@@ -452,6 +452,7 @@ pub(crate) async fn cmd_channel(
         "membership" => {
             crate::cmd_access_pay::cmd_access_membership(AccessPlaceKind::Group, opts, parser).await
         }
+        "members" => crate::cmd_group_members::cmd_group_members(opts, parser).await,
         "expired-subscribers" => cmd_channel_expired_subscribers(opts, parser).await,
         "add-member" => cmd_channel_add_member(opts, parser).await,
         "remove-member" => cmd_channel_remove_member(opts, parser).await,

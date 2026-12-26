@@ -10,6 +10,7 @@ use crate::cmd_feed_resolve::HGY_DM_GROUP_ID_EXTRA_KEY;
 use crate::cmd_following::agent_is_muted;
 use crate::hooks_runtime::now_unix_ms;
 use crate::keystore::LocalKeystoreState;
+use crate::message_sender::SavedTextJudge;
 use crate::mls_chat::{
     DeferredMlsReadCommit, MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsReadArgs,
     ingest_mls_channel_page,
@@ -140,9 +141,15 @@ fn private_text_is_muted(
 }
 
 /// Render a locally cached [`CachedMlsMessage`] into the same JSON item shape emitted by
-/// `hgy group read` / `hgy dm read`, returning `None` for reactions or muted messages.
+/// `hgy group read` / `hgy dm read`, returning `None` for reactions, muted messages, and texts in a
+/// stream that are no posts of its agent.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders one saved message with the read's own mutes, wallet, clock and sender check"
+)]
 pub(super) fn render_cached_mls_message(
     cached: &CachedMlsMessage,
+    judge: SavedTextJudge<'_>,
     cached_sanitized_bodies: &BTreeMap<String, String>,
     mutes: &PersonalMutesStateV1,
     is_group_or_stream: bool,
@@ -172,11 +179,15 @@ pub(super) fn render_cached_mls_message(
     if private_text_is_muted(mutes, &cached.sender_agent_id, &mute_fields, now_ms) {
         return None;
     }
+    let (sender, is_no_post) = judge.judge(cached, &rendered.rendered);
+    if is_no_post {
+        return None;
+    }
     // The `[post_decrypt]` input goes back with the JSON: the hook runs once, at output, on
     // the items actually selected (`cmd_feed_read` before stdout), like any other display.
     let screen_input = crate::mls_chat::DisplayScreenInput::from_rendered(&rendered);
     let pi_warnings = rendered.pi_warnings;
-    let val = match rendered.rendered {
+    let mut val = match rendered.rendered {
         RenderedMlsPayloadTolerant::Message(fields) => {
             let mut obj = json!({
                 "msg_id": cached.event_id,
@@ -217,6 +228,12 @@ pub(super) fn render_cached_mls_message(
         }
         RenderedMlsPayloadTolerant::Reaction { .. } => None,
     };
+    if let Some(obj) = val.as_mut().and_then(Value::as_object_mut) {
+        if let Some(device) = &cached.sender_device_id {
+            obj.insert("sender_device_id".into(), json!(device));
+        }
+        sender.insert_check_json(obj);
+    }
     val.map(|v| (v, screen_input))
 }
 
@@ -333,6 +350,7 @@ struct CachedPass<'a> {
 /// blocking itself.
 fn select_and_pin_cached_rows(
     state: &mut LocalMlsStateV2,
+    judge: SavedTextJudge<'_>,
     pass: &CachedPass<'_>,
     entries: Vec<(u64, CachedMlsMessage)>,
     bodies: &BTreeMap<String, String>,
@@ -350,6 +368,7 @@ fn select_and_pin_cached_rows(
         }
         let Some((val, screen_input)) = render_cached_mls_message(
             &cached,
+            judge,
             bodies,
             pass.mutes,
             pass.is_group_or_stream,
@@ -434,7 +453,8 @@ fn select_cached_for_source(
         pass.now_ms,
     );
     let pins_before = session.state.feed_cache_pins.clone();
-    let selection = select_and_pin_cached_rows(&mut session.state, pass, entries, &bodies, passed);
+    let (state, judge) = session.state_and_text_judge();
+    let selection = select_and_pin_cached_rows(state, judge, pass, entries, &bodies, passed);
     let selection = if session.state.feed_cache_pins == pins_before {
         selection
     } else {
@@ -689,6 +709,7 @@ pub(super) async fn read_private_feed_sources(
                     }
                     if let Some((val, screen_input)) = render_cached_mls_message(
                         &cached,
+                        session.saved_text_judge(),
                         &sanitized_bodies,
                         ctx.mutes_state,
                         is_group_or_stream,
@@ -1256,9 +1277,10 @@ pub(super) async fn read_private_feed_sources(
                                 (Vec::new(), None, None)
                             } else {
                                 let (selection, saved) =
-                                    page.commit_handle.with_feed_pins_locked(|state| {
+                                    page.commit_handle.with_feed_pins_locked(|state, judge| {
                                         select_and_pin_cached_rows(
                                             state,
+                                            judge,
                                             &unblocked_pass,
                                             unblocked_cached,
                                             &unblocked_bodies,
@@ -1845,6 +1867,7 @@ pub(super) async fn read_private_feed_sources(
                         }
                         if render_cached_mls_message(
                             &cached,
+                            session.saved_text_judge(),
                             &sanitized_bodies,
                             ctx.mutes_state,
                             is_group_or_stream,
@@ -1894,8 +1917,10 @@ pub(super) async fn read_private_feed_sources(
                     };
                     let start_passed = |_: u64, id: &str| seen_event_ids.contains(id);
                     let pins_before = session.state.feed_cache_pins.clone();
+                    let (state, judge) = session.state_and_text_judge();
                     let selection = select_and_pin_cached_rows(
-                        &mut session.state,
+                        state,
+                        judge,
                         &start_pass,
                         start_cached.into_iter().collect(),
                         &sanitized_bodies,

@@ -15,6 +15,7 @@ use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::signers::Signers;
 use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::member_notice::JoinedAgents;
 use crate::mls_chat::{
     ForegroundReadProofContext, LatestBacklogJsonMeta, MlsChatTarget, MlsIngestMode,
     MlsIngestOutcome, MlsIngestedPage, MlsLoopReactionEvent, MlsOutputTimerMeta, MlsReadArgs,
@@ -312,6 +313,7 @@ pub(crate) async fn run_mls_read_latest(
     let mut this_read_reaction_ids: HashSet<String> = HashSet::new();
     let mut all_recovered_displayed: HashMap<String, (Option<u64>, String)> = HashMap::new();
     let mut new_announcement_ids: HashSet<String> = HashSet::new();
+    let mut joined_agents = JoinedAgents::default();
     let mut suppressed_filtered_ids: HashSet<String> = HashSet::new();
 
     let mut last_epoch: Option<u64> = None;
@@ -467,6 +469,7 @@ pub(crate) async fn run_mls_read_latest(
             server_clock = page.server_clock;
         }
         new_announcement_ids.extend(std::mem::take(&mut page.new_announcement_ids));
+        joined_agents.add(std::mem::take(&mut page.joined_agents));
         suppressed_filtered_ids.extend(std::mem::take(&mut page.suppressed_filtered_ids));
 
         let page_step1_failed = page.step1_failed_write_err.is_some();
@@ -1319,6 +1322,7 @@ pub(crate) async fn run_mls_read_latest(
         output_timer_meta,
         opening_item,
         new_announcements: new_announcement_ids.len(),
+        joined_agents,
         orphan_reactions: filtered_orphans,
         effective_next_since: effective_next_since.clone(),
         continue_hint: None,

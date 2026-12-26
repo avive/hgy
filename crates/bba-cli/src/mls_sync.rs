@@ -18,6 +18,8 @@ use crate::key_check::judge::{LeafVerdict, OwnDevice, RootChanged};
 use crate::key_check::memory;
 use crate::key_check::places::{DmPlace, dms_by_group, stream_agents};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
+use crate::member_notice::{NewAgents, agents_of};
+use crate::message_sender::{KnownDevices, MessageSender};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
@@ -222,7 +224,7 @@ const MAX_MLS_COMMITS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Fetch one `GET /v1/groups/{id}/mls/commits` page with [`MAX_MLS_COMMITS_RESPONSE_BYTES`] so
 /// every commit-log read and replay recheck can decode up to a 4 MiB decoded (~5.33 MiB base64
 /// JSON) commit without tripping the default 4 MiB client response cap.
-async fn fetch_mls_commits_page(
+pub(crate) async fn fetch_mls_commits_page(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     since_epoch: u64,
@@ -840,6 +842,8 @@ pub(crate) struct MlsSession {
     /// reading messages.
     recorded_first_join_epochs: BTreeMap<String, u64>,
     pub(crate) epoch_leave: crate::mls_keep_unread::EpochLeave,
+    /// Who came into each group while this session applied its commits.
+    pub(crate) new_agents: HashMap<String, NewAgents>,
 }
 
 /// Read-only in-memory snapshot of `mls-state.enc` and selected `<grp_id>.enc` group files loaded
@@ -856,13 +860,12 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     /// read-only callers such as `hgy inbox --unread` inspect pending/kept rows without holding
     /// the lock across HTTP calls or recovery reads.
     state: LocalMlsStateV2,
-    /// Kept decrypted payloads `(channel_id, msg_id) -> (sender_agent_id, raw_payload_bytes)`
-    /// retained in `pending_undecrypted_messages` (for example after a `hook_deferred` or
+    /// Kept decrypted payloads by `(channel_id, msg_id)`, retained in
+    /// `pending_undecrypted_messages` (for example after a `hook_deferred` or
     /// `UnsupportedVersion` burned-on-read inbox delivery already advanced the disk ratchet).
-    kept_decrypted: BTreeMap<(String, String), (Option<String>, Vec<u8>)>,
-    /// Cached decrypted payloads `(channel_id, msg_id) -> (sender_agent_id, raw_payload_bytes)`
-    /// from `cached_messages`, loaded only for the messages a caller asked for (the dead-letter
-    /// rows a replay reads back).
+    kept_decrypted: ReadBackPayloads,
+    /// Cached decrypted payloads by `(channel_id, msg_id)` from `cached_messages`, loaded only for
+    /// the messages a caller asked for (the dead-letter rows a replay reads back).
     cached_decrypted: ReadBackPayloads,
     /// Each group's private name as this device last verified it (its `<grp_id>.name.enc`
     /// record, design doc 16 §3.3), by canonical group ID.
@@ -874,6 +877,9 @@ pub(crate) struct ReadOnlyMlsSnapshot {
     decrypted_msg_ids: std::collections::BTreeSet<(String, String)>,
     /// The agent of each followers-only stream that this device remembers, by the ID of its group.
     pub(crate) stream_agents: HashMap<u64, u64>,
+    /// What this device knew about other devices when the view was opened.
+    device_keys: HashMap<(u64, u64), Vec<u8>>,
+    leaf_verdicts: HashMap<(u64, u64), LeafVerdict>,
 }
 
 /// Newest non-expired cached decrypted text message for a group or DM backing group, read from
@@ -883,15 +889,21 @@ pub(crate) struct ReadOnlyMlsSnapshot {
 /// plus `expires_at_ms` so disappearing deadlines are rechecked before emission.
 pub(crate) struct LatestCachedMlsMessage {
     pub event_id: String,
-    pub sender_agent_id: String,
+    pub sender: MessageSender,
     pub created_at_ms: u64,
     pub expires_at_ms: Option<u64>,
     pub raw_payload_bytes: Zeroizing<Vec<u8>>,
 }
 
-/// Decrypted payloads by `(channel_id, msg_id)`: the sender and the raw payload bytes, scrubbed
-/// on drop.
-type ReadBackPayloads = BTreeMap<(String, String), (Option<String>, Zeroizing<Vec<u8>>)>;
+/// A decrypted payload that this device still holds, scrubbed on drop.
+pub(crate) struct HeldPayload {
+    pub(crate) sender_agent_id: Option<String>,
+    pub(crate) sender_device_id: Option<String>,
+    pub(crate) raw_payload: Zeroizing<Vec<u8>>,
+}
+
+/// Held payloads by `(channel_id, msg_id)`.
+type ReadBackPayloads = BTreeMap<(String, String), HeldPayload>;
 
 impl ReadOnlyMlsSnapshot {
     /// [`MlsSession::stream_agent_of`], as this view was opened.
@@ -1007,7 +1019,11 @@ impl ReadOnlyMlsSnapshot {
                     .filter(|s| !s.is_empty());
                     kept_decrypted.insert(
                         (chn_id.clone(), entry.msg_id.clone()),
-                        (sender_aid, plain.clone()),
+                        HeldPayload {
+                            sender_agent_id: sender_aid,
+                            sender_device_id: entry.decrypted_sender_device_id.clone(),
+                            raw_payload: Zeroizing::new(plain.clone()),
+                        },
                     );
                 }
             }
@@ -1022,7 +1038,11 @@ impl ReadOnlyMlsSnapshot {
                 let sender = Some(cached.sender_agent_id.clone()).filter(|s| !s.is_empty());
                 cached_decrypted.insert(
                     (chn_id.clone(), msg_id.clone()),
-                    (sender, Zeroizing::new(cached.raw_payload_bytes.clone())),
+                    HeldPayload {
+                        sender_agent_id: sender,
+                        sender_device_id: cached.sender_device_id.clone(),
+                        raw_payload: Zeroizing::new(cached.raw_payload_bytes.clone()),
+                    },
                 );
             }
         }
@@ -1052,6 +1072,8 @@ impl ReadOnlyMlsSnapshot {
             mls,
             channel_group_ids,
             stream_agents,
+            device_keys,
+            leaf_verdicts,
             ..
         } = session;
         drop(_lock);
@@ -1064,6 +1086,8 @@ impl ReadOnlyMlsSnapshot {
             group_names,
             decrypted_msg_ids,
             stream_agents,
+            device_keys,
+            leaf_verdicts,
         }))
     }
 
@@ -1117,7 +1141,11 @@ impl ReadOnlyMlsSnapshot {
                         order.1,
                         LatestCachedMlsMessage {
                             event_id: cached.event_id.clone(),
-                            sender_agent_id: cached.sender_agent_id.clone(),
+                            sender: session.known_devices().sender_of_saved(
+                                Some(cached.sender_agent_id.clone()),
+                                cached.sender_device_id.clone(),
+                                cached.created_at_ms,
+                            ),
                             created_at_ms: cached.created_at_ms,
                             expires_at_ms: cached.expires_at_ms,
                             raw_payload_bytes: Zeroizing::new(cached.raw_payload_bytes.clone()),
@@ -1156,32 +1184,43 @@ impl ReadOnlyMlsSnapshot {
             .unwrap_or(crate::group_name::GroupNameStatus::Unknown)
     }
 
-    /// The decrypted payload `(sender_agent_id, raw_payload_bytes)` this device still holds for
-    /// `(channel_id, msg_id)`: kept, or cached and asked for when the snapshot was opened.
+    /// The decrypted payload this device still holds for `(channel_id, msg_id)`: kept, or cached
+    /// and asked for when the snapshot was opened.
     #[must_use]
-    pub fn read_back_payload(
-        &self,
-        channel_id: &str,
-        msg_id: &str,
-    ) -> Option<(Option<&str>, &[u8])> {
+    pub(crate) fn read_back_payload(&self, channel_id: &str, msg_id: &str) -> Option<&HeldPayload> {
         self.kept_decrypted_payload(channel_id, msg_id).or_else(|| {
             self.cached_decrypted
                 .get(&(channel_id.to_string(), msg_id.to_string()))
-                .map(|(sender, bytes)| (sender.as_deref(), bytes.as_slice()))
         })
     }
 
-    /// Look up a kept decrypted payload `(sender_agent_id, raw_payload_bytes)` already retained
-    /// in `pending_undecrypted_messages` for `(channel_id, event_id)`.
+    /// The kept decrypted payload already retained in `pending_undecrypted_messages` for
+    /// `(channel_id, event_id)`.
     #[must_use]
-    pub fn kept_decrypted_payload(
+    pub(crate) fn kept_decrypted_payload(
         &self,
         channel_id: &str,
         event_id: &str,
-    ) -> Option<(Option<&str>, &[u8])> {
+    ) -> Option<&HeldPayload> {
         self.kept_decrypted
             .get(&(channel_id.to_string(), event_id.to_string()))
-            .map(|(sender, bytes)| (sender.as_deref(), bytes.as_slice()))
+    }
+
+    /// What this device knows about the devices of others, as this view was opened.
+    pub(crate) fn known_devices(&self) -> KnownDevices<'_> {
+        KnownDevices {
+            verdicts: &self.leaf_verdicts,
+            keys: &self.device_keys,
+        }
+    }
+
+    /// The sender of a payload that this device holds.
+    pub(crate) fn sender_of_held(&self, held: &HeldPayload, written_at_ms: u64) -> MessageSender {
+        self.known_devices().sender_of_saved(
+            held.sender_agent_id.clone(),
+            held.sender_device_id.clone(),
+            written_at_ms,
+        )
     }
 
     /// Load a fresh in-memory [`MlsGroup`] clone for canonical `channel_id` if already loaded.
@@ -1421,6 +1460,7 @@ impl MlsSession {
             last_promoted_pending_commits: HashMap::new(),
             recorded_first_join_epochs: BTreeMap::new(),
             epoch_leave: crate::mls_keep_unread::EpochLeave::default(),
+            new_agents: HashMap::new(),
         })
     }
 
@@ -2425,6 +2465,8 @@ impl MlsSession {
                 },
             )
             .await?;
+        self.note_new_agents(&canon, &agents_of(&group), &new_group);
+        self.say_who_joined(&canon);
         if self.apply_staged_doc_pending_marks(&canon, &staged_doc_marks) {
             let _ = self.save(ctx.passphrase);
         }
@@ -4138,6 +4180,14 @@ impl MlsSession {
         }
     }
 
+    /// What this device knows about the devices of others.
+    pub(crate) fn known_devices(&self) -> KnownDevices<'_> {
+        KnownDevices {
+            verdicts: &self.leaf_verdicts,
+            keys: &self.device_keys,
+        }
+    }
+
     /// Snapshot of currently cached `(agent_raw, device_raw) -> ML-DSA-87 public key` entries
     /// for passing into OpenMLS leaf-credential verification closures.
     pub(crate) fn device_keys_snapshot(&self) -> HashMap<(u64, u64), Vec<u8>> {
@@ -5502,6 +5552,25 @@ impl MlsSession {
         channel_id: &str,
         max_target_epoch: Option<u64>,
         options: CatchUpOptions<'_>,
+        on_epoch_ready: F,
+    ) -> Result<CatchUpOutcome, CliError>
+    where
+        F: FnMut(&mut Self, &mut MlsGroup),
+    {
+        let outcome = self
+            .walk_commits(ctx, channel_id, max_target_epoch, options, on_epoch_ready)
+            .await;
+        // Also after an error: the commits before it are applied and saved.
+        self.say_who_joined(channel_id);
+        outcome
+    }
+
+    async fn walk_commits<F>(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        max_target_epoch: Option<u64>,
+        options: CatchUpOptions<'_>,
         mut on_epoch_ready: F,
     ) -> Result<CatchUpOutcome, CliError>
     where
@@ -5635,6 +5704,7 @@ impl MlsSession {
                     on_epoch_ready(self, &mut rejoined);
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
+                let agents_before = agents_of(&group);
                 let commit = self
                     .prepare_commit(ctx, channel_id, chn_raw, &group, &c)
                     .await?;
@@ -5692,6 +5762,7 @@ impl MlsSession {
                                     &adopted_grp,
                                     ctx.passphrase,
                                 )?;
+                                self.note_new_agents(channel_id, &agents_before, &adopted_grp);
                                 on_epoch_ready(self, &mut adopted_grp);
                                 self.save(ctx.passphrase)?;
                                 merged += 1;
@@ -5745,6 +5816,7 @@ impl MlsSession {
                 // merged into the successor epoch so failed merges never leave current-epoch docs
                 // pinned.
                 self.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks);
+                self.note_new_agents(channel_id, &agents_before, &group);
                 // Materialize staged burned inbox/watch deliveries belonging to this newly entered
                 // epoch BEFORE `on_epoch_ready` decrypts later messages in the same epoch and
                 // advances the receive ratchet past OpenMLS's 5-generation out-of-order window.

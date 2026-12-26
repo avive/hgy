@@ -49,6 +49,7 @@
 
 use crate::client::CliError;
 use crate::ctx::Ctx;
+use crate::member_notice::agents_of;
 use crate::mls_doc_rewrap::{DocsListPageCache, HookPassBreaker};
 use crate::mls_sync::{MlsSession, format_external_commit_resync_failure};
 use crate::mls_sync_commits::ExternalJoin;
@@ -284,10 +285,13 @@ impl MlsSession {
     ) -> Result<Result<MlsGroup, CliError>, CliError> {
         // A group whose file is missing or damaged can't be loaded. It has no keys to decrypt anything
         // with, and the join repairs it, so go on.
-        if let Ok(Some(old)) = self.load_channel_group(channel_id)
-            && old.is_active()
-        {
-            let _ = self.materialize_staged_burned_for_group(channel_id, &old, ctx.passphrase)?;
+        let mut agents_before = None;
+        if let Ok(Some(old)) = self.load_channel_group(channel_id) {
+            agents_before = Some(agents_of(&old));
+            if old.is_active() {
+                let _ =
+                    self.materialize_staged_burned_for_group(channel_id, &old, ctx.passphrase)?;
+            }
         }
         // Boxed: the future of the join is large, and `group join` and `social stream join` would hold
         // it inside their own.
@@ -295,6 +299,10 @@ impl MlsSession {
             Ok(group) => group,
             Err(err) => return Ok(Err(err)),
         };
+        if let Some(before) = agents_before {
+            self.note_new_agents(channel_id, &before, &group);
+            self.say_who_joined(channel_id);
+        }
         let decrypted =
             self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
         if self.apply_staged_doc_pending_marks(channel_id, marks) || decrypted {

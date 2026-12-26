@@ -30,6 +30,7 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::write_met_devices;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, WelcomeJoinOutcome};
@@ -370,11 +371,21 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         )
         .map_err(std::io::Error::other)?;
         loaded.state.key_packages_uploaded = true;
+        // Bob met Alice's device when the DM began, so he has its key and knows it as hers.
+        loaded.state.cached_device_keys.insert(
+            (alice_raw, alice_dev_raw),
+            alice_signer.public_key_bytes().to_vec(),
+        );
         let mut gmap = BTreeMap::new();
         gmap.insert(chn_id.clone(), joined_gid.clone());
         loaded
             .persist_groups_with_client_locked(&bob_mls, &gmap, pass.as_bytes(), ts, &lock)
             .map_err(std::io::Error::other)?;
+        write_met_devices(
+            &loaded.group_store.remembered_keys(),
+            &[(alice_raw, alice_dev_raw, alice_signer.public_key_bytes())],
+        )
+        .map_err(std::io::Error::other)?;
         drop(lock);
         Ok(())
     };

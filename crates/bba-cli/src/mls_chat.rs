@@ -22,6 +22,10 @@ use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::recipients::sent_in_dm;
 use crate::key_check::signers::Signers;
 use crate::keystore::load_keystore;
+use crate::member_notice::JoinedAgents;
+use crate::message_sender::{
+    DeviceLeaf, MessageSender, SavedTextJudge, named_device, push_line_of_json,
+};
 use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_left_members::LeftMemberKeys;
@@ -1519,9 +1523,10 @@ impl MlsReadCommitHandle {
     /// it pins come from one snapshot. Returns `select`'s result, and whether the pins were saved.
     pub(crate) fn with_feed_pins_locked<R>(
         &mut self,
-        select: impl FnOnce(&mut crate::mls_state::LocalMlsStateV2) -> R,
+        select: impl FnOnce(&mut crate::mls_state::LocalMlsStateV2, SavedTextJudge<'_>) -> R,
     ) -> (R, Result<(), CliError>) {
-        let out = select(&mut self.session.state);
+        let (state, judge) = self.session.state_and_text_judge();
+        let out = select(state, judge);
         let saved = self.session.save_feed_pins();
         (out, saved)
     }
@@ -2312,6 +2317,8 @@ pub struct MlsIngestedPage {
     /// Messages this read marked as announcements for the first time (doc 05 §3.5a).
     pub new_announcements: usize,
     pub(crate) new_announcement_ids: Vec<String>,
+    /// The agents that came into the group with the commits that this page applied.
+    pub(crate) joined_agents: JoinedAgents,
     pub dm_id: Option<String>,
     /// `true` when this channel is a 1:1 DM (even when addressed by its backing `grp_...` ID).
     pub is_1on1_dm: bool,
@@ -3305,6 +3312,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     return Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
                         new_announcements: 0,
                         new_announcement_ids: Vec::new(),
+                        joined_agents: JoinedAgents::default(),
                         channel_id: channel_id.to_string(),
                         dm_id: target.dm_id().map(str::to_string),
                         is_1on1_dm: true,
@@ -5129,10 +5137,20 @@ async fn ingest_mls_channel_page_with_unread_inner(
         );
     }
 
+    let writers: BTreeSet<DeviceLeaf> = entries
+        .iter()
+        .filter(|e| e.rendered.is_some())
+        .filter_map(|e| named_device(Some(&e.wire.sender_agent_id), e.sender_device_id.as_deref()))
+        .collect();
+    let checked_senders = session.check_senders(&mut ctx, channel_id, writers).await;
+    let sender_of = |wire: &EncryptedGroupMessageViewDto, device_id: Option<&str>| {
+        checked_senders.sender(&wire.sender_agent_id, device_id, wire.created_at_ms)
+    };
+
     // Group announcements (doc 05 §3.5a): this device's verdict on each decrypted message, taken
     // once; a marked one is rendered without its mark line. In a group, every message that could
-    // be an announcement by its outer form (no topic, not silent, not disappearing on read, an
-    // MLS-verified sender) is judged, marked or not, so whether this read asks the server who may
+    // be an announcement by its outer form (no topic, not silent, not disappearing on read, a
+    // verified sender) is judged, marked or not, so whether this read asks the server who may
     // announce never depends on what a message says. Elsewhere only marked messages are judged,
     // and nothing is asked.
     let announceable_kind = !is_1on1_dm && args.stream_owner_agent_id.is_none();
@@ -5142,10 +5160,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
             .filter_map(|e| {
                 let r = e.rendered.as_ref()?;
                 let marked_body = announcement_text_tolerant(&r.decoded).is_some();
+                let sender_verified =
+                    sender_of(&e.wire, e.sender_device_id.as_deref()).is_verified();
                 let outer_form_fits = e.wire.topic.is_none()
                     && !e.wire.silent
                     && e.wire.delete_after_read_ms.is_none()
-                    && e.sender_device_id.is_some();
+                    && sender_verified;
                 let judged = if announceable_kind {
                     outer_form_fits
                 } else {
@@ -5154,7 +5174,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 judged.then(|| crate::group_announcements::AnnouncementCandidate {
                     msg_id: e.wire.msg_id.clone(),
                     sender_agent_id: e.wire.sender_agent_id.clone(),
-                    sender_verified: e.sender_device_id.is_some(),
+                    sender_verified,
                     created_at_ms: e.wire.created_at_ms,
                     has_topic: e.wire.topic.is_some(),
                     silent: e.wire.silent,
@@ -5314,10 +5334,18 @@ async fn ingest_mls_channel_page_with_unread_inner(
         let mut mute_reason: Option<String> = None;
         // Held back by default, flagged under `--include-filtered`, and only marked under
         // `--no-filter`.
-        let is_no_post = entry.rendered.as_ref().is_some_and(|ren| {
-            let sender = Some(entry.wire.sender_agent_id.as_str());
-            is_no_post(stream_agent.as_deref(), sender, &ren.rendered)
-        });
+        let sender = entry
+            .rendered
+            .is_some()
+            .then(|| sender_of(&entry.wire, entry.sender_device_id.as_deref()));
+        let is_no_post =
+            entry
+                .rendered
+                .as_ref()
+                .zip(sender.as_ref())
+                .is_some_and(|(ren, sender)| {
+                    is_no_post(stream_agent.as_deref(), sender, &ren.rendered)
+                });
         if is_no_post && !args.no_filter {
             mute_reason = Some(NO_POST.to_string());
         }
@@ -5553,6 +5581,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
         obj.insert("sender_agent_id".into(), json!(entry.wire.sender_agent_id));
         if let Some(ref dev) = entry.sender_device_id {
             obj.insert("sender_device_id".into(), json!(dev));
+        }
+        // Of a message that this device couldn't decrypt, only the server says who wrote it.
+        if let Some(sender) = &sender {
+            sender.insert_check_json(&mut obj);
         }
         obj.insert("created_at_ms".into(), json!(entry.wire.created_at_ms));
         obj.insert("expires_at_ms".into(), json!(entry.wire.expires_at_ms));
@@ -6139,6 +6171,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     Ok(MlsIngestOutcome::Page(Box::new(MlsIngestedPage {
         new_announcements: announcements.newly_marked.len(),
         new_announcement_ids: announcements.newly_marked,
+        joined_agents: session.take_joined_agents(channel_id),
         channel_id: channel_id.to_string(),
         dm_id: target.dm_id().map(str::to_string),
         is_1on1_dm: is_1on1_dm && args.stream_owner_agent_id.is_none(),
@@ -6261,6 +6294,7 @@ pub(crate) struct MlsReadPrintInput {
     pub output_timer_meta: HashMap<String, MlsOutputTimerMeta>,
     pub opening_item: Option<Value>,
     pub new_announcements: usize,
+    pub joined_agents: JoinedAgents,
     pub orphan_reactions: Vec<bba_proto::MlsOrphanReaction>,
     pub effective_next_since: Option<String>,
     pub continue_hint: Option<MlsContinueHint>,
@@ -6428,6 +6462,9 @@ pub(crate) async fn emit_and_finish_mls_read(
             && let Some(map) = out.as_object_mut()
         {
             map.insert("new_announcements".into(), json!(input.new_announcements));
+        }
+        if let Some(map) = out.as_object_mut() {
+            input.joined_agents.insert_json(&input.channel_id, map);
         }
         if let Some(ref err) = input.sync_error
             && let Some(map) = out.as_object_mut()
@@ -6767,6 +6804,7 @@ pub(crate) async fn run_mls_read_with_options(
         output_timer_meta: page.output_timer_meta,
         opening_item: page.opening_item,
         new_announcements: page.new_announcements,
+        joined_agents: page.joined_agents,
         orphan_reactions: page.orphan_reactions,
         effective_next_since: page.effective_next_since,
         continue_hint,
@@ -7027,6 +7065,7 @@ pub(crate) async fn render_mls_items_text_to_stdout(
             h.finish();
         }
         if let Some(body) = body {
+            push_line_of_json(&mut text_out, item);
             text_out.push_converting_inner_fences(body);
             let quarantined = item["quarantined"].as_bool() == Some(true);
             if let Some(excerpt) = item
@@ -7190,6 +7229,10 @@ pub(crate) struct BurnedInboxIngestResult {
     pub expired_dropped: bool,
     /// `true` strictly when usable unquarantined plaintext was emitted into `view`.
     pub decrypted_usable_plaintext: bool,
+    /// Who wrote it. `None` for an item that wasn't opened.
+    pub sender: Option<MessageSender>,
+    /// It is no post of the stream's agent ([`is_no_post`]).
+    pub is_no_post: bool,
     /// Stage-0-sanitized text parts captured from the rendered payload for mute evaluation when
     /// persisting an independently sealed, screened `LocalSealed` callback copy.
     pub screened_text_parts: Vec<String>,
@@ -7215,6 +7258,8 @@ impl BurnedInboxIngestResult {
             output_deadline,
             expired_dropped: false,
             decrypted_usable_plaintext: false,
+            sender: None,
+            is_no_post: false,
             screened_text_parts: Vec::new(),
             screened: None,
             hook_quarantined: false,
@@ -8112,6 +8157,20 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         ));
     }
 
+    let sender = session
+        .known_devices()
+        .check_sender(
+            group_opt.as_ref(),
+            sender_agent_id.clone(),
+            sender_device_id.clone(),
+            item.created_at_ms,
+        )
+        .await;
+    let is_no_post = is_no_post(
+        session.stream_agent_of(channel_id).as_deref(),
+        &sender,
+        &rendered.rendered,
+    );
     let is_unsupported_version = matches!(
         rendered.rendered,
         RenderedMlsPayloadTolerant::UnsupportedVersion { .. }
@@ -8230,7 +8289,10 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         obj.remove("next_command");
         if let Some(ref aid) = sender_agent_id {
             obj.insert("sender_agent_id".into(), json!(aid));
-            obj.insert("sender_verified".into(), json!(true));
+        }
+        sender.insert_check_json(obj);
+        if is_no_post {
+            obj.insert("from_followed_agent".into(), json!(false));
         }
         if let Some(ref did) = sender_device_id {
             obj.insert("sender_device_id".into(), json!(did));
@@ -8307,6 +8369,8 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         output_deadline,
         expired_dropped: false,
         decrypted_usable_plaintext,
+        sender: Some(sender),
+        is_no_post,
         screened_text_parts,
         screened: Some(screen_outcome.primary),
         hook_quarantined: quarantined && !hook_failed,

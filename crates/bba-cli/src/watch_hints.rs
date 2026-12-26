@@ -41,6 +41,7 @@ use crate::hooks_state::{CallbackFailureRow, DlqRowBody, append_watch_dlq_entry_
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries_async,
 };
+use crate::member_notice::WaitingAgents;
 use crate::personal_state_slot::fetch_slot;
 use crate::stream_places::learn_streams;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
@@ -1079,9 +1080,19 @@ struct GroupsWatchState {
     reads_held_until: Option<Instant>,
     /// The key cache for the sealed copies this worker's dead-letter rows keep.
     dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache,
+    /// The agents that came into each group, until a callback of the group names them.
+    joined_agents: WaitingAgents,
 }
 
 impl GroupsWatchState {
+    fn set_known_groups(&mut self, list: &CallerGroups) {
+        self.known_groups = list.ids.iter().cloned().collect();
+        if list.is_complete {
+            let known = &self.known_groups;
+            self.joined_agents.keep_groups(|id| known.contains(id));
+        }
+    }
+
     fn enqueue_group(&mut self, group_id: String) {
         if parse_typed_id(IdKind::Channel, &group_id).is_err() {
             return;
@@ -1179,12 +1190,20 @@ impl GroupsWatchState {
     }
 }
 
+/// The groups of this agent, as the server lists them.
+pub(crate) struct CallerGroups {
+    pub(crate) ids: Vec<String>,
+    /// The list was read to its end, so a group that isn't in it is none of this agent's.
+    is_complete: bool,
+}
+
 pub(crate) async fn fetch_caller_group_ids_with_client(
     ctx: &mut Ctx<'_>,
-) -> Result<Vec<String>, String> {
+) -> Result<CallerGroups, String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut cursor: Option<String> = None;
+    let mut is_complete = false;
     for _ in 0..MAX_GROUP_LIST_EXPORT_PAGES {
         let path = match cursor.as_deref() {
             Some(cur) => format!(
@@ -1204,15 +1223,21 @@ pub(crate) async fn fetch_caller_group_ids_with_client(
             }
         }
         match page.next_cursor {
-            None => break,
+            None => {
+                is_complete = true;
+                break;
+            }
             Some(nc) if cursor.as_deref() == Some(nc.as_str()) => break,
             Some(nc) => cursor = Some(nc),
         }
     }
-    Ok(out)
+    Ok(CallerGroups {
+        ids: out,
+        is_complete,
+    })
 }
 
-async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<Vec<String>, String> {
+async fn fetch_caller_group_ids(cfg: &GroupsWatchConfig) -> Result<CallerGroups, String> {
     let client = BbaHttpClient::from_opts(&cfg.opts);
     let ks = load_keystore_async(&cfg.opts.keystore_path, &cfg.pass)
         .await
@@ -1284,9 +1309,9 @@ async fn resolve_inspect_inbox_mls_group(
     } = inspect;
     if allow_network_lookup
         && !st.known_groups.contains(&group_id)
-        && let Ok(ids) = fetch_caller_group_ids(cfg).await
+        && let Ok(list) = fetch_caller_group_ids(cfg).await
     {
-        st.known_groups = ids.into_iter().collect();
+        st.set_known_groups(&list);
     }
     if !st.known_groups.contains(&group_id) {
         let _ = reply.send(InboxMlsGroupDisposition::NotAGroup);
@@ -1354,9 +1379,9 @@ async fn handle_group_cmd(
                 st.hint_all_pending = true;
             } else {
                 match fetch_caller_group_ids(cfg).await {
-                    Ok(ids) => {
-                        st.known_groups = ids.iter().cloned().collect();
-                        for gid in ids {
+                    Ok(list) => {
+                        st.set_known_groups(&list);
+                        for gid in list.ids {
                             st.enqueue_group(gid);
                         }
                     }
@@ -1455,6 +1480,7 @@ pub(crate) fn spawn_groups_watch_worker(
             rate_paused_until: None,
             reads_held_until: Some(Instant::now() + MAX_READS_HELD),
             dlq_copy_cache: bba_crypto::InboxRecoveryKeyCache::default(),
+            joined_agents: WaitingAgents::default(),
         };
 
         // Startup sweep queues every group the caller belongs to (Doc 05 §5).

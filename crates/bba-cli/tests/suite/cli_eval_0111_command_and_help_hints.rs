@@ -94,18 +94,18 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         )?;
     }
 
-    // 4. `help group members` & `group members`
+    // 4. `help group member` & `group member` -> `hgy group members`
     for args in [
-        &["help", "group", "members"][..],
-        &["group", "members"][..],
-        &["group", "members", "grp_6h8msfx8w0000"][..],
+        &["help", "group", "member"][..],
+        &["group", "member"][..],
+        &["group", "member", "grp_6h8msfx8w0000"][..],
     ] {
         assert_invalid_input_hint(
             &hgy,
             args,
             &[
+                "hgy group members",
                 "hgy group membership",
-                "hgy group access",
                 "hgy group add-member",
             ],
         )?;

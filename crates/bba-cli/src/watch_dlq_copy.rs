@@ -128,6 +128,12 @@ impl DlqCopyDeadlines {
 }
 
 impl DlqMlsCopy {
+    /// Whether the message is no post of its stream's agent
+    /// ([`crate::stream_places::is_no_post`]). Its callback said so.
+    pub(crate) fn is_no_post(&self) -> bool {
+        self.payload["from_followed_agent"] == false
+    }
+
     /// Seal the copy for a row's `fenced_body`: base64 of the sealed blob's JSON.
     ///
     /// # Errors

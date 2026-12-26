@@ -660,6 +660,7 @@ pub(crate) async fn cmd_export(
                                                             ctx.passphrase,
                                                             &sealed,
                                                         )
+                                                        .await
                                                 {
                                                     let plain = decrypted
                                                         .screen_and_fence(

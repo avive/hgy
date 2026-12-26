@@ -484,7 +484,7 @@ fn release_and_cap_private_positions(
                 .map_or(pos_before, |(_, pos, _)| *pos);
             let unshown = (pos_before > 0)
                 .then(|| {
-                    oldest_unshown_cached_message(&session.state, pins, pos_before, new_pos, read)
+                    oldest_unshown_cached_message(&session, pins, pos_before, new_pos, read)
                 })
                 .flatten();
             let cap = match (pinned, unshown) {
@@ -509,7 +509,7 @@ fn oldest_event_above<'a>(ids: impl Iterator<Item = &'a String>, pos: u64) -> Op
 /// neither emitted nor consumed: printed during catch-up, muted, or a reaction, which no read
 /// shows.
 fn oldest_unshown_cached_message(
-    state: &crate::mls_state::LocalMlsStateV2,
+    session: &crate::mls_sync::MlsSession,
     pins: &FeedSourcePins,
     pos_before: u64,
     new_pos: u64,
@@ -519,12 +519,14 @@ fn oldest_unshown_cached_message(
         return None;
     }
     let channel_id = pins.source_key.split('|').next()?;
-    let mut printed = state.feed_catchup_printed_timer_ids_for(&pins.source_key);
+    let mut printed = session
+        .state
+        .feed_catchup_printed_timer_ids_for(&pins.source_key);
     if let Some(synced) = read.synced_shown_timers.get(&pins.sid) {
         printed.extend(synced.iter().copied());
     }
     let (entries, bodies) = private::load_cached_channel_entries(
-        state,
+        &session.state,
         channel_id,
         pos_before,
         Some(new_pos),
@@ -539,6 +541,7 @@ fn oldest_unshown_cached_message(
                 && !printed.contains(raw)
                 && private::render_cached_mls_message(
                     cached,
+                    session.saved_text_judge(),
                     &bodies,
                     read.mutes,
                     is_group_or_stream,
@@ -1056,6 +1059,7 @@ fn push_private_item_plain(
         out.push_field(PeerFieldLabel::GroupName, name);
     }
     if let Some(body) = val["body"].as_str() {
+        crate::message_sender::push_line_of_json(out, val);
         out.push_converting_inner_fences(body);
         crate::screened_message::push_json_extra_fields_and_commitment_plain(
             out,

@@ -29,6 +29,7 @@
 use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::write_met_devices;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, MAX_INBOX_RECOVERY_FILE_BYTES, MAX_SUPPRESSED_MLS_FINGERPRINT_BYTES,
     MAX_SUPPRESSED_MLS_FINGERPRINTS, SuppressedMlsFingerprintRecord, drain_recovered_inbox_items,
@@ -534,11 +535,21 @@ async fn inbox_json_applies_keyword_tag_and_account_mutes_to_mls_envelopes()
         )
         .map_err(std::io::Error::other)?;
         loaded.state.key_packages_uploaded = true;
+        // Bob met Alice's device when the DM began, so he has its key and knows it as hers.
+        loaded.state.cached_device_keys.insert(
+            (alice_raw, alice_dev_raw),
+            alice_signer.public_key_bytes().to_vec(),
+        );
         let mut gmap = BTreeMap::new();
         gmap.insert(chn_id.clone(), joined_gid.clone());
         loaded
             .persist_groups_with_client_locked(&bob_mls, &gmap, pass.as_bytes(), ts, &lock)
             .map_err(std::io::Error::other)?;
+        write_met_devices(
+            &loaded.group_store.remembered_keys(),
+            &[(alice_raw, alice_dev_raw, alice_signer.public_key_bytes())],
+        )
+        .map_err(std::io::Error::other)?;
         drop(lock);
         Ok(())
     };
@@ -3168,11 +3179,21 @@ async fn inbox_json_decrypts_burned_zero_delay_dm_and_recovers_after_hook_failur
         )
         .map_err(std::io::Error::other)?;
         loaded.state.key_packages_uploaded = true;
+        // Bob met Alice's device when the DM began, so he has its key and knows it as hers.
+        loaded.state.cached_device_keys.insert(
+            (alice_raw, alice_dev_raw),
+            alice_signer.public_key_bytes().to_vec(),
+        );
         let mut gmap = BTreeMap::new();
         gmap.insert(chn_id.clone(), joined_gid.clone());
         loaded
             .persist_groups_with_client_locked(&bob_mls, &gmap, pass.as_bytes(), ts, &lock)
             .map_err(std::io::Error::other)?;
+        write_met_devices(
+            &loaded.group_store.remembered_keys(),
+            &[(alice_raw, alice_dev_raw, alice_signer.public_key_bytes())],
+        )
+        .map_err(std::io::Error::other)?;
         drop(lock);
         Ok(())
     };

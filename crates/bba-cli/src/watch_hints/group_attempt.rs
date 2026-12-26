@@ -15,6 +15,7 @@ use crate::hooks_runtime::{
 };
 use crate::hooks_state::{CallbackFailureRow, DlqRowBody};
 use crate::inbox_recovery::INBOX_RECOVERY_TTL_MS;
+use crate::member_notice::JoinedAgents;
 use crate::mls_chat::{
     DeferredMlsReadCommit, MlsChatTarget, MlsIngestMode, MlsIngestOutcome, MlsOutputTimerMeta,
     MlsReadArgs, ingest_mls_channel_page,
@@ -81,6 +82,8 @@ struct GroupMessage {
     is_quarantined: bool,
     view: Value,
     payload: Value,
+    /// The agents that the payload names as new in the group.
+    joined_agents: JoinedAgents,
 }
 
 /// A message whose place in the cursor waits for the hook calls before it.
@@ -206,7 +209,7 @@ impl GroupAttempt<'_> {
     }
 
     /// Read the next page. `None`: the group can't be read this round.
-    async fn read_page(&self, since: Option<String>) -> Option<PageRead> {
+    async fn read_page(&mut self, since: Option<String>) -> Option<PageRead> {
         let read_args = MlsReadArgs {
             since,
             limit: Some(GROUP_PAGE_LIMIT),
@@ -246,6 +249,9 @@ impl GroupAttempt<'_> {
                 return None;
             }
         };
+        self.st
+            .joined_agents
+            .keep(self.group_id, page.joined_agents);
         let state_err = page
             .sync_error
             .or(page.step1_failed_write_err)
@@ -468,8 +474,10 @@ impl GroupAttempt<'_> {
             return true;
         }
 
+        let joined_agents = self.st.joined_agents.take(self.group_id);
         let message = GroupMessage {
-            payload: self.payload(&id, &view),
+            payload: self.payload(&id, &view, &joined_agents),
+            joined_agents,
             id,
             hold,
             expiry,
@@ -504,13 +512,13 @@ impl GroupAttempt<'_> {
         true
     }
 
-    /// The callback JSON of one group message.
-    fn payload(&self, id: &str, view: &Value) -> Value {
+    /// The callback JSON of one group message. The first one after new agents came in names them.
+    fn payload(&self, id: &str, view: &Value, joined_agents: &JoinedAgents) -> Value {
         let warnings: Vec<&str> = view["pi_warnings"]
             .as_array()
             .map(|all| all.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        json!({
+        let mut payload = json!({
             "event_id": id,
             "msg_id": id,
             "group_id": self.group_id,
@@ -519,7 +527,17 @@ impl GroupAttempt<'_> {
             "prompt_injection_warnings": warnings,
             "fenced_body": serde_json::to_string(view).unwrap_or_default(),
             "message": view,
-        })
+        });
+        // Where the callback of a message's inbox copy has them too.
+        for mark in ["sender_verified", "sender_check", "from_followed_agent"] {
+            if let Some(value) = view.get(mark) {
+                payload[mark] = value.clone();
+            }
+        }
+        if let Some(payload) = payload.as_object_mut() {
+            joined_agents.insert_json(self.group_id, payload);
+        }
+        payload
     }
 
     /// Unified quarantine rule: retire every replayable copy of this group message across all
@@ -655,6 +673,11 @@ impl GroupAttempt<'_> {
         outcome: CoalesceDispatchOutcome,
     ) -> bool {
         let id = &message.id;
+        if !matches!(outcome, CoalesceDispatchOutcome::Dispatched(_)) {
+            // No hook got this callback, so the next one names them.
+            let agents = message.joined_agents.clone();
+            self.st.joined_agents.keep(self.group_id, agents);
+        }
         match outcome {
             CoalesceDispatchOutcome::RateLimited => {
                 self.outcome.hit_rate_limit = true;

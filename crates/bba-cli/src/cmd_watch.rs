@@ -18,6 +18,7 @@ use crate::inbox_decrypt::{DecryptedInboxItem, InboxDecryptContext};
 use crate::inbox_filter::InboxFilterEngine;
 use crate::keystore::LocalKeystoreState;
 use crate::message_delivery::{BurnedMessage, DeliveryStore, KeptMessage};
+use crate::message_sender::{DeviceProblem, MessageSender};
 use crate::waiting_welcomes::WaitingWelcomes;
 use crate::watch::run_json_hook_command;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit};
@@ -339,8 +340,8 @@ impl WatchGroupClassifier {
             return false;
         }
         match crate::watch_hints::fetch_caller_group_ids_with_client(ctx).await {
-            Ok(ids) => {
-                self.known_groups = ids.into_iter().collect();
+            Ok(list) => {
+                self.known_groups = list.ids.into_iter().collect();
                 for gid in &self.known_groups {
                     self.known_non_groups.remove(gid);
                 }
@@ -414,10 +415,10 @@ fn item_payload(dec: &DecryptedInboxItem) -> EventPayload<'_> {
         lane: &dec.lane,
         warnings: dec.pi_warnings.clone(),
         fenced_body: &dec.fenced_body,
-        sender_agent_id: dec
-            .sender_agent_id
-            .as_deref()
-            .filter(|_| dec.sender_verified == Some(true)),
+        sender_agent_id: dec.sender_agent_id.as_deref().filter(|_| {
+            dec.sender_verified == Some(true)
+                || dec.sender_problem == Some(DeviceProblem::NotChecked)
+        }),
         off_platform: dec.off_platform.iter().map(|s| s.wire_name()).collect(),
         sender_marks: dec.sender_marks(),
         ..EventPayload::default()
@@ -859,7 +860,8 @@ impl InboxHookRun {
 #[derive(Debug, Clone)]
 pub struct InboxMlsQuarantine {
     pub fenced_notice: String,
-    pub sender_agent_id: Option<String>,
+    pub sender: Option<MessageSender>,
+    pub is_no_post: bool,
     pub group_id: Option<String>,
     pub msg_id: Option<String>,
     pub pi_warnings: Vec<String>,
@@ -877,7 +879,8 @@ pub struct InboxMlsQuarantine {
 pub struct InboxMlsScreenedCopy {
     pub fenced_body: String,
     pub dm_id: Option<String>,
-    pub sender_agent_id: Option<String>,
+    pub sender: MessageSender,
+    pub is_no_post: bool,
     pub group_id: Option<String>,
     pub msg_id: Option<String>,
     pub pi_warnings: Vec<String>,
@@ -1015,11 +1018,13 @@ pub async fn run_inbox_hooks(
             let mut q_payload = EventPayload {
                 warnings: q.pi_warnings.iter().map(String::as_str).collect(),
                 fenced_body: &q.fenced_notice,
-                sender_agent_id: q.sender_agent_id.as_deref(),
                 off_platform: Vec::new(),
                 ..item_payload(dec)
+            };
+            if let Some(sender) = &q.sender {
+                q_payload = q_payload.with_sender(sender, q.is_no_post);
             }
-            .to_json();
+            let mut q_payload = q_payload.to_json();
             crate::screened_message::sanitize_quarantined_json_map(
                 &mut q_payload,
                 crate::screened_message::ScreenedBodyTarget::FencedBody,
@@ -1033,7 +1038,7 @@ pub async fn run_inbox_hooks(
             let kept = KeptMessage {
                 group_id: q.group_id.clone(),
                 msg_id: q.msg_id.clone(),
-                sender_agent_id: q.sender_agent_id.clone(),
+                sender_agent_id: q.sender.as_ref().and_then(|sender| sender.agent_id.clone()),
                 text_parts: Vec::new(),
                 payload: q_payload.clone(),
                 screening_pending: false,
@@ -1059,9 +1064,9 @@ pub async fn run_inbox_hooks(
                     .dm_id
                     .as_deref()
                     .filter(|_| dec.route != "on_group_message" && dec.lane == "dm"),
-                sender_agent_id: sc.sender_agent_id.as_deref(),
                 ..item_payload(dec)
             }
+            .with_sender(&sc.sender, sc.is_no_post)
             .to_json();
             let mut dlq_sc_payload = sc_payload.clone();
             let fence_source = format!("{}:{}", dec.lane, dec.event_id);
@@ -1078,7 +1083,7 @@ pub async fn run_inbox_hooks(
             let kept = KeptMessage {
                 group_id: sc.group_id.clone(),
                 msg_id: sc.msg_id.clone(),
-                sender_agent_id: sc.sender_agent_id.clone(),
+                sender_agent_id: sc.sender.agent_id.clone(),
                 text_parts: sc.text_parts.clone(),
                 payload: Value::Object(dlq_sc_payload),
                 screening_pending: false,
@@ -2294,9 +2299,10 @@ async fn replay_mls_row(
                 }
                 let parts: Vec<&str> = copy.text_parts.iter().map(String::as_str).collect();
                 if engine
-                    .match_decrypted_mls_mute_with_rule(
+                    .holds_back(
                         &entry.lane,
                         copy.sender_agent_id.as_deref(),
+                        copy.is_no_post(),
                         &parts,
                         now_unix_ms(),
                     )
@@ -2492,6 +2498,7 @@ async fn replay_mls_row(
                                 mls.ctx.opts,
                                 &mls.ctx.ks,
                                 mls.ctx.passphrase,
+                                &sealed,
                                 gid,
                                 mid,
                             )
@@ -2506,6 +2513,7 @@ async fn replay_mls_row(
                                 mls.ctx.opts,
                                 &mls.ctx.ks,
                                 mls.ctx.passphrase,
+                                &sealed,
                                 gid,
                                 mid,
                             )
@@ -2582,13 +2590,8 @@ async fn replay_mls_row(
                 return RowReplay::Drop(RowDropReason::NoText);
             };
             if let Some(engine) = engine
-                && engine
-                    .match_decrypted_mls_mute_with_rule(
-                        &entry.lane,
-                        decrypted.sender_agent_id.as_deref(),
-                        &decrypted.text_parts(),
-                        now_unix_ms(),
-                    )
+                && decrypted
+                    .held_back_by(engine, &entry.lane, now_unix_ms())
                     .is_some()
             {
                 return RowReplay::Drop(RowDropReason::Muted);
@@ -2616,10 +2619,10 @@ async fn replay_mls_row(
             let mut payload = EventPayload {
                 warnings: plain.pi_warnings.clone(),
                 fenced_body: &plain.fenced_body,
-                sender_agent_id: plain.sender_agent_id.as_deref(),
                 off_platform: entry.off_platform.iter().map(String::as_str).collect(),
                 ..row_payload
             }
+            .with_sender(&plain.sender, plain.is_no_post)
             .to_json();
             plain
                 .screened
@@ -2644,7 +2647,7 @@ async fn replay_mls_row(
                     msg_id: group_msg_id
                         .map(str::to_string)
                         .or_else(|| sealed.msg_id.clone()),
-                    sender_agent_id: plain.sender_agent_id.clone(),
+                    sender_agent_id: plain.sender.agent_id.clone(),
                     text_parts: Vec::new(),
                     payload: payload.clone(),
                     deadlines: sealed_deadlines,

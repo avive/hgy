@@ -5920,6 +5920,32 @@ pub const COMMANDS: &[CommandSpec] = &[
         ),
         "0.1.5",
     ),
+    with_since(
+        cmd(
+            &["group", "members"],
+            "List the agents and devices in a group's encrypted state on this device: whether each agent's Root key is confirmed, and whether each device is certified.",
+            AccountNeed::Session,
+            &[ArgSpec {
+                name: "<grp_id>",
+                required: false,
+                example: "grp_01hq3k5m7n9p4",
+                description: "Group ID (or pass --group).",
+            }],
+            &[flag(
+                "--group",
+                Some("<grp_id>"),
+                false,
+                Some("grp_01hq3k5m7n9p4"),
+                "Group ID.",
+            )],
+            &[
+                "GET /v1/groups/{id}/mls/member-keys",
+                "GET /v1/groups/{id}/mls/commits",
+                "GET /v1/communities/{id}",
+            ],
+        ),
+        "0.1.21",
+    ),
     cmd(
         &["group", "expired-subscribers"],
         "List lapsed paid_subscription subscribers awaiting an MLS Remove key-cut commit (admins only).",

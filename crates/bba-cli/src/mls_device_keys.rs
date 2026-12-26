@@ -15,7 +15,7 @@ use crate::key_check::{
 use crate::mls_state::{KeyHash, LeftOutReason};
 use crate::mls_sync::MlsSession;
 use bba_crypto::{
-    AgentIdentity, MlsDeviceBindingCredential, SignedDeviceRevocation, verify_bound_mls_credential,
+    AgentIdentity, SignedDeviceRevocation,
 };
 use bba_proto::{
     AgentDeviceKeysDto, ErrorCode, GroupMemberKeysPageDto, IdKind, PublicAgentDeviceKeyDto,
@@ -503,30 +503,6 @@ impl MlsSession {
             }
         }
         Ok(verdicts)
-    }
-
-    /// The verdict on a leaf without asking the server, from its credential and the MLS signature
-    /// key beside it. `None` when this device doesn't know the leaf's device.
-    ///
-    /// The credential names a device, and anybody could name a known one. So the leaf must carry the
-    /// signature of the key that this device remembers for it.
-    #[expect(dead_code, reason = "used by slice A6")]
-    pub(crate) fn verdict_from_file(
-        &self,
-        credential: &[u8],
-        mls_signature_key: &[u8],
-    ) -> Option<LeafVerdict> {
-        let named = MlsDeviceBindingCredential::from_bytes(credential).ok()?;
-        let leaf = (named.agent_id, named.device_id);
-        let verdict = *self.leaf_verdicts.get(&leaf)?;
-        if !verdict.counts() {
-            return Some(verdict);
-        }
-        let key = self.device_keys.get(&leaf)?;
-        match verify_bound_mls_credential(credential, leaf.0, leaf.1, key, mls_signature_key) {
-            Ok(_) => Some(verdict),
-            Err(_) => Some(LeafVerdict::Refused(LeftOutReason::OtherKey)),
-        }
     }
 
     /// This device's own entry among the keys and the verdicts, from its keystore.

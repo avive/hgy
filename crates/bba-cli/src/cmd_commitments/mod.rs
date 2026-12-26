@@ -24,6 +24,7 @@ use crate::ctx::Ctx;
 use crate::dm_places::remember_shown_dms;
 use crate::key_check::places::ShownDm;
 use crate::limit::{LIMIT_1_200_REJECT, LimitFlag};
+use crate::message_sender::MessageSender;
 use crate::mls_payload_codec::RenderedPaymentCommitment;
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
 use crate::sender_statement::SenderCheck;
@@ -43,7 +44,7 @@ pub(super) struct CandidateCommitment {
     pub dm_id: Option<String>,
     pub msg_id: Option<String>,
     pub group_id: Option<String>,
-    pub sender_agent_id: String,
+    pub sender: MessageSender,
     pub created_at_ms: u64,
     pub same_nonce_as: Vec<String>,
     pub payment_commitment: RenderedPaymentCommitment,

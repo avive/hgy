@@ -276,6 +276,7 @@ mod metadata_is_sanitized_fenced_and_screened;
 mod min_rep_filter_refuses_hostile_and_foreign_servers;
 mod mls_app_payload_safety_and_fencing;
 mod mls_unified_read_budget_and_crash_recovery;
+mod new_agents_of_a_group_are_named_up_to_a_maximum;
 mod paid_item_one_mib_text_and_crypto_pipeline_cost;
 mod pay_quotes_and_access_pay_cli;
 mod payment_commitment_input_formats;

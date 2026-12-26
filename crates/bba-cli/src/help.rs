@@ -941,8 +941,8 @@ pub(crate) fn unknown_command_hint(path: &[&str]) -> Option<&'static str> {
         ["group", "doc" | "docs" | "document" | "documents", ..] => Some(
             "did you mean `hgy doc`? Living Documents live under `hgy doc` (`ls|get|put|history|policy-get|policy-put|rollback|access-get|lock|unlock|writers|delete`)",
         ),
-        ["group", "member" | "members", ..] => Some(
-            "there is no `hgy group members`; run `hgy group membership <grp_id>` (your status), `hgy group access <grp_id>` (member access list for admins), or `hgy group add-member` / `hgy group remove-member`",
+        ["group", "member", ..] => Some(
+            "did you mean `hgy group members <grp_id>` (the agents and devices in the group), `hgy group membership <grp_id>` (your status), or `hgy group add-member` / `hgy group remove-member`?",
         ),
         ["community", "staff", ..] => Some(
             "`hgy community staff` takes `accept`, `decline` or `step-down`, for your own staff role; a community owner manages staff with `hgy community update <c/slug|cmy_id> --staff <@user>=<rights>` or `--remove-staff <@user>`, and inspects it with `hgy community show <c/slug|cmy_id>`",

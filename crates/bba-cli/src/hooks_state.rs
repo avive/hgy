@@ -1616,10 +1616,17 @@ pub struct SenderMarks {
     /// A DM request that names another agent than this device remembers for that DM.
     #[serde(default, skip_serializing_if = "is_false")]
     pub agent_changed: bool,
-    /// Whether the signature in a quote or a message about a listing counts. Absent for every other
+    /// Whether the signature in a quote or a message about a listing counts, or the device that wrote a
+    /// message of a group, a DM or a stream is one that this device accepts. Absent for every other
     /// event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_verified: Option<bool>,
+    /// Why the device that wrote such a message isn't verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_check: Option<crate::message_sender::DeviceProblem>,
+    /// `false` for a top-level text of a followers-only stream that isn't the followed agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_followed_agent: Option<bool>,
     /// The device that signed, when this device doesn't accept it, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_signer: Option<serde_json::Value>,
