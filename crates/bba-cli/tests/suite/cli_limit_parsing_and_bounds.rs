@@ -841,7 +841,7 @@ async fn cli_limit_representative_commands_clamp_reject_and_name_flag() -> TestR
 
     let seen_queries: Vec<String> = seen
         .into_iter()
-        .filter(|path| path != "/v1/mls/key-packages")
+        .filter(|path| path != "/v1/mls/key-packages" && !path.ends_with("/keys"))
         .collect();
 
     assert_eq!(

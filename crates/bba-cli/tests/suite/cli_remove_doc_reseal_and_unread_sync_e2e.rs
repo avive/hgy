@@ -13,6 +13,7 @@
 use crate::common::certified_keystore::{certify_device_with_root, certify_saved_keystore};
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::certificate_by;
 use crate::common::signed_group::make_open_groups;
 use crate::common::signed_rows::{login_is_signed, signed_by, stored_living_doc, stored_message};
 use bba_cli::keystore::{load_keystore, save_keystore};
@@ -117,7 +118,7 @@ fn err_r(status: StatusCode, code: &str, message: &str, hint: Option<&str>) -> H
 
 struct MockAgentRecord {
     device_id: u64,
-    root_pubkey_b64: String,
+    root: RootIdentity,
     device_signing_pubkey: Vec<u8>,
     device_signing_pubkey_b64: String,
     token: String,
@@ -573,22 +574,30 @@ fn handle_mock_http_inner(
                 signing_pubkey_b64: rec.device_signing_pubkey_b64.clone(),
                 hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                 hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &rec.root,
+                    &rec.device_signing_pubkey,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x33u8; 32]),
+                )),
             }];
-            for (extra_did, (_, pk_b64, _)) in &rec.extra_devices {
+            for (extra_did, (pk, pk_b64, _)) in &rec.extra_devices {
                 active_devices.push(PublicDeviceKeyDto {
                     device_id: format_typed_id(IdKind::Device, *extra_did),
                     signing_pubkey_b64: pk_b64.clone(),
                     hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                     hpke_pubkey_b64: b64_encode(&[0x34u8; 32]),
-                    certificate: None,
+                    certificate: Some(certificate_by(
+                        &rec.root,
+                        pk,
+                        (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x34u8; 32]),
+                    )),
                 });
             }
             json_r(
                 StatusCode::OK,
                 &AgentDeviceKeysDto {
                     agent_id: aid_s.to_string(),
-                    root_pubkey_b64: rec.root_pubkey_b64.clone(),
+                    root_pubkey_b64: b64_encode(rec.root.public_key_bytes()),
                     active_devices,
                     revoked_devices: Vec::new(),
                 },
@@ -1681,7 +1690,7 @@ async fn init_agent_fixture(
         aid,
         MockAgentRecord {
             device_id: did,
-            root_pubkey_b64: b64_encode(root_id.public_key_bytes()),
+            root: root_id,
             device_signing_pubkey: dev_pk.clone(),
             device_signing_pubkey_b64: b64_encode(&dev_pk),
             token,
@@ -1704,6 +1713,12 @@ async fn bind_agent_fixture(
     ag: &AgentFixture,
     server_url: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::common::certified_keystore::stage_for_bind(
+        &ag.ks_path,
+        &ag.pass_file,
+        &ag.aid_str,
+        server_url,
+    )?;
     let did_str = format_typed_id(IdKind::Device, ag.did);
     let out = run_bba(
         &ag.dir,
@@ -3927,6 +3942,13 @@ async fn dm_deferred_sync_hint_and_channel_read_preserves_burned_scheduled_dm_e2
     }
     bind_agent_fixture(&alice, &server_url).await?;
     bind_agent_fixture(&bob, &server_url).await?;
+    crate::common::certified_keystore::stage_for_bind_by(
+        &load_keystore(&alice.ks_path, pass.as_bytes())?.root_identity()?,
+        &alice2_ks,
+        &alice2_pass,
+        &alice.aid_str,
+        &server_url,
+    )?;
     let bind_a2 = run_bba(
         &alice2_dir,
         &server_url,
@@ -6509,6 +6531,13 @@ async fn scheduled_dm_large_page_retention_and_bare_sync_welcome_503_e2e()
     }
     bind_agent_fixture(&alice, &server_url).await?;
     bind_agent_fixture(&bob, &server_url).await?;
+    crate::common::certified_keystore::stage_for_bind_by(
+        &load_keystore(&alice.ks_path, pass.as_bytes())?.root_identity()?,
+        &alice2_ks,
+        &alice2_pass,
+        &alice.aid_str,
+        &server_url,
+    )?;
     let bind_a2 = run_bba(
         &alice2_dir,
         &server_url,
@@ -7178,6 +7207,13 @@ async fn pending_topic_reserve_large_60k_burn_on_read_and_garbage_dos_e2e()
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    crate::common::certified_keystore::stage_for_bind_by(
+        &load_keystore(&alice.ks_path, pass.as_bytes())?.root_identity()?,
+        &alice2_ks,
+        &alice2_pass,
+        &alice.aid_str,
+        &server_url,
+    )?;
     make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     let bind_a2 = run_bba(
         &alice2_dir,
@@ -8290,6 +8326,13 @@ async fn paginated_same_epoch_ratchet_and_drain_only_epoch_watermark_e2e()
     for ag in [&alice, &bob, &carol] {
         bind_agent_fixture(ag, &server_url).await?;
     }
+    crate::common::certified_keystore::stage_for_bind_by(
+        &load_keystore(&alice.ks_path, pass.as_bytes())?.root_identity()?,
+        &alice2_ks,
+        &alice2_pass,
+        &alice.aid_str,
+        &server_url,
+    )?;
     make_own_open_groups(&alice, &[], &server_url, &cmd_tx).await?;
     assert!(
         run_bba(

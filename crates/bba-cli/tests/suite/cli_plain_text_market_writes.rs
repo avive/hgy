@@ -112,7 +112,7 @@ async fn market_rfq_bounty_relay_and_trust_writes_emit_plain_text_and_json_parit
             signing_pubkey_b64: b64_encode(&bob_dev_pk),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: bob_hpke_pk_b64.clone(),
-            certificate: None,
+            certificate: Some(crate::common::certified_keystore::certificate_of(&bob_ks)),
         }],
         revoked_devices: Vec::new(),
     };

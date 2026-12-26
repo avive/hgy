@@ -111,7 +111,7 @@ impl SettingsStatements {
         if change == SettingsChange::default() {
             return Ok(None);
         }
-        let signer = StatementSigner::required(ctx).await?;
+        let signer = StatementSigner::required(&ctx.ks)?;
         let opened = Self::open(ctx, signer, channel_raw, shown_in, change);
         opened.await.map(Some)
     }
@@ -128,7 +128,7 @@ impl SettingsStatements {
         secret: &[u8; GROUP_INVITE_SECRET_BYTES],
     ) -> Result<(Self, [u8; 48]), CliError> {
         let refuse = |code, why: String| CliError::local(code, format!("No link was made: {why}"));
-        let signer = StatementSigner::required(ctx).await?;
+        let signer = StatementSigner::required(&ctx.ks)?;
         let mut statements = Self::open(ctx, signer, channel_raw, ShownIn::Group, change).await?;
         let group = &statements.channel_id;
         let session = &mut statements.session;

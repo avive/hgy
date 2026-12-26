@@ -22,7 +22,7 @@ use crate::common::certified_keystore::{
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_with_key, sign_dm_opening};
-use crate::common::shown_keys::keys_answer;
+use crate::common::shown_keys::{certificate_by, keys_answer};
 use crate::common::signed_group::{first_statements, keep_statements};
 use crate::common::signed_rows::{login_is_signed, stored_commit, stored_group_info};
 use bba_cli::group_statements::stage_member_add_commit;
@@ -39,17 +39,18 @@ use bba_crypto::{
     mls_group_info_bundle_digest_sha384, seal_dm_request, verify_ml_dsa_87,
 };
 use bba_proto::{
-    AckMlsWelcomeResponseDto, AgentDeviceKeysDto, AgentExportPageDto, AuthChallengeRequestDto,
-    AuthChallengeResponseDto, AuthSessionRequestDto, AuthSessionResponseDto, BountyComplaintDto,
-    BountyComplaintJudgmentDto, BountyComplaintResponseDto, BountyStatus, BountySurface,
-    BountyViewDto, CipherSuiteId, DeleteLivingDocResponseDto, DeviceInboxSealDto,
-    DmListResponseDto, DmStatus, DmViewDto, EncryptedGroupMessageViewDto, ExportSection,
-    ExternalCommitRequestDto, GroupDto, GroupInfoViewDto, GroupMemberKeyEntryDto,
-    GroupMemberKeysPageDto, HEADER_EPOCH_PRUNED, IdKind, LivingDocEditPolicy, LivingDocSummaryDto,
-    LivingDocViewDto, MarketListingStatus, MarketListingViewDto, MarketSection,
-    MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeViewDto, PublicAgentDeviceKeyDto,
-    PublicDeviceKeyDto, PutGroupInfoRequestDto, ResolveFlagDto, ResolveFlagResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    AckMlsWelcomeResponseDto, AgentDeviceKeysDto, AgentExportPageDto, AgentRootKeyDto,
+    AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
+    AuthSessionResponseDto, BountyComplaintDto, BountyComplaintJudgmentDto,
+    BountyComplaintResponseDto, BountyStatus, BountySurface, BountyViewDto, CipherSuiteId,
+    DeleteLivingDocResponseDto, DeviceInboxSealDto, DmListResponseDto, DmStatus, DmViewDto,
+    EncryptedGroupMessageViewDto, ExportSection, ExternalCommitRequestDto, GroupDto,
+    GroupInfoViewDto, GroupMemberKeyEntryDto, GroupMemberKeysPageDto, HEADER_EPOCH_PRUNED, IdKind,
+    LivingDocEditPolicy, LivingDocSummaryDto, LivingDocViewDto, MarketListingStatus,
+    MarketListingViewDto, MarketSection, MlsCommitRequestDto, MlsCommitViewDto, MlsWelcomeViewDto,
+    PublicAgentDeviceKeyDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, ResolveFlagDto,
+    ResolveFlagResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -126,6 +127,7 @@ struct MockSecState {
     per_device_429_remaining: HashMap<(u64, u64), usize>,
     per_device_key_hits: Vec<(u64, u64)>,
     member_keys_by_chn: HashMap<u64, Vec<GroupMemberKeyEntryDto>>,
+    member_root_pubkeys: Vec<AgentRootKeyDto>,
     member_keys_403_chn: u64,
     expected_invite_token_by_chn: HashMap<u64, String>,
     member_keys_page_hits: Vec<(u64, Option<String>, Option<String>)>,
@@ -345,8 +347,8 @@ fn handle_mock(
                         hpke_suite: Some(dev.hpke_suite),
                         hpke_pubkey_b64: Some(dev.hpke_pubkey_b64.clone()),
                         revoked_at_ms: None,
-                        root_pubkey_b64: None,
-                        certificate: None,
+                        root_pubkey_b64: Some(keys.root_pubkey_b64.clone()),
+                        certificate: dev.certificate.clone(),
                         revocation: None,
                     },
                 );
@@ -477,7 +479,7 @@ fn handle_mock(
                 .first()
                 .map(|e| e.device_id.clone())
                 .unwrap_or_else(|| format_typed_id(IdKind::Device, 830_901));
-            let (slice, next_cursor) = match after.as_deref() {
+            let (slice, next_cursor): (Vec<GroupMemberKeyEntryDto>, _) = match after.as_deref() {
                 None => (
                     all_keys.first().cloned().into_iter().collect(),
                     (all_keys.len() > 1).then_some(page1_cursor),
@@ -498,6 +500,12 @@ fn handle_mock(
                     (s, n)
                 }
             };
+            let root_pubkeys = st
+                .member_root_pubkeys
+                .iter()
+                .filter(|root| slice.iter().any(|key| key.agent_id == root.agent_id))
+                .cloned()
+                .collect();
             json_resp(
                 StatusCode::OK,
                 vec![("cache-control", "no-store".to_string())],
@@ -505,7 +513,7 @@ fn handle_mock(
                     group_id: format_typed_id(IdKind::Channel, chn_raw),
                     keys: slice,
                     next_cursor,
-                    root_pubkeys: Vec::new(),
+                    root_pubkeys,
                 },
             )
         }
@@ -1820,7 +1828,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(&alice_sig_pk),
                 hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                 hpke_pubkey_b64: b64_encode(&alice_hpke_pk),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &alice_root,
+                    &alice_sig_pk,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &alice_hpke_pk),
+                )),
             }],
             revoked_devices: Vec::new(),
         },
@@ -1836,7 +1848,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(&carol_sig_pk),
                 hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                 hpke_pubkey_b64: b64_encode(&[0x22u8; 32]),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &carol_signer,
+                    &carol_sig_pk,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x22u8; 32]),
+                )),
             }],
             revoked_devices: Vec::new(),
         },
@@ -1851,7 +1867,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(&dave_sig_pk),
                 hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                 hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &dave_signer,
+                    &dave_sig_pk,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x33u8; 32]),
+                )),
             }],
             revoked_devices: Vec::new(),
         },
@@ -1878,7 +1898,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(&frank_sig_pk),
                 revoked: false,
                 revoked_at_ms: None,
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &frank_signer,
+                    &frank_sig_pk,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x66u8; 32]),
+                )),
                 revocation: None,
             },
             GroupMemberKeyEntryDto {
@@ -1887,7 +1911,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(&grace_sig_pk),
                 revoked: false,
                 revoked_at_ms: None,
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &grace_signer,
+                    &grace_sig_pk,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x77u8; 32]),
+                )),
                 revocation: None,
             },
         ],
@@ -1907,7 +1935,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(&bob_sig_pk),
                 revoked: false,
                 revoked_at_ms: None,
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &bob_signer,
+                    &bob_sig_pk,
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x11u8; 32]),
+                )),
                 revocation: None,
             },
             GroupMemberKeyEntryDto {
@@ -1916,7 +1948,11 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
                 signing_pubkey_b64: b64_encode(dave_other_signer.public_key_bytes()),
                 revoked: false,
                 revoked_at_ms: None,
-                certificate: None,
+                certificate: Some(certificate_by(
+                    &dave_signer,
+                    dave_other_signer.public_key_bytes(),
+                    (CipherSuiteId::HpkeXwingChaCha20Poly1305, &[0x88u8; 32]),
+                )),
                 revocation: None,
             },
         ],
@@ -2212,6 +2248,17 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         per_device_429_remaining,
         per_device_key_hits: Vec::new(),
         member_keys_by_chn,
+        member_root_pubkeys: [
+            (&bob_agent_str, &bob_signer),
+            (&dave_agent_str, &dave_signer),
+            (&frank_agent_str, &frank_signer),
+            (&grace_agent_str, &grace_signer),
+        ]
+        .map(|(agent_id, root)| AgentRootKeyDto {
+            agent_id: agent_id.clone(),
+            root_pubkey_b64: b64_encode(root.public_key_bytes()),
+        })
+        .into(),
         member_keys_403_chn: large_chn,
         expected_invite_token_by_chn,
         member_keys_page_hits: Vec::new(),
@@ -2236,6 +2283,12 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
     })
     .await?;
 
+    crate::common::certified_keystore::stage_for_bind(
+        &ks_path,
+        &pass_file,
+        &alice_agent_str,
+        &server_url,
+    )?;
     let out_bind = run_bba(
         &dir,
         &server_url,

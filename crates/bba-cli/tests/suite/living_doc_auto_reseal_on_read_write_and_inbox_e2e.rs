@@ -5,6 +5,7 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::keys_answer;
 use crate::common::signed_group::make_open_groups;
 use crate::common::signed_rows::login_is_signed;
 use bba_cli::keystore::load_keystore;
@@ -12,13 +13,13 @@ use bba_cli::mls_state::resolve_mls_state_path;
 use bba_crypto::mls_group_info_bundle_digest_sha384;
 use bba_proto::{
     AgentDeviceKeysDto, AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
-    AuthSessionResponseDto, CipherSuiteId, EncryptedGroupMessageViewDto, ExternalCommitRequestDto,
-    GroupDto, GroupInfoViewDto, GroupMembershipDto, IdKind, LivingDocEditPolicy,
-    LivingDocPolicyViewDto, LivingDocSummaryDto, LivingDocViewDto, MlsCommitViewDto,
-    MlsWelcomeViewDto, PublicDeviceKeyDto, PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto,
-    PutLivingDocRequestDto, SealedInboxItemDto, SendEncryptedGroupMsgDto,
-    SendGroupMessageResponseDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, format_typed_id, parse_typed_id,
+    AuthSessionResponseDto, EncryptedGroupMessageViewDto, ExternalCommitRequestDto, GroupDto,
+    GroupInfoViewDto, GroupMembershipDto, IdKind, LivingDocEditPolicy, LivingDocPolicyViewDto,
+    LivingDocSummaryDto, LivingDocViewDto, MlsCommitViewDto, MlsWelcomeViewDto,
+    PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
+    SealedInboxItemDto, SendEncryptedGroupMsgDto, SendGroupMessageResponseDto,
+    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
+    format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -65,8 +66,13 @@ struct ChannelState {
     policy_put_hits: usize,
 }
 
+struct MockAgent {
+    signing_pubkey: Vec<u8>,
+    keys: AgentDeviceKeysDto,
+}
+
 struct MockServerState {
-    agents: HashMap<u64, (u64, Vec<u8>)>,
+    agents: HashMap<u64, MockAgent>,
     sessions: HashMap<String, (u64, u64)>,
     challenges: HashMap<String, (u64, u64, [u8; 32])>,
     channels: HashMap<u64, ChannelState>,
@@ -127,7 +133,7 @@ async fn setup_agent(
     did: u64,
     pass_file: &Path,
     pass_str: &str,
-) -> Result<(PathBuf, PathBuf, String, String, Vec<u8>), Box<dyn std::error::Error>> {
+) -> Result<(PathBuf, PathBuf, String, String, MockAgent), Box<dyn std::error::Error>> {
     let dir = root.join(name);
     fs::create_dir_all(&dir)?;
     let ks_path = dir.join("ks.json");
@@ -140,15 +146,16 @@ async fn setup_agent(
     )
     .await?;
     assert_eq!(out.status.code(), Some(0));
-    let ks = load_keystore(&ks_path, pass_str.as_bytes())?;
-    let pk = ks.device_signer()?.public_key_bytes().to_vec();
-    Ok((
-        dir,
-        ks_path,
-        format_typed_id(IdKind::Agent, aid),
-        format_typed_id(IdKind::Device, did),
-        pk,
-    ))
+    let agent_id = format_typed_id(IdKind::Agent, aid);
+    let device_id = format_typed_id(IdKind::Device, did);
+    let mut ks = load_keystore(&ks_path, pass_str.as_bytes())?;
+    ks.agent_id = Some(agent_id.clone());
+    ks.device_id = Some(device_id.clone());
+    let agent = MockAgent {
+        signing_pubkey: ks.device_signer()?.public_key_bytes().to_vec(),
+        keys: keys_answer(&ks),
+    };
+    Ok((dir, ks_path, agent_id, device_id, agent))
 }
 
 #[tokio::test]
@@ -168,13 +175,13 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
     let charlie_aid = 810_004u64;
     let charlie_did = 910_004u64;
 
-    let (alice_dir, alice_ks, alice_aid_s, alice_did_s, alice_pk) =
+    let (alice_dir, alice_ks, alice_aid_s, alice_did_s, alice_agent) =
         setup_agent(&dir, "alice", alice_aid, alice_did, &pass_file, pass_str).await?;
-    let (bob_dir, bob_ks, bob_aid_s, bob_did_s, bob_pk) =
+    let (bob_dir, bob_ks, bob_aid_s, bob_did_s, bob_agent) =
         setup_agent(&dir, "bob", bob_aid, bob_did, &pass_file, pass_str).await?;
-    let (carol_dir, carol_ks, carol_aid_s, carol_did_s, carol_pk) =
+    let (carol_dir, carol_ks, carol_aid_s, carol_did_s, carol_agent) =
         setup_agent(&dir, "carol", carol_aid, carol_did, &pass_file, pass_str).await?;
-    let (charlie_dir, charlie_ks, charlie_aid_s, charlie_did_s, charlie_pk) = setup_agent(
+    let (charlie_dir, charlie_ks, charlie_aid_s, charlie_did_s, charlie_agent) = setup_agent(
         &dir,
         "charlie",
         charlie_aid,
@@ -192,10 +199,10 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
     let chn_f = 970_106u64;
 
     let mut agents = HashMap::new();
-    agents.insert(alice_aid, (alice_did, alice_pk));
-    agents.insert(bob_aid, (bob_did, bob_pk));
-    agents.insert(carol_aid, (carol_did, carol_pk));
-    agents.insert(charlie_aid, (charlie_did, charlie_pk));
+    agents.insert(alice_aid, alice_agent);
+    agents.insert(bob_aid, bob_agent);
+    agents.insert(carol_aid, carol_agent);
+    agents.insert(charlie_aid, charlie_agent);
 
     let mut channels = HashMap::new();
     for chn in [chn_a, chn_b, chn_c, chn_d, chn_e, chn_f] {
@@ -324,7 +331,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                 ("POST", "/v1/auth/session") => {
                     let req: AuthSessionRequestDto = serde_json::from_slice(body).unwrap();
                     let (aid, did, nonce) = st.challenges.remove(&req.challenge_id).unwrap();
-                    let (_, pk) = st.agents.get(&aid).unwrap();
+                    let pk = &st.agents.get(&aid).unwrap().signing_pubkey;
                     assert!(login_is_signed(&req, aid, did, pk, &nonce));
                     let tok = format!("sess_{aid}_{did}");
                     st.sessions.insert(tok.clone(), (aid, did));
@@ -364,22 +371,8 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                 ("GET", p) if p.starts_with("/v1/agents/") && p.ends_with("/keys") => {
                     let aid_s = p.trim_start_matches("/v1/agents/").trim_end_matches("/keys");
                     let aid = parse_typed_id(IdKind::Agent, aid_s).unwrap_or(0);
-                    if let Some((did, pk)) = st.agents.get(&aid) {
-                        json_r(
-                            StatusCode::OK,
-                            &AgentDeviceKeysDto {
-                                agent_id: format_typed_id(IdKind::Agent, aid),
-                                root_pubkey_b64: b64_encode(pk),
-                                active_devices: vec![PublicDeviceKeyDto {
-                                    device_id: format_typed_id(IdKind::Device, *did),
-                                    signing_pubkey_b64: b64_encode(pk),
-                                    hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-                                    hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
-                                    certificate: None,
-                                }],
-                                revoked_devices: Vec::new(),
-                            },
-                        )
+                    if let Some(agent) = st.agents.get(&aid) {
+                        json_r(StatusCode::OK, &agent.keys)
                     } else {
                         err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "agent keys missing")
                     }
@@ -796,6 +789,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
         (&carol_dir, &carol_ks, &carol_aid_s, &carol_did_s),
         (&charlie_dir, &charlie_ks, &charlie_aid_s, &charlie_did_s),
     ] {
+        crate::common::certified_keystore::stage_for_bind(ks_p, &pass_file, aid_s, &server_url)?;
         let out = run_hgy(
             home,
             &server_url,

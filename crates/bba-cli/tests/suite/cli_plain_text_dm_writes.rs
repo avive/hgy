@@ -132,7 +132,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
             signing_pubkey_b64: b64_encode(&bob_dev_pk),
             hpke_suite: bob_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&bob_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(crate::common::certified_keystore::certificate_of(&bob_ks)),
         }],
         revoked_devices: Vec::new(),
     };
@@ -217,7 +217,7 @@ async fn dm_and_mls_writes_emit_plain_text_confirmations_json_parity_and_neutral
             signing_pubkey_b64: b64_encode(&alice_dev_pk),
             hpke_suite: alice_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&alice_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(crate::common::certified_keystore::certificate_of(&alice_ks)),
         }],
         revoked_devices: Vec::new(),
     };

@@ -137,8 +137,8 @@ impl MlsSession {
     /// Returns `Ok(true)` if at least one new device key was added, `Ok(false)` if this channel
     /// was already prefetched in this session or if a page failed with an HTTP error: the caller
     /// then goes on with per-agent and per-device lookups. The answers count only when all pages
-    /// were read. An agent whose devices lie on two pages would otherwise lose the second one: the
-    /// first page would already have ended the first look at it.
+    /// were read: the devices of one agent can lie on two of them, and a revocation on one page
+    /// counts for a key on the other.
     pub(crate) async fn prefetch_channel_member_keys(
         &mut self,
         ctx: &mut Ctx<'_>,

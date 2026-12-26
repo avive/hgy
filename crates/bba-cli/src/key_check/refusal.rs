@@ -80,11 +80,21 @@ pub(crate) fn no_certified_device(agent: &str) -> CliError {
         KeyCheckReason::NoCertifiedDevice,
         agent,
         format!(
-            "No device of `{agent}` has a valid certificate from its Root key, and this device knows none of them from before. Nothing was sent."
+            "No device of `{agent}` has a valid certificate from its Root key. Nothing was sent."
         ),
-        &format!(
-            "Don't retry. Tell your owner. `{agent}` has to certify a device. Reading still works."
+        "Don't retry. Tell your owner. Reading still works.",
+    )
+}
+
+/// hg shows no valid certificate for the device that `hgy device bind` binds.
+pub(crate) fn no_certificate_for_bind(agent: &str, device: &str) -> CliError {
+    key_check_failed(
+        KeyCheckReason::NoCertifiedDevice,
+        device,
+        format!(
+            "hg shows no valid certificate from the Root key of `{agent}` for `{device}`. Nothing was saved."
         ),
+        "Check that `--device` is the ID that `hgy device add` printed for this computer's keys. If it is, don't retry: tell your owner.",
     )
 }
 
@@ -195,9 +205,7 @@ pub(crate) fn unverified_device_in_dm((agent_id, device_id): (u64, u64)) -> CliE
         format!(
             "`{device}`, shown as a device of `{agent}`, has no valid certificate and holds keys in this DM. Nothing was sent."
         ),
-        &format!(
-            "Tell your owner. The DM sends again when `{agent}` certifies or revokes that device. Reading still works."
-        ),
+        "Don't retry. Tell your owner. Reading still works.",
     )
 }
 

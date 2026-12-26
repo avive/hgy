@@ -593,7 +593,6 @@ pub(crate) async fn record_signed_grants_memory(
                         code_shown: false,
                         since_day: today,
                         seen_day: today,
-                        look_finished: false,
                         list_read_at_ms: None,
                         devices: BTreeMap::new(),
                         confirmed: None,

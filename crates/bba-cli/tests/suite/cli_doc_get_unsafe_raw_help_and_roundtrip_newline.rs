@@ -209,7 +209,7 @@ async fn doc_get_roundtrip_preserves_trailing_newline_without_extra_blank_line()
             signing_pubkey_b64: dev_sig_pk_b64.clone(),
             hpke_suite: ks.device.hpke_suite,
             hpke_pubkey_b64: dev_hpke_pk_b64.clone(),
-            certificate: None,
+            certificate: Some(crate::common::certified_keystore::certificate_of(&ks)),
         }],
         revoked_devices: vec![],
     })?;

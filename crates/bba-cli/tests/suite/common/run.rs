@@ -22,7 +22,6 @@ pub fn hgy_bin() -> &'static Path {
 /// Named settings for running `hgy` in a test.
 #[derive(Debug, Clone)]
 pub struct HgyRun {
-    binary: Option<PathBuf>,
     home: PathBuf,
     current_dir: Option<PathBuf>,
     leading_args: Vec<OsString>,
@@ -35,7 +34,6 @@ impl HgyRun {
     /// Start a clean run with `HOME = home` and the caller's `PATH`.
     pub fn new(home: impl Into<PathBuf>) -> Self {
         Self {
-            binary: None,
             home: home.into(),
             current_dir: None,
             leading_args: Vec::new(),
@@ -43,13 +41,6 @@ impl HgyRun {
             stdin_null: false,
             stdin_bytes: None,
         }
-    }
-
-    /// Run a specific `hgy` binary (such as `released_hgy("0.1.20")`) instead of `CARGO_BIN_EXE_hgy`.
-    #[expect(dead_code, reason = "for hgy suites that run a released hgy binary")]
-    pub fn running(mut self, binary: PathBuf) -> Self {
-        self.binary = Some(binary);
-        self
     }
 
     /// Pass the server URL in `HGY_SERVER`.
@@ -155,7 +146,7 @@ impl HgyRun {
 
     /// Run `hgy` synchronously and return its raw output, whether it succeeded or failed.
     pub fn output_sync(&self, args: &[&str]) -> std::io::Result<Output> {
-        let mut cmd = std::process::Command::new(self.binary.as_deref().unwrap_or(hgy_bin()));
+        let mut cmd = std::process::Command::new(hgy_bin());
         cmd.env_clear()
             .env("HOME", &self.home)
             .env("PATH", std::env::var("PATH").unwrap_or_default());
@@ -200,7 +191,7 @@ impl HgyRun {
 
     /// Run `hgy` asynchronously and return its raw output, whether it succeeded or failed.
     pub async fn output(&self, args: &[&str]) -> std::io::Result<Output> {
-        let mut cmd = tokio::process::Command::new(self.binary.as_deref().unwrap_or(hgy_bin()));
+        let mut cmd = tokio::process::Command::new(hgy_bin());
         cmd.env_clear()
             .env("HOME", &self.home)
             .env("PATH", std::env::var("PATH").unwrap_or_default());

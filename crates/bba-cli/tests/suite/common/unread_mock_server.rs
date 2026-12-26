@@ -19,7 +19,7 @@ use super::signed_group::first_statements;
 use super::signed_rows::{stored_group_info, stored_message};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
-    UnfilteredReadWatermark, acquire_mls_state_lock, load_or_init_mls_state,
+    StoredKeys, UnfilteredReadWatermark, acquire_mls_state_lock, load_or_init_mls_state,
     resolve_mls_state_path, save_mls_state_locked,
 };
 use bba_crypto::{
@@ -1792,6 +1792,11 @@ pub fn install_prepared_mls_groups(
     loaded
         .persist_self_groups_locked(&gmap, passphrase.as_bytes(), now_unix_ms(), &lock)
         .map_err(|e| std::io::Error::other(format!("save mls groups: {}", e.message)))?;
+    // `hgy` writes this file with its first state, and says so when it is missing later.
+    let remembered = loaded.group_store.remembered_keys();
+    if matches!(remembered.read()?, StoredKeys::Missing) {
+        remembered.write(&remembered.empty_file(), &remembered.lock()?)?;
+    }
     crate::common::signed_group::keep_first_statements(
         &loaded.group_store,
         recipient_ks,

@@ -232,7 +232,11 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
         LabelDef {
             label: "bba-device-public-cert-v1",
             key: KeyRole::Root,
-            routes: &["PUT /v1/devices/{device_id}/certificate"],
+            routes: &[
+                "POST /v1/signup/request",
+                "POST /v1/devices",
+                "POST /v1/devices/recover",
+            ],
             cases: vec![(
                 "certify_device",
                 v1(json!({

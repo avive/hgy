@@ -206,8 +206,8 @@ async fn tls_intercept_unknown_issuer_names_sanitized_unverified_issuer_and_hone
     assert_eq!(watch_json["hint"].as_str(), Some("tls_intercepted"));
     assert_eq!(
         proxy.connect_count() - connects_before_watch,
-        1,
-        "continuous watch must exit immediately on tls_intercepted with zero reconnect loops"
+        2,
+        "continuous watch must exit immediately on tls_intercepted with zero reconnect loops (1 own device list + 1 watch)"
     );
 
     // 4. Unusable `SSL_CERT_FILE` (missing, oversized >1 MiB, invalid PEM) must report why it is

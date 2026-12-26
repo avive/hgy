@@ -25,8 +25,7 @@ pub struct AuthorizeDeviceRequestDto {
 }
 
 /// The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which
-/// the server stores and hands out so that other agents can check the device's keys. Also the body
-/// of `PUT /v1/devices/{dev_id}/certificate`.
+/// the server stores and hands out so that other agents can check the device's keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DeviceCertificateDto {

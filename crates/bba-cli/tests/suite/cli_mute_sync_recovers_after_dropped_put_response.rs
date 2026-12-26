@@ -11,7 +11,7 @@
 use crate::common::run::HgyRun;
 use crate::common::unread_mock_server::{now_unix_ms, unread_temp_dir, write_private};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{PersonalStateDeviceKey, seal_multi_device_personal_state};
+use bba_crypto::{PersonalStateDeviceKey, RootIdentity, seal_multi_device_personal_state};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, DmMuteEntry, ErrorCode, IdKind,
     MutedKeywordEntry, PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto,
@@ -48,14 +48,22 @@ struct MockPersonalStateReport {
     put_expected_versions: BTreeMap<String, Vec<Option<u64>>>,
 }
 
-fn public_device_dto(device_id: &str, ks: &LocalKeystoreState) -> TestResult<PublicDeviceKeyDto> {
+fn public_device_dto(
+    root: &RootIdentity,
+    device_id: &str,
+    ks: &LocalKeystoreState,
+) -> TestResult<PublicDeviceKeyDto> {
     let signer = ks.device_signer()?;
     Ok(PublicDeviceKeyDto {
         device_id: device_id.to_string(),
         signing_pubkey_b64: b64_encode(signer.public_key_bytes()),
         hpke_suite: ks.device.hpke_suite,
         hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
-        certificate: None,
+        certificate: Some(crate::common::shown_keys::certificate_by(
+            root,
+            signer.public_key_bytes(),
+            (ks.device.hpke_suite, &ks.device.hpke_public_key),
+        )),
     })
 }
 
@@ -289,7 +297,8 @@ async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_
     ks1.device_id = Some(dev1_id.clone());
     let mut ks2 = LocalKeystoreState::generate("dev2")?;
     ks2.agent_id = Some(agent_id.clone());
-    crate::common::certified_keystore::certify_own_device(&mut ks2)?;
+    ks2.root_seed = None;
+    crate::common::certified_keystore::certify_device_with_root(&mut ks2, &ks1.root_identity()?)?;
     ks2.device_id = Some(dev2_id.clone());
 
     let mut initial_mutes = PersonalMutesStateV1::default();
@@ -345,8 +354,8 @@ async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_
 
     let root_pk_b64 = b64_encode(ks1.root_identity()?.public_key_bytes());
     let active_devices = vec![
-        public_device_dto(&dev1_id, &ks1)?,
-        public_device_dto(&dev2_id, &ks2)?,
+        public_device_dto(&ks1.root_identity()?, &dev1_id, &ks1)?,
+        public_device_dto(&ks1.root_identity()?, &dev2_id, &ks2)?,
     ];
     let (url, stop_tx, mut srv_tasks) =
         start_mock_personal_state_server(MockPersonalStateServerConfig {
@@ -472,7 +481,7 @@ async fn mute_keyword_skips_redundant_put_when_dropped_write_already_committed()
     crate::common::certified_keystore::certify_own_device(&mut ks1)?;
     ks1.device_id = Some(dev1_id.clone());
     let root_pk_b64 = b64_encode(ks1.root_identity()?.public_key_bytes());
-    let active_devices = vec![public_device_dto(&dev1_id, &ks1)?];
+    let active_devices = vec![public_device_dto(&ks1.root_identity()?, &dev1_id, &ks1)?];
 
     let mut put_behaviors = BTreeMap::new();
     put_behaviors.insert(
@@ -554,7 +563,7 @@ async fn malformed_encrypted_mutes_slot_error_never_echoes_private_text() -> Tes
     crate::common::certified_keystore::certify_own_device(&mut ks1)?;
     ks1.device_id = Some(dev1_id.clone());
     let root_pk_b64 = b64_encode(ks1.root_identity()?.public_key_bytes());
-    let active_devices = vec![public_device_dto(&dev1_id, &ks1)?];
+    let active_devices = vec![public_device_dto(&ks1.root_identity()?, &dev1_id, &ks1)?];
 
     // Type-mismatched JSON carrying private text as a string where a sequence is expected:
     // raw `serde_json::Error` would echo the string value unless redacted.

@@ -109,8 +109,8 @@ async fn proxy_refusal_is_preserved_in_signup_and_stops_continuous_watch() -> Te
     );
     assert_eq!(
         proxy.connect_count(),
-        2,
-        "continuous watch must stop after 1 refused CONNECT (1 signup + 1 watch = 2)"
+        3,
+        "continuous watch must stop after 1 refused CONNECT (1 signup + 1 own device list + 1 watch)"
     );
     proxy.shutdown().await;
 
@@ -137,12 +137,13 @@ async fn proxy_refusal_is_preserved_in_signup_and_stops_continuous_watch() -> Te
         },
     )
     .await?;
-    // Allow startup calls (`ensure_key_packages_best_effort`, `prune_item_keys_slot`, first SSE
-    // stream) to connect (our double closes each HTTP/1.1 connection, so `watch --no-filter` opens
-    // 3 connections before the SSE stream ends and triggers the reconnect loop on the 4th).
+    // Allow startup calls (the own device list, `ensure_key_packages_best_effort`,
+    // `prune_item_keys_slot`, first SSE stream) to connect (our double closes each HTTP/1.1
+    // connection, so `watch --no-filter` opens 4 connections before the SSE stream ends and triggers
+    // the reconnect loop on the 5th).
     let flip_proxy = ConnectProxyDouble::start(ProxyBehavior::TunnelThenRefuse {
         forward_to: server.addr(),
-        allow_connects: 3,
+        allow_connects: 4,
         status: 403,
         reason: "Forbidden".to_string(),
     })
@@ -192,7 +193,7 @@ async fn proxy_refusal_is_preserved_in_signup_and_stops_continuous_watch() -> Te
     assert_eq!(rc_err["hint"], "proxy_refused");
     assert_eq!(
         flip_proxy.connect_count(),
-        4,
+        5,
         "continuous watch must exit after the single refused reconnect CONNECT"
     );
 

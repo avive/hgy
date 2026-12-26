@@ -188,16 +188,6 @@ impl std::fmt::Debug for PendingSignup {
     }
 }
 
-/// The certificate of the keystore's own device, as this device keeps it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeptDeviceCertificate {
-    pub certificate: DeviceCertificateDto,
-    /// The server has shown this certificate back. Its answer to the request that brought it is not
-    /// enough: a server that doesn't know certificates accepts the request and drops the field.
-    #[serde(default)]
-    pub on_server: bool,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalKeystoreState {
     /// Optional local copy of the 32-byte ML-DSA-87 Root seed. High-security hosts may strip
@@ -214,7 +204,7 @@ pub struct LocalKeystoreState {
     /// public key over the keys in `device`. In a keystore without that public key it only records
     /// that the server showed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    device_certificate: Option<KeptDeviceCertificate>,
+    device_certificate: Option<DeviceCertificateDto>,
     pub device: DeviceKeyMaterial,
     #[serde(default)]
     pub agent_id: Option<String>,
@@ -348,23 +338,16 @@ impl LocalKeystoreState {
         self.root_pubkey_b64 = root_pubkey.map(b64_encode);
     }
 
+    /// The Root key's signature over the public keys of this keystore's device.
     #[must_use]
-    pub fn device_certificate(&self) -> Option<&KeptDeviceCertificate> {
+    pub fn device_certificate(&self) -> Option<&DeviceCertificateDto> {
         self.device_certificate.as_ref()
     }
 
-    pub fn set_device_certificate(&mut self, kept: KeptDeviceCertificate) {
-        self.device_certificate = Some(kept);
-    }
-
-    /// Keep a certificate that the Root with this public key just signed for the keystore's device,
-    /// and the key with it.
-    pub fn keep_new_certificate(&mut self, root_pubkey: &[u8], certificate: DeviceCertificateDto) {
+    /// Keep the certificate of the keystore's device, and the public key of the Root that signed it.
+    pub fn keep_certificate(&mut self, root_pubkey: &[u8], certificate: DeviceCertificateDto) {
         self.set_root_pubkey(Some(root_pubkey));
-        self.device_certificate = Some(KeptDeviceCertificate {
-            certificate,
-            on_server: false,
-        });
+        self.device_certificate = Some(certificate);
     }
 
     /// Zeroize and clear any stored pending signup entry.

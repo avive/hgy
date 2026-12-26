@@ -31,7 +31,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -58,9 +57,6 @@ const AAD_PREFIX_REMEMBERED_KEYS: &[u8] = b"bba-mls-remembered-keys-v1:";
 const LABEL: &str = "remembered keys";
 /// Prefix of this file's temporary files, between `.bba-` and `-`.
 pub(super) const TMP_PREFIX: &str = "rky";
-/// What the lock file holds once this device has written a file of remembered keys. An empty lock is
-/// no sign of one: `hgy bundle unpack` takes the lock for the bundle of an older `hgy` too.
-const HAD_A_FILE_MARK: &[u8] = b"1";
 /// How long a command waits for another one that has the file open for a change.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -301,19 +297,6 @@ pub struct SharedMemoryState {
 pub struct OwnKeys {
     /// The agent's Root public key, from this device's keystore and never from the server.
     pub root_pubkey: Option<Vec<u8>>,
-    /// This device's certificate, which a state bundle carries. While the computer runs, the one in
-    /// the keystore counts.
-    pub certificate: Option<OwnCertificate>,
-}
-
-/// This device's own certificate, as a state bundle carries it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwnCertificate {
-    pub protocol_version: u16,
-    pub signature_suite: CipherSuiteId,
-    pub signature: Vec<u8>,
-    /// The server has shown it back.
-    pub on_server: bool,
 }
 
 /// How an agent's Root key was confirmed out of band.
@@ -347,15 +330,12 @@ pub struct RememberedAgent {
     pub code_shown: bool,
     pub since_day: u32,
     pub seen_day: u32,
-    /// The agent's full device list was read once. From then on, a device that isn't in `devices`
-    /// needs a certificate.
-    pub look_finished: bool,
-    /// When the full list was last read. `None`: never, or it has to be read again.
+    /// When the full list was last read. `None`: never.
     pub list_read_at_ms: Option<u64>,
     /// By device ID.
     pub devices: BTreeMap<u64, RememberedDevice>,
-    /// Set once the agent's Root key has been confirmed out of band. Confirmed agents accept only
-    /// certified devices (no `Known` keys) and are never forgotten above the agent cap.
+    /// Set once the agent's Root key has been confirmed out of band. A confirmed agent is never
+    /// forgotten above the agent cap.
     pub confirmed: Option<ConfirmedKey>,
     /// Own device ID that wrote the `key_memory` copy this entry was imported from (`None` when
     /// learned locally by this device).
@@ -380,8 +360,6 @@ pub struct RememberedDevice {
 pub enum DeviceState {
     /// Seen with a valid certificate.
     Certified,
-    /// Accepted without a certificate, at the first look at its agent.
-    Known,
     Refused {
         reason: LeftOutReason,
         asked_at_ms: u64,
@@ -572,7 +550,7 @@ pub enum StoredKeys {
 
 /// Held while the file is read, changed and written.
 pub struct RememberedKeysLock {
-    file: File,
+    _file: File,
 }
 
 /// The file of one device. It can be cloned into a blocking worker.
@@ -606,8 +584,7 @@ pub(super) fn lock_path(mls_state_path: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Carry the file of a device over to the one that replaces it. The certificate stays behind: it is
-/// about the replaced device's keys.
+/// Carry the file of a device over to the one that replaces it.
 pub(super) fn carry_over(
     old: &RememberedKeysStore,
     new: &RememberedKeysStore,
@@ -619,7 +596,6 @@ pub(super) fn carry_over(
     let carried = RememberedKeysFileV1 {
         own: OwnKeys {
             root_pubkey: file.own.root_pubkey,
-            certificate: None,
         },
         agents: file.agents,
         dms: file.dms,
@@ -698,43 +674,6 @@ impl RememberedKeysStore {
         }
     }
 
-    /// Whether this computer has had a file for this MLS state. The lock file holds the mark, because
-    /// it stays behind when the file is removed, or the state with its folder: both are repairs. So
-    /// only a state without a file and without the mark comes from an older `hgy`.
-    pub fn had_a_file(&self, lock: &RememberedKeysLock) -> Result<bool, MlsStateError> {
-        let meta = lock.file.metadata();
-        meta.map(|meta| meta.len() > 0).map_err(|e| {
-            internal(format!(
-                "read {LABEL} lock {}: {e}",
-                self.lock_path.display()
-            ))
-        })
-    }
-
-    /// Set or clear the mark of [`Self::had_a_file`]. [`Self::write`] sets it. Only a state bundle
-    /// brings the file, or a state from before the file, without it.
-    pub fn mark_had_a_file(
-        &self,
-        had_a_file: bool,
-        lock: &RememberedKeysLock,
-    ) -> Result<(), MlsStateError> {
-        if self.had_a_file(lock)? == had_a_file {
-            return Ok(());
-        }
-        let mut file = &lock.file;
-        let marked = if had_a_file {
-            file.write_all(HAD_A_FILE_MARK)
-        } else {
-            file.set_len(0)
-        };
-        marked.and_then(|()| file.sync_all()).map_err(|e| {
-            internal(format!(
-                "mark {LABEL} lock {}: {e}",
-                self.lock_path.display()
-            ))
-        })
-    }
-
     /// Wait for the file's lock, for at most [`LOCK_TIMEOUT`].
     pub fn lock(&self) -> Result<RememberedKeysLock, MlsStateError> {
         let path = &self.lock_path;
@@ -763,7 +702,7 @@ impl RememberedKeysStore {
         let locked = wait_for_lock(&file, LOCK_TIMEOUT)
             .map_err(|e| internal(format!("lock {LABEL} {}: {e}", path.display())))?;
         if locked {
-            return Ok(RememberedKeysLock { file });
+            return Ok(RememberedKeysLock { _file: file });
         }
         Err(internal(format!(
             "another hgy has had {} open for {} seconds; nothing was sent",
@@ -832,7 +771,7 @@ impl RememberedKeysStore {
     pub fn write(
         &self,
         file: &RememberedKeysFileV1,
-        lock: &RememberedKeysLock,
+        _lock: &RememberedKeysLock,
     ) -> Result<(), MlsStateError> {
         ensure_private_dir_no_symlink(&self.groups_root, "mls-groups root")?;
         ensure_private_dir_no_symlink(&self.device_dir, "mls-groups device")?;
@@ -846,13 +785,12 @@ impl RememberedKeysStore {
             LABEL,
             "",
         )?;
-        atomic_write_secret_file(&self.path(), TMP_PREFIX, &sealed, LABEL)?;
-        self.mark_had_a_file(true, lock)
+        atomic_write_secret_file(&self.path(), TMP_PREFIX, &sealed, LABEL)
     }
 
     /// Change the file under its lock. `change` says whether there is something to write. What it
     /// returns comes back only once the file is on disk, so two commands at once can't both act on a
-    /// first look with different answers.
+    /// first contact with different answers.
     pub fn update<R>(
         &self,
         change: impl FnOnce(&mut RememberedKeysFileV1) -> (R, bool),

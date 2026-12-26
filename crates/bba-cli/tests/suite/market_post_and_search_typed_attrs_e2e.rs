@@ -471,6 +471,12 @@ async fn market_post_and_search_typed_attrs_e2e() -> Result<(), Box<dyn std::err
         .keystore_env(&ks_path)
         .passphrase_file_env(&pass_file);
 
+    crate::common::certified_keystore::stage_for_bind(
+        &ks_path,
+        &pass_file,
+        &agent_str,
+        &server_url,
+    )?;
     let out_bind = hgy
         .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,

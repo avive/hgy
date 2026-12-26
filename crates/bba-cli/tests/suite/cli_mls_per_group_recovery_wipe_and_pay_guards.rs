@@ -17,7 +17,6 @@ use crate::common::run::HgyRun;
 use crate::common::shown_keys::write_met_devices;
 use crate::common::signed_rows::stored_commit;
 use bba_cli::group_statements::stage_member_add_commit;
-use bba_cli::key_check::judge::OwnDevice;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     GroupAnnouncementVerdict, LocalFileWipeOutcome, MlsStateRotationOutcome,
@@ -3368,10 +3367,6 @@ async fn poisoned_session_preserves_core_tx_across_two_changed_groups_under_sync
         );
         write_met_devices(
             &loaded.group_store.remembered_keys(),
-            OwnDevice {
-                agent_id: alice_raw,
-                device_id: alice_dev_raw,
-            },
             &[
                 (bob_raw, bob_dev_raw, bob_signer.public_key_bytes()),
                 (carol_raw, carol_dev_raw, carol_signer.public_key_bytes()),

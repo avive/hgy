@@ -296,6 +296,7 @@ async fn cli_doc_put_body_file() -> TestResult {
         .server_env(&mock.url)
         .keystore_env(&ks_path)
         .passphrase_file_env(&pass_file);
+    crate::common::certified_keystore::stage_for_bind(&ks_path, &pass_file, &agent_str, &mock.url)?;
     let bind_out = hgy
         .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,

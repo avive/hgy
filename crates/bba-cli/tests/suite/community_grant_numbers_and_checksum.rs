@@ -31,7 +31,6 @@ fn empty_file(own: OwnDevice, root_pubkey: Vec<u8>) -> RememberedKeysFileV1 {
         trusted_origin: "https://example.test".to_string(),
         own: OwnKeys {
             root_pubkey: Some(root_pubkey),
-            certificate: None,
         },
         agents: BTreeMap::new(),
         dms: BTreeMap::new(),
@@ -240,7 +239,6 @@ fn shared_key_memory_roundtrips_prioritizes_and_merges_community_grants() {
                 code_shown: true,
                 since_day: 20_000,
                 seen_day: 20_000 + (i as u32 % 50),
-                look_finished: true,
                 list_read_at_ms: None,
                 devices: BTreeMap::new(),
                 confirmed: Some(ConfirmedKey {

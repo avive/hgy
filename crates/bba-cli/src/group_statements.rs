@@ -363,7 +363,7 @@ pub fn local_device_proof(ks: &LocalKeystoreState) -> Option<DeviceProof> {
     let device_id = parse_typed_id(IdKind::Device, ks.device_id.as_deref()?).ok()?;
     let root_pubkey = ks.root_pubkey()?;
     let kept = ks.device_certificate()?;
-    let certificate = b64_decode(&kept.certificate.signature_b64).ok()?;
+    let certificate = b64_decode(&kept.signature_b64).ok()?;
     let signer = ks.device_signer().ok()?;
     let proof = DeviceProof {
         device: SigningDevice {
@@ -374,8 +374,8 @@ pub fn local_device_proof(ks: &LocalKeystoreState) -> Option<DeviceProof> {
         hpke_suite: ks.device.hpke_suite,
         hpke_pubkey_sha384: sha384(&ks.device.hpke_public_key),
         root_pubkey,
-        protocol_version: kept.certificate.protocol_version,
-        signature_suite: kept.certificate.signature_suite,
+        protocol_version: kept.protocol_version,
+        signature_suite: kept.signature_suite,
         certificate,
     };
     proof.verify(&proof.claimed_agent()).ok()?;

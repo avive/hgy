@@ -983,13 +983,6 @@ impl InboxFilterEngine {
                 quality_filter_status: None,
             };
         }
-        // A signer that this device doesn't accept is often an honest agent with a new device on an
-        // older `hgy`. Its text is shown with that mark.
-        if dec.refused_signer.is_some() {
-            return FilterDecision::Pass {
-                quality_filter_status: None,
-            };
-        }
         // Suppress peer-sealed marketplace envelopes (`rfq_quote`, `listing_relay`) whose inner
         // ML-DSA-87 sender signature is missing or failed verification so unauthenticated senders
         // cannot bypass the Inbox Quality Filter.

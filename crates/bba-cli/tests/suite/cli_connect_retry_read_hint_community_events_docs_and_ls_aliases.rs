@@ -716,6 +716,14 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
     let other_dev_srv = other_dev.clone();
     let mallory_sig_pk_b64 = b64_encode(mallory_signer.public_key_bytes());
     let mallory_hpke_pk_b64 = b64_encode(&mallory_ks.device.hpke_public_key);
+    let mallory_certificate = crate::common::shown_keys::certificate_by(
+        &mallory_signer,
+        mallory_signer.public_key_bytes(),
+        (
+            mallory_ks.device.hpke_suite,
+            &mallory_ks.device.hpke_public_key,
+        ),
+    );
     let admin_srv = admin_items.clone();
     let social_srv = social_items.clone();
     let market_srv = market_items.clone();
@@ -763,13 +771,13 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
             } else if req_line.starts_with(&format!("GET /v1/agents/{other_agt_srv}/keys")) {
                 let dto = AgentDeviceKeysDto {
                     agent_id: other_agt_srv.clone(),
-                    root_pubkey_b64: b64_encode(&[0u8; 32]),
+                    root_pubkey_b64: mallory_sig_pk_b64.clone(),
                     active_devices: vec![PublicDeviceKeyDto {
                         device_id: other_dev_srv.clone(),
                         signing_pubkey_b64: mallory_sig_pk_b64.clone(),
                         hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
                         hpke_pubkey_b64: mallory_hpke_pk_b64.clone(),
-                        certificate: None,
+                        certificate: Some(mallory_certificate.clone()),
                     }],
                     revoked_devices: Vec::new(),
                 };

@@ -35,7 +35,6 @@ fn empty_file(own: OwnDevice, root_pubkey: Vec<u8>) -> RememberedKeysFileV1 {
         trusted_origin: "https://example.test".to_string(),
         own: OwnKeys {
             root_pubkey: Some(root_pubkey),
-            certificate: None,
         },
         agents: BTreeMap::new(),
         dms: BTreeMap::new(),
@@ -54,7 +53,6 @@ fn local_agent(hash: KeyHash, seen_day: u32) -> RememberedAgent {
         code_shown: true,
         since_day: seen_day,
         seen_day,
-        look_finished: true,
         list_read_at_ms: Some(1_000),
         devices: BTreeMap::new(),
         confirmed: None,
@@ -269,7 +267,7 @@ fn conflict_clears_on_matching_hash_or_revoked_witness_but_not_when_missing_from
 }
 
 #[test]
-fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_caps() {
+fn merge_queues_contact_revocations_keeps_devices_on_confirm_and_enforces_local_caps() {
     let own_root = RootIdentity::generate().expect("own root");
     let own = OwnDevice {
         agent_id: 1,
@@ -281,17 +279,8 @@ fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_c
     local
         .agents
         .insert(200, local_agent(KeyHash([0x20; 48]), 20_000));
-    // Agent 203 has an uncertified Known device and a Certified device; remote confirms it ->
-    // Known device must be removed while Certified stays.
+    // Agent 203 has a certified device; remote confirms the agent, and the device stays.
     let mut a203 = local_agent(KeyHash([0x23; 48]), 20_000);
-    a203.devices.insert(
-        2031,
-        RememberedDevice {
-            signing_sha384: Some(KeyHash([0x81; 48])),
-            hpke_sha384: None,
-            state: DeviceState::Known,
-        },
-    );
     a203.devices.insert(
         2032,
         RememberedDevice {
@@ -374,7 +363,6 @@ fn merge_queues_contact_revocations_clears_known_on_confirm_and_enforces_local_c
     assert!(!local.agents[&202].devices.contains_key(&2029));
 
     assert!(local.agents[&203].confirmed.is_some());
-    assert!(!local.agents[&203].devices.contains_key(&2031));
     assert_eq!(
         local.agents[&203].devices[&2032].state,
         DeviceState::Certified

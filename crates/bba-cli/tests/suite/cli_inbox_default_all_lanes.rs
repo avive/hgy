@@ -210,7 +210,9 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
     let (lane_tx, mut lane_rx) = mpsc::unbounded_channel::<String>();
     let lane_items = Arc::new(lane_items);
     let lane_items_srv = Arc::clone(&lane_items);
-    let peer_keys = serde_json::to_vec(&keys_answer(&peer_ks))?;
+    let peer_answer = keys_answer(&peer_ks);
+    let peer_keys_path = format!("/v1/agents/{}/keys", peer_answer.agent_id);
+    let peer_keys = serde_json::to_vec(&peer_answer)?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
@@ -263,7 +265,7 @@ async fn default_inbox_scans_all_lanes_and_since_requires_lane()
                     }
                 }
                 (200u16, hdrs, serde_json::to_vec(&items).unwrap_or_default())
-            } else if path.starts_with("/v1/agents/") && path.ends_with("/keys") {
+            } else if path == peer_keys_path {
                 (200u16, String::new(), peer_keys.clone())
             } else {
                 (200u16, String::new(), b"[]".to_vec())

@@ -800,6 +800,12 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
         )
     );
 
+    crate::common::certified_keystore::stage_for_bind(
+        &bind_ks_path,
+        &pass_file,
+        &alice_id,
+        &base_url,
+    )?;
     let out_bind = run_hgy(
         &home,
         &base_url,

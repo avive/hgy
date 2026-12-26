@@ -527,6 +527,7 @@ async fn failed_kp_renewal_recovers_after_restart_and_outage_bounds_local_pool()
     })
     .await?;
 
+    crate::common::certified_keystore::stage_for_bind(&ks_a, &pass_file, &agent_a, &server_a)?;
     let bind_a = run_bba(
         &home_a,
         &server_a,
@@ -711,6 +712,7 @@ async fn failed_kp_renewal_recovers_after_restart_and_outage_bounds_local_pool()
     })
     .await?;
 
+    crate::common::certified_keystore::stage_for_bind(&ks_b, &pass_file, &agent_b, &server_b)?;
     let bind_b = run_bba(
         &home_b,
         &server_b,
@@ -899,6 +901,7 @@ async fn failed_kp_renewal_recovers_after_restart_and_outage_bounds_local_pool()
         acked_welcomes: Vec::new(),
     })
     .await?;
+    crate::common::certified_keystore::stage_for_bind(&ks_c, &pass_file, &agent_c, &server_c)?;
     let bind_c = run_bba(
         &home_c,
         &server_c,

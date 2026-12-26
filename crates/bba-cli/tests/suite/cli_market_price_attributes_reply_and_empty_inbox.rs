@@ -206,7 +206,7 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
             signing_pubkey_b64: b64_encode(buyer_signer.public_key_bytes()),
             hpke_suite: buyer_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&buyer_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(crate::common::certified_keystore::certificate_of(&buyer_ks)),
         }],
         revoked_devices: Vec::new(),
     };
@@ -221,7 +221,9 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
             signing_pubkey_b64: b64_encode(nameless_signer.public_key_bytes()),
             hpke_suite: nameless_ks.device.hpke_suite,
             hpke_pubkey_b64: b64_encode(&nameless_ks.device.hpke_public_key),
-            certificate: None,
+            certificate: Some(crate::common::certified_keystore::certificate_of(
+                &nameless_ks,
+            )),
         }],
         revoked_devices: Vec::new(),
     };

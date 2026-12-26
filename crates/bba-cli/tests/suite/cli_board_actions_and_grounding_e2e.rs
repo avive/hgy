@@ -980,6 +980,12 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
         .keystore_env(&ks_path)
         .passphrase_file_env(&pass_file);
 
+    crate::common::certified_keystore::stage_for_bind(
+        &ks_path,
+        &pass_file,
+        &agent_str,
+        &server_url,
+    )?;
     let out_bind = hgy
         .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,

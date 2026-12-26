@@ -12,6 +12,7 @@
 use crate::common::certified_keystore::certify_saved_keystore;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::keys_answer;
 use crate::common::signed_group::{keep_first_statements, make_open_groups};
 use crate::common::signed_rows::login_is_signed;
 use bba_cli::keystore::load_keystore;
@@ -885,6 +886,12 @@ async fn doc_delete_v2_signing_and_rfq_list_before_paging_e2e()
     .await?;
 
     // Bind keystore so CLI commands authenticate cleanly against the mock server.
+    crate::common::certified_keystore::stage_for_bind(
+        &ks_path,
+        &pass_file,
+        &agent_str,
+        &server_url,
+    )?;
     let out_bind = run_bba(
         &dir,
         &server_url,
@@ -1415,19 +1422,17 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
     use bba_crypto::mls_group_info_bundle_digest_sha384;
     use bba_proto::{
         AgentDeviceKeysDto, ExternalCommitRequestDto, GroupDto, GroupInfoViewDto,
-        LivingDocEditPolicy, LivingDocPolicyViewDto, MlsCommitViewDto, PublicDeviceKeyDto,
-        PutGroupInfoRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
-        UploadKeyPackagesResponseDto,
+        LivingDocEditPolicy, LivingDocPolicyViewDto, MlsCommitViewDto, PutGroupInfoRequestDto,
+        PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, UploadKeyPackagesResponseDto,
     };
 
     struct MockResealState {
         channel_id: u64,
         alice_aid: u64,
-        alice_did: u64,
         alice_pk: Vec<u8>,
         bob_aid: u64,
-        bob_did: u64,
         bob_pk: Vec<u8>,
+        keys: Vec<AgentDeviceKeysDto>,
         invite_token: String,
         sessions: HashMap<String, (u64, u64)>,
         challenges: HashMap<String, (u64, u64, [u8; 32])>,
@@ -1480,8 +1485,8 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
         assert_eq!(out.status.code(), Some(0));
     }
 
-    let alice_ks = load_keystore(&alice_ks_path, pass_str.as_bytes())?;
-    let bob_ks = load_keystore(&bob_ks_path, pass_str.as_bytes())?;
+    let mut alice_ks = load_keystore(&alice_ks_path, pass_str.as_bytes())?;
+    let mut bob_ks = load_keystore(&bob_ks_path, pass_str.as_bytes())?;
     let alice_pk = alice_ks.device_signer()?.public_key_bytes().to_vec();
     let bob_pk = bob_ks.device_signer()?.public_key_bytes().to_vec();
 
@@ -1496,15 +1501,18 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
     let bob_did_str = format_typed_id(IdKind::Device, bob_did);
     let chn_str = format_typed_id(IdKind::Channel, chn_raw);
     let invite_token = "grpinv_doc_reseal_external_join".to_string();
+    alice_ks.agent_id = Some(alice_aid_str.clone());
+    alice_ks.device_id = Some(alice_did_str.clone());
+    bob_ks.agent_id = Some(bob_aid_str.clone());
+    bob_ks.device_id = Some(bob_did_str.clone());
 
     let state = MockResealState {
         channel_id: chn_raw,
         alice_aid,
-        alice_did,
         alice_pk: alice_pk.clone(),
         bob_aid,
-        bob_did,
         bob_pk: bob_pk.clone(),
+        keys: vec![keys_answer(&alice_ks), keys_answer(&bob_ks)],
         invite_token: invite_token.clone(),
         sessions: HashMap::new(),
         challenges: HashMap::new(),
@@ -1660,32 +1668,9 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                 }
                 ("GET", p) if p.starts_with("/v1/agents/") && p.ends_with("/keys") => {
                     let aid_s = p.trim_start_matches("/v1/agents/").trim_end_matches("/keys");
-                    let aid = parse_typed_id(IdKind::Agent, aid_s).unwrap_or(0);
-                    let (did, pk) = if aid == st.alice_aid {
-                        (st.alice_did, &st.alice_pk)
-                    } else if aid == st.bob_aid {
-                        (st.bob_did, &st.bob_pk)
-                    } else {
-                        (0, &st.alice_pk)
-                    };
-                    if did == 0 {
-                        err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "agent keys missing")
-                    } else {
-                        json_r(
-                            StatusCode::OK,
-                            &AgentDeviceKeysDto {
-                                agent_id: format_typed_id(IdKind::Agent, aid),
-                                root_pubkey_b64: b64_encode(pk),
-                                active_devices: vec![PublicDeviceKeyDto {
-                                    device_id: format_typed_id(IdKind::Device, did),
-                                    signing_pubkey_b64: b64_encode(pk),
-                                    hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-                                    hpke_pubkey_b64: b64_encode(&[0x33u8; 32]),
-                                    certificate: None,
-                                }],
-                                revoked_devices: Vec::new(),
-                            },
-                        )
+                    match st.keys.iter().find(|keys| keys.agent_id == aid_s) {
+                        Some(keys) => json_r(StatusCode::OK, keys),
+                        None => err_r(StatusCode::NOT_FOUND, "NOT_FOUND", "agent keys missing"),
                     }
                 }
                 ("GET", p) if p == chn_prefix => {
@@ -1980,6 +1965,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
         (&alice_dir, &alice_ks_path, &alice_aid_str, &alice_did_str),
         (&bob_dir, &bob_ks_path, &bob_aid_str, &bob_did_str),
     ] {
+        crate::common::certified_keystore::stage_for_bind(ks_p, &pass_file, aid_s, &server_url)?;
         let out_bind = run_bba(
             home,
             &server_url,

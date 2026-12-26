@@ -1,33 +1,25 @@
-//! What a device says about the other devices of its own agent.
+//! What a device says about the other devices of its own agent, when it reads their list.
 //!
-//! - One without a certificate from the agent's Root key is named on each run, until it has one or is
-//!   revoked. Agents that meet it for the first time don't accept it.
+//! - One without a certificate from the agent's Root key can only be a device that the agent didn't
+//!   add: `hgy` sends a certificate with each device. It is named each time the list is read.
 //! - One that comes later with a certificate is named once. Whoever holds the Root key can add a
 //!   device, so this is how the agent's owner learns of one that they didn't add.
 
-use super::judge::{AcceptedAs, DAY_MS, LeafVerdict, OwnDevice, remembered_verdict};
+use super::judge::{DAY_MS, LeafVerdict, OwnDevice};
 use super::{answer_of_agent, judge_and_remember, refusal};
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::mls_state::{LeftOutReason, RememberedKeysStore, StoredKeys};
 use crate::stderr_out::{StderrLevel, emit_structured};
-use bba_proto::versions::DEVICE_CERTIFICATES_REQUIRED_FROM;
 use bba_proto::{AgentDeviceKeysDto, ErrorCode, IdKind, format_typed_id};
 
-/// Name the devices of the own agent that have no certificate. Its list is asked for when the last
-/// one is older than a day, or when this device remembers such a device: so a certificate ends the
-/// line at once.
+/// Read the own agent's device list when the last one is older than a day, and name the devices
+/// without a certificate.
 ///
 /// No failure reaches the command.
 pub(crate) async fn check(ctx: &mut Ctx<'_>, store: &RememberedKeysStore, own: OwnDevice) {
-    let Ok(origin) = ctx.client().validate_transport_policy() else {
-        return;
-    };
-    // An older server has no certificates.
-    if !crate::version_skew::server_is_at_least_as_new(&origin)
-        || !is_list_needed(store, own).await.unwrap_or(false)
-    {
+    if !is_list_old(store, own).await.unwrap_or(false) {
         return;
     }
     match without_certificate(ctx, store, own).await {
@@ -37,7 +29,7 @@ pub(crate) async fn check(ctx: &mut Ctx<'_>, store: &RememberedKeysStore, own: O
                 print_warning(
                     "own_device_not_certified",
                     &format!(
-                        "`{device}`, another device of your agent, has no certificate. Run `hgy device certify` there. From {DEVICE_CERTIFICATES_REQUIRED_FROM}, agents that don't know it yet refuse it. If the Root backup is lost, use another device for new contacts."
+                        "hg shows `{device}` as a device of your agent, without a certificate from its Root key. Tell your owner."
                     ),
                 );
             }
@@ -49,26 +41,23 @@ pub(crate) async fn check(ctx: &mut Ctx<'_>, store: &RememberedKeysStore, own: O
     }
 }
 
-async fn is_list_needed(store: &RememberedKeysStore, own: OwnDevice) -> Result<bool, CliError> {
+async fn is_list_old(store: &RememberedKeysStore, own: OwnDevice) -> Result<bool, CliError> {
     let store = store.clone();
     run_blocking("read the own devices", move || {
         let StoredKeys::Ours(file) = store.read()? else {
             return Ok(true);
         };
-        let Some(agent) = file.agents.get(&own.agent_id) else {
-            return Ok(true);
-        };
+        let read_at = file
+            .agents
+            .get(&own.agent_id)
+            .and_then(|agent| agent.list_read_at_ms);
         let now_ms = crate::hooks_runtime::now_unix_ms();
-        let is_old = agent
-            .list_read_at_ms
-            .is_none_or(|read_at| now_ms.saturating_sub(read_at) > DAY_MS);
-        let mut others = agent.devices.iter().filter(|(id, _)| **id != own.device_id);
-        Ok(is_old || others.any(|(_, device)| lacks_certificate(&remembered_verdict(device))))
+        Ok(read_at.is_none_or(|read_at| now_ms.saturating_sub(read_at) > DAY_MS))
     })
     .await
 }
 
-/// The active devices of the own agent without a certificate, from its list.
+/// The active devices of the own agent without a certificate of its Root key, from its list.
 async fn without_certificate(
     ctx: &mut Ctx<'_>,
     store: &RememberedKeysStore,
@@ -84,19 +73,18 @@ async fn without_certificate(
         found.extend(
             devices
                 .into_iter()
-                .filter(|(_, verdict)| lacks_certificate(verdict))
+                .filter(|(_, verdict)| {
+                    matches!(
+                        verdict,
+                        LeafVerdict::Refused(
+                            LeftOutReason::NoCertificate | LeftOutReason::BadCertificate
+                        )
+                    )
+                })
                 .map(|(id, _)| id),
         );
     }
     Ok(found)
-}
-
-const fn lacks_certificate(verdict: &LeafVerdict) -> bool {
-    matches!(
-        verdict,
-        LeafVerdict::Accepted(AcceptedAs::Known)
-            | LeafVerdict::Refused(LeftOutReason::NoCertificate)
-    )
 }
 
 /// Say once that a device of the own agent is new.

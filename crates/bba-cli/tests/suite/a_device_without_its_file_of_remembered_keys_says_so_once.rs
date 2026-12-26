@@ -1,10 +1,7 @@
-//! What a device does when it has no file of remembered keys, with the real `hgy` and a real group,
-//! offline.
-//! - Its state is from before the file, or comes from a state bundle from before the file: the
-//!   members of its groups become known keys, without a word.
-//! - Only the file was removed. That is the repair for a device that remembers a wrong key, and the
-//!   device with that key can be in a group. So nothing is taken from the groups, and one line says
-//!   that the device starts again. The same on a computer that got the file from a bundle.
+//! What a device does when it has a state and no file of remembered keys, with the real `hgy` and a
+//! real group, offline. Removing the file is the repair for a device that remembers a wrong key, and
+//! the device with that key can be in a group. So nothing is taken from the groups, and one line
+//! says that the device starts again. A state bundle brings the file.
 
 #![allow(
     clippy::expect_used,
@@ -15,15 +12,14 @@
 use crate::common::files::{TempDir, temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_cli::mls_state::bundle::{decode_state_bundle, encode_state_bundle};
 use bba_cli::mls_state::{
-    BundleSlotV1, DeviceState, LoadedMlsState, MlsStateLock, REMEMBERED_KEYS_FILE_NAME, StoredKeys,
-    acquire_mls_state_lock, canonical_group_id, load_or_init_mls_state,
+    LoadedMlsState, MlsStateLock, StoredKeys, acquire_mls_state_lock, canonical_group_id,
+    load_or_init_mls_state,
 };
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity};
 use bba_proto::{IdKind, format_typed_id};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const PASSPHRASE: &str = "remembered-keys-offline";
 const ORIGIN: &str = "https://hg.example";
@@ -50,8 +46,8 @@ impl Computer {
         Self { home, keystore }
     }
 
-    /// Alice's device as an `hgy` from before the file left it: in a group with Bob, whose key it
-    /// has cached.
+    /// Alice's device in a group with Bob, whose key it has cached, without a file of remembered
+    /// keys.
     fn with_a_group() -> Self {
         let mut keystore = LocalKeystoreState::generate("alice").expect("keystore");
         keystore.agent_id = Some(format_typed_id(IdKind::Agent, ALICE.0));
@@ -144,63 +140,34 @@ impl Computer {
         self.run(&[&pack, more].concat())
     }
 
-    /// What this device remembers of Bob's device.
-    fn bob(&self) -> Option<DeviceState> {
+    fn remembers_bob(&self) -> bool {
         let (loaded, _lock) = self.load();
         let StoredKeys::Ours(file) = loaded.group_store.remembered_keys().read().expect("read")
         else {
             panic!("there is no file of remembered keys");
         };
-        let agent = file.agents.get(&BOB.0)?;
-        agent.devices.get(&BOB.1).map(|device| device.state)
+        file.agents.contains_key(&BOB.0)
     }
 
     fn remove_the_file(&self) {
         let path = self.load().0.group_store.remembered_keys().path();
         std::fs::remove_file(path).expect("remove the file");
     }
-
-    /// The file is removed. The next command says so once, and takes nothing from the group.
-    fn starts_again_after_the_file_is_removed(&self) {
-        self.remove_the_file();
-        assert_eq!(self.pack(&[]), 1);
-        assert_eq!(self.bob(), None);
-        assert_eq!(self.pack(&[]), 0);
-        assert_eq!(self.bob(), None);
-    }
-}
-
-/// The bundle as an `hgy` from before the file packs it.
-fn without_the_file(bundle: &Path) -> Vec<u8> {
-    let raw = std::fs::read(bundle).expect("read the bundle");
-    let (_, mut payload) = decode_state_bundle(PASSPHRASE.as_bytes(), &raw).expect("open it");
-    let before = payload.entries.len();
-    payload.entries.retain(|entry| {
-        !matches!(&entry.slot, BundleSlotV1::GroupStoreFile(name) if name == REMEMBERED_KEYS_FILE_NAME)
-    });
-    assert_eq!(payload.entries.len(), before - 1);
-    encode_state_bundle(PASSPHRASE.as_bytes(), &payload).expect("seal it")
 }
 
 #[test]
-fn a_removed_file_is_not_filled_from_the_groups_again() {
+fn a_missing_file_starts_empty_with_one_line_and_a_bundle_brings_it_along() {
     let alice = Computer::with_a_group();
-    assert_eq!(alice.pack(&["--first"]), 0);
-    assert_eq!(alice.bob(), Some(DeviceState::Known));
-    alice.starts_again_after_the_file_is_removed();
-}
-
-#[test]
-fn a_bundle_brings_the_file_or_a_state_from_before_it() {
-    let alice = Computer::with_a_group();
-    alice.pack(&["--first"]);
-
-    let older = alice.next(&without_the_file(&alice.bundle_path()));
-    assert_eq!(older.pack(&[]), 0);
-    assert_eq!(older.bob(), Some(DeviceState::Known));
+    assert_eq!(alice.pack(&["--first"]), 1);
+    assert!(!alice.remembers_bob());
+    assert_eq!(alice.pack(&[]), 0);
 
     let bundle = std::fs::read(alice.bundle_path()).expect("read the bundle");
-    let newer = alice.next(&bundle);
-    assert_eq!(newer.bob(), Some(DeviceState::Known));
-    newer.starts_again_after_the_file_is_removed();
+    let next = alice.next(&bundle);
+    assert_eq!(next.pack(&[]), 0);
+
+    next.remove_the_file();
+    assert_eq!(next.pack(&[]), 1);
+    assert_eq!(next.pack(&[]), 0);
+    assert!(!next.remembers_bob());
 }

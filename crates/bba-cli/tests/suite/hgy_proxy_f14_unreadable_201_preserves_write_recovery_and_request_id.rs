@@ -350,7 +350,8 @@ async fn unreadable_201_retains_scheduled_dm_replay_and_ambiguous_write_readback
         "unreadable 201 must exit 1; stderr={}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let first_json: Value = serde_json::from_str(String::from_utf8_lossy(&first.stderr).trim())?;
+    let first_stderr = String::from_utf8_lossy(&first.stderr);
+    let first_json: Value = serde_json::from_str(first_stderr.lines().last().unwrap_or_default())?;
     assert_eq!(
         first_json["request_id"].as_str(),
         Some(SCHEDULE_REQ_ID),

@@ -13,7 +13,7 @@ use bba_cli::group_statements::{
     build_member_commit_carried_parts, local_device_proof, stage_member_add_commit,
     stage_member_remove_or_update_commit,
 };
-use bba_cli::keystore::{KeptDeviceCertificate, LocalKeystoreState};
+use bba_cli::keystore::LocalKeystoreState;
 use bba_cli::mls_state::{
     GroupStatementsRecord, GroupStatementsStore, HINT_GROUP_STATEMENTS_CORRUPT,
     HINT_GROUP_STATEMENTS_NEWER_VERSION, HKDF_SALT_GROUP_STATEMENTS_V1, MAGIC_GROUP_STATEMENTS_V1,
@@ -26,10 +26,7 @@ use bba_crypto::{
     derive_external_store_subkey, inspect_and_verify_member_commit,
     inspect_mls_group_info_with_tree, sha384,
 };
-use bba_proto::{
-    CipherSuiteId, DeviceCertificateDto, IdKind, WIRE_RIGHT_MANAGE_SPACES, b64_encode,
-    format_typed_id,
-};
+use bba_proto::{CipherSuiteId, IdKind, WIRE_RIGHT_MANAGE_SPACES, format_typed_id};
 use serde::Serialize;
 
 struct CertifiedAgent {
@@ -119,24 +116,7 @@ fn make_keystore(agent_id: u64, device_id: u64, certify: bool) -> LocalKeystoreS
     ks.agent_id = Some(format_typed_id(IdKind::Agent, agent_id));
     ks.device_id = Some(format_typed_id(IdKind::Device, device_id));
     if certify {
-        let signer = ks.device_signer().unwrap();
-        let keys = DeviceKeyHashes::of_keys(
-            signer.public_key_bytes(),
-            ks.device.hpke_suite,
-            &ks.device.hpke_public_key,
-        );
-        let sig = ks
-            .root_identity()
-            .unwrap()
-            .certify_device_keys(&keys)
-            .unwrap();
-        ks.set_device_certificate(KeptDeviceCertificate {
-            certificate: DeviceCertificateDto {
-                signature_b64: b64_encode(&sig),
-                ..Default::default()
-            },
-            on_server: true,
-        });
+        crate::common::certified_keystore::certify_own_device(&mut ks).unwrap();
     }
     ks
 }

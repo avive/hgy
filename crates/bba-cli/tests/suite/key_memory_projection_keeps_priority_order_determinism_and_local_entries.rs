@@ -37,7 +37,6 @@ fn empty_file(own: OwnDevice, root_pubkey: Vec<u8>) -> RememberedKeysFileV1 {
         trusted_origin: "https://example.test".to_string(),
         own: OwnKeys {
             root_pubkey: Some(root_pubkey),
-            certificate: None,
         },
         agents: BTreeMap::new(),
         dms: BTreeMap::new(),
@@ -56,7 +55,6 @@ fn agent_entry(hash_byte: u8, seen_here: bool, seen_day: u32) -> RememberedAgent
         code_shown: false,
         since_day: seen_day,
         seen_day,
-        look_finished: true,
         list_read_at_ms: Some(1_000),
         devices: BTreeMap::new(),
         confirmed: None,

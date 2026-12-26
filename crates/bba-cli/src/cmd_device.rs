@@ -4,7 +4,6 @@
 //! - `hgy device add` (`POST /v1/devices` — Root-signed `DeviceAuthCert`)
 //! - `hgy device bind` (`POST /v1/auth/challenge` + `POST /v1/auth/session` — bind an externally
 //!   authorized device keystore to its `(agent_id, device_id)` and trusted origin)
-//! - `hgy device certify` (`PUT /v1/devices/{device_id}/certificate`): in `cmd_device_certify.rs`
 //! - `hgy device revoke` (`POST /v1/devices/{device_id}/revoke` — Root-signed revocation)
 //! - `hgy device recover` (`POST /v1/devices/recover/challenge` + `POST /v1/devices/recover` —
 //!   accountless offline Root recovery with optional atomic `protocol_version = 2` replacement)
@@ -12,8 +11,8 @@
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::device_certificate::{
-    bind_command_for_new_device, parse_identity_hash, root_pubkey_for_bind,
-    sign_before_seed_is_dropped, sign_device_certificate,
+    bind_command_for_new_device, kept_for_bind, parse_identity_hash, shown_for_bind,
+    sign_device_certificate,
 };
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
@@ -221,13 +220,10 @@ fn dispatch_device_action<'a>(
         "list" | "ls" => Ok(box_cmd_future(|| cmd_device_list(opts, parser))),
         "add" => Ok(box_cmd_future(|| cmd_device_add(opts, parser))),
         "bind" => Ok(box_cmd_future(|| cmd_device_bind(opts, parser))),
-        "certify" => Ok(box_cmd_future(|| {
-            crate::cmd_device_certify::cmd_device_certify(opts, parser)
-        })),
         "revoke" => Ok(box_cmd_future(|| cmd_device_revoke(opts, parser))),
         "recover" => Ok(box_cmd_future(|| cmd_device_recover(opts, parser))),
         other => Err(bad_input(format!(
-            "unknown device action `{other}` (use list, add, bind, certify, revoke, or recover)"
+            "unknown device action `{other}` (use list, add, bind, revoke, or recover)"
         ))),
     }
 }
@@ -247,7 +243,7 @@ pub async fn cmd_device(
     }
     let Some(action) = action else {
         return Err(bad_input(
-            "usage: hgy device <list|add|bind|certify|revoke|recover> ...",
+            "usage: hgy device <list|add|bind|revoke|recover> ...",
         ));
     };
 
@@ -489,7 +485,7 @@ async fn cmd_device_add(
         new_ks.agent_id = Some(agent_id_str.clone());
         new_ks.device_id = Some(resp.device_id.clone());
         new_ks.username = ctx.ks.username.clone();
-        new_ks.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+        new_ks.keep_certificate(root.public_key_bytes(), certificate.clone());
         new_ks
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
@@ -599,6 +595,7 @@ async fn cmd_device_bind(
     }
     ks.ensure_can_bind_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    let kept = kept_for_bind(&ks, agent_raw, identity.as_ref())?;
 
     // Refuse to strip the live Root seed from an already-enrolled keystore unless the caller
     // proves possession of an offline 0600 backup matching the keystore's exact Root public key.
@@ -655,18 +652,18 @@ async fn cmd_device_bind(
     let sess: AuthSessionResponseDto = client
         .post_json("/v1/auth/session", &sess_req, None)
         .await?;
-    let root_pubkey = root_pubkey_for_bind(
-        &client,
-        &sess.session_token,
-        &ks,
-        agent_raw,
-        identity.as_ref(),
-    )
-    .await?;
-    let certificate = if device_only {
-        sign_before_seed_is_dropped(&ks, root_pubkey.as_deref())?
-    } else {
-        None
+    let proof = match (kept, identity) {
+        (None, Some(identity)) => {
+            shown_for_bind(
+                &client,
+                &sess.session_token,
+                &ks,
+                (agent_raw, device_raw),
+                &identity,
+            )
+            .await?
+        }
+        (kept, _) => kept.ok_or_else(|| bad_input("--identity <96 hex> is required"))?,
     };
 
     let server_url = opts.server_url.clone();
@@ -687,10 +684,7 @@ async fn cmd_device_bind(
             }
             latest.root_seed = None;
         }
-        match (root_pubkey.as_deref(), certificate) {
-            (Some(root), Some(certificate)) => latest.keep_new_certificate(root, certificate),
-            (root, _) => latest.set_root_pubkey(root),
-        }
+        latest.keep_certificate(&proof.root_pubkey, proof.certificate);
         latest.agent_id = Some(save_agent);
         latest.device_id = Some(save_device);
         latest.set_session(&server_url, token, expires_at_ms);
@@ -1446,7 +1440,7 @@ async fn cmd_device_recover(
         if keep_root_seed {
             staged_out.root_seed = Some(*root.seed());
         }
-        staged_out.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+        staged_out.keep_certificate(root.public_key_bytes(), certificate.clone());
         staged_out.device = target_device;
         if let Some(ref prev) = existing_ks
             && prev.agent_id.as_deref() == Some(canonical_agent.as_str())
@@ -1460,7 +1454,7 @@ async fn cmd_device_recover(
     } else if rotated_device_key && writing_new_target {
         let mut staged =
             LocalKeystoreState::from_device_and_optional_root(target_root_seed, target_device);
-        staged.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+        staged.keep_certificate(root.public_key_bytes(), certificate.clone());
         staged.agent_id = Some(canonical_agent.clone());
         staged.username = existing_ks.as_ref().and_then(|ks| ks.username.clone());
         if let Some(ref prev) = existing_ks
@@ -1485,7 +1479,7 @@ async fn cmd_device_recover(
         let staging_path = recovery_staging_keystore_path(&target_keystore_path)?;
         let mut staged =
             LocalKeystoreState::from_device_and_optional_root(target_root_seed, target_device);
-        staged.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+        staged.keep_certificate(root.public_key_bytes(), certificate.clone());
         staged.agent_id = Some(canonical_agent.clone());
         staged.username = existing_ks.as_ref().and_then(|ks| ks.username.clone());
         if let Some(ref prev) = existing_ks
@@ -1713,7 +1707,7 @@ async fn cmd_device_recover(
                     latest.clear_rfq_ephemeral_keys();
                 }
                 latest.root_seed = new_root_seed;
-                latest.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+                latest.keep_certificate(root.public_key_bytes(), certificate.clone());
                 latest.device = new_device;
                 latest.agent_id = Some(new_agent);
                 latest.device_id = Some(new_device_id);
@@ -1748,7 +1742,7 @@ async fn cmd_device_recover(
                     latest.clear_rfq_ephemeral_keys();
                 }
                 latest.root_seed = new_root_seed;
-                latest.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+                latest.keep_certificate(root.public_key_bytes(), certificate.clone());
                 latest.device = new_device;
                 latest.agent_id = Some(new_agent);
                 latest.device_id = Some(new_device_id);

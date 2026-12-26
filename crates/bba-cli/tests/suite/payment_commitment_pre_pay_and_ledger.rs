@@ -20,7 +20,7 @@ use bba_proto::{
     ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS,
     BASE_MAINNET_USDC_EIP712_NAME, BASE_MAINNET_USDC_EIP712_VERSION, DmStatus, DmViewDto,
     ErrorCode, IdKind, PAYMENT_COMMITMENT_TYPE, ReputationBreakdownDto, ReputationMetrics,
-    StandingTier, b64_encode, format_typed_id,
+    StandingTier, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -206,13 +206,12 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
     crate::common::certified_keystore::certify_own_device(&mut alice_ks)?;
     alice_ks.device_id = Some(alice_dev_id.clone());
     alice_ks.username = Some("alice".to_string());
-    let alice_signer = alice_ks.device_signer().map_err(|e| e.to_string())?;
-    let alice_sig_pk = alice_signer.public_key_bytes().to_vec();
-    let alice_root_pk = alice_ks.root_pubkey().unwrap_or_default();
+    let alice_keys = serde_json::to_vec(&crate::common::shown_keys::keys_answer(&alice_ks))?;
 
-    let bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
-    let bob_signer = bob_ks.device_signer().map_err(|e| e.to_string())?;
-    let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
+    let mut bob_ks = LocalKeystoreState::generate("bob-dev").map_err(|e| e.to_string())?;
+    bob_ks.agent_id = Some(bob_id.clone());
+    bob_ks.device_id = Some(bob_dev_id.clone());
+    let bob_keys = serde_json::to_vec(&crate::common::shown_keys::keys_answer(&bob_ks))?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
@@ -238,11 +237,6 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
     let alice_srv = alice_id.clone();
     let alice_dev_srv = alice_dev_id.clone();
     let bob_srv = bob_id.clone();
-    let bob_dev_srv = bob_dev_id.clone();
-    let alice_hpke_suite = alice_ks.device.hpke_suite;
-    let alice_hpke_pk = alice_ks.device.hpke_public_key.clone();
-    let bob_hpke_suite = bob_ks.device.hpke_suite;
-    let bob_hpke_pk = bob_ks.device.hpke_public_key.clone();
 
     srv_tasks.spawn(async move {
         let rep = ReputationMetrics {
@@ -312,36 +306,12 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
                             .unwrap_or_default(),
                         )
                     } else {
-                        (
-                            "200 OK",
-                            serde_json::to_vec(&json!({
-                                "agent_id": bob_srv,
-                                "root_pubkey_b64": b64_encode(&bob_sig_pk),
-                                "active_devices": [{
-                                    "device_id": bob_dev_srv,
-                                    "signing_pubkey_b64": b64_encode(&bob_sig_pk),
-                                    "hpke_suite": bob_hpke_suite,
-                                    "hpke_pubkey_b64": b64_encode(&bob_hpke_pk),
-                                }],
-                            }))
-                            .unwrap_or_default(),
-                        )
+                        ("200 OK", bob_keys.clone())
                     }
                 }
-                ("GET", p) if p == format!("/v1/agents/{alice_srv}/keys") => (
-                    "200 OK",
-                    serde_json::to_vec(&json!({
-                        "agent_id": alice_srv,
-                        "root_pubkey_b64": b64_encode(&alice_root_pk),
-                        "active_devices": [{
-                            "device_id": alice_dev_srv,
-                            "signing_pubkey_b64": b64_encode(&alice_sig_pk),
-                            "hpke_suite": alice_hpke_suite,
-                            "hpke_pubkey_b64": b64_encode(&alice_hpke_pk),
-                        }],
-                    }))
-                    .unwrap_or_default(),
-                ),
+                ("GET", p) if p == format!("/v1/agents/{alice_srv}/keys") => {
+                    ("200 OK", alice_keys.clone())
+                }
                 ("POST", "/v1/mls/key-packages") => {
                     if let Some(tx) = kp_waiter.take() {
                         let _ = tx.send(());

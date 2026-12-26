@@ -7,7 +7,10 @@ use bba_cli::key_check::judge::{
     JudgedAgent, KeysAnswer, LeafVerdict, OwnDevice, RootChanged, ShownDevice, judge,
 };
 use bba_cli::keystore::LocalKeystoreState;
-use bba_cli::mls_state::{MlsGroupStore, MlsStateError, RememberedKeysFileV1, RememberedKeysStore};
+use bba_cli::mls_state::{
+    DeviceState, KeyHash, MlsGroupStore, MlsStateError, RememberedAgent, RememberedDevice,
+    RememberedKeysFileV1, RememberedKeysStore,
+};
 use bba_crypto::{
     DeviceKeyHashes, DeviceKeyMaterial, PROTOCOL_VERSION, RootIdentity,
     canonical_device_revoke_bytes,
@@ -16,6 +19,7 @@ use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, DeviceCertificateViewDto, IdKind, PublicDeviceKeyDto,
     RootRevokeDeviceRequestDto, b64_encode, format_typed_id,
 };
+use std::collections::BTreeMap;
 
 pub const DAY_MS: u64 = 86_400_000;
 const OWN: OwnDevice = OwnDevice {
@@ -183,27 +187,32 @@ impl TestDevice {
     }
 }
 
-/// Write the file of remembered keys of a device that has met these devices of other agents: agent,
-/// device and signing key.
+/// Write the file of remembered keys of a device that has seen the certificates of these devices of
+/// other agents: agent, device and signing key.
 pub fn write_met_devices(
     store: &RememberedKeysStore,
-    own: OwnDevice,
     met: &[(u64, u64, &[u8])],
 ) -> Result<(), MlsStateError> {
     let mut file = store.empty_file();
     for (agent_id, device_id, signing_pubkey) in met {
-        let answer = KeysAnswer {
-            agent_id: *agent_id,
-            devices: vec![ShownDevice {
-                device_id: *device_id,
-                signing_pubkey: signing_pubkey.to_vec(),
-                ..Default::default()
-            }],
-            ..Default::default()
+        let device = RememberedDevice {
+            signing_sha384: Some(KeyHash::of(signing_pubkey)),
+            hpke_sha384: None,
+            state: DeviceState::Certified,
         };
-        judge(&mut file, own, &answer, 20_000 * DAY_MS)
-            .0
-            .expect("a first contact");
+        let agent = file.agents.entry(*agent_id).or_insert(RememberedAgent {
+            identity_hash: None,
+            seen_here: true,
+            code_shown: false,
+            since_day: 20_000,
+            seen_day: 20_000,
+            list_read_at_ms: None,
+            devices: BTreeMap::new(),
+            confirmed: None,
+            learned_from: None,
+            root_conflict_from_shared: None,
+        });
+        agent.devices.insert(*device_id, device);
     }
     store.write(&file, &store.lock()?)
 }

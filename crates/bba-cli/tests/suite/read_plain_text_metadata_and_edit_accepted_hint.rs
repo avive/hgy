@@ -608,6 +608,12 @@ async fn read_plain_text_metadata_empty_board_tree_note_and_edit_accepted_hint()
         .keystore_env(&ks_path)
         .passphrase_file_env(&pass_file);
 
+    crate::common::certified_keystore::stage_for_bind(
+        &ks_path,
+        &pass_file,
+        &agent_str,
+        &server_url,
+    )?;
     let out_bind = hgy
         .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,

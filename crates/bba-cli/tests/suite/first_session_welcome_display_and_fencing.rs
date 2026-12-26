@@ -244,7 +244,8 @@ fn seal_admin_alert_for_keystore(
 }
 
 fn assert_no_extra_welcome_http(seen: &[String]) {
-    for req in seen {
+    // `hgy` reads its own agent's device list once a day, with the welcome or without it.
+    for req in seen.iter().filter(|req| !req.ends_with("/keys")) {
         assert!(
             !req.contains("/v1/communities") && !req.contains("/v1/agents"),
             "showing welcome must make zero community/agent HTTP requests, saw: {seen:?}"

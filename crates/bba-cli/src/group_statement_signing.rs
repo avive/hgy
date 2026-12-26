@@ -6,7 +6,6 @@
 //! anything, so no such setting goes unsigned.
 
 use crate::client::{CliError, CliResultExt as _};
-use crate::ctx::Ctx;
 use crate::group_statements::{
     GroupStatementsInForce, VerifiedGroupJoinRule, VerifiedGroupRoles, local_device_proof,
 };
@@ -60,18 +59,11 @@ impl StatementSigner {
 
     /// For a command that can't go on without a signature that counts. Nothing is changed on the
     /// server before it.
-    ///
-    /// Only a device without a certificate signs in here. That step signs the certificate when the
-    /// keystore holds the agent's Root seed, and takes one that the server has.
-    pub(crate) async fn required(ctx: &mut Ctx<'_>) -> Result<Self, CliError> {
-        if let Some(signer) = Self::of(&ctx.ks) {
-            return Ok(signer);
-        }
-        ctx.ensure_session_token().await?;
-        Self::of(&ctx.ks).ok_or_else(|| {
+    pub(crate) fn required(ks: &LocalKeystoreState) -> Result<Self, CliError> {
+        Self::of(ks).ok_or_else(|| {
             CliError::local(
                 ErrorCode::Forbidden,
-                "this device has no certificate, and the members of a group follow only what a device with one has signed. Run `hgy device certify` first. It says what your owner has to do.",
+                "this keystore holds no certificate from the agent's Root key, and the members of a group follow only what a device with one has signed. Run the whole `hgy device bind` command that `hgy device add` printed for this device: it brings the certificate.",
             )
             .with_hint("device_not_certified")
         })

@@ -1,8 +1,7 @@
 //! Key-code display and out-of-band confirmation (`hgy keys show`, `hgy keys confirm`).
 //!
-//! `hgy keys show` prints this agent's 4-line share text and DNS TXT record only when this device
-//! holds a `local` copy of its Root public key and every active device of the agent has a valid
-//! certificate under that Root key. With a target `<agent>`, it prints that agent's code and
+//! `hgy keys show` prints this agent's 4-line share text and DNS TXT record, made from the Root
+//! public key in this device's keystore. With a target `<agent>`, it prints that agent's code and
 //! confirmation status (`confirmed` or `not confirmed`) without mutating local memory.
 //!
 //! `hgy keys confirm` parses untrusted pasted text from stdin or `--file` (or an explicit
@@ -32,7 +31,7 @@ use crate::key_code_confirm::{
     format_keys_show_share_text, parse_confirm_stdin, parse_explicit_code_flag,
     reconcile_confirm_target,
 };
-use crate::keystore::{LocalKeystoreState, try_update_keystore_if_changed_within};
+use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{ConfirmedHow, KeyHash, RememberedKeysFileV1};
 use crate::mls_sync::MlsSession;
 use crate::untrusted_fields::is_valid_plain_username;
@@ -40,8 +39,7 @@ use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
 };
 use bba_crypto::{
-    DeviceKeyHashes, ML_DSA_87_PUBLIC_KEY_BYTES, agent_identity_hash, format_key_code,
-    key_code_groups, verify_device_certificate,
+    ML_DSA_87_PUBLIC_KEY_BYTES, agent_identity_hash, format_key_code, key_code_groups,
 };
 use bba_proto::{
     AgentDeviceKeysDto, ErrorCode, IdKind, PublicAgentProfileDto, b64_decode, format_typed_id,
@@ -50,9 +48,7 @@ use bba_proto::{
 use serde_json::json;
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::time::Duration;
 
-const KEYSTORE_SAVE_TIMEOUT: Duration = Duration::from_secs(10);
 const DAY_MS: u64 = 86_400_000;
 
 pub(crate) async fn cmd_keys(
@@ -158,31 +154,10 @@ fn code_40_from_identity_hash(identity_hash: &[u8; 48]) -> String {
     format_key_code(&key_code_groups(identity_hash)).replace(' ', "")
 }
 
-fn device_has_valid_certificate(local_root: &[u8], dev: &bba_proto::PublicDeviceKeyDto) -> bool {
-    let Some(cert) = dev.certificate.as_ref() else {
-        return false;
-    };
-    let (Ok(sig_pk), Ok(hpke_pk), Ok(cert_sig)) = (
-        b64_decode(&dev.signing_pubkey_b64),
-        b64_decode(&dev.hpke_pubkey_b64),
-        b64_decode(&cert.signature_b64),
-    ) else {
-        return false;
-    };
-    let keys = DeviceKeyHashes::of_keys(&sig_pk, dev.hpke_suite, &hpke_pk);
-    if cert.hpke_suite != dev.hpke_suite
-        || cert.hpke_pubkey_sha384 != hex_encode_lower(&keys.hpke_pubkey_sha384)
-    {
-        return false;
-    }
-    verify_device_certificate(
-        local_root,
-        &keys,
-        cert.protocol_version,
-        cert.signature_suite,
-        &cert_sig,
-    )
-    .is_ok()
+/// The agent's Root public key from the keystore. It is never the server's word.
+fn own_root_pubkey(ks: &LocalKeystoreState) -> Result<Vec<u8>, CliError> {
+    ks.root_pubkey()
+        .ok_or_else(|| keystore_err("keystore missing Root public key"))
 }
 
 fn read_bounded_confirm_text(file_path: Option<&PathBuf>) -> Result<String, CliError> {
@@ -276,32 +251,7 @@ async fn cmd_keys_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     };
 
     if target_raw == own.agent_id {
-        let mut local_root = ctx.ks.root_pubkey().or_else(|| {
-            remembered_file
-                .as_ref()
-                .and_then(|file| file.own.root_pubkey.clone())
-        });
-        // An upgraded installation from before device certificates holds the agent's Root seed
-        // without the new `root_pubkey` field; let the existing certificate check certify this
-        // device and record the Root public key before deciding whether to refuse.
-        if local_root.is_none() && ctx.ks.root_seed.is_some() {
-            let _ = crate::device_certificate::check_and_send(&mut ctx).await?;
-            local_root = ctx.ks.root_pubkey().or_else(|| {
-                remembered_file
-                    .as_ref()
-                    .and_then(|file| file.own.root_pubkey.clone())
-            });
-        }
-        let Some(local_root) = local_root else {
-            return Err(CliError::local(
-                ErrorCode::InvalidInput,
-                "this device does not hold a local copy of your agent's Root public key, so it cannot print a reliable key code",
-            )
-            .with_hint(
-                "import a device certificate with `hgy device certify --import` or confirm your own code with `hgy keys confirm`",
-            ));
-        };
-
+        let local_root = own_root_pubkey(&ctx.ks)?;
         let keys: AgentDeviceKeysDto = ctx
             .get_json(&format!("/v1/agents/{}/keys", percent_encode(&own_id)))
             .await?;
@@ -315,24 +265,6 @@ async fn cmd_keys_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             }));
         }
 
-        let uncertified: Vec<String> = keys
-            .active_devices
-            .iter()
-            .filter(|dev| !device_has_valid_certificate(&local_root, dev))
-            .map(|dev| dev.device_id.clone())
-            .collect();
-        if !uncertified.is_empty() {
-            return Err(CliError::local(
-                ErrorCode::InvalidInput,
-                format!(
-                    "cannot print your key code while active device(s) have no valid certificate: {}. Every active device must have a certificate before you hand out your code.",
-                    uncertified.join(", ")
-                ),
-            )
-            .with_hint(
-                "certify each listed device with `hgy device certify` or revoke it with `hgy device revoke <dev_id>`",
-            ));
-        }
         if keys.active_devices.is_empty() {
             return Err(CliError::local(
                 ErrorCode::InvalidInput,
@@ -600,22 +532,8 @@ async fn cmd_keys_confirm(
 
     let display_username = verified_username.as_deref();
 
-    // Confirming own agent's code promotes a server-learned Root key to `local` (doc 32 §4.6).
     if target_raw == own.agent_id {
-        let existing_local = ctx.ks.root_pubkey().or_else(|| {
-            remembered_file
-                .as_ref()
-                .and_then(|file| file.own.root_pubkey.clone())
-        });
-        let (expected_root, is_first_local) = match existing_local {
-            Some(root) => (root, false),
-            None => {
-                let keys: AgentDeviceKeysDto = ctx
-                    .get_json(&format!("/v1/agents/{}/keys", percent_encode(&target_id)))
-                    .await?;
-                (decode_root_pubkey(&keys.root_pubkey_b64)?, true)
-            }
-        };
+        let expected_root = own_root_pubkey(&ctx.ks)?;
         let expected_hash = KeyHash::of_identity(own.agent_id, &expected_root);
         let expected_40 = code_40_from_identity_hash(&expected_hash.0);
         match evaluate_confirm_code(&expected_40, None, &resolved.digits) {
@@ -630,8 +548,6 @@ async fn cmd_keys_confirm(
                     expected_hash,
                     ConfirmedHow::Code,
                     None,
-                    Some(expected_root),
-                    is_first_local,
                     None,
                 )
                 .await;
@@ -673,8 +589,6 @@ async fn cmd_keys_confirm(
                     remembered_hash,
                     ConfirmedHow::Code,
                     None,
-                    None,
-                    false,
                     None,
                 )
                 .await;
@@ -719,8 +633,6 @@ async fn cmd_keys_confirm(
                 server_hash,
                 ConfirmedHow::Code,
                 Some(keys),
-                None,
-                false,
                 None,
             )
             .await
@@ -828,20 +740,13 @@ async fn cmd_keys_confirm_dns(
     }
 
     if target_raw == own.agent_id {
-        let existing_local = ctx.ks.root_pubkey().or_else(|| {
-            remembered_file
-                .as_ref()
-                .and_then(|file| file.own.root_pubkey.clone())
-        });
-        if let Some(ref local_root) = existing_local
-            && KeyHash::of_identity(own.agent_id, local_root) != server_hash
-        {
+        let local_root = own_root_pubkey(&ctx.ks)?;
+        if KeyHash::of_identity(own.agent_id, &local_root) != server_hash {
             return Err(refusal::root_changed(RootChanged {
                 agent_id: own.agent_id,
                 since_day: None,
             }));
         }
-        let is_first_local = existing_local.is_none();
         return complete_confirmation(
             &mut ctx,
             opts,
@@ -852,8 +757,6 @@ async fn cmd_keys_confirm_dns(
             server_hash,
             ConfirmedHow::Domain(domain),
             None,
-            Some(server_root),
-            is_first_local,
             Some(dns_key.dnssec),
         )
         .await;
@@ -881,8 +784,6 @@ async fn cmd_keys_confirm_dns(
             remembered_hash,
             ConfirmedHow::Domain(domain),
             None,
-            None,
-            false,
             Some(dns_key.dnssec),
         )
         .await;
@@ -898,8 +799,6 @@ async fn cmd_keys_confirm_dns(
         server_hash,
         ConfirmedHow::Domain(domain),
         Some(keys),
-        None,
-        false,
         Some(dns_key.dnssec),
     )
     .await
@@ -922,29 +821,8 @@ async fn complete_confirmation(
     identity_hash: KeyHash,
     how: ConfirmedHow,
     first_contact_keys: Option<AgentDeviceKeysDto>,
-    own_root_to_store: Option<Vec<u8>>,
-    promote_keystore_root: bool,
     dnssec: Option<bool>,
 ) -> Result<(), CliError> {
-    if promote_keystore_root && let Some(ref root) = own_root_to_store {
-        let ks_path = ctx.opts.keystore_path.to_path_buf();
-        let pass = ctx.passphrase.to_vec();
-        let root_for_ks = root.clone();
-        run_blocking("save local root public key", move || {
-            try_update_keystore_if_changed_within(&ks_path, &pass, KEYSTORE_SAVE_TIMEOUT, |ks| {
-                if ks.root_pubkey().is_some() {
-                    return Ok((false, ()));
-                }
-                ks.set_root_pubkey(Some(&root_for_ks));
-                Ok((true, ()))
-            })
-            .map_err(keystore_err)?;
-            Ok(())
-        })
-        .await?;
-        ctx.ks.set_root_pubkey(Some(root));
-    }
-
     persist_confirmation(
         ctx,
         own,
@@ -953,7 +831,6 @@ async fn complete_confirmation(
         how.clone(),
         verified_username.clone(),
         first_contact_keys,
-        own_root_to_store,
     )
     .await?;
 
@@ -968,10 +845,6 @@ async fn complete_confirmation(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "single atomic remembered-keys update for confirmation"
-)]
 async fn persist_confirmation(
     ctx: &mut Ctx<'_>,
     own: OwnDevice,
@@ -980,7 +853,6 @@ async fn persist_confirmation(
     how: ConfirmedHow,
     verified_username: Option<String>,
     first_contact_keys: Option<AgentDeviceKeysDto>,
-    own_root_to_store: Option<Vec<u8>>,
 ) -> Result<(), CliError> {
     let store = ctx.remembered_keys().await?;
     let mismatch = run_blocking("save confirmed key", move || {
@@ -1013,14 +885,7 @@ async fn persist_confirmation(
                 );
             }
 
-            let mut changed = false;
-            if let Some(root) = own_root_to_store.as_ref()
-                && memory.own.root_pubkey.as_ref() != Some(root)
-            {
-                memory.own.root_pubkey = Some(root.clone());
-                changed = true;
-            }
-            changed |= confirm_agent(memory, own, target_raw, identity_hash, how, now_ms);
+            let mut changed = confirm_agent(memory, own, target_raw, identity_hash, how, now_ms);
             if let Some(ref keys) = first_contact_keys {
                 let answer = answer_of_agent(target_raw, keys);
                 let (_, judged_changed) = judge(memory, own, &answer, now_ms);

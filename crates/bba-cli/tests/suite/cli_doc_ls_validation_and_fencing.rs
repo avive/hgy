@@ -318,6 +318,7 @@ async fn cli_doc_ls_validation_and_fencing() -> TestResult {
         .server_env(&srv)
         .keystore_env(&ks_path)
         .passphrase_file_env(&pass_file);
+    crate::common::certified_keystore::stage_for_bind(&ks_path, &pass_file, &agent_str, &srv)?;
     let out_bind = hgy
         .output(&[
             "device", "bind", "--agent", &agent_str, "--device", &dev_str,

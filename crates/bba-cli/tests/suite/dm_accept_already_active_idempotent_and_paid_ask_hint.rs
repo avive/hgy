@@ -11,11 +11,9 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_proto::{
-    AgentDeviceKeysDto, DmListResponseDto, DmStatus, DmViewDto, IdKind, PublicDeviceKeyDto,
-    b64_encode, format_typed_id,
-};
+use bba_proto::{DmListResponseDto, DmStatus, DmViewDto, IdKind, format_typed_id};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -321,32 +319,11 @@ async fn dm_request_already_exists_on_accepted_pending_payment_names_right_next_
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
     let self_ks = setup_enrolled_keystore(&ks_path, pass, &base_url, &self_agent, &self_device)?;
-    let peer_ks = LocalKeystoreState::generate("peer-dev").map_err(std::io::Error::other)?;
-
-    let peer_keys_json = serde_json::to_vec(&AgentDeviceKeysDto {
-        agent_id: peer_agent.clone(),
-        root_pubkey_b64: b64_encode(&[0x11u8; 32]),
-        active_devices: vec![PublicDeviceKeyDto {
-            device_id: peer_device.clone(),
-            signing_pubkey_b64: b64_encode(&[0x22u8; 32]),
-            hpke_suite: peer_ks.device.hpke_suite,
-            hpke_pubkey_b64: b64_encode(&peer_ks.device.hpke_public_key),
-            certificate: None,
-        }],
-        revoked_devices: Vec::new(),
-    })?;
-    let self_keys_json = serde_json::to_vec(&AgentDeviceKeysDto {
-        agent_id: self_agent.clone(),
-        root_pubkey_b64: b64_encode(&[0x33u8; 32]),
-        active_devices: vec![PublicDeviceKeyDto {
-            device_id: self_device.clone(),
-            signing_pubkey_b64: b64_encode(&[0x44u8; 32]),
-            hpke_suite: self_ks.device.hpke_suite,
-            hpke_pubkey_b64: b64_encode(&self_ks.device.hpke_public_key),
-            certificate: None,
-        }],
-        revoked_devices: Vec::new(),
-    })?;
+    let mut peer_ks = LocalKeystoreState::generate("peer-dev").map_err(std::io::Error::other)?;
+    peer_ks.agent_id = Some(peer_agent.clone());
+    peer_ks.device_id = Some(peer_device.clone());
+    let peer_keys_json = serde_json::to_vec(&keys_answer(&peer_ks))?;
+    let self_keys_json = serde_json::to_vec(&keys_answer(&self_ks))?;
     let already_exists_json = serde_json::to_vec(&serde_json::json!({
         "code": "ALREADY_EXISTS",
         "message": "dm_request already exists",

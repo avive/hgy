@@ -481,7 +481,7 @@ fn left_out_line(agent_id: &str, device: u64, reason: LeftOutReason) -> String {
 pub(super) fn why_not_accepted(agent_id: &str, reason: LeftOutReason) -> String {
     match reason {
         LeftOutReason::NoCertificate => format!(
-            "it has no certificate from `{agent_id}`'s Root key. It is used again when `{agent_id}` certifies it."
+            "it has no certificate from `{agent_id}`'s Root key. Tell your owner."
         ),
         LeftOutReason::BadCertificate => format!(
             "its certificate doesn't verify under the Root key that this device remembers for `{agent_id}`. Tell your owner."

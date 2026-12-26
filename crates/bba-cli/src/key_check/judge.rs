@@ -1,14 +1,8 @@
 //! The rule: which device keys of an agent this device accepts.
 //!
 //! [`judge`] compares one answer of the server with what this device remembers, and changes the
-//! memory. A device key is accepted when
-//!
-//! - it has a valid certificate of the agent's Root key, now or at an earlier look, or
-//! - this device accepted exactly this key before, at its first look at the agent.
-//!
-//! The first look has two moments: the first answer that names the agent, and the first answer
-//! with its full device list. At any other time, a device that isn't remembered needs a
-//! certificate.
+//! memory. A device key is accepted when it has a valid certificate of the agent's Root key, now or
+//! at an earlier look.
 //!
 //! Three rules keep a revocation in force:
 //!
@@ -47,7 +41,7 @@ pub struct OwnDevice {
 #[derive(Debug, Clone, Default)]
 pub struct KeysAnswer {
     pub agent_id: u64,
-    /// `None` when the answer names no Root key: from an older server, and for a deleted account.
+    /// `None` when the answer names no Root key: for a deleted account.
     pub root_pubkey: Option<Vec<u8>>,
     /// The answer lists all active devices of the agent.
     pub full_list: bool,
@@ -72,8 +66,6 @@ pub enum AcceptedAs {
     /// It is this device itself: its keys come from its keystore.
     Own,
     Certified,
-    /// Without a certificate, at the first look.
-    Known,
 }
 
 /// What this device makes of one device key.
@@ -110,7 +102,7 @@ pub struct JudgedAgent {
     /// The accepted devices whose HPKE key in this answer is the remembered one. A device that was
     /// met only in a group's member list isn't among them.
     pub seal_to: BTreeSet<u64>,
-    /// Certified devices of this device's own agent that came after the first look at it.
+    /// Certified devices of this device's own agent that its last full list didn't have.
     pub new_own_devices: Vec<u64>,
 }
 
@@ -161,7 +153,6 @@ pub fn judge(
     }
 
     let today = day_of(now_ms);
-    let never_met = remembered.is_none();
     let mut agent = remembered.cloned().unwrap_or_else(|| met_on(today));
     if is_own {
         // Honor verified own-device revocations retained in `memory.shared.own_revocations` even
@@ -175,9 +166,6 @@ pub fn judge(
     let mut look = Look {
         agent_id: answer.agent_id,
         root: own_root.or(answer.root_pubkey.as_deref()),
-        open: agent.confirmed.is_none()
-            && (never_met || (answer.full_list && !agent.look_finished)),
-        full_list: answer.full_list,
         now_ms,
         agent: &mut agent,
         revoked_here: Vec::new(),
@@ -219,14 +207,14 @@ pub fn judge(
         .filter(|(id, verdict)| {
             is_own
                 && **verdict == LeafVerdict::Accepted(AcceptedAs::Certified)
-                && remembered
-                    .is_some_and(|agent| agent.look_finished && !agent.devices.contains_key(id))
+                && remembered.is_some_and(|agent| {
+                    agent.list_read_at_ms.is_some() && !agent.devices.contains_key(id)
+                })
         })
         .map(|(id, _)| *id)
         .collect();
 
     if answer.full_list {
-        agent.look_finished = true;
         agent.list_read_at_ms = Some(now_ms);
     }
     agent.seen_day = today;
@@ -261,7 +249,6 @@ pub fn judge(
 pub fn remembered_verdict(device: &RememberedDevice) -> LeafVerdict {
     match device.state {
         DeviceState::Certified => LeafVerdict::Accepted(AcceptedAs::Certified),
-        DeviceState::Known => LeafVerdict::Accepted(AcceptedAs::Known),
         DeviceState::Refused { reason, .. } => LeafVerdict::Refused(reason),
         DeviceState::Revoked {
             signed_at_ms,
@@ -274,33 +261,8 @@ pub fn remembered_verdict(device: &RememberedDevice) -> LeafVerdict {
     }
 }
 
-/// Remember a device key that a group of an older `hgy` proves.
-pub(super) fn remember_known(
-    memory: &mut RememberedKeysFileV1,
-    own: OwnDevice,
-    agent_id: u64,
-    device_id: u64,
-    signing: KeyHash,
-    now_ms: u64,
-) {
-    let today = day_of(now_ms);
-    let agent = memory
-        .agents
-        .entry(agent_id)
-        .or_insert_with(|| met_on(today));
-    agent.devices.entry(device_id).or_insert(RememberedDevice {
-        signing_sha384: Some(signing),
-        hpke_sha384: None,
-        state: DeviceState::Known,
-    });
-    limit_devices(agent);
-    limit_agents(memory, own, agent_id);
-}
-
-/// Mark an agent's Root key as confirmed out of band, set `seen_here`, and remove any uncertified
-/// `Known` device entries (leaving `Certified`, `Revoked`, and `Refused` entries intact). From
-/// this point on, only certified devices of this agent are accepted and the agent is never
-/// forgotten above [`MAX_REMEMBERED_AGENTS`].
+/// Mark an agent's Root key as confirmed out of band, and set `seen_here`. From this point on the
+/// agent is never forgotten above [`MAX_REMEMBERED_AGENTS`].
 pub fn confirm_agent(
     memory: &mut RememberedKeysFileV1,
     own: OwnDevice,
@@ -324,9 +286,6 @@ pub fn confirm_agent(
         how,
         day: keep_day.unwrap_or(today),
     });
-    agent
-        .devices
-        .retain(|_, device| device.state != DeviceState::Known);
     limit_devices(&mut agent);
     let changed = before.as_ref() != Some(&agent);
     if changed {
@@ -343,7 +302,6 @@ fn met_on(today: u32) -> RememberedAgent {
         code_shown: false,
         since_day: today,
         seen_day: today,
-        look_finished: false,
         list_read_at_ms: None,
         devices: BTreeMap::new(),
         confirmed: None,
@@ -365,9 +323,6 @@ enum Certificate {
 struct Look<'a> {
     agent_id: u64,
     root: Option<&'a [u8]>,
-    /// Devices without a certificate are accepted.
-    open: bool,
-    full_list: bool,
     now_ms: u64,
     agent: &'a mut RememberedAgent,
     /// The signing keys that this answer shows as revoked.
@@ -380,7 +335,7 @@ impl Look<'_> {
         self.revoked_here.push(signing);
         let entry = self.agent.devices.get(&device.device_id);
         let was_accepted = match entry.map(|entry| entry.state) {
-            Some(DeviceState::Certified | DeviceState::Known) => true,
+            Some(DeviceState::Certified) => true,
             Some(DeviceState::Revoked { was_accepted, .. }) => was_accepted,
             Some(DeviceState::Refused { .. }) | None => false,
         };
@@ -390,6 +345,10 @@ impl Look<'_> {
         };
         let holder = self.other_device_with(device.device_id, signing);
         if let Some(signed_at_ms) = signed_at_ms {
+            let state = DeviceState::Revoked {
+                signed_at_ms,
+                was_accepted,
+            };
             let entry = self
                 .agent
                 .devices
@@ -397,15 +356,12 @@ impl Look<'_> {
                 .or_insert(RememberedDevice {
                     signing_sha384: None,
                     hpke_sha384: None,
-                    state: DeviceState::Known,
+                    state,
                 });
             if entry.signing_sha384.is_none() && holder.is_none() {
                 entry.signing_sha384 = Some(signing);
             }
-            entry.state = DeviceState::Revoked {
-                signed_at_ms,
-                was_accepted,
-            };
+            entry.state = state;
         }
         let own_key = self
             .agent
@@ -429,86 +385,54 @@ impl Look<'_> {
     fn active(&mut self, device: &ShownDevice) -> LeafVerdict {
         let signing = KeyHash::of(&device.signing_pubkey);
         let hpke = device.hpke.as_ref().map(|(_, key)| KeyHash::of(key));
-        match self.agent.devices.get(&device.device_id).cloned() {
+        match self.agent.devices.get(&device.device_id) {
             Some(entry) if matches!(entry.state, DeviceState::Revoked { .. }) => {
-                LeafVerdict::Refused(LeftOutReason::Revoked)
+                return LeafVerdict::Refused(LeftOutReason::Revoked);
             }
-            Some(entry) if !matches!(entry.state, DeviceState::Refused { .. }) => {
-                self.accepted_before(device, &entry, signing, hpke)
+            Some(entry) if entry.state == DeviceState::Certified => {
+                let is_same = entry.signing_sha384 == Some(signing)
+                    && hpke.is_none_or(|shown| entry.hpke_sha384 == Some(shown));
+                return if is_same {
+                    LeafVerdict::Accepted(AcceptedAs::Certified)
+                } else {
+                    LeafVerdict::Refused(LeftOutReason::OtherKey)
+                };
             }
-            _ => match self.not_accepted_yet(device, signing, hpke) {
-                Ok((state, hpke_sha384)) => {
-                    self.accept(device.device_id, signing, hpke_sha384, state)
-                }
-                Err(reason) => {
-                    self.agent.devices.insert(
-                        device.device_id,
-                        RememberedDevice {
-                            signing_sha384: None,
-                            hpke_sha384: None,
-                            state: DeviceState::Refused {
-                                reason,
-                                asked_at_ms: self.now_ms,
-                            },
-                        },
-                    );
-                    LeafVerdict::Refused(reason)
-                }
-            },
+            _ => {}
         }
-    }
-
-    /// A device that is certified or known. Its entry stays as it is when the answer contradicts it.
-    fn accepted_before(
-        &mut self,
-        device: &ShownDevice,
-        entry: &RememberedDevice,
-        signing: KeyHash,
-        hpke: Option<KeyHash>,
-    ) -> LeafVerdict {
-        let other_hpke = |shown: Option<KeyHash>| {
-            entry
-                .hpke_sha384
-                .zip(shown)
-                .is_some_and(|(remembered, shown)| remembered != shown)
-        };
-        if entry.signing_sha384 != Some(signing) || other_hpke(hpke) {
-            return LeafVerdict::Refused(LeftOutReason::OtherKey);
-        }
-        if entry.state == DeviceState::Certified {
-            return LeafVerdict::Accepted(AcceptedAs::Certified);
-        }
-        match self.certificate(device) {
-            Certificate::Valid(certified) if other_hpke(Some(certified)) => {
-                LeafVerdict::Refused(LeftOutReason::OtherKey)
-            }
-            Certificate::Valid(certified) => self.accept(
-                device.device_id,
-                signing,
-                Some(certified),
-                DeviceState::Certified,
+        let (entry, verdict) = match self.certified_now(device, signing, hpke) {
+            Ok(certified) => (
+                RememberedDevice {
+                    signing_sha384: Some(signing),
+                    hpke_sha384: Some(certified),
+                    state: DeviceState::Certified,
+                },
+                LeafVerdict::Accepted(AcceptedAs::Certified),
             ),
-            Certificate::Invalid => LeafVerdict::Refused(LeftOutReason::BadCertificate),
-            Certificate::None => {
-                if self.agent.confirmed.is_some() {
-                    return LeafVerdict::Refused(LeftOutReason::NoCertificate);
-                }
-                let first_list = self.open && self.full_list;
-                let taken = hpke.filter(|key| first_list && !self.is_revoked_hpke(*key));
-                let hpke_sha384 = entry.hpke_sha384.or(taken);
-                self.accept(device.device_id, signing, hpke_sha384, DeviceState::Known)
-            }
-        }
+            Err(reason) => (
+                RememberedDevice {
+                    signing_sha384: None,
+                    hpke_sha384: None,
+                    state: DeviceState::Refused {
+                        reason,
+                        asked_at_ms: self.now_ms,
+                    },
+                },
+                LeafVerdict::Refused(reason),
+            ),
+        };
+        self.agent.devices.insert(device.device_id, entry);
+        verdict
     }
 
-    /// Whether a device that this device never accepted is accepted now, with the hash of its HPKE
-    /// key where that can be relied on.
-    fn not_accepted_yet(
+    /// The hash of the HPKE key of a device that this device never accepted, when its certificate
+    /// counts now.
+    fn certified_now(
         &self,
         device: &ShownDevice,
         signing: KeyHash,
         hpke: Option<KeyHash>,
-    ) -> Result<(DeviceState, Option<KeyHash>), LeftOutReason> {
+    ) -> Result<KeyHash, LeftOutReason> {
         // The server gives an active key back as the same device, so no honest device has one key
         // under two IDs. A second ID that were accepted here would stay accepted after the Root key
         // revoked the first one.
@@ -522,30 +446,10 @@ impl Look<'_> {
             return Err(LeftOutReason::Revoked);
         }
         match self.certificate(device) {
-            Certificate::Valid(certified) => Ok((DeviceState::Certified, Some(certified))),
+            Certificate::Valid(certified) => Ok(certified),
             Certificate::Invalid => Err(LeftOutReason::BadCertificate),
-            Certificate::None if self.open => {
-                Ok((DeviceState::Known, hpke.filter(|_| self.full_list)))
-            }
             Certificate::None => Err(LeftOutReason::NoCertificate),
         }
-    }
-
-    fn accept(
-        &mut self,
-        device_id: u64,
-        signing: KeyHash,
-        hpke_sha384: Option<KeyHash>,
-        state: DeviceState,
-    ) -> LeafVerdict {
-        let device = RememberedDevice {
-            signing_sha384: Some(signing),
-            hpke_sha384,
-            state,
-        };
-        let verdict = remembered_verdict(&device);
-        self.agent.devices.insert(device_id, device);
-        verdict
     }
 
     /// Another device of this agent that has this signing key, with its state.
@@ -646,7 +550,7 @@ pub(crate) fn mark_own_device_revoked(
                     (false, false)
                 }
             }
-            DeviceState::Certified | DeviceState::Known => {
+            DeviceState::Certified => {
                 existing.state = DeviceState::Revoked {
                     signed_at_ms: revoked_at_ms,
                     was_accepted: true,
@@ -679,8 +583,7 @@ pub(crate) fn mark_own_device_revoked(
 }
 
 /// Forget devices of one agent above the limit. Refused ones go first. Then certified ones, whose
-/// certificate the next answer shows again, then revoked ones. Known ones go last, because nothing
-/// brings them back.
+/// certificate the next answer shows again, and revoked ones last.
 pub(crate) fn limit_devices(agent: &mut RememberedAgent) {
     while agent.devices.len() > MAX_REMEMBERED_DEVICES {
         let oldest = agent
@@ -691,7 +594,6 @@ pub(crate) fn limit_devices(agent: &mut RememberedAgent) {
                     DeviceState::Refused { .. } => 0,
                     DeviceState::Certified => 1,
                     DeviceState::Revoked { .. } => 2,
-                    DeviceState::Known => 3,
                 };
                 (rank, **id)
             })

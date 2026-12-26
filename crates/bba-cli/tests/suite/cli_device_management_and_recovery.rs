@@ -1102,6 +1102,13 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
 
     // 2. Real compiled binary: `hgy device bind` + `hgy device list` verify fingerprints on
     //    `DeviceSummaryDto` and never leak raw Bearer session tokens.
+    crate::common::certified_keystore::stage_for_bind_by(
+        &root_id,
+        &ks1_path,
+        &pass_file,
+        &agent_str,
+        &server_url,
+    )?;
     let out_bind1 = run_bba(
         &dir,
         &server_url,
@@ -1462,6 +1469,13 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
         );
         let dev2_id = format_typed_id(IdKind::Device, 800_002);
 
+        crate::common::certified_keystore::stage_for_bind_by(
+            &root_id,
+            &ks2_path,
+            &pass_file,
+            &agent_str,
+            &server_url,
+        )?;
         let out_bind2 = run_bba(
             &dir,
             &server_url,

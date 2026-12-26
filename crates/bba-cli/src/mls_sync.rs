@@ -1363,7 +1363,7 @@ impl MlsSession {
             device_id: self_device_raw,
         };
         let (remembered_keys, remembered) = if loaded.existed {
-            memory::open(&loaded, &device_signer, ks, now_unix_ms())?
+            memory::open(&loaded, ks, now_unix_ms())?
         } else {
             let store = loaded.group_store.remembered_keys();
             let file = memory::start(&store, own, ks);
@@ -1451,12 +1451,8 @@ impl MlsSession {
             return Ok(());
         };
         let lock = self.remembered_keys.lock()?;
-        let started_again = self.remembered_keys.had_a_file(&lock)?;
         self.remembered_keys.write(file, &lock)?;
         self.new_remembered_keys = None;
-        if started_again {
-            memory::print_started_again();
-        }
         Ok(())
     }
 
@@ -5797,9 +5793,7 @@ impl MlsSession {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let first_statements = match new_group {
-            Some(join) => StatementSigner::required(ctx)
-                .await?
-                .of_new_group(chn_raw, join)?,
+            Some(join) => StatementSigner::required(&ctx.ks)?.of_new_group(chn_raw, join)?,
             None => GroupStatementsInForce::default(),
         };
         let carried = CarriedParts {

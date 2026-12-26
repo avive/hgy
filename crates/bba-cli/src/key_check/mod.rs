@@ -134,8 +134,8 @@ pub(crate) fn answer_of_device(
 }
 
 /// All pages of `GET /v1/groups/{id}/mls/member-keys?with=certificates`, as one answer for each
-/// agent. The devices of one agent can lie on two pages, and the first answer about an agent is its
-/// first look: judged page by page, the second page would come too late.
+/// agent. The devices of one agent can lie on two pages, and a revocation on one page counts for a
+/// key on the other.
 pub(crate) fn answers_of_members(pages: &[GroupMemberKeysPageDto]) -> Vec<KeysAnswer> {
     let mut answers: BTreeMap<u64, KeysAnswer> = BTreeMap::new();
     for entry in pages.iter().flat_map(|page| &page.keys) {

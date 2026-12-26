@@ -144,8 +144,6 @@ pub(super) fn trim_own_revocations(map: &mut BTreeMap<u64, SignedOwnRevocation>)
 ///   own device witness) sets `root_conflict_from_shared`. An existing conflict clears only when
 ///   `remote` matches the local hash again or has no active witness (an agent missing in `remote`
 ///   leaves `local` untouched).
-/// - Upgrading an agent to `confirmed` removes any uncertified `DeviceState::Known` entries so
-///   only certified devices are used.
 /// - Contact revocations are NEVER written to `DeviceState::Revoked` on the writer's word alone;
 ///   unverified `(agent_id, device_id)` pairs are queued in `local.shared.pending_revocations`.
 /// - DMs, streams, and names are merged only through [`remember_dm`], [`remember_stream`], and
@@ -266,10 +264,6 @@ pub fn merge_shared_memory(
                         && let Some(confirmed) = entry.confirmed.clone()
                     {
                         agent.confirmed = Some(confirmed);
-                        // Confirmation removes uncertified known keys so only certified devices count.
-                        agent
-                            .devices
-                            .retain(|_, dev| dev.state != DeviceState::Known);
                         outcome.changed = true;
                     }
                     for &dev_id in &entry.revoked_device_ids {
@@ -306,10 +300,6 @@ pub fn merge_shared_memory(
                     && let Some(confirmed) = entry.confirmed.clone()
                 {
                     agent.confirmed = Some(confirmed);
-                    // Confirmation removes uncertified known keys so only certified devices count.
-                    agent
-                        .devices
-                        .retain(|_, dev| dev.state != DeviceState::Known);
                 }
                 for &dev_id in &entry.revoked_device_ids {
                     let already_revoked = agent
@@ -456,7 +446,6 @@ fn empty_remembered_agent(today: u32, learned_from: Option<u64>) -> RememberedAg
         code_shown: false,
         since_day: today,
         seen_day: today,
-        look_finished: false,
         list_read_at_ms: None,
         devices: BTreeMap::new(),
         confirmed: None,

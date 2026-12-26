@@ -528,7 +528,7 @@ fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInv
                     matches!(
                         cmd,
                         "version" | "verify-release" | "help" | "docs" | "guide"
-                    ) || crate::cmd_device_certify::signs_offline(matched_spec, raw_args)
+                    )
                 }
             });
 
@@ -4260,7 +4260,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         latest
             .bind_initial_signup_origin(&signup_origin)
             .inspect_err(|_| origin_refused = true)?;
-        latest.keep_new_certificate(root.public_key_bytes(), certificate.clone());
+        latest.keep_certificate(root.public_key_bytes(), certificate.clone());
         latest.clear_all_pending_signups();
         latest.pending_signup = Some(PendingSignup {
             token: validated_token.to_string(),
