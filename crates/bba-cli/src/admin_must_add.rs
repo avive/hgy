@@ -130,14 +130,16 @@ pub(crate) async fn refuse_to_pay_and_join(
     .with_hint(HINT))
 }
 
-/// Check the server's answer of now before a payment on a saved quote that promised a renewal. If an
-/// admin must add the agent by now, the payment stops, and the terms of now are kept for the next run.
+/// Check the server's answer of now before a payment on a saved quote. If an admin must add the agent
+/// by now, and the saved quote didn't say so (`was_in_quote`), the payment stops, and the terms of now
+/// are kept for the next run.
 pub(crate) async fn check_older_quote(
     ctx: &mut Ctx<'_>,
     group_id: &str,
+    was_in_quote: bool,
     mut now: CliError,
 ) -> Result<(), CliError> {
-    if is_in_quote(&now) {
+    if is_in_quote(&now) && !was_in_quote {
         keep_quote(ctx, AccessPlaceKind::Group, group_id, None, &now).await;
         say_it_in_the_quote(ctx, group_id, &mut now).await;
         now.body

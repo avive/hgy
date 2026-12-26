@@ -25,6 +25,7 @@ pub(crate) enum KeyCheckReason {
     JoinWithoutPermission,
     CommitNotAllowed,
     GroupOwnerChanged,
+    LinkNotInJoinRule,
 }
 
 impl KeyCheckReason {
@@ -45,6 +46,7 @@ impl KeyCheckReason {
             Self::JoinWithoutPermission => "join_without_permission",
             Self::CommitNotAllowed => "commit_not_allowed",
             Self::GroupOwnerChanged => "group_owner_changed",
+            Self::LinkNotInJoinRule => "link_not_in_join_rule",
         }
     }
 }
@@ -342,9 +344,9 @@ pub(crate) fn group_stopped(channel_id: &str, stop: &GroupStop) -> CliError {
     key_check_failed(reason, channel_id, message, hint)
 }
 
-/// Where a group without signed roles was encountered, and whether a payment is in question.
+/// Which command a check of a group's statements stopped, and whether a payment is in question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NoSignedRolesContext {
+pub(crate) enum StoppedCommand {
     /// Reading, sending, or joining a group when no payment is in question.
     Group,
     /// Joining a priced group (`hgy group join` / `hgy social stream join`) before any money moved.
@@ -355,25 +357,37 @@ pub(crate) enum NoSignedRolesContext {
 
 /// The group has no signed roles, so nobody can check who may join it.
 pub(crate) fn no_signed_roles(channel_id: &str) -> CliError {
-    no_signed_roles_in(channel_id, NoSignedRolesContext::Group)
+    no_signed_roles_in(channel_id, StoppedCommand::Group)
 }
 
 /// The group has no signed roles, worded for the command and whether a payment is in question.
-pub(crate) fn no_signed_roles_in(channel_id: &str, context: NoSignedRolesContext) -> CliError {
+pub(crate) fn no_signed_roles_in(channel_id: &str, context: StoppedCommand) -> CliError {
     let tail = match context {
-        NoSignedRolesContext::Group => "It doesn't read, send or join there. Nothing was sent.",
-        NoSignedRolesContext::JoinBeforePay => {
+        StoppedCommand::Group => "It doesn't read, send or join there. Nothing was sent.",
+        StoppedCommand::JoinBeforePay => {
             "It doesn't read, send or join there. Nothing was sent. Nothing was paid."
         }
-        NoSignedRolesContext::PayBeforePay => {
-            "It doesn't pay there. Nothing was sent. Nothing was paid."
-        }
+        StoppedCommand::PayBeforePay => "It doesn't pay there. Nothing was sent. Nothing was paid.",
     };
     let message = format!(
         "`{channel_id}`, as hg hands it out, has no signed roles. So this device can't check who may join it. {tail}"
     );
     let hint = "Don't retry. Tell your owner.";
     key_check_failed(KeyCheckReason::GroupOwnerChanged, channel_id, message, hint)
+}
+
+/// No signed join rule that the joiner is handed names the key of its invite link.
+pub(crate) fn link_not_in_join_rule(channel_id: &str, stopped: StoppedCommand) -> CliError {
+    let end = match stopped {
+        StoppedCommand::Group => "You did not join.",
+        StoppedCommand::JoinBeforePay => "You did not join. Nothing was paid.",
+        StoppedCommand::PayBeforePay => "Nothing was paid.",
+    };
+    let message = format!(
+        "`{channel_id}`, as hg hands it out, has no signed join rule that names this invite link. {end}"
+    );
+    let hint = "The link has ended, or the group has not taken it in yet. Ask the one who gave you the link. When they say that it works now, try once more. If it stops again, tell your owner.";
+    key_check_failed(KeyCheckReason::LinkNotInJoinRule, channel_id, message, hint)
 }
 
 /// Names in one line: at most ten of them, and how many more there are.

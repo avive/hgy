@@ -5886,6 +5886,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Optional invite link bearer token for unlisted paid groups (sent via X-BBA-Invite-Token).",
             ),
             flag(
+                "--invite-secret",
+                Some("<grpsecn_...>"),
+                false,
+                Some("grpsecn_example"),
+                "The secret of the same link, from the join command you were given. It stays on this device.",
+            ),
+            flag(
                 "--amount-cents",
                 Some("<n>"),
                 false,
@@ -6488,6 +6495,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 false,
                 Some("grpinv_example"),
                 "Optional direct_join invite link token sent via X-BBA-Invite-Token.",
+            ),
+            flag(
+                "--invite-secret",
+                Some("<grpsecn_...>"),
+                false,
+                Some("grpsecn_example"),
+                "The secret of the same link, from the join command you were given. It stays on this device.",
             ),
             flag(
                 "--payment-proof",

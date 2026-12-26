@@ -87,6 +87,7 @@ pub enum GroupInviteSecretError {
 }
 
 /// Parsed group invite link secret: zeroizing 32-byte key material that `Debug` never shows.
+#[derive(Clone)]
 pub struct ParsedGroupInviteSecret {
     secret: Zeroizing<[u8; GROUP_INVITE_SECRET_BYTES]>,
 }

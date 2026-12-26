@@ -19,9 +19,11 @@ use crate::client::{
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_community::{normalize_community_target, now_unix_ms};
 use crate::cmd_social_stream::own_stream;
+use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
 use crate::group_statement_changes::SettingsChange;
+use crate::invite_link::{InviteLinkFlags, check_before_payment};
 use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
     keep_quote, load_and_verify_quote_for_proof, remove_pay_quote, should_keep_pay_quote_on_error,
@@ -555,7 +557,11 @@ async fn ask_for_terms(
     ctx.send(&ask).await?.decode_json()
 }
 
-/// `hgy group|community pay <grp_id|c/slug> [--proof <payload>] [--invite-token <grpinv_...>] [--amount-cents <n>]`
+fn is_quote(err: &CliError) -> bool {
+    err.parsed_from_api_error && err.body.code == ErrorCode::PaymentRequired
+}
+
+/// `hgy group|community pay <grp_id|c/slug> [--proof <payload>] [--invite-token <grpinv_...> --invite-secret <grpsecn_...>] [--amount-cents <n>]`
 pub(crate) async fn cmd_access_pay(
     place_kind: AccessPlaceKind,
     opts: &mut GlobalOpts,
@@ -615,25 +621,12 @@ pub(crate) async fn cmd_access_pay(
         }
         AccessPlaceKind::Community => normalize_community_target(&raw_target)?,
     };
-    let invite_token = invite_token
-        .as_deref()
-        .map(crate::cmd_channel_join::validate_channel_invite_token)
-        .transpose()?;
-    let parsed_invite_secret = invite_secret
-        .map(crate::cmd_channel_join::validate_channel_invite_secret)
-        .transpose()?;
-    if parsed_invite_secret.is_some() {
-        if invite_token.is_none() {
-            return Err(bad_input(
-                "--invite-secret requires --invite-token <grpinv_...>",
-            ));
-        }
-        return Err(crate::cmd_channel_join::refuse_invite_secret_not_yet_enabled());
-    }
+    let link_flags = InviteLinkFlags::parse(invite_token, invite_secret)?;
+    let link = link_flags.link();
     let effective_proof = proof.as_deref().map(str::trim).unwrap_or("");
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
-    if let Some(ref tok) = invite_token {
-        extra_headers.push(("x-bba-invite-token", tok.as_str()));
+    if let Some(link) = link {
+        extra_headers.push(("x-bba-invite-token", link.token));
     }
 
     // Discovery mode (no `--proof`): ask server for `402` challenge and save it as the quote.
@@ -681,7 +674,13 @@ pub(crate) async fn cmd_access_pay(
                 return Ok(());
             }
             Err(mut err) => {
-                if place_kind == AccessPlaceKind::Group && invite_token.is_none() {
+                if let Some(link) = link
+                    && is_quote(&err)
+                {
+                    let surface = JoinCheckSurface::GroupPay;
+                    check_before_payment(&mut ctx, &target_id, link, &err, surface).await?;
+                }
+                if place_kind == AccessPlaceKind::Group && link.is_none() {
                     if err.parsed_from_api_error
                         && (err.server_http_status == Some(402)
                             || err.body.code == ErrorCode::PaymentRequired)
@@ -778,12 +777,16 @@ pub(crate) async fn cmd_access_pay(
     // For a fresh group admission without an invite link, verify that a required signed community
     // grant counts before reserving or settling payment (design doc 34 §5.3, design doc 35 §5).
     // A quote that promised a renewal is asked again: the agent's keys may have been removed since,
-    // and then an admin must add it after the payment.
+    // and then an admin must add it after the payment. For a payment by a link the server is asked
+    // again too: its answer has the statements that the link is checked against.
     // Already-settled receipts skip these pre-checks so retries always recover their receipt.
-    let needs_a_grant = invite_token.is_none() && quote.admission == AccessAdmissionKind::First;
+    let needs_a_grant = link.is_none() && quote.admission == AccessAdmissionKind::First;
     let promised_a_renewal =
         quote.admission == AccessAdmissionKind::Renewal && !quote.admin_must_add;
-    if place_kind == AccessPlaceKind::Group && (needs_a_grant || promised_a_renewal) {
+    let mut link_proof = None;
+    if place_kind == AccessPlaceKind::Group
+        && (needs_a_grant || promised_a_renewal || link.is_some())
+    {
         let already_settled = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
             &mut ctx,
             Some(&quote.target_id),
@@ -791,10 +794,22 @@ pub(crate) async fn cmd_access_pay(
         )
         .await?
         .is_some();
-        if !already_settled && promised_a_renewal {
+        if !already_settled && (promised_a_renewal || link.is_some()) {
             let place = (place_kind, quote.target_id.as_str(), target_raw);
             if let Err(now) = ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
-                crate::admin_must_add::check_older_quote(&mut ctx, &quote.target_id, now).await?;
+                if let Some(link) = link
+                    && is_quote(&now)
+                {
+                    let (id, surface) = (&quote.target_id, JoinCheckSurface::GroupPay);
+                    link_proof = check_before_payment(&mut ctx, id, link, &now, surface).await?;
+                }
+                crate::admin_must_add::check_older_quote(
+                    &mut ctx,
+                    &quote.target_id,
+                    quote.admin_must_add,
+                    now,
+                )
+                .await?;
             }
         }
         if !already_settled && needs_a_grant {
@@ -810,7 +825,14 @@ pub(crate) async fn cmd_access_pay(
             .await?;
         }
     }
-    let req = signed_payment_on_quote(&ctx.ks, payer_raw, target_raw, &quote, effective_proof)?;
+    let req = signed_payment_on_quote(
+        &ctx.ks,
+        payer_raw,
+        target_raw,
+        &quote,
+        effective_proof,
+        link_proof,
+    )?;
     let pre_pay_receipt = pre_pay_guard.take();
 
     let pay_path = format!(

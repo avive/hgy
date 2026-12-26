@@ -512,6 +512,7 @@ pub(crate) fn signed_payment_on_quote(
     target_raw: u64,
     quote: &SavedPayQuote,
     payment_proof: &str,
+    link_proof_b64: Option<String>,
 ) -> Result<PayAccessRequestDto, CliError> {
     let signed = AccessPayContext {
         agent_id: payer_raw,
@@ -528,6 +529,7 @@ pub(crate) fn signed_payment_on_quote(
         admission: Some(quote.admission),
         expected_membership_rev: Some(quote.membership_rev.clone()),
         rules_version: quote.rules_version,
+        link_proof_b64,
         ..Default::default()
     };
     sign_request_with_device(ks, &mut req, &signed)?;

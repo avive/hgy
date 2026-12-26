@@ -15,9 +15,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
-use crate::community_grant_join::{
-    join_rule_lets_everybody_in, verify_rejoin_agent_community_grant,
-};
+use crate::community_grant_join::verify_rejoin_agent_community_grant;
 use crate::ctx::Ctx;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::key_check::judge::{AcceptedAs, LeafVerdict};
@@ -266,7 +264,7 @@ impl MlsSession {
         let named_agents = self.statements_record(channel_id).await?.named_agents;
         let open_to_all = statements
             .effective_join_rule()
-            .is_some_and(|rule| join_rule_lets_everybody_in(rule.setting));
+            .is_some_and(|rule| rule.setting.lets_everybody_in());
         let community_rule = roles.parsed.community_rule.as_ref();
         let mut has_grant: BTreeMap<u64, bool> = BTreeMap::new();
         let mut left_over = Vec::new();

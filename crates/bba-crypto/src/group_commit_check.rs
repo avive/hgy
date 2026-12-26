@@ -15,7 +15,7 @@
 
 use crate::{
     AgentIdentity, CommitFacts, CommitLeaf, CommunityRule, CommunityRuleAdmits, GroupJoinRule,
-    JoinSetting, SigningDevice, StatementsInForce,
+    SigningDevice, StatementsInForce,
 };
 use std::collections::BTreeSet;
 
@@ -165,7 +165,9 @@ impl Judge<'_> {
         let roles = statements.roles.0;
         let rule = statements.join_rule.map(|(rule, _)| rule);
         roles.holder_of(agent.agent_id, 0).is_some()
-            || rule.is_some_and(|rule| lets_everybody_in(rule) || self.shows_a_link_of(rule, agent))
+            || rule.is_some_and(|rule| {
+                rule.setting.lets_everybody_in() || self.shows_a_link_of(rule, agent)
+            })
             || (roles.community_rule.as_ref())
                 .is_some_and(|rule| self.fits_community_rule(rule, agent))
     }
@@ -273,15 +275,5 @@ impl Judge<'_> {
             after.difference(&before).copied().collect(),
             before.difference(&after).copied().collect(),
         )
-    }
-}
-
-/// Whether anybody may join by itself. In a paid stream the server checks the payment.
-fn lets_everybody_in(rule: &GroupJoinRule) -> bool {
-    match rule.setting {
-        JoinSetting::Open | JoinSetting::StreamOpen | JoinSetting::StreamPaidSubscription => true,
-        JoinSetting::InviteOnly
-        | JoinSetting::RequestToJoin
-        | JoinSetting::StreamApprovalRequired => false,
     }
 }

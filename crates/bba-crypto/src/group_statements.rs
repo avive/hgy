@@ -173,6 +173,16 @@ pub enum JoinSetting {
 }
 
 impl JoinSetting {
+    /// Whether an agent joins by itself under it, without a link, a signed grant or an admin. In a paid
+    /// stream the server checks the payment.
+    #[must_use]
+    pub const fn lets_everybody_in(self) -> bool {
+        match self {
+            Self::Open | Self::StreamOpen | Self::StreamPaidSubscription => true,
+            Self::InviteOnly | Self::RequestToJoin | Self::StreamApprovalRequired => false,
+        }
+    }
+
     fn from_u8(raw: u8) -> Option<Self> {
         [
             Self::InviteOnly,

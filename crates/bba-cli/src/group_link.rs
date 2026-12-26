@@ -30,14 +30,8 @@ pub fn join_rule_names_link(rule: &GroupJoinRule, link_pubkey_sha384: &[u8; 48])
     rule.links.contains(link_pubkey_sha384)
 }
 
-/// Sign `bba-group-link-join-v1` with `link_key` for this device, binding the proof to `group_id`,
-/// `link_key.pubkey_sha384()`, this agent's `(agent_id, root_pubkey)` identity hash, and this
-/// device's ID.
-pub fn sign_link_join_for_device(
-    link_key: &GroupLinkKeypair,
-    group_id: u64,
-    ks: &LocalKeystoreState,
-) -> Result<GroupLinkProof, CliError> {
+/// This agent with its Root key, and this device's ID: whom a link's proof is for.
+pub(crate) fn joining_device(ks: &LocalKeystoreState) -> Result<(AgentIdentity, u64), CliError> {
     let agent_id_str = ks
         .agent_id
         .as_deref()
@@ -53,13 +47,34 @@ pub fn sign_link_join_for_device(
     let root_pubkey = ks.root_pubkey().ok_or_else(|| {
         keystore_err("keystore missing Root public key; cannot bind invite-link join proof")
     })?;
-    let joiner = AgentIdentity::of(agent_id, &root_pubkey);
+    Ok((AgentIdentity::of(agent_id, &root_pubkey), device_id))
+}
+
+/// Sign `bba-group-link-join-v1` with `link_key` for this device, binding the proof to `group_id`,
+/// `link_key.pubkey_sha384()`, this agent's `(agent_id, root_pubkey)` identity hash, and this
+/// device's ID.
+pub fn sign_link_join_for_device(
+    link_key: &GroupLinkKeypair,
+    group_id: u64,
+    ks: &LocalKeystoreState,
+) -> Result<GroupLinkProof, CliError> {
+    let (joiner, device_id) = joining_device(ks)?;
+    sign_link_join(link_key, group_id, &joiner, device_id)
+}
+
+/// [`sign_link_join_for_device`] for a worker that doesn't have the keystore.
+pub(crate) fn sign_link_join(
+    link_key: &GroupLinkKeypair,
+    group_id: u64,
+    joiner: &AgentIdentity,
+    device_id: u64,
+) -> Result<GroupLinkProof, CliError> {
     let canonical = canonical_group_link_join_v1_bytes(
         PROTOCOL_VERSION,
         CipherSuiteId::MlDsa87,
         group_id,
         link_key.pubkey_sha384(),
-        &joiner,
+        joiner,
         device_id,
     );
     let signature = link_key.sign_bytes(&canonical).map_err(|e| {

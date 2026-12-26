@@ -5,10 +5,13 @@ use crate::CliResultExt as _;
 use crate::client::{
     ApiRequest, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext, percent_encode,
 };
+use crate::community_grant_join::{JoinCheckSurface, joins_without_permission};
 use crate::ctx::Ctx;
 use crate::group_join_check::{JoinedByItself, agents_with};
 use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
+use crate::invite_link::{InviteLink, check_before_payment};
+use crate::key_check::refusal;
 use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_statements::prove_committer;
@@ -416,11 +419,15 @@ pub(crate) fn is_settlement_pending_conflict(err: &CliError) -> bool {
 /// fails closed before dispatch rather than falling through to `/access/pay`.
 ///
 /// Sends `intent=join`, so an agent that left the group is answered like any other joiner.
+///
+/// A payment by a link is checked on the statements in the `402`. Returns the proof of the link that
+/// a first payment carries.
 pub(crate) async fn ensure_channel_join_eligible_before_pay(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
-    invite_token: Option<&str>,
-) -> Result<(), CliError> {
+    link: Option<InviteLink<'_>>,
+) -> Result<Option<String>, CliError> {
+    let invite_token = link.map(|link| link.token);
     let self_agent_raw = ctx
         .ks
         .agent_id
@@ -451,9 +458,10 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 invite_token,
                 view.statements_b64.as_deref(),
                 crate::community_grant_join::StatementCheckSource::GroupInfo,
-                crate::community_grant_join::JoinCheckSurface::PaidJoin,
+                JoinCheckSurface::PaidJoin,
             )
-            .await
+            .await?;
+            Ok(None)
         }
         Err(e)
             if e.parsed_from_api_error
@@ -461,6 +469,10 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     || e.body.code == ErrorCode::PaymentRequired) =>
         {
             crate::admin_must_add::refuse_to_pay_and_join(ctx, channel_id, &e).await?;
+            if let Some(link) = link {
+                let surface = JoinCheckSurface::PaidJoin;
+                return check_before_payment(ctx, channel_id, link, &e, surface).await;
+            }
             let statements_b64 = e
                 .body
                 .details
@@ -473,11 +485,12 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 invite_token,
                 statements_b64,
                 crate::community_grant_join::StatementCheckSource::GroupInfo,
-                crate::community_grant_join::JoinCheckSurface::PaidJoin,
+                JoinCheckSurface::PaidJoin,
             )
-            .await
+            .await?;
+            Ok(None)
         }
-        Err(e) if is_settlement_pending_conflict(&e) => Ok(()),
+        Err(e) if is_settlement_pending_conflict(&e) => Ok(None),
         Err(e)
             if e.parsed_from_api_error
                 && (e.server_http_status == Some(404) || e.body.code == ErrorCode::NotFound) =>
@@ -537,7 +550,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     None,
                     card.statements_b64.as_deref(),
                     crate::community_grant_join::StatementCheckSource::DirectoryCardAfter404,
-                    crate::community_grant_join::JoinCheckSurface::PaidJoin,
+                    JoinCheckSurface::PaidJoin,
                 )
                 .await?;
             }
@@ -556,7 +569,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 .as_ref()
                 .is_some_and(|cfg| cfg.mode != bba_proto::GroupPayMode::Free)
             {
-                Ok(())
+                Ok(None)
             } else {
                 Err(e)
             }
@@ -739,7 +752,7 @@ pub(crate) async fn settle_channel_access_pay(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     channel_raw: u64,
-    invite_token: Option<&str>,
+    link: Option<LinkOfPayment<'_>>,
     pay: &InlinePayOpts,
     pre_pay_receipt: Option<PrePayLedgerReceipt>,
     retry_without_proof: &str,
@@ -757,10 +770,11 @@ pub(crate) async fn settle_channel_access_pay(
         channel_raw,
         &pay.quote,
         &pay.payment_proof,
+        link.as_ref().and_then(|link| link.proof_b64.clone()),
     )?;
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
-    if let Some(tok) = invite_token {
-        extra_headers.push(("x-bba-invite-token", tok));
+    if let Some(link) = &link {
+        extra_headers.push(("x-bba-invite-token", link.token));
     }
     let pay_path = format!("/v1/groups/{}/access/pay", percent_encode(channel_id));
     let payment = ApiRequest::json(Method::POST, &pay_path, &pay_req)?.headers(&extra_headers);
@@ -826,10 +840,16 @@ pub(crate) async fn settle_channel_access_pay(
     Ok((pass_resp, pr_hdr))
 }
 
+/// The link that a buyer pays by, with the proof for a first payment.
+pub(crate) struct LinkOfPayment<'a> {
+    pub token: &'a str,
+    pub proof_b64: Option<String>,
+}
+
 /// What an External Commit carries besides the group. The default is the rejoin of a member.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ExternalJoin<'a> {
-    pub invite_token: Option<&'a str>,
+    pub link: Option<InviteLink<'a>>,
     /// `true` only for a command whose purpose is to join: an agent that left the group can join
     /// again only that way.
     pub explicit_join: bool,
@@ -893,10 +913,7 @@ impl MlsSession {
         channel_id: &str,
         join: ExternalJoin<'_>,
     ) -> Result<Option<ExternalJoinOutcome>, CliError> {
-        if join.invite_token.is_some()
-            || join.invite_accepted
-            || !self.accept_open_invite(ctx, channel_id).await?
-        {
+        if join.invite_accepted || !self.accept_open_invite(ctx, channel_id).await? {
             return Ok(None);
         }
         self.try_adopt_welcome_for_external_join(ctx, channel_id)
@@ -965,11 +982,12 @@ impl MlsSession {
         adopt_welcome_if_available: bool,
     ) -> Result<ExternalJoinOutcome, CliError> {
         let ExternalJoin {
-            invite_token,
+            link,
             explicit_join,
             expected_latest_msg_id,
             ..
         } = join;
+        let invite_token = link.map(|link| link.token);
         self.require_not_stopped(channel_id).await?;
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
@@ -1022,6 +1040,27 @@ impl MlsSession {
                 return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
             let in_force = self
+                .statements_in_force_with(channel_id, &statements)
+                .await?;
+            // Before the check of whose group it is: without signed roles the link proves nothing, and
+            // its stop says what its holder can do.
+            let proven_link = match link {
+                Some(link)
+                    if !joins_without_permission(
+                        &in_force,
+                        &member_devices,
+                        self.self_agent_raw,
+                    ) =>
+                {
+                    let surface = JoinCheckSurface::FreeJoin;
+                    let proven = link.prove(&ctx.ks, chn_raw, &in_force, surface).await?;
+                    Some(proven.ok_or_else(|| {
+                        refusal::link_not_in_join_rule(channel_id, surface.stop())
+                    })?)
+                }
+                _ => None,
+            };
+            let in_force = self
                 .statements_to_join(ctx, channel_id, &statements)
                 .await?;
             let new_here = self.devices_new_here(channel_id, &leaves).await?;
@@ -1030,16 +1069,21 @@ impl MlsSession {
                 self.account_for_devices(ctx, channel_id, new_here, &in_force)
                     .await?;
             }
-            let grant_parts = crate::community_grant_join::resolve_joiner_community_grant_parts(
-                ctx,
-                channel_id,
-                self.self_agent_raw,
-                &member_devices,
-                invite_token,
-                &in_force,
-                false,
-            )
-            .await?;
+            let permission = match &proven_link {
+                Some(link) => vec![MlsPart::LinkProof(link.proof.clone())],
+                None => {
+                    crate::community_grant_join::resolve_joiner_community_grant_parts(
+                        ctx,
+                        channel_id,
+                        self.self_agent_raw,
+                        &member_devices,
+                        invite_token,
+                        &in_force,
+                        false,
+                    )
+                    .await?
+                }
+            };
             let keys_snapshot = self.device_keys_snapshot();
             let staged_res = if let Some(active) = in_force.as_statements_in_force() {
                 self.mls.stage_external_commit_showing(
@@ -1049,7 +1093,7 @@ impl MlsSession {
                     bba_crypto::JoinerShows {
                         statements: active.names(),
                         proof: crate::group_statements::local_device_proof(&ctx.ks),
-                        permission: grant_parts,
+                        permission,
                     },
                     in_force.group_info_parts(),
                 )
@@ -1144,6 +1188,10 @@ impl MlsSession {
                     )
                     .await?;
                     self.save(ctx.passphrase)?;
+                    if let Some(link) = &proven_link {
+                        let store = self.group_store.remembered_keys();
+                        link.remember_owner(store).await?;
+                    }
                     if in_force.roles.is_some() {
                         JoinedByItself {
                             channel_id,

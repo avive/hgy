@@ -6,7 +6,7 @@ use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements, local_device_proof};
-use crate::key_check::refusal::{self, NoSignedRolesContext};
+use crate::key_check::refusal::{self, StoppedCommand};
 use crate::mls_sync::MAX_GROUP_INFO_RESPONSE_BYTES;
 use bba_crypto::{
     AgentIdentity, CommunityGrant, CommunityRule, CommunityRuleAdmits, DeviceProof, GroupRoles,
@@ -19,14 +19,6 @@ use bba_proto::{
     ToFollowersStreamDto, b64_decode, format_typed_id, parse_rights_wire, parse_typed_id,
     rights_mask_to_wire,
 };
-
-/// Whether a join rule lets any agent join by itself without an invite or community rule.
-pub(crate) fn join_rule_lets_everybody_in(setting: JoinSetting) -> bool {
-    matches!(
-        setting,
-        JoinSetting::Open | JoinSetting::StreamOpen | JoinSetting::StreamPaidSubscription
-    )
-}
 
 /// Verify a Base64-encoded `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]`
 /// against `roles` (in force) and `joiner_proof` (certified joining device proof).
@@ -58,6 +50,22 @@ fn grant_that_counts(
     Some((grant.clone(), signer_proof.clone(), says))
 }
 
+/// Whether an agent's join needs neither a link nor a signed grant. An agent that already has a leaf in
+/// the tree (resyncing this device or joining with a second device), the group owner and the admins
+/// that the roles name need none, and nobody does under a join rule that lets everybody in.
+pub(crate) fn joins_without_permission(
+    in_force: &GroupStatementsInForce,
+    member_devices: &[(u64, u64)],
+    agent_id: u64,
+) -> bool {
+    member_devices.iter().any(|(member, _)| *member == agent_id)
+        || (in_force.roles.as_ref())
+            .is_some_and(|roles| roles.parsed.holder_of(agent_id, 0).is_some())
+        || in_force
+            .effective_join_rule()
+            .is_some_and(|rule| rule.setting.lets_everybody_in())
+}
+
 /// Resolve and locally verify the signed grant parts (`[CommunityGrant, DeviceProof(signer)]`)
 /// that a joining device must carry in its External Commit under a community rule for staff or
 /// a badge (design doc 35 §5).
@@ -82,17 +90,7 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
     let Some(roles) = in_force.roles.as_ref() else {
         return Ok(Vec::new());
     };
-    // An agent that already has a leaf in the tree (resyncing this device or joining with a
-    // second device) and the group owner / admins named in `roles` need no signed grant.
-    if member_devices.iter().any(|(aid, _)| *aid == self_agent_raw)
-        || roles.parsed.holder_of(self_agent_raw, 0).is_some()
-        || invite_token.is_some()
-    {
-        return Ok(Vec::new());
-    }
-    if in_force
-        .effective_join_rule()
-        .is_some_and(|rule| join_rule_lets_everybody_in(rule.setting))
+    if invite_token.is_some() || joins_without_permission(in_force, member_devices, self_agent_raw)
     {
         return Ok(Vec::new());
     }
@@ -194,15 +192,15 @@ pub(crate) enum JoinCheckSurface {
 }
 
 impl JoinCheckSurface {
-    const fn payment_in_question(self) -> bool {
+    pub(crate) const fn payment_in_question(self) -> bool {
         matches!(self, Self::PaidJoin | Self::GroupPay)
     }
 
-    const fn no_signed_roles_context(self) -> NoSignedRolesContext {
+    pub(crate) const fn stop(self) -> StoppedCommand {
         match self {
-            Self::FreeJoin => NoSignedRolesContext::Group,
-            Self::PaidJoin => NoSignedRolesContext::JoinBeforePay,
-            Self::GroupPay => NoSignedRolesContext::PayBeforePay,
+            Self::FreeJoin => StoppedCommand::Group,
+            Self::PaidJoin => StoppedCommand::JoinBeforePay,
+            Self::GroupPay => StoppedCommand::PayBeforePay,
         }
     }
 }
@@ -279,43 +277,36 @@ pub(crate) async fn check_community_grant_join_eligibility(
         return Ok(());
     }
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
-    let decoded_in_force = verify_card_statements(chn_raw, statements_b64).await?;
-    let in_force = match decoded_in_force {
-        Some(in_force) if in_force.roles.is_some() => in_force,
-        _ => {
-            return match source {
-                StatementCheckSource::AccessPay402 => {
-                    Box::pin(check_group_pay_community_grant_via_group_info(
-                        ctx,
-                        channel_id,
-                        self_agent_raw,
-                        None,
-                        false,
-                        false,
-                        surface,
-                    ))
-                    .await
-                }
-                StatementCheckSource::GroupInfo => {
-                    if has_independent_way_in(ctx, channel_id).await? {
-                        return Ok(());
-                    }
-                    Err(refusal::no_signed_roles_in(
-                        channel_id,
-                        surface.no_signed_roles_context(),
-                    ))
-                }
-                StatementCheckSource::DirectoryCardAfter404 => Ok(()),
-            };
-        }
-    };
+    let in_force = verify_card_statements(chn_raw, statements_b64)
+        .await?
+        .unwrap_or_default();
     let Some(roles) = in_force.roles.as_ref() else {
-        return Ok(());
+        return match source {
+            StatementCheckSource::AccessPay402 => {
+                Box::pin(check_group_pay_community_grant_via_group_info(
+                    ctx,
+                    channel_id,
+                    self_agent_raw,
+                    None,
+                    false,
+                    false,
+                    surface,
+                ))
+                .await
+            }
+            StatementCheckSource::GroupInfo => {
+                if has_independent_way_in(ctx, channel_id).await? {
+                    return Ok(());
+                }
+                Err(refusal::no_signed_roles_in(channel_id, surface.stop()))
+            }
+            StatementCheckSource::DirectoryCardAfter404 => Ok(()),
+        };
     };
     if roles.parsed.holder_of(self_agent_raw, 0).is_some()
         || in_force
             .effective_join_rule()
-            .is_some_and(|rule| join_rule_lets_everybody_in(rule.setting))
+            .is_some_and(|rule| rule.setting.lets_everybody_in())
     {
         return Ok(());
     }

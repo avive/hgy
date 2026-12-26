@@ -1,9 +1,9 @@
 //! Integration and local-helper tests for direct-join group invite link secrets (`grpsecn_...`) in
 //! `hgy`:
-//! 1. CLI `--invite-secret` parsing, checksum/swapped-arg/missing-token validation, and local
-//!    not-yet-enabled refusal on `hgy group join` and `hgy group pay` with zero network traffic,
-//!    zero keystore load, zero secret echo (including misplaced positional/flag arguments), and
-//!    `--invite-secret` kept out of `--help` until the join flow lands.
+//! 1. CLI `--invite-secret` parsing and checksum/swapped-arg/missing-token validation on
+//!    `hgy group join` and `hgy group pay` with zero network traffic, zero keystore load, zero
+//!    secret echo (including misplaced positional/flag arguments), and `--help` of both naming
+//!    `--invite-secret`. A valid pair goes on to the server, which the paid-link suites cover.
 //! 2. Redaction in `channel_join_retry_without_proof_cmd` and `last_error` sidecar write/read,
 //!    plus confirming `scan_outbound_dlp` allows sharing invite secrets in messages/posts.
 //! 3. Local `bba_cli::group_link` helpers (`derive_link_key`, `join_rule_names_link`,
@@ -146,47 +146,8 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         }
     };
 
-    // 1. A valid secret with --invite-token on both `group join` and `group pay` exits 2 locally
-    //    with the not-yet-enabled refusal, never suggests `--invite-token` alone, never echoes the
-    //    secret or token, and makes zero network requests.
     for subcmd in ["join", "pay"] {
-        let out = run(&[
-            "group",
-            subcmd,
-            &group_id,
-            "--invite-token",
-            invite_token,
-            "--invite-secret",
-            secret.as_str(),
-        ])
-        .await
-        .expect("run hgy");
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "group {subcmd} expected exit 2, stderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let err = parse_last_json_line(&out.stderr);
-        assert_eq!(err["code"], "INVALID_INPUT");
-        let msg = err["message"].as_str().unwrap_or("");
-        assert!(
-            msg.contains("--invite-secret") && msg.contains("nothing was sent"),
-            "group {subcmd} should refuse locally without sending: {msg}"
-        );
-        assert!(
-            !msg.contains("--invite-token alone")
-                && !msg.contains("omit --invite-secret")
-                && !msg.contains("without --invite-secret"),
-            "group {subcmd} must not suggest dropping --invite-secret: {msg}"
-        );
-        assert_no_secret_echo(
-            &out,
-            &[secret.as_str(), body_frag, invite_token],
-            &format!("group {subcmd} valid"),
-        );
-
-        // 2. `--invite-secret` without `--invite-token` exits 2 locally with zero echo.
+        // 1. `--invite-secret` without `--invite-token` exits 2 locally with zero echo.
         let missing_tok = run(&[
             "group",
             subcmd,
@@ -212,7 +173,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
             &format!("group {subcmd} missing invite-token"),
         );
 
-        // 3. Swapped `grpinv_...` in `--invite-secret` exits 2 with a swapped-argument message
+        // 2. Swapped `grpinv_...` in `--invite-secret` exits 2 with a swapped-argument message
         //    and zero echo.
         let swapped_in_secret = run(&[
             "group",
@@ -239,7 +200,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
             &format!("group {subcmd} swapped token in --invite-secret"),
         );
 
-        // 4. One mistyped character exits 2 with the typing-mistake message and zero echo.
+        // 3. One mistyped character exits 2 with the typing-mistake message and zero echo.
         let mistyped = run(&[
             "group",
             subcmd,
@@ -264,7 +225,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
             &format!("group {subcmd} mistyped secret"),
         );
 
-        // 5. Unknown prefix, malformed body, and empty secret exit 2 with zero echo.
+        // 4. Unknown prefix, malformed body, and empty secret exit 2 with zero echo.
         for (case_name, bad_val, frag) in [
             (
                 "unknown-prefix",
@@ -296,7 +257,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         }
     }
 
-    // 6. A swapped `grpsecn_...` pasted into `--invite-token` fails locally across `group join`,
+    // 5. A swapped `grpsecn_...` pasted into `--invite-token` fails locally across `group join`,
     //    `group pay`, and `group join-request` with zero echo.
     for subcmd in ["join", "pay", "join-request"] {
         let out = run(&[
@@ -323,7 +284,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         );
     }
 
-    // 7. Misplaced secrets in positional slots, overlong unexpected args, unknown option names,
+    // 6. Misplaced secrets in positional slots, overlong unexpected args, unknown option names,
     //    or unsupported commands (`community pay`) exit 2 and never echo any character of the
     //    secret.
     let flag_prefixed_secret = format!("--{}", secret.as_str());
@@ -376,14 +337,14 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
         assert_no_secret_echo(&out, &[sec, body_frag], case_name);
     }
 
-    // 8. `--invite-secret` stays out of `--help` until the full invite-secret join flow lands.
+    // 7. `--help` of both commands names `--invite-secret`.
     for subcmd in ["join", "pay"] {
         let out = run(&["group", subcmd, "--help"]).await.expect("run help");
         assert!(out.status.success(), "group {subcmd} --help failed");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            !stdout.contains("--invite-secret"),
-            "group {subcmd} --help must not advertise --invite-secret yet:\n{stdout}"
+            stdout.contains("--invite-secret"),
+            "group {subcmd} --help must name --invite-secret:\n{stdout}"
         );
     }
 
@@ -392,7 +353,7 @@ async fn invite_secret_cli_validation_zero_network_and_no_echo() {
     assert_eq!(
         hits.load(Ordering::SeqCst),
         0,
-        "local validation and refusal must send zero HTTP requests"
+        "local validation must send zero HTTP requests"
     );
 }
 

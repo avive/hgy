@@ -7,6 +7,7 @@ use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::ctx::Ctx;
 use crate::group_add::Added;
 use crate::group_upkeep::{Upkeep, print_commit_waits};
+use crate::invite_link::{InviteLinkFlags, say_that_a_payment_holds};
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -21,7 +22,9 @@ use crate::mls_sync::{
     PendingCommitReconcileOptions, SyncChannelFailure, SyncMlsReport,
     format_external_commit_resync_failure,
 };
-use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome, GROUP_INFO_UNATTESTED_HINT};
+use crate::mls_sync_commits::{
+    ExternalJoin, ExternalJoinOutcome, GROUP_INFO_UNATTESTED_HINT, LinkOfPayment,
+};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
     print_json, require_passphrase,
@@ -434,25 +437,12 @@ pub(crate) async fn cmd_channel_join(
 
     let channel_id = channel_id.ok_or_else(|| {
         bad_input(
-            "usage: hgy group join <grp_id> [--invite-token <grpinv_...>] [--payment-proof <proof>]",
+            "usage: hgy group join <grp_id> [--invite-token <grpinv_...> --invite-secret <grpsecn_...>] [--payment-proof <proof>]",
         )
     })?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
-    let invite_token = invite_token
-        .as_deref()
-        .map(crate::cmd_channel_join::validate_channel_invite_token)
-        .transpose()?;
-    let parsed_invite_secret = invite_secret
-        .map(crate::cmd_channel_join::validate_channel_invite_secret)
-        .transpose()?;
-    if parsed_invite_secret.is_some() {
-        if invite_token.is_none() {
-            return Err(bad_input(
-                "--invite-secret requires --invite-token <grpinv_...>",
-            ));
-        }
-        return Err(crate::cmd_channel_join::refuse_invite_secret_not_yet_enabled());
-    }
+    let link_flags = InviteLinkFlags::parse(invite_token, invite_secret)?;
+    let link = link_flags.link();
     let payment_proof = match payment_proof {
         Some(raw_proof) => {
             let proof = raw_proof.trim().to_string();
@@ -503,8 +493,8 @@ pub(crate) async fn cmd_channel_join(
         .map(|raw| format_typed_id(IdKind::Agent, raw));
     let retry_without_proof = crate::mls_sync_commits::channel_join_retry_without_proof_cmd(
         &channel_id,
-        invite_token.is_some(),
-        parsed_invite_secret.is_some(),
+        link.is_some(),
+        link.is_some_and(|link| link.secret.is_some()),
     );
 
     // When `--payment-proof` is supplied:
@@ -583,17 +573,20 @@ pub(crate) async fn cmd_channel_join(
                 session
                     .validate_local_group_before_fresh_pay(&channel_id)
                     .await?;
-                crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
+                let link_proof = crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
                     &mut ctx,
                     &channel_id,
-                    invite_token.as_deref(),
+                    link,
                 )
                 .await?;
                 let res = crate::mls_sync_commits::settle_channel_access_pay(
                     &mut ctx,
                     &channel_id,
                     channel_raw,
-                    invite_token.as_deref(),
+                    link.map(|link| LinkOfPayment {
+                        token: link.token,
+                        proof_b64: link_proof,
+                    }),
                     &pay,
                     pre_pay_guard.take(),
                     &retry_without_proof,
@@ -616,7 +609,7 @@ pub(crate) async fn cmd_channel_join(
         &mut ctx,
         &channel_id,
         ExternalJoin {
-            invite_token: invite_token.as_deref(),
+            link,
             explicit_join: true,
             ..ExternalJoin::default()
         },
@@ -633,6 +626,8 @@ pub(crate) async fn cmd_channel_join(
             if let Some(waits) = waits {
                 err = waits;
             }
+            let has_paid = settled_pass.is_some();
+            say_that_a_payment_holds(&mut ctx, &channel_id, has_paid, &mut err).await;
             if let Some((pass_resp, pr_hdr)) = settled_pass {
                 return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
                     &channel_id,
@@ -644,7 +639,7 @@ pub(crate) async fn cmd_channel_join(
             if is_explained {
                 return Err(err);
             }
-            if invite_token.is_none()
+            if link.is_none()
                 && err.parsed_from_api_error
                 && let Some(payer_raw) = ctx
                     .ks

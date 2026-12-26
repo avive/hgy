@@ -108,12 +108,6 @@ pub(crate) fn validate_channel_invite_secret(
     parse_group_invite_secret(raw.as_str()).map_err(|err| bad_input(err.to_string()))
 }
 
-/// Local refusal while the server-side invite-secret path is not yet connected. Prevents `join`
-/// and `pay` from silently proceeding with `--invite-token` alone when `--invite-secret` is given.
-pub(crate) fn refuse_invite_secret_not_yet_enabled() -> CliError {
-    bad_input("this version of hgy cannot use --invite-secret yet; nothing was sent")
-}
-
 pub(crate) async fn cmd_channel_join_request(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,

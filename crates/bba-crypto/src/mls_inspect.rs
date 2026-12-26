@@ -900,6 +900,8 @@ pub struct MlsGroupInfoVerified {
 pub struct MlsExternalCommitMeta {
     pub group_id: Vec<u8>,
     pub epoch: u64,
+    /// The parts that the commit carries, within the limits. Nothing in them is verified.
+    pub parts: MlsParts,
 }
 
 /// Public RFC 9420 Commit message framing metadata (`PublicMessage` or `PrivateMessage`)
@@ -1663,7 +1665,7 @@ pub fn inspect_mls_external_commit(raw: &[u8]) -> Result<MlsExternalCommitMeta, 
             raw.len()
         )));
     }
-    validate_commit_message_wire_bounds(raw, true)?;
+    let authenticated_data = validate_commit_message_wire_bounds(raw, true)?;
     let msg_in = MlsMessageIn::tls_deserialize_exact(raw)
         .map_err(|e| CryptoError::Mls(format!("invalid TLS-serialized External Commit: {e:?}")))?;
     let pub_msg = match msg_in.extract() {
@@ -1687,6 +1689,7 @@ pub fn inspect_mls_external_commit(raw: &[u8]) -> Result<MlsExternalCommitMeta, 
     Ok(MlsExternalCommitMeta {
         group_id: pub_msg.group_id().as_slice().to_vec(),
         epoch: pub_msg.epoch().as_u64(),
+        parts: bounded_commit_parts(authenticated_data)?,
     })
 }
 
