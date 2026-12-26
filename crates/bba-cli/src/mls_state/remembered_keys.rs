@@ -243,14 +243,19 @@ pub enum GroupOwnerSource {
 }
 
 impl GroupOwnerSource {
-    /// Trust rank used when comparing two records for the same owner (`ServerWord` is weakest).
+    /// Trust rank used when comparing two records for the same owner.
+    ///
+    /// Learning the owner through a verified link or as the followed agent qualifies a lapsed
+    /// member to renew through an ended named link; an invite does not, because any certified
+    /// agent can sign an invite naming itself, so a later invite must never overwrite `Link` or
+    /// `FollowedAgent`.
     #[must_use]
     const fn strength(self) -> u8 {
         match self {
             Self::ServerWord => 0,
-            Self::Link => 1,
-            Self::FollowedAgent => 2,
-            Self::Invite => 3,
+            Self::Invite => 1,
+            Self::Link => 2,
+            Self::FollowedAgent => 3,
         }
     }
 }

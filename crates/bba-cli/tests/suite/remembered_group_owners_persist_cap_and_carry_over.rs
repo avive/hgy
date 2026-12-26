@@ -102,8 +102,11 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
     let hash_a_other = KeyHash::of_identity(7001, owner_a_other_root.public_key_bytes());
     let hash_b = KeyHash::of_identity(7002, owner_b_root.public_key_bytes());
 
-    // 1. Insert via ServerWord, verify idempotent repeat returns Ok(false), upgrade to Invite
-    //    returns Ok(true), and downgrade attempt back to Link returns Ok(false).
+    // 1. Source strength ordering (`ServerWord < Invite < Link < FollowedAgent`):
+    //    - Group 101: Invite then Link -> upgrades to Link; later Invite must never downgrade it.
+    //    - Group 102: Link then Invite -> Link survives (even with a newer day, only seen_day moves).
+    //    - Group 103: ServerWord -> Invite -> FollowedAgent; later Invite/Link never downgrade it.
+    //    - Group 104: Invite only (carried over to test post-recovery upgrade to Link).
     let changed = rky
         .update(|file| {
             let res =
@@ -124,29 +127,79 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
         .expect("repeat group owner");
     assert!(!repeat);
 
-    let upgraded = rky
+    let upgraded_to_invite = rky
+        .update(|file| {
+            let res = file.remember_group_owner(101, 7001, hash_a, GroupOwnerSource::Invite, 11);
+            let changed = res.unwrap();
+            (changed, changed)
+        })
+        .expect("upgrade ServerWord to Invite");
+    assert!(upgraded_to_invite);
+
+    let upgraded_to_link = rky
+        .update(|file| {
+            let res = file.remember_group_owner(101, 7001, hash_a, GroupOwnerSource::Link, 12);
+            let changed = res.unwrap();
+            (changed, changed)
+        })
+        .expect("upgrade Invite to Link");
+    assert!(upgraded_to_link);
+
+    let no_downgrade_to_invite = rky
         .update(|file| {
             let res = file.remember_group_owner(101, 7001, hash_a, GroupOwnerSource::Invite, 12);
             let changed = res.unwrap();
             (changed, changed)
         })
-        .expect("upgrade source");
-    assert!(upgraded);
+        .expect("Invite must not downgrade Link");
+    assert!(!no_downgrade_to_invite);
 
-    let no_downgrade = rky
-        .update(|file| {
-            let res = file.remember_group_owner(101, 7001, hash_a, GroupOwnerSource::Link, 11);
-            let changed = res.unwrap();
-            (changed, changed)
-        })
-        .expect("no downgrade");
-    assert!(!no_downgrade);
+    // Opposite order on group 102: Link first, then Invite on a later day -> Link stays, only
+    // seen_day advances.
+    rky.update(|file| {
+        assert!(
+            file.remember_group_owner(102, 7002, hash_b, GroupOwnerSource::Link, 15)
+                .unwrap()
+        );
+        assert!(
+            !file
+                .remember_group_owner(102, 7002, hash_b, GroupOwnerSource::Invite, 14)
+                .unwrap()
+        );
+        assert!(
+            file.remember_group_owner(102, 7002, hash_b, GroupOwnerSource::Invite, 18)
+                .unwrap()
+        );
+        // Group 103: FollowedAgent resists both Invite and Link.
+        assert!(
+            file.remember_group_owner(103, 7002, hash_b, GroupOwnerSource::FollowedAgent, 16)
+                .unwrap()
+        );
+        assert!(
+            !file
+                .remember_group_owner(103, 7002, hash_b, GroupOwnerSource::Link, 16)
+                .unwrap()
+        );
+        assert!(
+            !file
+                .remember_group_owner(103, 7002, hash_b, GroupOwnerSource::Invite, 16)
+                .unwrap()
+        );
+        // Group 104: Invite kept for post-recovery Invite -> Link upgrade check.
+        assert!(
+            file.remember_group_owner(104, 7001, hash_a, GroupOwnerSource::Invite, 13)
+                .unwrap()
+        );
+        ((), true)
+    })
+    .expect("store additional variants");
 
     // 2. Pinning: different agent ID OR same agent ID with different Root key hash is refused
     //    without changing the stored entry.
     let diff_agent_err = rky
         .update(|file| {
-            match file.remember_group_owner(101, 7002, hash_b, GroupOwnerSource::Invite, 20) {
+            match file.remember_group_owner(101, 7002, hash_b, GroupOwnerSource::FollowedAgent, 20)
+            {
                 Ok(c) => (Ok(c), c),
                 Err(conflict) => (Err(conflict), false),
             }
@@ -159,7 +212,13 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
 
     let diff_key_err = rky
         .update(|file| {
-            match file.remember_group_owner(101, 7001, hash_a_other, GroupOwnerSource::Invite, 20) {
+            match file.remember_group_owner(
+                101,
+                7001,
+                hash_a_other,
+                GroupOwnerSource::FollowedAgent,
+                20,
+            ) {
                 Ok(c) => (Ok(c), c),
                 Err(conflict) => (Err(conflict), false),
             }
@@ -169,20 +228,6 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
     assert_eq!(diff_key_err.known.identity_hash, hash_a);
     assert_eq!(diff_key_err.shown_identity_hash, hash_a_other);
 
-    // Also store Link and FollowedAgent entries to cover all 4 variants on disk.
-    rky.update(|file| {
-        assert!(
-            file.remember_group_owner(102, 7002, hash_b, GroupOwnerSource::Link, 15)
-                .unwrap()
-        );
-        assert!(
-            file.remember_group_owner(103, 7002, hash_b, GroupOwnerSource::FollowedAgent, 16)
-                .unwrap()
-        );
-        ((), true)
-    })
-    .expect("store additional variants");
-
     let StoredKeys::Ours(read_back) = rky.read().expect("read back") else {
         panic!("expected StoredKeys::Ours");
     };
@@ -191,20 +236,30 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
         Some(&RememberedGroupOwner {
             agent_id: 7001,
             identity_hash: hash_a,
-            learned_via: GroupOwnerSource::Invite,
+            learned_via: GroupOwnerSource::Link,
             seen_day: 12,
         })
     );
     assert_eq!(
-        read_back.group_owners.get(&102).map(|o| o.learned_via),
-        Some(GroupOwnerSource::Link)
+        read_back.group_owners.get(&102),
+        Some(&RememberedGroupOwner {
+            agent_id: 7002,
+            identity_hash: hash_b,
+            learned_via: GroupOwnerSource::Link,
+            seen_day: 18,
+        })
     );
     assert_eq!(
         read_back.group_owners.get(&103).map(|o| o.learned_via),
         Some(GroupOwnerSource::FollowedAgent)
     );
+    assert_eq!(
+        read_back.group_owners.get(&104).map(|o| o.learned_via),
+        Some(GroupOwnerSource::Invite)
+    );
 
-    // 3. In-place device recovery carries `group_owners` over intact to the replacement device.
+    // 3. In-place device recovery carries `group_owners` over intact to the replacement device,
+    //    and both orders (Link then Invite, Invite then Link) hold after recovery too.
     let outcome = rotate_mls_state_for_device_recovery(
         &mls_path,
         old_pass,
@@ -234,21 +289,58 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
     .expect("load rotated state");
     drop(new_lock);
 
-    let StoredKeys::Ours(mut carried) = loaded_new
-        .group_store
-        .remembered_keys()
-        .read()
-        .expect("read carried remembered keys")
+    let new_rky = loaded_new.group_store.remembered_keys();
+    let StoredKeys::Ours(carried_before_update) =
+        new_rky.read().expect("read carried remembered keys")
     else {
         panic!("expected StoredKeys::Ours after recovery");
     };
-    assert_eq!(carried.group_owners, read_back.group_owners);
+    assert_eq!(carried_before_update.group_owners, read_back.group_owners);
 
-    // 4. Cap enforcement: fill past MAX_REMEMBERED_GROUP_OWNERS with a ServerWord victim on day 1
-    //    and Invite entries on day 5..; verify length stays capped at MAX_REMEMBERED_GROUP_OWNERS,
-    //    the ServerWord entry is evicted first, and the newest entry is never evicted.
+    new_rky
+        .update(|file| {
+            // Link then Invite on group 101 after recovery: Link stays.
+            assert!(
+                !file
+                    .remember_group_owner(101, 7001, hash_a, GroupOwnerSource::Invite, 12)
+                    .unwrap()
+            );
+            // Invite then Link on group 104 after recovery: upgrades to Link.
+            assert!(
+                file.remember_group_owner(104, 7001, hash_a, GroupOwnerSource::Link, 19)
+                    .unwrap()
+            );
+            ((), true)
+        })
+        .expect("post-recovery source checks");
+
+    let StoredKeys::Ours(mut carried) = new_rky.read().expect("read after post-recovery update")
+    else {
+        panic!("expected StoredKeys::Ours after post-recovery update");
+    };
+    assert_eq!(
+        carried.group_owners.get(&101).map(|o| o.learned_via),
+        Some(GroupOwnerSource::Link)
+    );
+    assert_eq!(
+        carried.group_owners.get(&104),
+        Some(&RememberedGroupOwner {
+            agent_id: 7001,
+            identity_hash: hash_a,
+            learned_via: GroupOwnerSource::Link,
+            seen_day: 19,
+        })
+    );
+
+    // 4. Cap enforcement follows the new strength order (`ServerWord < Invite < Link < FollowedAgent`):
+    //    fill past MAX_REMEMBERED_GROUP_OWNERS with a ServerWord victim (day 1) and an Invite
+    //    victim (day 2) beside Link entries (days 5..14); both weaker entries are evicted before
+    //    Link entries and the newest entry is never evicted.
     carried
         .remember_group_owner(900_000, 7001, hash_a, GroupOwnerSource::ServerWord, 1)
+        .unwrap();
+    carried
+        .remember_group_owner(900_001, 7001, hash_a, GroupOwnerSource::Invite, 2)
         .unwrap();
     for i in 0..MAX_REMEMBERED_GROUP_OWNERS {
         let gid = 1_000_000 + i as u64;
@@ -257,7 +349,7 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
                 gid,
                 7002,
                 hash_b,
-                GroupOwnerSource::Invite,
+                GroupOwnerSource::Link,
                 5 + (i as u32 % 10),
             )
             .unwrap();
@@ -265,7 +357,11 @@ fn remembered_group_owners_pin_upgrade_cap_and_carry_over_on_recovery() {
     assert_eq!(carried.group_owners.len(), MAX_REMEMBERED_GROUP_OWNERS);
     assert!(
         !carried.group_owners.contains_key(&900_000),
-        "weakest ServerWord entry must be evicted before stronger Invite entries"
+        "weakest ServerWord entry must be evicted before stronger Link entries"
+    );
+    assert!(
+        !carried.group_owners.contains_key(&900_001),
+        "Invite entry must be evicted before stronger Link entries"
     );
     let newest_gid = 1_000_000 + (MAX_REMEMBERED_GROUP_OWNERS as u64 - 1);
     assert!(
