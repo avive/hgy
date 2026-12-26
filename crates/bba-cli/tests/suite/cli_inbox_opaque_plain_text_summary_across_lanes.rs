@@ -906,6 +906,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         pass: None,
         notice_until_ms: None,
         grandfathered: false,
+        admin_must_add: false,
     };
     let payment_response_b64 = b64_encode(br#"{"settled":true,"tx":"0xabc123payhash"}"#);
     let update_group_response = UpdateGroupResponseDto {
@@ -1486,6 +1487,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 network: "eip155:8453".to_string(),
                 pay_to: "0x2222222222222222222222222222222222222222".to_string(),
                 admission: AccessAdmissionKind::First,
+                admin_must_add: false,
                 membership_rev: "0".to_string(),
                 rules_version: 0,
                 shown_at_ms: now,
@@ -1766,6 +1768,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
             pass: None,
             notice_until_ms: None,
             grandfathered: false,
+            admin_must_add: false,
         },
         payment_response_b64: String::new(),
         update_group_response: UpdateGroupResponseDto {

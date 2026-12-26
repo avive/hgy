@@ -24,8 +24,8 @@ use crate::group_settings_statements::send_setting;
 use crate::group_statement_changes::SettingsChange;
 use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
-    extract_saved_quote_from_402, load_and_verify_quote_for_proof, remove_pay_quote,
-    save_pay_quote, should_keep_pay_quote_on_error, signed_payment_on_quote,
+    keep_quote, load_and_verify_quote_for_proof, remove_pay_quote, should_keep_pay_quote_on_error,
+    signed_payment_on_quote,
 };
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, unexpected_arg_err};
 use bba_crypto::{AccessPayContext, AccessPriceContext, JoinSetting};
@@ -40,27 +40,6 @@ use bba_safety::sanitize_pure_text;
 use http::Method;
 use serde_json::{Value, json};
 use std::io::Write as _;
-
-fn sanitize_single_line_warning(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(240));
-    let mut last_space = false;
-    for ch in raw.chars() {
-        if out.len() >= 240 {
-            out.push_str("...");
-            break;
-        }
-        if ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ' {
-            if !last_space && !out.is_empty() {
-                out.push(' ');
-                last_space = true;
-            }
-        } else if !ch.is_control() {
-            out.push(ch);
-            last_space = false;
-        }
-    }
-    out.trim_end().to_string()
-}
 
 fn route_collection(place_kind: AccessPlaceKind) -> &'static str {
     match place_kind {
@@ -443,6 +422,18 @@ fn place_id_kind(place_kind: AccessPlaceKind) -> IdKind {
     }
 }
 
+fn admin_must_add(membership: &Value) -> bool {
+    membership.get("admin_must_add").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether the agent has paid and waits for an admin's add.
+fn waits_for_an_add(membership: &Value) -> bool {
+    admin_must_add(membership)
+        && membership
+            .pointer("/pass/pending_period_ms")
+            .is_some_and(Value::is_u64)
+}
+
 fn format_membership_plain(
     place_kind: AccessPlaceKind,
     val: &Value,
@@ -519,6 +510,9 @@ fn format_membership_plain(
     {
         line.push_str(", grandfathered=true");
     }
+    if admin_must_add(val) {
+        line.push_str(", admin_must_add=true");
+    }
     if let Some(until) = val.get("notice_until_ms").and_then(Value::as_u64) {
         line.push_str(&format!(
             ", notice_until={}",
@@ -527,6 +521,38 @@ fn format_membership_plain(
     }
     line.push(')');
     line
+}
+
+/// Ask for the terms of now, without paying. The server answers with a `402`, or with the pass of an
+/// agent that has nothing to pay. `place` has the ID as text and as a number.
+async fn ask_for_terms(
+    ctx: &mut Ctx<'_>,
+    (place_kind, target_id, target_raw): (AccessPlaceKind, &str, u64),
+    payer_raw: u64,
+    headers: &[(&str, &str)],
+) -> Result<AccessPassDto, CliError> {
+    let mut req = PayAccessRequestDto::default();
+    sign_request_with_device(
+        &ctx.ks,
+        &mut req,
+        &AccessPayContext {
+            agent_id: payer_raw,
+            kind: place_kind.direct_pay_kind(),
+            target_id: target_raw,
+            payment_proof: String::new(),
+        },
+    )?;
+    let path = match place_kind {
+        AccessPlaceKind::Group => format!(
+            "/v1/groups/{}/access/pay?with=statements",
+            percent_encode(target_id)
+        ),
+        AccessPlaceKind::Community => {
+            format!("/v1/communities/{}/access/pay", percent_encode(target_id))
+        }
+    };
+    let ask = ApiRequest::json(Method::POST, &path, &req)?.headers(headers);
+    ctx.send(&ask).await?.decode_json()
 }
 
 /// `hgy group|community pay <grp_id|c/slug> [--proof <payload>] [--invite-token <grpinv_...>] [--amount-cents <n>]`
@@ -613,7 +639,7 @@ pub(crate) async fn cmd_access_pay(
     // Discovery mode (no `--proof`): ask server for `402` challenge and save it as the quote.
     if effective_proof.is_empty() {
         let client = BbaHttpClient::from_opts(opts);
-        let canonical_origin = client.validate_transport_policy()?;
+        client.validate_transport_policy()?;
         let mut ctx = Ctx::open_with_client(opts, client)?;
         let payer_agent_id = ctx
             .ks
@@ -621,35 +647,10 @@ pub(crate) async fn cmd_access_pay(
             .clone()
             .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
         let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
-        let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
         let (target_id, target_raw, target_slug) =
             resolve_place_target_online(place_kind, &raw_target, ctx.client()).await?;
-        let mut req = PayAccessRequestDto::default();
-        sign_request_with_device(
-            &ctx.ks,
-            &mut req,
-            &AccessPayContext {
-                agent_id: payer_raw,
-                kind: place_kind.direct_pay_kind(),
-                target_id: target_raw,
-                payment_proof: String::new(),
-            },
-        )?;
-        let path = match place_kind {
-            AccessPlaceKind::Group => format!(
-                "/v1/groups/{}/access/pay?with=statements",
-                percent_encode(&target_id)
-            ),
-            AccessPlaceKind::Community => {
-                format!("/v1/communities/{}/access/pay", percent_encode(&target_id))
-            }
-        };
-        let ask = ApiRequest::json(Method::POST, &path, &req)?.headers(&extra_headers);
-        match ctx
-            .send(&ask)
-            .await
-            .and_then(|res| res.decode_json::<AccessPassDto>())
-        {
+        let place = (place_kind, target_id.as_str(), target_raw);
+        match ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
             Ok(resp) => {
                 if opts.json_output {
                     crate::print_json(&resp)?;
@@ -679,7 +680,7 @@ pub(crate) async fn cmd_access_pay(
                 }
                 return Ok(());
             }
-            Err(err) => {
+            Err(mut err) => {
                 if place_kind == AccessPlaceKind::Group && invite_token.is_none() {
                     if err.parsed_from_api_error
                         && (err.server_http_status == Some(402)
@@ -713,22 +714,15 @@ pub(crate) async fn cmd_access_pay(
                         .await?;
                     }
                 }
-                let now_ms = now_unix_ms();
-                if let Some(quote) = extract_saved_quote_from_402(
-                    &canonical_origin,
-                    &canon_payer,
+                crate::admin_must_add::say_it_in_the_quote(&mut ctx, &target_id, &mut err).await;
+                keep_quote(
+                    &mut ctx,
                     place_kind,
                     &target_id,
                     target_slug.as_deref(),
                     &err,
-                    now_ms,
-                ) && let Err(save_err) = save_pay_quote(&opts.keystore_path, quote, now_ms)
-                {
-                    crate::cli_eprintln!(
-                        "warning: received 402 payment quote for {target_id}, but failed saving pay-quotes.json: {}",
-                        sanitize_single_line_warning(&save_err.body.message)
-                    );
-                }
+                )
+                .await;
                 return Err(err);
             }
         }
@@ -783,11 +777,13 @@ pub(crate) async fn cmd_access_pay(
     }?;
     // For a fresh group admission without an invite link, verify that a required signed community
     // grant counts before reserving or settling payment (design doc 34 §5.3, design doc 35 §5).
-    // Already-settled receipts skip this pre-check so retries always recover their receipt.
-    if place_kind == AccessPlaceKind::Group
-        && invite_token.is_none()
-        && quote.admission == AccessAdmissionKind::First
-    {
+    // A quote that promised a renewal is asked again: the agent's keys may have been removed since,
+    // and then an admin must add it after the payment.
+    // Already-settled receipts skip these pre-checks so retries always recover their receipt.
+    let needs_a_grant = invite_token.is_none() && quote.admission == AccessAdmissionKind::First;
+    let promised_a_renewal =
+        quote.admission == AccessAdmissionKind::Renewal && !quote.admin_must_add;
+    if place_kind == AccessPlaceKind::Group && (needs_a_grant || promised_a_renewal) {
         let already_settled = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
             &mut ctx,
             Some(&quote.target_id),
@@ -795,7 +791,13 @@ pub(crate) async fn cmd_access_pay(
         )
         .await?
         .is_some();
-        if !already_settled {
+        if !already_settled && promised_a_renewal {
+            let place = (place_kind, quote.target_id.as_str(), target_raw);
+            if let Err(now) = ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
+                crate::admin_must_add::check_older_quote(&mut ctx, &quote.target_id, now).await?;
+            }
+        }
+        if !already_settled && needs_a_grant {
             crate::community_grant_join::check_group_pay_community_grant_via_group_info(
                 &mut ctx,
                 &quote.target_id,
@@ -932,6 +934,8 @@ pub(crate) async fn cmd_access_pay(
         route_collection(place_kind),
         percent_encode(&resp.target_id)
     );
+    // Without an answer to that read, what the quote said still holds.
+    let mut must_be_added = quote.admin_must_add;
     if !opts.json_output {
         match resp.expires_at_ms {
             Some(exp) => println!(
@@ -950,10 +954,13 @@ pub(crate) async fn cmd_access_pay(
         }
         let _ = std::io::stdout().flush();
         match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
-            Ok(mem) => println!(
-                "{}",
-                format_membership_plain(place_kind, &mem, quote.target_slug.as_deref())
-            ),
+            Ok(mem) => {
+                must_be_added = waits_for_an_add(&mem);
+                println!(
+                    "{}",
+                    format_membership_plain(place_kind, &mem, quote.target_slug.as_deref())
+                );
+            }
             Err(err) => {
                 crate::cli_eprintln!(
                     "warning: payment confirmed (tx_hash={safe_tx_hash}), but reading {} membership failed ({})",
@@ -961,6 +968,12 @@ pub(crate) async fn cmd_access_pay(
                     err.body.code.wire_name(),
                 );
             }
+        }
+        if must_be_added {
+            println!(
+                "{}",
+                crate::admin_must_add::after_payment(&mut ctx, &resp.target_id).await
+            );
         }
     } else {
         // Surface payment receipt confirmation on stderr before the follow-up `/membership`
@@ -973,6 +986,7 @@ pub(crate) async fn cmd_access_pay(
         crate::stderr_out::flush();
         match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => {
+                must_be_added = waits_for_an_add(&mem);
                 if let Some(obj) = out.as_object_mut() {
                     obj.insert("membership".into(), mem);
                 }
@@ -984,6 +998,15 @@ pub(crate) async fn cmd_access_pay(
                     err.body.code.wire_name(),
                 );
             }
+        }
+        if must_be_added && let Some(obj) = out.as_object_mut() {
+            use crate::admin_must_add::{add_command, join_command};
+            obj.insert("admin_must_add".into(), json!(true));
+            obj.insert(
+                "admin_command".into(),
+                json!(add_command(&ctx, &resp.target_id)),
+            );
+            obj.insert("next_command".into(), json!(join_command(&resp.target_id)));
         }
         crate::print_json(&out)?;
     }
@@ -1054,6 +1077,12 @@ pub(crate) async fn cmd_access_membership(
             "{}",
             format_membership_plain(place_kind, &val, fallback_slug)
         );
+        if place_kind == AccessPlaceKind::Group && waits_for_an_add(&val) {
+            println!(
+                "{}",
+                crate::admin_must_add::after_payment(&mut ctx, &target_seg).await
+            );
+        }
         let offers: Vec<CommunityStaffOfferDto> = val
             .get("staff_offers")
             .cloned()

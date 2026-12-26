@@ -1103,6 +1103,7 @@ async fn paid_join_validates_indexed_target_group_before_pay_and_releases_spend_
                 network: "eip155:8453".to_string(),
                 pay_to: "0x2222222222222222222222222222222222222222".to_string(),
                 admission: AccessAdmissionKind::First,
+                admin_must_add: false,
                 membership_rev: "0".to_string(),
                 rules_version: 0,
                 shown_at_ms: now,

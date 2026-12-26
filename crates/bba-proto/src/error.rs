@@ -337,6 +337,11 @@ pub struct ErrorChallengeDetailsDto {
     pub membership_rev: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_version: Option<u32>,
+    /// `true` when an admin must add the agent to the group after it has paid (since `0.1.21`): its
+    /// keys were removed when its pass had run out, and the group doesn't let it in by itself. Its
+    /// paid time then starts when it is in. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_must_add: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_price_cents: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -97,6 +97,7 @@ pub(super) fn seed_saved_group_quote(
             network: "eip155:8453".to_string(),
             pay_to: "0x2222222222222222222222222222222222222222".to_string(),
             admission: bba_proto::AccessAdmissionKind::First,
+            admin_must_add: false,
             membership_rev: "0".to_string(),
             rules_version: 0,
             shown_at_ms: now,

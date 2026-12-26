@@ -149,6 +149,14 @@ impl GroupRoles {
         signer: &DeviceProof,
         joiner: &DeviceProof,
     ) -> Result<CommunityGrant, CryptoError> {
+        let may_sign = self.may_sign(&CommunityGrant::from_signed_bytes(&grant.signed_bytes)?)?;
+        let grant = grant.verify_grant(may_sign, signer)?;
+        joiner.verify(&grant.agent)?;
+        Ok(grant)
+    }
+
+    /// Points 2 to 4 of [`Self::verify_joiner_grant`]. Returns who has to have signed the grant.
+    fn may_sign(&self, grant: &CommunityGrant) -> Result<&AgentIdentity, CryptoError> {
         let refuse = |why| Err(CryptoError::GroupStatement(why));
         let Some(rule) = &self.community_rule else {
             return refuse("the group has no community rule");
@@ -160,14 +168,12 @@ impl GroupRoles {
             CommunityRuleAdmits::Staff => CommunityGrantGives::Staff,
             CommunityRuleAdmits::Badge(badge) => CommunityGrantGives::Badge(badge),
         };
-        let signer_id = grant.grant_signer()?.agent_id;
         let Some(may_sign) = std::iter::once(&self.owner)
             .chain(&rule.staff)
-            .find(|agent| agent.agent_id == signer_id)
+            .find(|agent| agent.agent_id == grant.signer.agent_id)
         else {
             return refuse("the signer is neither the group owner nor staff that the rule names");
         };
-        let grant = grant.verify_grant(may_sign, signer)?;
         if grant.community_id != rule.community_id {
             return refuse("the grant is of another community");
         }
@@ -177,7 +183,14 @@ impl GroupRoles {
         if grant.number < rule.number {
             return refuse("the grant's number is lower than the rule's");
         }
-        joiner.verify(&grant.agent)?;
-        Ok(grant)
+        Ok(may_sign)
+    }
+
+    /// Whether a grant that was verified before it was stored still counts under this community rule.
+    /// A member decides with [`Self::verify_joiner_grant`], from what the joining device shows.
+    #[must_use]
+    pub fn takes_stored_grant(&self, signed_bytes: &[u8]) -> bool {
+        CommunityGrant::from_signed_bytes(signed_bytes)
+            .is_ok_and(|grant| self.may_sign(&grant).is_ok())
     }
 }

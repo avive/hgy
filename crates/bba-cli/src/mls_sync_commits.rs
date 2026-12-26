@@ -53,7 +53,7 @@ pub(crate) enum ExternalJoinOutcome {
 }
 
 /// `details.pending` of an agent that waits until an admin's device has added it.
-const ADMIN_ADD: &str = "admin_add";
+pub(crate) const ADMIN_ADD: &str = "admin_add";
 
 /// `true` when a join ended because the admin that let this agent in has not added it yet.
 pub(crate) fn waits_for_an_add(err: &CliError) -> bool {
@@ -455,6 +455,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 && (e.server_http_status == Some(402)
                     || e.body.code == ErrorCode::PaymentRequired) =>
         {
+            crate::admin_must_add::refuse_to_pay_and_join(ctx, channel_id, &e).await?;
             let statements_b64 = e
                 .body
                 .details

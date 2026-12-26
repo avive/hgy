@@ -123,7 +123,7 @@ impl MlsChatTarget {
         }
     }
 
-    fn channel_id(&self) -> &str {
+    pub(crate) fn channel_id(&self) -> &str {
         match self {
             Self::Dm { channel_id, .. } | Self::Channel { channel_id } => channel_id,
         }

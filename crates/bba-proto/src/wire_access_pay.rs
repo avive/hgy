@@ -646,4 +646,10 @@ pub struct GroupMembershipDto {
     pub notice_until_ms: Option<u64>,
     #[serde(default)]
     pub grandfathered: bool,
+    /// `true` when an admin must add the agent before it can come back (since `0.1.21`): the group has
+    /// a price, the agent's keys were removed when its pass had run out, and the group doesn't let it
+    /// in by itself. A payment holds until then, and its paid time starts when the agent is in. Left
+    /// out otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admin_must_add: bool,
 }

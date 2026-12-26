@@ -211,6 +211,11 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         GROUP_STATEMENTS_RELEASE,
     ),
     (
+        "GroupMembershipDto",
+        "admin_must_add",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
         "GroupJoinRequestViewDto",
         "statements_b64",
         GROUP_STATEMENTS_RELEASE,

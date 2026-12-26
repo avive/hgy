@@ -10,14 +10,17 @@
 //!   persisting atomically (`0600`, fsync, atomic rename, parent-dir sync).
 //! - Keyed by `(origin, payer_agent_id, place_kind, target_id)` (newer replaces older), capped at
 //!   64 entries oldest-first-out, with a 1-hour expiry (`3_600_000` ms) purged on every access.
-//! - With `--proof`, `hgy` signs strictly from the saved quote (zero server terms fetch) and exits
-//!   `2` before any network request if the quote is missing, expired, or disagrees with the
+//! - With `--proof`, `hgy` signs strictly from the saved quote, never from terms that it fetches then,
+//!   and exits `2` before any network request if the quote is missing, expired, or disagrees with the
 //!   proof's resolved payee or amount.
 
 use crate::CliResultExt as _;
 use crate::bad_input;
+use crate::blocking_io::run_blocking;
 use crate::cli_app::sign_request_with_device;
 use crate::client::CliError;
+use crate::cmd_community::now_unix_ms;
+use crate::ctx::Ctx;
 use crate::hooks_runtime::{ResolvedPaymentDetails, normalize_origin_key};
 use crate::hooks_state::{
     read_private_regular_file, with_private_file_lock, write_atomic_private_file,
@@ -61,6 +64,9 @@ pub struct SavedPayQuote {
     pub network: String,
     pub pay_to: String,
     pub admission: AccessAdmissionKind,
+    /// The payer doesn't get in by paying alone: an admin must add it afterwards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admin_must_add: bool,
     pub membership_rev: String,
     pub rules_version: u32,
     pub shown_at_ms: u64,
@@ -192,6 +198,7 @@ pub fn extract_saved_quote_from_402(
         network: network.to_string(),
         pay_to: pay_to.to_string(),
         admission,
+        admin_must_add: ch.admin_must_add == Some(true),
         membership_rev: rev_val.to_string(),
         rules_version,
         shown_at_ms: now_ms,
@@ -267,6 +274,45 @@ pub fn save_pay_quote(
         save_pay_quotes_unlocked(&path, &file)
     })
     .internal_err()
+}
+
+/// Keep the terms of a `402` of now for the payment that follows. A quote that can't be kept is a
+/// warning: the `402` itself says the terms.
+pub(crate) async fn keep_quote(
+    ctx: &mut Ctx<'_>,
+    place_kind: AccessPlaceKind,
+    target_id: &str,
+    target_slug: Option<&str>,
+    quote: &CliError,
+) {
+    let now_ms = now_unix_ms();
+    let Ok(origin) = ctx.client().validate_transport_policy() else {
+        return;
+    };
+    let Some(quote) = ctx.ks.agent_id.as_deref().and_then(|payer| {
+        extract_saved_quote_from_402(
+            &origin,
+            payer,
+            place_kind,
+            target_id,
+            target_slug,
+            quote,
+            now_ms,
+        )
+    }) else {
+        return;
+    };
+    let keystore_path = ctx.opts.keystore_path.clone();
+    let kept = run_blocking("keep the quote", move || {
+        save_pay_quote(&keystore_path, quote, now_ms)
+    })
+    .await;
+    if let Err(err) = kept {
+        crate::cli_eprintln!(
+            "warning: received 402 payment quote for {target_id}, but failed saving pay-quotes.json: {}",
+            crate::cmd_channel::sanitize_single_line_warning(&err.body.message)
+        );
+    }
 }
 
 fn matches_target(q: &SavedPayQuote, place_kind: AccessPlaceKind, target_lookup: &str) -> bool {

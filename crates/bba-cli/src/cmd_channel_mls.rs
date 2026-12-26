@@ -138,9 +138,10 @@ pub(crate) async fn cmd_channel_send(
         }
         None => None,
     };
-    run_mls_send(
+    let target = MlsChatTarget::Channel { channel_id };
+    let sent = run_mls_send(
         opts,
-        &MlsChatTarget::Channel { channel_id },
+        &target,
         &MlsSendArgs {
             body,
             reply_to,
@@ -159,7 +160,14 @@ pub(crate) async fn cmd_channel_send(
             idempotency_key,
         },
     )
-    .await
+    .await;
+    match sent {
+        Err(err) if err.body.code == ErrorCode::NotFound => {
+            let mut ctx = Ctx::open(opts)?;
+            Err(crate::admin_must_add::explained(&mut ctx, target.channel_id(), err).await)
+        }
+        done => done,
+    }
 }
 
 pub(crate) async fn cmd_channel_read(
@@ -328,7 +336,7 @@ pub(crate) async fn join_again_by_invite(
     let mut ctx = Ctx::open(opts)?;
     let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
     if !session.accept_open_invite(&mut ctx, channel_id).await? {
-        return Err(refused);
+        return Err(crate::admin_must_add::explained(&mut ctx, channel_id, refused).await);
     }
     session.sync_welcomes(&mut ctx, Some(channel_id)).await?;
     Ok(())
@@ -616,7 +624,15 @@ pub(crate) async fn cmd_channel_join(
     .await;
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
         Ok(v) => v,
-        Err(err) => {
+        Err(mut err) => {
+            // Only the wait for an admin: the other explanation names this command, which just failed.
+            let waits = crate::admin_must_add::explain_not_found(&mut ctx, &channel_id, &err)
+                .await
+                .filter(|waits| waits.body.code == ErrorCode::OperationPending);
+            let is_explained = waits.is_some();
+            if let Some(waits) = waits {
+                err = waits;
+            }
             if let Some((pass_resp, pr_hdr)) = settled_pass {
                 return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
                     &channel_id,
@@ -624,6 +640,9 @@ pub(crate) async fn cmd_channel_join(
                     pr_hdr,
                     &retry_without_proof,
                 )));
+            }
+            if is_explained {
+                return Err(err);
             }
             if invite_token.is_none()
                 && err.parsed_from_api_error
@@ -662,20 +681,15 @@ pub(crate) async fn cmd_channel_join(
                     .await?;
                 }
             }
-            if let Some(payer_id) = canon_payer.as_deref() {
-                let now_ms = crate::cmd_community::now_unix_ms();
-                if let Some(quote) = crate::pay_quotes::extract_saved_quote_from_402(
-                    &canonical_origin,
-                    payer_id,
-                    AccessPlaceKind::Group,
-                    &channel_id,
-                    None,
-                    &err,
-                    now_ms,
-                ) {
-                    let _ = crate::pay_quotes::save_pay_quote(&opts.keystore_path, quote, now_ms);
-                }
-            }
+            crate::admin_must_add::say_it_in_the_quote(&mut ctx, &channel_id, &mut err).await;
+            crate::pay_quotes::keep_quote(
+                &mut ctx,
+                AccessPlaceKind::Group,
+                &channel_id,
+                None,
+                &err,
+            )
+            .await;
             return Err(err);
         }
     };
@@ -1079,7 +1093,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         let (_g, mut rep) = if skip_unread {
             let mut skip_breaker =
                 crate::mls_doc_rewrap::HookPassBreaker::unbounded_allow_capture_overflow();
-            let (g, mut r) = session
+            let caught_up = session
                 .ensure_channel_group_with_policy(
                     &mut ctx,
                     chn,
@@ -1089,8 +1103,14 @@ pub(crate) async fn cmd_channel_sync_mls(
                     CommitCatchUpMode::MergeAllSkipUnread,
                     Some(&mut skip_breaker),
                 )
-                .await
-                .map_err(|e| skip_breaker.attach_skipped_capture_hint(e))?;
+                .await;
+            let (g, mut r) = match caught_up {
+                Ok(caught_up) => caught_up,
+                Err(err) => {
+                    let err = crate::admin_must_add::explained(&mut ctx, chn, err).await;
+                    return Err(skip_breaker.attach_skipped_capture_hint(err));
+                }
+            };
             r.skipped_capture_docs = skip_breaker
                 .skipped_capture_docs
                 .into_iter()
@@ -1098,7 +1118,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                 .collect();
             (g, r)
         } else {
-            session
+            let caught_up = session
                 .ensure_channel_group_with_policy(
                     &mut ctx,
                     chn,
@@ -1108,7 +1128,13 @@ pub(crate) async fn cmd_channel_sync_mls(
                     catch_up_mode,
                     None,
                 )
-                .await?
+                .await;
+            match caught_up {
+                Ok(caught_up) => caught_up,
+                Err(err) => {
+                    return Err(crate::admin_must_add::explained(&mut ctx, chn, err).await);
+                }
+            }
         };
         // Bundle-managed devices defer automatic cached Living Doc publishing during `sync-mls`
         // so prior-epoch cached snapshots stay preserved until explicit gated writes confirm an
@@ -1272,6 +1298,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     }
                 }
                 Err(err) => {
+                    let err = crate::admin_must_add::explained(&mut ctx, &chn, err).await;
                     crate::cli_eprintln!(
                         "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `hgy group sync-mls {chn}`)",
                         err.body.code.wire_name(),
