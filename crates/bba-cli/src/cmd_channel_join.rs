@@ -712,7 +712,7 @@ pub(crate) async fn submit_stream_join_request(
 }
 
 /// The server doesn't say whether the group or only the link is unknown to it.
-fn link_not_found(mut err: CliError, group_id: &str) -> CliError {
+pub(crate) fn link_not_found(mut err: CliError, group_id: &str) -> CliError {
     err.body.message = format!(
         "This invite link for `{}` is wrong or has ended.",
         crate::text_fence::plain_typed_id(IdKind::Channel, group_id)

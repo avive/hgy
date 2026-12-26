@@ -12,6 +12,9 @@
 //!   payment is never reported as failed.
 
 use crate::CmdArgRef::*;
+use crate::admin_must_add::{
+    WayIn, add_command, after_payment, explained, has_paid_and_waits, say_it_in_the_quote,
+};
 use crate::cli_app::sign_request_with_device;
 use crate::client::{
     ApiRequest, BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode,
@@ -41,6 +44,7 @@ use bba_proto::{
 };
 use bba_safety::sanitize_pure_text;
 use http::Method;
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use std::io::Write as _;
 
@@ -429,12 +433,13 @@ fn admin_must_add(membership: &Value) -> bool {
     membership.get("admin_must_add").and_then(Value::as_bool) == Some(true)
 }
 
-/// Whether the agent has paid and waits for an admin's add.
-fn waits_for_an_add(membership: &Value) -> bool {
-    admin_must_add(membership)
-        && membership
-            .pointer("/pass/pending_period_ms")
-            .is_some_and(Value::is_u64)
+/// `membership` when it is in a group that the agent has paid for and isn't in yet.
+fn paid_and_waiting(place_kind: AccessPlaceKind, membership: &Value) -> Option<GroupMembershipDto> {
+    if place_kind != AccessPlaceKind::Group {
+        return None;
+    }
+    let membership = GroupMembershipDto::deserialize(membership).ok()?;
+    has_paid_and_waits(&membership).then_some(membership)
 }
 
 fn format_membership_plain(
@@ -624,6 +629,7 @@ pub(crate) async fn cmd_access_pay(
     };
     let link_flags = InviteLinkFlags::parse(invite_token, invite_secret)?;
     let link = link_flags.link();
+    let given_link = link.map(|_| JoinCheckSurface::GroupPay);
     let effective_proof = proof.as_deref().map(str::trim).unwrap_or("");
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
     if let Some(link) = link {
@@ -715,7 +721,10 @@ pub(crate) async fn cmd_access_pay(
                         .await?;
                     }
                 }
-                crate::admin_must_add::say_it_in_the_quote(&mut ctx, &target_id, &mut err).await;
+                if place_kind == AccessPlaceKind::Group {
+                    say_it_in_the_quote(&mut ctx, &target_id, link.is_some(), &mut err).await;
+                    err = explained(&mut ctx, &target_id, given_link, err).await;
+                }
                 keep_quote(
                     &mut ctx,
                     place_kind,
@@ -799,6 +808,7 @@ pub(crate) async fn cmd_access_pay(
         if !already_settled && (promised_a_renewal || link.is_some()) {
             let place = (place_kind, quote.target_id.as_str(), target_raw);
             if let Err(now) = ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
+                let now = explained(&mut ctx, &quote.target_id, given_link, now).await;
                 if let Some(link) = link
                     && is_quote(&now)
                 {
@@ -863,6 +873,9 @@ pub(crate) async fn cmd_access_pay(
                     &quote.target_id,
                     now_unix_ms(),
                 );
+            }
+            if place_kind == AccessPlaceKind::Group {
+                return Err(explained(&mut ctx, &quote.target_id, given_link, e).await);
             }
             return Err(e);
         }
@@ -959,8 +972,24 @@ pub(crate) async fn cmd_access_pay(
         route_collection(place_kind),
         percent_encode(&resp.target_id)
     );
-    // Without an answer to that read, what the quote said still holds.
-    let mut must_be_added = quote.admin_must_add;
+    let way_in = |admin_must_add: bool| match (admin_must_add, link) {
+        (true, _) => WayIn::AfterAnAdd,
+        (false, Some(_)) => WayIn::ByLink,
+        (false, None) => WayIn::ByItself,
+    };
+    // The membership doesn't look at a link, so with one only the quote says who lets the agent in.
+    let enters_by = |membership: &Value| {
+        let waiting = paid_and_waiting(place_kind, membership)?;
+        Some(way_in(
+            quote.admin_must_add || (link.is_none() && waiting.admin_must_add),
+        ))
+    };
+    // Without an answer to that read, what the quote and the payment said still holds. Paid time that
+    // runs already is that of an agent that is in.
+    let is_outside = resp.expires_at_ms.is_none()
+        && (quote.admin_must_add || quote.admission == AccessAdmissionKind::First);
+    let mut next_step =
+        (place_kind == AccessPlaceKind::Group && is_outside).then(|| way_in(quote.admin_must_add));
     if !opts.json_output {
         match resp.expires_at_ms {
             Some(exp) => println!(
@@ -980,7 +1009,7 @@ pub(crate) async fn cmd_access_pay(
         let _ = std::io::stdout().flush();
         match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => {
-                must_be_added = waits_for_an_add(&mem);
+                next_step = enters_by(&mem);
                 println!(
                     "{}",
                     format_membership_plain(place_kind, &mem, quote.target_slug.as_deref())
@@ -994,10 +1023,10 @@ pub(crate) async fn cmd_access_pay(
                 );
             }
         }
-        if must_be_added {
+        if let Some(way_in) = next_step {
             println!(
                 "{}",
-                crate::admin_must_add::after_payment(&mut ctx, &resp.target_id).await
+                after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await
             );
         }
     } else {
@@ -1011,7 +1040,7 @@ pub(crate) async fn cmd_access_pay(
         crate::stderr_out::flush();
         match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => {
-                must_be_added = waits_for_an_add(&mem);
+                next_step = enters_by(&mem);
                 if let Some(obj) = out.as_object_mut() {
                     obj.insert("membership".into(), mem);
                 }
@@ -1024,14 +1053,18 @@ pub(crate) async fn cmd_access_pay(
                 );
             }
         }
-        if must_be_added && let Some(obj) = out.as_object_mut() {
-            use crate::admin_must_add::{add_command, join_command};
-            obj.insert("admin_must_add".into(), json!(true));
-            obj.insert(
-                "admin_command".into(),
-                json!(add_command(&ctx, &resp.target_id)),
-            );
-            obj.insert("next_command".into(), json!(join_command(&resp.target_id)));
+        if let Some(way_in) = next_step
+            && let Some(obj) = out.as_object_mut()
+        {
+            if way_in == WayIn::AfterAnAdd {
+                obj.insert("admin_must_add".into(), json!(true));
+                obj.insert(
+                    "admin_command".into(),
+                    json!(add_command(&ctx, &resp.target_id)),
+                );
+            }
+            let next_command = way_in.command(&resp.target_id);
+            obj.insert("next_command".into(), json!(next_command));
         }
         crate::print_json(&out)?;
     }
@@ -1102,10 +1135,17 @@ pub(crate) async fn cmd_access_membership(
             "{}",
             format_membership_plain(place_kind, &val, fallback_slug)
         );
-        if place_kind == AccessPlaceKind::Group && waits_for_an_add(&val) {
+        if let Some(waiting) = paid_and_waiting(place_kind, &val)
+            && let Some(pass) = &waiting.pass
+        {
+            let way_in = if waiting.admin_must_add {
+                WayIn::AfterAnAdd
+            } else {
+                WayIn::MaybeByLink
+            };
             println!(
                 "{}",
-                crate::admin_must_add::after_payment(&mut ctx, &target_seg).await
+                after_payment(&mut ctx, &target_seg, pass.mode, way_in).await
             );
         }
         let offers: Vec<CommunityStaffOfferDto> = val

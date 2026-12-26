@@ -6,7 +6,9 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _, percent_encode};
-use crate::cmd_channel_join::{validate_channel_invite_secret, validate_channel_invite_token};
+use crate::cmd_channel_join::{
+    link_not_found, validate_channel_invite_secret, validate_channel_invite_token,
+};
 use crate::community_grant_join::{JoinCheckSurface, verify_card_statements};
 use crate::ctx::Ctx;
 use crate::group_link::{derive_link_key, join_rule_names_link, joining_device, sign_link_join};
@@ -135,6 +137,18 @@ fn secret_is_missing(surface: JoinCheckSurface) -> CliError {
     .with_hint("a link that only opens a join request has no secret: leave out `--invite-token` after your join request")
 }
 
+/// [`link_not_found`] at a join or a payment: `err` is hg's "group not found".
+pub(crate) fn link_does_not_work(
+    err: CliError,
+    channel_id: &str,
+    surface: JoinCheckSurface,
+) -> CliError {
+    let mut err = link_not_found(err, channel_id);
+    let end = surface.stop().what_did_not_happen();
+    err.body.message = format!("{} {end}", err.body.message);
+    err.with_hint("Ask the one who gave you the link for a new one.")
+}
+
 const RENEW_WITHOUT_THE_LINK: &str = "You are a member already and need no link to renew. Run the same command without `--invite-token` and `--invite-secret`.";
 
 /// Check the link of a payment against the statements in `quote`, the `402` of now, before any money
@@ -203,7 +217,10 @@ async fn only_the_link_lets_it_in(ctx: &mut Ctx<'_>, channel_id: &str) -> Result
     Ok(membership(ctx, channel_id).await?.admin_must_add)
 }
 
-async fn membership(ctx: &mut Ctx<'_>, channel_id: &str) -> Result<GroupMembershipDto, CliError> {
+pub(crate) async fn membership(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+) -> Result<GroupMembershipDto, CliError> {
     let path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
     ctx.get_json(&path).await
 }

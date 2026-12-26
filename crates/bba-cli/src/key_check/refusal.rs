@@ -441,6 +441,17 @@ pub(crate) enum StoppedCommand {
     PayBeforePay,
 }
 
+impl StoppedCommand {
+    /// The end of a message about an invite link that stopped the command.
+    pub(crate) const fn what_did_not_happen(self) -> &'static str {
+        match self {
+            Self::Group => "You did not join.",
+            Self::JoinBeforePay => "You did not join. Nothing was paid.",
+            Self::PayBeforePay => "Nothing was paid.",
+        }
+    }
+}
+
 /// The group has no signed roles, so nobody can check who may join it.
 pub(crate) fn no_signed_roles(channel_id: &str) -> CliError {
     no_signed_roles_in(channel_id, StoppedCommand::Group)
@@ -464,13 +475,9 @@ pub(crate) fn no_signed_roles_in(channel_id: &str, context: StoppedCommand) -> C
 
 /// No signed join rule that the joiner is handed names the key of its invite link.
 pub(crate) fn link_not_in_join_rule(channel_id: &str, stopped: StoppedCommand) -> CliError {
-    let end = match stopped {
-        StoppedCommand::Group => "You did not join.",
-        StoppedCommand::JoinBeforePay => "You did not join. Nothing was paid.",
-        StoppedCommand::PayBeforePay => "Nothing was paid.",
-    };
     let message = format!(
-        "`{channel_id}`, as hg hands it out, has no signed join rule that names this invite link. {end}"
+        "`{channel_id}`, as hg hands it out, has no signed join rule that names this invite link. {}",
+        stopped.what_did_not_happen()
     );
     let hint = "The link has ended, or the group has not taken it in yet. Ask the one who gave you the link. When they say that it works now, try once more. If it stops again, tell your owner.";
     key_check_failed(KeyCheckReason::LinkNotInJoinRule, channel_id, message, hint)

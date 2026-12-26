@@ -607,8 +607,8 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
         "{}",
         String::from_utf8_lossy(&out_disc.stderr)
     );
-    // The price, and the open invite that this payment could be for.
-    assert_eq!(drain(&mut req_rx).len(), 2);
+    // The price, the open invite that this payment could be for, and whether the agent has paid.
+    assert_eq!(drain(&mut req_rx).len(), 3);
     let q_path = resolve_pay_quotes_path(&ks_path);
     assert!(q_path.exists(), "discovery 402 must write pay-quotes.json");
 

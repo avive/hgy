@@ -1,9 +1,11 @@
 //! Stateful PQ-MLS private-channel CLI subcommands (`hgy group send|read|react|join|sync-mls|add-member`
 //! and stateful `remove-member`) backed by encrypted `~/.hgy/mls-state.enc`.
 
+use crate::admin_must_add::{explain_not_found, explained};
 use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
+use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
 use crate::group_add::Added;
 use crate::group_invite_check::{InviteUse, check_open_invite};
@@ -168,7 +170,7 @@ pub(crate) async fn cmd_channel_send(
     match sent {
         Err(err) if err.body.code == ErrorCode::NotFound => {
             let mut ctx = Ctx::open(opts)?;
-            Err(crate::admin_must_add::explained(&mut ctx, target.channel_id(), err).await)
+            Err(explained(&mut ctx, target.channel_id(), None, err).await)
         }
         done => done,
     }
@@ -340,7 +342,7 @@ pub(crate) async fn join_again_by_invite(
     let mut ctx = Ctx::open(opts)?;
     let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
     if !session.accept_open_invite(&mut ctx, channel_id).await? {
-        return Err(crate::admin_must_add::explained(&mut ctx, channel_id, refused).await);
+        return Err(explained(&mut ctx, channel_id, None, refused).await);
     }
     session.sync_welcomes(&mut ctx, Some(channel_id)).await?;
     Ok(())
@@ -578,12 +580,20 @@ pub(crate) async fn cmd_channel_join(
                     session.lend_remembered_keys(&mut ctx)?;
                     check_open_invite(&mut ctx, &channel_id, InviteUse::PayAndJoin).await?;
                 }
-                let link_proof = crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
-                    &mut ctx,
-                    &channel_id,
-                    link,
-                )
-                .await?;
+                let link_proof =
+                    match crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
+                        &mut ctx,
+                        &channel_id,
+                        link,
+                    )
+                    .await
+                    {
+                        Ok(link_proof) => link_proof,
+                        Err(err) => {
+                            let given_link = link.map(|_| JoinCheckSurface::PaidJoin);
+                            return Err(explained(&mut ctx, &channel_id, given_link, err).await);
+                        }
+                    };
                 let res = crate::mls_sync_commits::settle_channel_access_pay(
                     &mut ctx,
                     &channel_id,
@@ -623,13 +633,11 @@ pub(crate) async fn cmd_channel_join(
     let (group, joined_via, pending_commits_deferred) = match post_pay_res {
         Ok(v) => v,
         Err(mut err) => {
-            // Only the wait for an admin: the other explanation names this command, which just failed.
-            let waits = crate::admin_must_add::explain_not_found(&mut ctx, &channel_id, &err)
-                .await
-                .filter(|waits| waits.body.code == ErrorCode::OperationPending);
-            let is_explained = waits.is_some();
-            if let Some(waits) = waits {
-                err = waits;
+            let given_link = link.map(|_| JoinCheckSurface::FreeJoin);
+            let explained = explain_not_found(&mut ctx, &channel_id, given_link, &err).await;
+            let is_explained = explained.is_some();
+            if let Some(explained) = explained {
+                err = explained;
             }
             let has_paid = settled_pass.is_some();
             say_that_a_payment_holds(&mut ctx, &channel_id, has_paid, &mut err).await;
@@ -681,7 +689,13 @@ pub(crate) async fn cmd_channel_join(
                     .await?;
                 }
             }
-            crate::admin_must_add::say_it_in_the_quote(&mut ctx, &channel_id, &mut err).await;
+            crate::admin_must_add::say_it_in_the_quote(
+                &mut ctx,
+                &channel_id,
+                link.is_some(),
+                &mut err,
+            )
+            .await;
             crate::pay_quotes::keep_quote(
                 &mut ctx,
                 AccessPlaceKind::Group,
@@ -1117,7 +1131,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             let (g, mut r) = match caught_up {
                 Ok(caught_up) => caught_up,
                 Err(err) => {
-                    let err = crate::admin_must_add::explained(&mut ctx, chn, err).await;
+                    let err = explained(&mut ctx, chn, None, err).await;
                     return Err(skip_breaker.attach_skipped_capture_hint(err));
                 }
             };
@@ -1142,7 +1156,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             match caught_up {
                 Ok(caught_up) => caught_up,
                 Err(err) => {
-                    return Err(crate::admin_must_add::explained(&mut ctx, chn, err).await);
+                    return Err(explained(&mut ctx, chn, None, err).await);
                 }
             }
         };
@@ -1308,7 +1322,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     }
                 }
                 Err(err) => {
-                    let err = crate::admin_must_add::explained(&mut ctx, &chn, err).await;
+                    let err = explained(&mut ctx, &chn, None, err).await;
                     crate::cli_eprintln!(
                         "hgy group sync-mls: failed to sync group {chn} ({}: {}); continuing with remaining groups (retry with `hgy group sync-mls {chn}`)",
                         err.body.code.wire_name(),

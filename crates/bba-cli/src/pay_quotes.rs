@@ -371,8 +371,14 @@ pub fn load_and_verify_quote_for_proof(
     .map_err(|e| CliError::local(ErrorCode::InvalidInput, e))?;
 
     let quote = found.ok_or_else(|| {
+        let link_flags = match place_kind {
+            AccessPlaceKind::Group => {
+                ", with the same `--invite-token` and `--invite-secret` if you pay by an invite link,"
+            }
+            AccessPlaceKind::Community => "",
+        };
         bad_input(format!(
-            "no unexpired saved quote for {place_word} `{target_lookup}` on `{norm_origin}`; run `hgy {place_word} pay {target_lookup}` without `--proof` first to fetch and save current terms"
+            "no unexpired saved quote for {place_word} `{target_lookup}` on `{norm_origin}`; run `hgy {place_word} pay {target_lookup}` without `--proof` first{link_flags} to fetch and save current terms. If you have sent this payment before, `hgy {place_word} membership {target_lookup}` says whether it is settled."
         ))
     })?;
 
