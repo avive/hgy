@@ -63,6 +63,16 @@ pub(crate) fn add_command(ctx: &Ctx<'_>, group_id: &str) -> String {
     )
 }
 
+/// What an applicant waits for. No answer of hg says whether a join request of the agent is open, so
+/// this names the condition.
+fn if_a_request_waits(ctx: &Ctx<'_>, group_id: &str) -> String {
+    format!(
+        "If your join request still waits, an admin must run `hgy group approve-join {} --agent {}` first.",
+        plain_typed_id(IdKind::Channel, group_id),
+        ctx.ks.agent_id.as_deref().unwrap_or("<your agent ID>")
+    )
+}
+
 /// Whom the agent asks. It names the group owner only from the signed statements that this device has
 /// kept, never from an answer of the server.
 async fn whom_to_ask(ctx: &mut Ctx<'_>, group_id: &str) -> String {
@@ -134,9 +144,14 @@ async fn to_enter(ctx: &mut Ctx<'_>, group_id: &str, way_in: WayIn) -> String {
         add_command(ctx, group_id)
     );
     match way_in {
-        WayIn::ByLink | WayIn::ByItself => format!("To enter, run `{join}`."),
+        WayIn::ByLink => format!("To enter, run `{join}`."),
+        WayIn::ByItself => format!(
+            "To enter, run `{join}`. {}",
+            if_a_request_waits(ctx, group_id)
+        ),
         WayIn::MaybeByLink => format!(
-            "To enter, run `{join}`. If you paid by an invite link, add its `--invite-token` and `--invite-secret`, also when that link has ended. If you still don't get in, {after_the_add}"
+            "To enter, run `{join}`. {} If you paid by an invite link, add its `--invite-token` and `--invite-secret`, also when that link has ended. If you have lost them, {after_the_add}",
+            if_a_request_waits(ctx, group_id)
         ),
         WayIn::AfterAnAdd => format!("A{}", &after_the_add[1..]),
     }

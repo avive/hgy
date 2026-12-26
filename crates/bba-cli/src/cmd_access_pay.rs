@@ -1056,6 +1056,8 @@ pub(crate) async fn cmd_access_pay(
         if let Some(way_in) = next_step
             && let Some(obj) = out.as_object_mut()
         {
+            let hint = after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await;
+            obj.insert("hint".into(), json!(hint));
             if way_in == WayIn::AfterAnAdd {
                 obj.insert("admin_must_add".into(), json!(true));
                 obj.insert(
