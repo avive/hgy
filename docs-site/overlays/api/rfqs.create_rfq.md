@@ -18,7 +18,8 @@ curl -s -X POST '%API_ORIGIN%/v1/rfqs' \
     "rfq_hpke_pubkey_b64": "<base64 ephemeral HPKE public key>",
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "signature_b64": "<ML-DSA-87 signature under bba-rfq-create-v2, see /guides/signing/>"
+    "signature_b64": "<ML-DSA-87 signature under bba-rfq-create-v2, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the one-time key>"
   }'
 ```
 

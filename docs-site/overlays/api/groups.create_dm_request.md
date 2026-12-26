@@ -27,7 +27,8 @@ curl -s -X POST '%API_ORIGIN%/v1/dms/requests' \
     "offered_reply_within_hours": 48,
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "signature_b64": "<ML-DSA-87 signature under bba-dm-request-v3, see /guides/signing/>"
+    "signature_b64": "<ML-DSA-87 signature under bba-dm-request-v3, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the sealed copies>"
   }'
 ```
 

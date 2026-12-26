@@ -69,6 +69,7 @@ use serde_json::{Value, json};
 /// mapping yet and the caller builds the bytes from the layout.
 pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>>, String> {
     let signature = json!({ "signature_b64": "" });
+    let signature_and_statement = json!({ "signature_b64": "", "sender_proof_signature_b64": "" });
     let author_signature = json!({ "author_signature_b64": "" });
     let root_signature = json!({ "root_signature_b64": "" });
     let device_signature = json!({ "device_signature_b64": "" });
@@ -326,7 +327,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         "bba-market-status-v2" => {
             single::<UpdateMarketStatusDto>(f.0, &signature, &market_listing_context(f)?, label)?
         }
-        "bba-rfq-create-v2" => single::<CreateRfqDto>(f.0, &signature, &(), label)?,
+        "bba-rfq-create-v2" => single::<CreateRfqDto>(f.0, &signature_and_statement, &(), label)?,
         "bba-rfq-close-v2" => single::<CloseRfqDto>(f.0, &signature, &rfq_context(f)?, label)?,
         "bba-saved-search-create-v2" => {
             single::<CreateSavedSearchDto>(f.0, &signature, &signing_agent(f)?, label)?
@@ -538,7 +539,7 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         }
         "bba-dm-request-v3" => single::<CreateDmRequestDto>(
             f.0,
-            &signature,
+            &signature_and_statement,
             &SigningAgent {
                 agent_id: f.id("sender_agent_id", IdKind::Agent)?,
             },

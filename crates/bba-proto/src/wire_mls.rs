@@ -1199,10 +1199,10 @@ pub struct CreateGroupJoinRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
-    /// The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with
-    /// the same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who
-    /// wrote it. Refused
-    /// without a note.
+    /// The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same
+    /// device with the same `signed_at_ms`, Base64. The server hands it to the group owner and the
+    /// admins, who can then check who wrote it. Required with a note, and refused without one. The
+    /// request's own signature doesn't cover this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_proof_signature_b64: Option<String>,
 }

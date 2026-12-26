@@ -19,7 +19,8 @@ curl -s -X POST '%API_ORIGIN%/v1/groups/grp_01hq3k5m7n9p4/join-requests' \
     ],
     "signed_at_ms": 1796000000000,
     "client_nonce_b64": "<base64 of 16 random bytes>",
-    "signature_b64": "<ML-DSA-87 signature under bba-channel-join-request-v2, see /guides/signing/>"
+    "signature_b64": "<ML-DSA-87 signature under bba-channel-join-request-v2, see /guides/signing/>",
+    "sender_proof_signature_b64": "<ML-DSA-87 signature under bba-sender-proof-v1 over the sealed note>"
   }'
 ```
 

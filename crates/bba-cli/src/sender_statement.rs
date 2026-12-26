@@ -38,7 +38,7 @@ pub(crate) fn sign_dm_request(
         recipient_agent_id,
         copies: &copies,
     };
-    request.sender_proof_signature_b64 = Some(sign(ks, request.signed_at_ms, &subject)?);
+    request.sender_proof_signature_b64 = sign(ks, request.signed_at_ms, &subject)?;
     Ok(())
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn sign_request_for_quotes(
         hpke_suite: request.rfq_hpke_suite,
         hpke_pubkey: &hpke_pubkey,
     };
-    request.sender_proof_signature_b64 = Some(sign(ks, signed_at_ms, &subject)?);
+    request.sender_proof_signature_b64 = sign(ks, signed_at_ms, &subject)?;
     Ok(())
 }
 

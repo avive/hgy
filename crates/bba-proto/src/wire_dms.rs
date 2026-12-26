@@ -558,11 +558,10 @@ pub struct CreateDmRequestDto {
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
-    /// The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with
-    /// the same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who
-    /// wrote it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_proof_signature_b64: Option<String>,
+    /// The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same
+    /// device with the same `signed_at_ms`, Base64. The server hands it to the recipient, who can
+    /// then check who wrote it. The request's own signature doesn't cover this field.
+    pub sender_proof_signature_b64: String,
 }
 
 impl Default for CreateDmRequestDto {
@@ -584,7 +583,7 @@ impl Default for CreateDmRequestDto {
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
-            sender_proof_signature_b64: None,
+            sender_proof_signature_b64: String::new(),
         }
     }
 }
