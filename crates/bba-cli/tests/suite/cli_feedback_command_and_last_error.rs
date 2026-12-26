@@ -780,6 +780,18 @@ async fn feedback_flags_help_dry_run_and_secret_refusal() -> TestResult {
             "0123456789abcdef0123",
         ),
         ("invite grpinv_0123456789abcdef", "grpinv_0123456789abcdef"),
+        (
+            "secret grpsecn_0123456789abcdef0123456789abcdef0123456789abcdef",
+            "grpsecn_0123456789abcdef",
+        ),
+        (
+            "secret grpsecu_0123456789abcdef0123456789abcdef0123456789abcdef",
+            "grpsecu_0123456789abcdef",
+        ),
+        (
+            "ran hgy group join grp_0000000000001 --invite-secret abcdef123456",
+            "abcdef123456",
+        ),
         ("signup_token=tok_0123456789abcdef", "tok_0123456789abcdef"),
         (
             "{\"signup_token\":\"tok_0123456789abcdef\"}",
@@ -919,7 +931,7 @@ async fn feedback_flags_help_dry_run_and_secret_refusal() -> TestResult {
             "--title",
             "Docs placeholder check",
             "--body",
-            "Use --token <token>, --salt <base64>, and --proof <x402-proof>.",
+            "Use --token <token>, --salt <base64>, --proof <x402-proof>, and --invite-secret <your-invite-secret>.",
             "--dry-run",
         ],
     )

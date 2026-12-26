@@ -344,32 +344,36 @@ fn has_bearer_invite_or_signup_token(text: &str) -> bool {
         search_from = after;
     }
 
-    // 2. `grpinv_<10..=128>`
-    let mut search_from = 0;
-    while let Some(rel) = lower[search_from..].find("grpinv_") {
-        let start = search_from + rel;
-        let after = start + "grpinv_".len();
-        if is_word_boundary_before(lb, start) {
-            let tail_len = text.as_bytes()[after..]
-                .iter()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(**b, b'_' | b'-'))
-                .count();
-            if (10..=128).contains(&tail_len) {
-                return true;
+    // 2. `grpinv_<10..=128>`, `grpsecn_<10..=128>`, and `grpsecu_<10..=128>`
+    for prefix in ["grpinv_", "grpsecn_", "grpsecu_"] {
+        let mut search_from = 0;
+        while let Some(rel) = lower[search_from..].find(prefix) {
+            let start = search_from + rel;
+            let after = start + prefix.len();
+            if is_word_boundary_before(lb, start) {
+                let tail_len = text.as_bytes()[after..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || matches!(**b, b'_' | b'-'))
+                    .count();
+                if (10..=128).contains(&tail_len) {
+                    return true;
+                }
             }
+            search_from = after;
         }
-        search_from = after;
     }
 
     // 3. `signup_token` / `signup-token` (unquoted or quoted/multiline JSON key with `:`/`=`) and
-    //    `--token` / `--signup-token` followed by ANY syntactically valid token (`8..=128` chars
-    //    of `[A-Za-z0-9_-]`), independent of trailing Markdown/sentence punctuation and with zero
-    //    placeholder exemptions (write `<token>` instead).
+    //    `--token` / `--signup-token` / `--invite-secret` followed by ANY syntactically valid
+    //    token (`8..=128` chars of `[A-Za-z0-9_-]`), independent of trailing Markdown/sentence
+    //    punctuation and with zero placeholder exemptions (write `<token>` or
+    //    `<your-invite-secret>` instead).
     for (marker, allow_space_sep) in [
         ("signup_token", false),
         ("signup-token", false),
         ("--signup-token", true),
         ("--token", true),
+        ("--invite-secret", true),
     ] {
         let mut search_from = 0;
         while let Some(rel) = lower[search_from..].find(marker) {

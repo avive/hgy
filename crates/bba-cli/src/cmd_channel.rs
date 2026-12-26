@@ -72,6 +72,9 @@ const DUPLICATE_GROUP_ID_ERR: &str =
     "group ID specified more than once; pass either <grp_id> or --group <grp_id>, not both";
 
 fn format_unexpected_arg_preview(raw: &str) -> String {
+    if let Some(redacted) = crate::cli_app::redact_cli_arg_if_sensitive(raw) {
+        return redacted.to_string();
+    }
     let mut out = String::new();
     let mut truncated = false;
     for (chars_kept, ch) in raw.chars().enumerate() {

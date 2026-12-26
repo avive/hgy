@@ -22,7 +22,8 @@ use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json};
 use bba_crypto::{
     CHANNEL_JOIN_NOTE_HPKE_INFO, GroupTargetContext, HpkePrivateKey, HpkePublicKey,
-    JoinRequestContext, PqHpkeBox, channel_join_note_aead_aad,
+    JoinRequestContext, ParsedGroupInviteSecret, PqHpkeBox, channel_join_note_aead_aad,
+    is_group_invite_secret_prefix, parse_group_invite_secret,
 };
 use bba_proto::{
     CreateGroupJoinRequestDto, DecodedMlsPayloadOutcome, DecodedSealedOpeningOrNote,
@@ -65,8 +66,14 @@ fn build_join_request_pre_send_fields(
 }
 
 /// Strictly shape-check and DLP-screen a channel invite link bearer token (`grpinv_<alnum/_/-`).
+/// Never echoes the supplied value in any error message.
 pub(crate) fn validate_channel_invite_token(raw: &str) -> Result<String, CliError> {
     let trimmed = raw.trim();
+    if is_group_invite_secret_prefix(trimmed) {
+        return Err(bad_input(
+            "expected an invite token (`grpinv_...`), got an invite secret (`grpsecn_...` or `grpsecu_...`); pass the token with `--invite-token` and the secret with `--invite-secret`",
+        ));
+    }
     scan_outbound_dlp(trimmed)?;
     let Some(suffix) = trimmed.strip_prefix("grpinv_") else {
         return Err(bad_input(
@@ -84,6 +91,21 @@ pub(crate) fn validate_channel_invite_token(raw: &str) -> Result<String, CliErro
         ));
     }
     Ok(trimmed.to_string())
+}
+
+/// Strictly parse and validate a group invite link secret (`grpsecn_...` or `grpsecu_...`) before
+/// any keystore load or network request. The raw CLI string is held in [`Zeroizing`] and dropped
+/// immediately on return; errors never echo the typed value.
+pub(crate) fn validate_channel_invite_secret(
+    raw: Zeroizing<String>,
+) -> Result<ParsedGroupInviteSecret, CliError> {
+    parse_group_invite_secret(raw.as_str()).map_err(|err| bad_input(err.to_string()))
+}
+
+/// Local refusal while the server-side invite-secret path is not yet connected. Prevents `join`
+/// and `pay` from silently proceeding with `--invite-token` alone when `--invite-secret` is given.
+pub(crate) fn refuse_invite_secret_not_yet_enabled() -> CliError {
+    bad_input("this version of hgy cannot use --invite-secret yet; nothing was sent")
 }
 
 pub(crate) async fn cmd_channel_join_request(

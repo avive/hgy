@@ -305,15 +305,24 @@ fn attach_partial_add_progress(
 }
 
 /// Format the retry-without-proof CLI guidance command for `hgy group join` without echoing any
-/// raw invite token secret into stderr logs.
-pub(crate) fn channel_join_retry_without_proof_cmd(
+/// raw invite token or invite secret into stderr logs.
+#[must_use]
+pub fn channel_join_retry_without_proof_cmd(
     channel_id: &str,
     has_invite_token: bool,
+    has_invite_secret: bool,
 ) -> String {
-    if has_invite_token {
-        format!("hgy group join {channel_id} --invite-token <your-invite-token>")
-    } else {
-        format!("hgy group join {channel_id}")
+    match (has_invite_token, has_invite_secret) {
+        (true, true) => format!(
+            "hgy group join {channel_id} --invite-token <your-invite-token> --invite-secret <your-invite-secret>"
+        ),
+        (true, false) => {
+            format!("hgy group join {channel_id} --invite-token <your-invite-token>")
+        }
+        (false, true) => {
+            format!("hgy group join {channel_id} --invite-secret <your-invite-secret>")
+        }
+        (false, false) => format!("hgy group join {channel_id}"),
     }
 }
 

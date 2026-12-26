@@ -368,6 +368,7 @@ pub(crate) async fn cmd_channel_join(
 ) -> Result<(), CliError> {
     let mut channel_id: Option<String> = None;
     let mut invite_token: Option<String> = None;
+    let mut invite_secret: Option<zeroize::Zeroizing<String>> = None;
     let mut payment_proof: Option<String> = None;
     let mut amount_cents_override: Option<u64> = None;
 
@@ -375,6 +376,9 @@ pub(crate) async fn cmd_channel_join(
         match arg.as_arg() {
             Long("group") => set_channel_arg(&mut channel_id, next_str(parser)?)?,
             Long("invite-token") => invite_token = Some(next_str(parser)?),
+            Long("invite-secret") => {
+                invite_secret = Some(zeroize::Zeroizing::new(next_str(parser)?))
+            }
             Long("payment-proof") => payment_proof = Some(next_str(parser)?),
             Long("amount-cents") => amount_cents_override = Some(next_parse(parser)?),
             Long("yes-confirm-pay") => {
@@ -397,6 +401,17 @@ pub(crate) async fn cmd_channel_join(
         .as_deref()
         .map(crate::cmd_channel_join::validate_channel_invite_token)
         .transpose()?;
+    let parsed_invite_secret = invite_secret
+        .map(crate::cmd_channel_join::validate_channel_invite_secret)
+        .transpose()?;
+    if parsed_invite_secret.is_some() {
+        if invite_token.is_none() {
+            return Err(bad_input(
+                "--invite-secret requires --invite-token <grpinv_...>",
+            ));
+        }
+        return Err(crate::cmd_channel_join::refuse_invite_secret_not_yet_enabled());
+    }
     let payment_proof = match payment_proof {
         Some(raw_proof) => {
             let proof = raw_proof.trim().to_string();
@@ -448,6 +463,7 @@ pub(crate) async fn cmd_channel_join(
     let retry_without_proof = crate::mls_sync_commits::channel_join_retry_without_proof_cmd(
         &channel_id,
         invite_token.is_some(),
+        parsed_invite_secret.is_some(),
     );
 
     // When `--payment-proof` is supplied:

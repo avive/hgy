@@ -143,6 +143,7 @@ mod first_session_welcome_display_and_fencing;
 mod group_announcement_mark_codec_and_watch_route;
 mod group_announcement_verdicts_alerts_and_titles;
 mod group_duplicate_id_error_preserved;
+mod group_invite_secret_validation_redaction_and_local_proof;
 mod group_name_body_padding_and_reader_rules;
 mod group_send_positional_body_hint;
 mod group_statements_bundle_leave_wipe_and_recovery;

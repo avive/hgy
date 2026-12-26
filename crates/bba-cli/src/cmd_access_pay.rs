@@ -489,6 +489,7 @@ pub(crate) async fn cmd_access_pay(
     let mut target: Option<String> = None;
     let mut proof: Option<String> = None;
     let mut invite_token: Option<String> = None;
+    let mut invite_secret: Option<zeroize::Zeroizing<String>> = None;
     let mut amount_cents_override: Option<u64> = None;
 
     while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
@@ -499,6 +500,9 @@ pub(crate) async fn cmd_access_pay(
             Long("proof") => proof = Some(next_str(parser)?),
             Long("invite-token") if place_kind == AccessPlaceKind::Group => {
                 invite_token = Some(next_str(parser)?);
+            }
+            Long("invite-secret") if place_kind == AccessPlaceKind::Group => {
+                invite_secret = Some(zeroize::Zeroizing::new(next_str(parser)?));
             }
             Long("amount-cents") => amount_cents_override = Some(next_parse(parser)?),
             Long("yes-confirm-pay") => {
@@ -534,6 +538,21 @@ pub(crate) async fn cmd_access_pay(
         }
         AccessPlaceKind::Community => normalize_community_target(&raw_target)?,
     };
+    let invite_token = invite_token
+        .as_deref()
+        .map(crate::cmd_channel_join::validate_channel_invite_token)
+        .transpose()?;
+    let parsed_invite_secret = invite_secret
+        .map(crate::cmd_channel_join::validate_channel_invite_secret)
+        .transpose()?;
+    if parsed_invite_secret.is_some() {
+        if invite_token.is_none() {
+            return Err(bad_input(
+                "--invite-secret requires --invite-token <grpinv_...>",
+            ));
+        }
+        return Err(crate::cmd_channel_join::refuse_invite_secret_not_yet_enabled());
+    }
     let effective_proof = proof.as_deref().map(str::trim).unwrap_or("");
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
     if let Some(ref tok) = invite_token {

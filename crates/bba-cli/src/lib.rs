@@ -82,6 +82,7 @@ mod dm_ready;
 mod docs_cmd;
 mod dry_run;
 pub mod group_announcements;
+pub mod group_link;
 pub mod group_name;
 pub mod group_statements;
 mod help;
@@ -186,6 +187,7 @@ pub use inbox_decrypt::{
     mls_replay_pointer_text, mls_replay_pointer_text_for, mls_watch_pointer_text,
     mls_watch_pointer_text_for, sealed_mls_item_for_replay,
 };
+pub use mls_sync_commits::channel_join_retry_without_proof_cmd;
 pub use secret_file::{
     MAX_WAKE_SECRET_FILE_BYTES, MAX_WAKE_SECRET_VALUE_BYTES, WakeSecretFileTier,
     open_and_read_wake_secret_file, validate_wake_secret_file_path_syntax,
