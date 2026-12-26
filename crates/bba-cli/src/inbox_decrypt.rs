@@ -373,6 +373,28 @@ impl DecryptedInboxItem {
     }
 }
 
+/// Why an inbox item wasn't opened.
+pub(crate) enum OpenItemError {
+    /// A file of this device can't be used. Every item that needs it meets the same error.
+    OwnFiles(CliError),
+    /// Something about this item alone.
+    ThisItem(CliError),
+}
+
+impl From<CliError> for OpenItemError {
+    fn from(error: CliError) -> Self {
+        Self::ThisItem(error)
+    }
+}
+
+impl From<OpenItemError> for CliError {
+    fn from(error: OpenItemError) -> Self {
+        match error {
+            OpenItemError::OwnFiles(error) | OpenItemError::ThisItem(error) => error,
+        }
+    }
+}
+
 /// Result of rendering an `mls_channel` inbox envelope for plain-text output.
 pub struct MlsPlainTextRender {
     pub text: String,
@@ -533,7 +555,7 @@ impl InboxDecryptContext {
         ctx: &mut Ctx<'_>,
         post_decrypt: Option<&PostDecryptHookConfig>,
         include_lane_in_source: bool,
-    ) -> Result<DecryptedInboxItem, CliError> {
+    ) -> Result<DecryptedInboxItem, OpenItemError> {
         let now_ms = now_unix_ms();
         let my_device_id = ctx.ks.device_id.as_deref();
         let matched_device_seal =
@@ -787,7 +809,10 @@ impl InboxDecryptContext {
                     encapsulated_key: &enc,
                     ciphertext: &ct,
                 };
-                let check = self.check_dm_sender(ctx, item, agents, &copy).await?;
+                let check = self
+                    .check_dm_sender(ctx, item, agents, &copy)
+                    .await
+                    .map_err(OpenItemError::OwnFiles)?;
                 sender_verified = Some(check.is_verified());
                 held_back = (!check.is_verified()).then_some((agents.0, check));
             }
@@ -978,7 +1003,7 @@ impl InboxDecryptContext {
                 )
             } else {
                 let opaque_json = serde_json::to_string(item).unwrap_or_else(|_| "{}".into());
-                let fence = NonceFence::generate()?;
+                let fence = NonceFence::generate().map_err(CliError::from)?;
                 (fence.wrap(&fence_source, &opaque_json), false)
             };
 

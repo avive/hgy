@@ -16,6 +16,7 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::stored_slot;
 use bba_cli::group_statements::stage_member_add_commit;
 use bba_cli::keystore::load_keystore;
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
@@ -545,15 +546,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                     let req: PutEncryptedPersonalStateDto =
                         serde_json::from_slice(body_bytes).unwrap();
                     let next_ver = stored_mutes.as_ref().map_or(1, |v| v.version + 1);
-                    let view = PersonalStateViewDto {
-                        protocol_version: req.protocol_version,
-                        signature_suite: req.signature_suite,
-                        cipher_suite: req.cipher_suite,
-                        encapsulated_key_b64: req.encapsulated_key_b64,
-                        ciphertext_b64: req.ciphertext_b64,
-                        version: next_ver,
-                        expected_version: next_ver, writer: None,
-                    };
+                    let view = stored_slot(&req, next_ver);
                     stored_mutes = Some(view);
                     let ack = PutPersonalStateResponseDto {
                         stored: true,

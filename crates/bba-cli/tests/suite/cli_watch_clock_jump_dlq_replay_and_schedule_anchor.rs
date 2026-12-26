@@ -17,6 +17,7 @@ use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
 #[cfg(all(unix, feature = "test-doubles"))]
 use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::keys_answer;
 use bba_cli::hooks_state::{
     WatchDlqEntry, WatchDlqEntryKind, callback_failure_retain_deadlines_for_item_at_server_time,
@@ -26,18 +27,14 @@ use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 #[cfg(all(unix, feature = "test-doubles"))]
 use bba_cli::run_watch_with_clock_and_shutdown;
-use bba_crypto::{
-    ExpectedMlsDeviceIdentity, MlsAgentClient, PersonalStateDeviceKey,
-    seal_multi_device_personal_state,
-};
+use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient};
 #[cfg(all(unix, feature = "test-doubles"))]
 use bba_crypto::{HpkePublicKey, PqHpkeBox};
 #[cfg(all(unix, feature = "test-doubles"))]
 use bba_proto::SealedInboxItemDto;
 use bba_proto::{
-    ApiErrorBody, CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind,
-    PersonalMutesStateV1, PersonalStateViewDto, ScheduledDmViewDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, format_typed_id,
+    ApiErrorBody, DmListResponseDto, DmStatus, DmViewDto, ErrorCode, IdKind, PersonalMutesStateV1,
+    PersonalStateViewDto, ScheduledDmViewDto, b64_encode, format_typed_id,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -109,29 +106,13 @@ fn seal_mutes_view(
     mutes: &PersonalMutesStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(mutes)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id: bob_device_id,
-        cipher_suite: bob_ks.device.hpke_suite,
-        hpke_pubkey: &bob_ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        bob_agent_id,
+    Ok(sealed_slot(
+        bob_ks,
+        (bob_agent_id, bob_device_id),
         "mutes",
         1,
-        bob_device_id,
-        &[dev_key],
         &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    ))
 }
 
 /// Simulates a `+10 min` wall-clock jump at Frame 1 while `SseStreamParser` holds only the first
@@ -972,6 +953,8 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         let url_b = "http://127.0.0.1:49999".to_string();
 
         let ks_a_path = dir.join("keystore-a.json");
+        // A state file belongs to one server address.
+        let mls_a_path = dir.join("mls-state-a.enc");
         let mut ks_a = bob_ks.clone();
         ks_a.bind_trusted_origin(&url_a, true)
             .map_err(std::io::Error::other)?;
@@ -1109,7 +1092,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
                 "--keystore",
                 ks_a_path.to_str().unwrap_or_default(),
                 "--mls-state",
-                mls_path.to_str().unwrap_or_default(),
+                mls_a_path.to_str().unwrap_or_default(),
                 "--hooks-config",
                 hooks_path.to_str().unwrap_or_default(),
                 "watch",
@@ -1154,7 +1137,7 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
                 "--keystore",
                 ks_a_path.to_str().unwrap_or_default(),
                 "--mls-state",
-                mls_path.to_str().unwrap_or_default(),
+                mls_a_path.to_str().unwrap_or_default(),
                 "--hooks-config",
                 hooks_path.to_str().unwrap_or_default(),
                 "watch",

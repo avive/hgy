@@ -9,9 +9,10 @@
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::{sealed_slot, stored_slot};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{CachedMlsMessage, acquire_mls_state_lock, load_or_init_mls_state};
-use bba_crypto::personal_state::{PersonalStateDeviceKey, seal_multi_device_personal_state};
+
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, WelcomeJoinOutcome};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, EncryptedGroupMessageViewDto, ErrorCode,
@@ -46,22 +47,7 @@ fn seal_slot(
     slot: &str,
     plain: &[u8],
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(agent_id, slot, 1, device_id, &[dev_key], plain)?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    Ok(sealed_slot(ks, (agent_id, device_id), slot, 1, plain))
 }
 
 async fn write_http(stream: &mut tokio::net::TcpStream, status: &str, body: &[u8]) {
@@ -501,16 +487,7 @@ impl Fixture {
                         continue;
                     };
                     let version = feeds_slot.version + 1;
-                    feeds_slot = PersonalStateViewDto {
-                        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                        signature_suite: CipherSuiteId::MlDsa87,
-                        cipher_suite: req.cipher_suite,
-                        encapsulated_key_b64: req.encapsulated_key_b64,
-                        ciphertext_b64: req.ciphertext_b64,
-                        version,
-                        expected_version: version,
-                        writer: None,
-                    };
+                    feeds_slot = stored_slot(&req, version);
                     ok(serde_json::to_vec(&PutPersonalStateResponseDto {
                         stored: true,
                         slot: "feeds".to_string(),

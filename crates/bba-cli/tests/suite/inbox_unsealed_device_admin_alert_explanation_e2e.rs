@@ -19,14 +19,12 @@
 )]
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::settings_slots::slot_sealed_to;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{
-    PersonalStateDeviceKey, seal_ephemeral_inbox_alert, seal_multi_device_personal_state,
-};
+use bba_crypto::{PersonalStateDeviceKey, seal_ephemeral_inbox_alert};
 use bba_proto::{
-    AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto, ErrorCode, ExportSection,
-    IdKind, MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto, SealedInboxItemDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    AgentExportPageDto, ApiErrorBody, DeviceInboxSealDto, ErrorCode, ExportSection, IdKind,
+    MutedKeywordEntry, PersonalMutesStateV1, SealedInboxItemDto, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -394,11 +392,7 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
         expires_at_ms: None,
     });
     let mutes_plaintext = serde_json::to_vec(&mutes_state)?;
-    let sealed_mutes = seal_multi_device_personal_state(
-        &agent_id,
-        "mutes",
-        1,
-        &dev2_id,
+    let mutes_dto = slot_sealed_to(
         &[
             PersonalStateDeviceKey {
                 device_id: &dev1_id,
@@ -411,19 +405,12 @@ async fn unsealed_device_alerts_explain_without_open_error_and_preserve_honest_f
                 hpke_pubkey: &ks_dev2.device.hpke_public_key,
             },
         ],
+        &ks_dev2,
+        (&agent_id, &dev2_id),
+        "mutes",
+        1,
         &mutes_plaintext,
-    )
-    .map_err(std::io::Error::other)?;
-    let mutes_dto = PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed_mutes.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed_mutes.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed_mutes.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    };
+    );
 
     // Server phase: 1 = unsealed 1-dev/2-dev/both + market, 2 = corrupt dev2 seal, 3 = many+silent + invalid event_id
     let phase = Arc::new(AtomicUsize::new(1));

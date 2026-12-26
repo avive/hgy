@@ -18,6 +18,7 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::hgy_bin;
+use crate::common::settings_slots::sealed_slot;
 use crate::common::signed_rows::stored_commit;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, MAX_INBOX_RECOVERY_IRREPLACEABLE_BYTES,
@@ -35,13 +36,13 @@ use bba_cli::mls_state::{
     WORST_CASE_PENDING_MSG_JSON_BYTES, acquire_mls_state_lock, load_or_init_mls_state,
     save_mls_state_locked,
 };
-use bba_crypto::personal_state::{PersonalStateDeviceKey, seal_multi_device_personal_state};
+
 use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, WelcomeJoinOutcome};
 use bba_proto::{
     AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, EncryptedGroupMessageViewDto, ErrorCode,
     IdKind, MlsAppPayloadV2, MlsCommitRequestDto, MlsCommitViewDto, MlsQuoteRef,
-    MlsQuoteSourceKind, MlsReplyRef, MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto,
-    PublicDeviceKeyDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    MlsQuoteSourceKind, MlsReplyRef, MutedKeywordEntry, PersonalMutesStateV1, PublicDeviceKeyDto,
+    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1132,28 +1133,13 @@ async fn unified_mls_read_covers_no_space_set_aside_malformed_quarantine_broken_
         ..PersonalMutesStateV1::default()
     };
     let mutes_plain = serde_json::to_vec(&mutes_state)?;
-    let sealed_mutes = seal_multi_device_personal_state(
-        &bob_aid_str,
+    let mutes_slot = sealed_slot(
+        &bob_ks,
+        (&bob_aid_str, &bob_did_str),
         "mutes",
         1,
-        &bob_did_str,
-        &[PersonalStateDeviceKey {
-            device_id: bob_did_str.as_str(),
-            cipher_suite: bob_ks.device.hpke_suite,
-            hpke_pubkey: bob_ks.device.hpke_public_key.as_slice(),
-        }],
         &mutes_plain,
-    )?;
-    let mutes_slot = PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed_mutes.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed_mutes.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed_mutes.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    };
+    );
 
     let ct_fw_normal = alice_mls.encrypt_mls_app_payload_v2(
         &mut alice_group,

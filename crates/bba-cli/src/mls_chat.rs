@@ -2832,6 +2832,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
     };
     let mut ctx = Ctx::from_keystore(opts, pass, ks);
     let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
+    // The writer of the mutes and the sender of an opening request are checked while this session is
+    // open.
+    session.ensure_remembered_keys_file(pass)?;
 
     // Load `[post_decrypt]` hook config, `group-join-epochs.json`, and local discreet mutes
     // STRICTLY BEFORE issuing any HTTP request (including `InboxFilterEngine::load` `/v1/state/mutes`)

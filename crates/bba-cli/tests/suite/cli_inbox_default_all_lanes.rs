@@ -16,18 +16,17 @@ use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::keys_answer;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, SuppressedMlsFingerprintRecord, preflight_inbox_recovery_cached,
     save_suppressed_inbox_items_with_mls_fingerprints_cached,
 };
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{
-    HpkePublicKey, PersonalStateDeviceKey, PqHpkeBox, id_hash32, seal_multi_device_personal_state,
-};
+use bba_crypto::{HpkePublicKey, PqHpkeBox, id_hash32};
 use bba_proto::{
     CipherSuiteId, IdKind, MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto,
-    SealedInboxItemDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    SealedInboxItemDto, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1029,23 +1028,7 @@ fn seal_mutes_view(
     mutes: &PersonalMutesStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(mutes)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, "mutes", 1, device_id, &[dev_key], &plain)?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    Ok(sealed_slot(ks, (agent_id, device_id), "mutes", 1, &plain))
 }
 
 /// Regression for multi-lane preflight merging `suppressed_mls_fingerprints` across every queried

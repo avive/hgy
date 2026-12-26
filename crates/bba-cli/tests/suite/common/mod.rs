@@ -11,6 +11,7 @@ pub mod market_relay_mock;
 pub mod owned_group;
 pub mod run;
 pub mod sender_statements;
+pub mod settings_slots;
 pub mod shown_keys;
 pub mod signed_group;
 pub mod signed_rows;

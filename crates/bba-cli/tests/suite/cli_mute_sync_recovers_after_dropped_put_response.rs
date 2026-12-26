@@ -9,14 +9,14 @@
 //!   uncertain-write retries.
 
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::{sealed_slot, slot_written_by};
 use crate::common::unread_mock_server::{now_unix_ms, unread_temp_dir, write_private};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{PersonalStateDeviceKey, RootIdentity, seal_multi_device_personal_state};
+use bba_crypto::RootIdentity;
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, DmMuteEntry, ErrorCode, IdKind,
-    MutedKeywordEntry, PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto,
-    PublicDeviceKeyDto, PutEncryptedPersonalStateDto, PutPersonalStateResponseDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    AgentDeviceKeysDto, ApiErrorBody, DmMuteEntry, ErrorCode, IdKind, MutedKeywordEntry,
+    PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto, PublicDeviceKeyDto,
+    PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, b64_encode, format_typed_id,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -38,6 +38,7 @@ enum PutBehavior {
 struct MockPersonalStateServerConfig {
     agent_id: String,
     root_pubkey_b64: String,
+    /// The first one makes every write.
     active_devices: Vec<PublicDeviceKeyDto>,
     initial_slots: BTreeMap<String, PersonalStateViewDto>,
     put_behaviors: BTreeMap<String, VecDeque<PutBehavior>>,
@@ -75,29 +76,13 @@ fn seal_slot_for_device(
     ks: &LocalKeystoreState,
     plaintext: &[u8],
 ) -> TestResult<PersonalStateViewDto> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
         slot,
         version,
-        device_id,
-        &[dev_key],
         plaintext,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 async fn write_http_json(
@@ -133,6 +118,7 @@ async fn start_mock_personal_state_server(
         let mut put_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut put_expected_versions: BTreeMap<String, Vec<Option<u64>>> = BTreeMap::new();
 
+        let writer = cfg.active_devices[0].device_id.clone();
         let keys_body = serde_json::to_vec(&AgentDeviceKeysDto {
             agent_id: cfg.agent_id.clone(),
             root_pubkey_b64: cfg.root_pubkey_b64,
@@ -231,19 +217,7 @@ async fn start_mock_personal_state_server(
                     }
 
                     let next_ver = current_ver + 1;
-                    slots.insert(
-                        slot.to_string(),
-                        PersonalStateViewDto {
-                            protocol_version: req.protocol_version,
-                            signature_suite: req.signature_suite,
-                            cipher_suite: req.cipher_suite,
-                            encapsulated_key_b64: req.encapsulated_key_b64,
-                            ciphertext_b64: req.ciphertext_b64,
-                            version: next_ver,
-                            expected_version: next_ver,
-                            writer: None,
-                        },
-                    );
+                    slots.insert(slot.to_string(), slot_written_by(&writer, &req, next_ver));
 
                     let action = behaviors
                         .get_mut(slot)
@@ -284,6 +258,8 @@ async fn start_mock_personal_state_server(
 async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_slots() -> TestResult
 {
     let dir = unread_temp_dir("mute-sync-drop")?;
+    // Each device keeps its files in a folder of its own.
+    let dir2 = unread_temp_dir("mute-sync-drop-dev2")?;
     let agent_id = format_typed_id(IdKind::Agent, 71_001);
     let dev1_id = format_typed_id(IdKind::Device, 71_011);
     let dev2_id = format_typed_id(IdKind::Device, 71_012);
@@ -378,8 +354,8 @@ async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_
     );
     save_keystore(&ks1_path, pass.as_bytes(), &ks1)?;
 
-    let ks2_path = dir.join("ks-dev2.json");
-    let pass2_path = dir.join("pass-dev2.txt");
+    let ks2_path = dir2.join("ks-dev2.json");
+    let pass2_path = dir2.join("pass-dev2.txt");
     write_private(&pass2_path, format!("{pass}\n").as_bytes())?;
     ks2.bind_trusted_origin(&url, true)?;
     ks2.set_session(
@@ -395,8 +371,8 @@ async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_
         .keystore_env(&ks1_path)
         .passphrase_file_env(&pass1_path)
         .no_connect_retries();
-    let dev2 = HgyRun::new(&dir)
-        .current_dir(&dir)
+    let dev2 = HgyRun::new(&dir2)
+        .current_dir(&dir2)
         .server_env(&url)
         .keystore_env(&ks2_path)
         .passphrase_file_env(&pass2_path)
@@ -466,6 +442,7 @@ async fn mute_sync_recovers_after_committed_dropped_put_and_second_device_opens_
     );
 
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir2);
     Ok(())
 }
 

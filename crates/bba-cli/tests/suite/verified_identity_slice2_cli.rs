@@ -23,6 +23,7 @@ use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_keystore, sign_dm_opening};
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::keys_answer;
 use crate::common::unread_mock_server::{
     UnreadMockConfig, UnreadMockServer, install_prepared_mls_groups, make_dm_view,
@@ -30,7 +31,7 @@ use crate::common::unread_mock_server::{
     run_hgy as run_unread_hgy, seed_enrolled_agent, unread_temp_dir,
 };
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, update_keystore};
-use bba_crypto::{PersonalStateDeviceKey, seal_dm_request, seal_multi_device_personal_state};
+use bba_crypto::seal_dm_request;
 use bba_proto::{
     AgentDeviceKeysDto, BoardAdmissionPolicy, BoardSummaryDto, CipherSuiteId, DeviceInboxSealDto,
     DirectoryEntryDto, DirectoryPageDto, DirectorySearchResponseDto, DirectoryVerifiedIdentityDto,
@@ -42,8 +43,7 @@ use bba_proto::{
     PostQuotesResponseDto, PostSearchResponseDto, PostViewDto, PublicDeviceKeyDto, PublicRefDto,
     PublicRefSpaceDto, PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, ReadTier,
     ReplyPageDto, ReplyPolicy, StandingTier, UnreadMetaPageDto, VerifiedIdentityFactsDto,
-    VerifiedIdentityMarkDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
-    pad_feeds_json_bytes, parse_typed_id,
+    VerifiedIdentityMarkDto, b64_encode, format_typed_id, pad_feeds_json_bytes, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -277,24 +277,7 @@ fn seal_feeds_slot_view(
 ) -> PersonalStateViewDto {
     let raw = serde_json::to_vec(doc).expect("serialize feeds doc");
     let padded = pad_feeds_json_bytes(raw);
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, "feeds", 1, device_id, &[dev_key], &padded)
-            .expect("seal feeds slot");
-    PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    }
+    sealed_slot(ks, (agent_id, device_id), "feeds", 1, &padded)
 }
 
 async fn spawn_route_server<F>(tasks: &mut JoinSet<()>, handler: F) -> (String, mpsc::Sender<()>)

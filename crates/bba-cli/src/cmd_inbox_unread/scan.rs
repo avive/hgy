@@ -516,10 +516,12 @@ pub(crate) async fn run_unread_scan(
         });
         match InboxFilterEngine::from_raw_state_responses(
             identity.agent_id.clone(),
-            &ctx.ks,
+            ctx,
             mutes_res,
             dm_prefs_res,
-        ) {
+        )
+        .await
+        {
             Ok(engine) => Some(engine),
             Err(err) => {
                 let msg = format!(

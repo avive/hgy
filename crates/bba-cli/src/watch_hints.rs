@@ -42,7 +42,7 @@ use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries_async,
 };
 use crate::member_notice::WaitingAgents;
-use crate::personal_state_slot::fetch_slot;
+use crate::personal_state_slot::fetch_slot_to_filter_with;
 use crate::stream_places::learn_streams;
 use crate::watch_coalesce::{CoalesceDispatchOutcome, CoalesceSubmit, WatchCoalescerHandle};
 use crate::watch_stream::{
@@ -693,8 +693,8 @@ async fn run_following_pass_inner(
     let mutes_state = if cfg.no_filter {
         PersonalMutesStateV1::default()
     } else {
-        match fetch_slot::<PersonalMutesStateV1>(&mut ctx).await {
-            Ok((m, _)) => m,
+        match fetch_slot_to_filter_with(&mut ctx).await {
+            Ok(mutes) => mutes,
             Err(err) => {
                 crate::cli_eprintln!(
                     "hgy watch: following poller failed to refresh mutes state: {}",

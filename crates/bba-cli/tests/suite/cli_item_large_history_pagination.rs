@@ -16,18 +16,19 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::sealed_slot;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::personal_state::{PersonalStateDeviceKey, seal_multi_device_personal_state};
+
 use bba_crypto::{
     item_key_commitment, seal_item_content_with_nonce, seal_item_key_to_device, sha384,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, DeliverItemRequestDto, DeliverItemResponseDto,
+    AgentDeviceKeysDto, ApiErrorBody, DeliverItemRequestDto, DeliverItemResponseDto,
     DeliveredBuyerDto, DeviceInboxSealDto, ErrorChallengeDetailsDto, ErrorCode, ErrorDetailsDto,
     IdKind, ItemContentDto, ItemDto, ItemFormat, ItemPurchaseState, ItemPurchaseSummaryDto,
     ItemReceivedResponseDto, ItemSaleDto, ItemSalesCountersDto, ItemSalesResponseDto, ItemState,
     MyPurchasesResponseDto, OwedDeliveriesResponseDto, OwedDeliveryDto, PersonalStateViewDto,
-    PublicDeviceKeyDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id,
+    PublicDeviceKeyDto, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -87,29 +88,13 @@ fn seal_item_keys_slot(
     version: u64,
     plain: &[u8],
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
         "item_keys",
         version,
-        device_id,
-        &[dev_key],
         plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 fn device_keys_dto(agent_id: &str, device_id: &str, ks: &LocalKeystoreState) -> AgentDeviceKeysDto {

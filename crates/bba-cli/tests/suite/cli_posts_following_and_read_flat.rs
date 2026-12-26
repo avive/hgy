@@ -15,16 +15,16 @@ use super::common::files::{now_unix_ms, temp_dir, write_mode};
 use super::common::following::seal_mutes_slot;
 use super::common::http1;
 use super::common::run::HgyRun;
+use crate::common::settings_slots::stored_slot;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_crypto::{HpkePrivateKey, open_multi_device_personal_state};
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, BoardAdmissionPolicy, BoardSummaryDto, CipherSuiteId,
-    CommunityDto, CommunityViewDto, DocKind, ErrorCode, GroundingKind, IdKind,
-    PersonalMutesStateV1, PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto,
-    PublicAgentProfileDto, PublicDeviceKeyDto, PublicRefDto, PublicRefSpaceDto, PublicRefViaDto,
+    AgentDeviceKeysDto, ApiErrorBody, BoardAdmissionPolicy, BoardSummaryDto, CommunityDto,
+    CommunityViewDto, DocKind, ErrorCode, GroundingKind, IdKind, PersonalMutesStateV1,
+    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicAgentProfileDto,
+    PublicDeviceKeyDto, PublicRefDto, PublicRefSpaceDto, PublicRefViaDto,
     PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, QuietSourceKind, ReadTier,
-    ReplyPageDto, ReplyPolicy, ReputationMetrics, WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode,
-    format_typed_id,
+    ReplyPageDto, ReplyPolicy, ReputationMetrics, b64_decode, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -705,16 +705,7 @@ async fn following_read_quiet_precedence_prefs_and_inbox_lane_following() -> Tes
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("valid PutEncryptedPersonalStateDto");
                 let new_ver = slot.version + 1;
-                slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: new_ver,
-                    expected_version: new_ver,
-                    writer: None,
-                };
+                slot = stored_slot(&req, new_ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {

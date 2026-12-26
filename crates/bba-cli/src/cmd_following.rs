@@ -24,7 +24,7 @@ use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
 };
-use crate::personal_state_slot::fetch_slot;
+use crate::personal_state_slot::{fetch_slot, fetch_slot_to_filter_with};
 use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
@@ -267,7 +267,7 @@ pub(crate) async fn run_following_read(
 ) -> Result<(), CliError> {
     let mut ctx = Ctx::open(opts)?;
 
-    let (mutes_state, _) = fetch_slot::<bba_proto::PersonalMutesStateV1>(&mut ctx).await?;
+    let mutes_state: bba_proto::PersonalMutesStateV1 = fetch_slot_to_filter_with(&mut ctx).await?;
     let path = build_posts_query_path(&PostsQueryParams {
         scope: "following",
         id: None,

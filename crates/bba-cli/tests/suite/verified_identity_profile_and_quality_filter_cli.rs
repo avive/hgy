@@ -5,14 +5,15 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::keys_answer;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{seal_dm_request, seal_multi_device_personal_state};
+use bba_crypto::seal_dm_request;
 use bba_proto::{
-    AgentExportPageDto, CipherSuiteId, DmListResponseDto, ExportSection, IdKind,
-    PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto, QualityFilterConfig,
-    QualityFilterLane, ReputationMetrics, SealedInboxItemDto, StandingTier,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, format_typed_id, parse_typed_id,
+    AgentExportPageDto, DmListResponseDto, ExportSection, IdKind, PersonalDmPrefsStateV1,
+    PersonalMutesStateV1, PersonalStateViewDto, QualityFilterConfig, QualityFilterLane,
+    ReputationMetrics, SealedInboxItemDto, StandingTier, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -184,23 +185,7 @@ fn seal_mutes_state(
     mutes: &PersonalMutesStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(mutes)?;
-    let dev_key = bba_crypto::PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, "mutes", 1, device_id, &[dev_key], &plain)?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    Ok(sealed_slot(ks, (agent_id, device_id), "mutes", 1, &plain))
 }
 
 fn seal_dm_prefs_state(
@@ -209,23 +194,13 @@ fn seal_dm_prefs_state(
     device_id: &str,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(&PersonalDmPrefsStateV1::default())?;
-    let dev_key = bba_crypto::PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, "dm_prefs", 1, device_id, &[dev_key], &plain)?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
+        "dm_prefs",
+        1,
+        &plain,
+    ))
 }
 
 #[tokio::test]

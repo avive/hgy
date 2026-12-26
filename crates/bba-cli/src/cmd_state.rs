@@ -18,8 +18,9 @@ use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_erro
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::recipients::SentTo;
-use crate::personal_state_slot::{decrypt_slot_plain, put_slot_plain};
-use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, parse_arg_err};
+use crate::key_check::signers::Signers;
+use crate::personal_state_slot::{open_slot, put_slot_plain};
+use crate::{GlobalOpts, bad_input, next_parse, next_str, parse_arg_err};
 use bba_crypto::MAX_PERSONAL_STATE_CIPHERTEXT_BYTES;
 use bba_proto::{ErrorCode, PersonalStateViewDto, PutPersonalStateResponseDto, b64_encode};
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -260,17 +261,6 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     validate_slot_name(&slot)?;
 
     let mut ctx = Ctx::open(opts)?;
-    let agent_id = ctx
-        .ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ctx
-        .ks
-        .device_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
-
     let path = format!("/v1/state/{slot}");
     let view: PersonalStateViewDto = match ctx.get_json(&path).await {
         Ok(view) => view,
@@ -284,14 +274,16 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         }
         Err(err) => return Err(err),
     };
-    let (plain, version) = decrypt_slot_plain(&agent_id, &device_id, &slot, &ctx.ks, &view)?;
+    let cipher_suite = view.cipher_suite;
+    let opened = open_slot(&mut ctx, &mut Signers::default(), &slot, view).await?;
+    let (plain, version) = opened.needed(&slot)?;
 
     if opts.json_output {
         let mut out = json!({
             "slot": slot,
             "version": version,
             "expected_version": version,
-            "cipher_suite": view.cipher_suite,
+            "cipher_suite": cipher_suite,
             "byte_len": plain.len(),
         });
         if let Some(obj) = out.as_object_mut() {
@@ -488,22 +480,12 @@ async fn cmd_state_sync(
     .await?;
 
     let mut ctx = Ctx::open(opts)?;
-    let agent_id = ctx
-        .ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let device_id = ctx
-        .ks
-        .device_id
-        .clone()
-        .ok_or_else(|| keystore_err("missing device_id in keystore"))?;
     let path = format!("/v1/state/{slot}");
 
     for attempt in 0..3 {
         let view: PersonalStateViewDto = ctx.get_json(&path).await?;
-        let (plain, cur_version) =
-            decrypt_slot_plain(&agent_id, &device_id, &slot, &ctx.ks, &view)?;
+        let opened = open_slot(&mut ctx, &mut Signers::default(), &slot, view).await?;
+        let (plain, cur_version) = opened.needed(&slot)?;
         match put_slot_plain(&mut ctx, &slot, cur_version, &plain).await {
             Ok((resp, own)) => {
                 emit_sync_output(opts, &resp, &own)?;

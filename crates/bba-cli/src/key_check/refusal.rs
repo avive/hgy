@@ -20,6 +20,7 @@ pub(crate) enum KeyCheckReason {
     DnsMismatch,
     RfqKeyNotSigned,
     JoinNoteNotSigned,
+    SettingsNotSigned,
     JoinWithoutPermission,
     CommitNotAllowed,
     GroupOwnerChanged,
@@ -39,6 +40,7 @@ impl KeyCheckReason {
             Self::DnsMismatch => "dns_mismatch",
             Self::RfqKeyNotSigned => "rfq_key_not_signed",
             Self::JoinNoteNotSigned => "join_note_not_signed",
+            Self::SettingsNotSigned => "settings_not_signed",
             Self::JoinWithoutPermission => "join_without_permission",
             Self::CommitNotAllowed => "commit_not_allowed",
             Self::GroupOwnerChanged => "group_owner_changed",
@@ -229,6 +231,15 @@ pub(crate) fn join_note_not_signed(applicant: u64, group_id: u64) -> CliError {
     );
     let hint = "Don't retry. Tell your owner.";
     key_check_failed(KeyCheckReason::JoinNoteNotSigned, &applicant, message, hint)
+}
+
+/// A synced settings slot has no valid signature of an accepted device of this agent.
+pub(crate) fn settings_not_signed(slot: &str) -> CliError {
+    let message = format!(
+        "hg returned your synced settings `{slot}` without a valid signature of one of your devices. They were not used."
+    );
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::SettingsNotSigned, slot, message, hint)
 }
 
 /// What a DM that doesn't fit says in a list, where the other DMs are shown as always.

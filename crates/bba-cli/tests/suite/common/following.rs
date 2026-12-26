@@ -1,11 +1,11 @@
 //! Followed posts and the sealed `mutes` slot, as the server returns them.
 
+use super::settings_slots::sealed_slot;
 use bba_cli::keystore::LocalKeystoreState;
-use bba_crypto::{PersonalStateDeviceKey, seal_multi_device_personal_state};
+
 use bba_proto::{
-    CipherSuiteId, DocKind, GroundingKind, IdKind, PersonalMutesStateV1, PersonalStateViewDto,
-    PostPageItemDto, PostViewDto, PublicRefDto, ReadTier, ReplyPolicy, WIRE_PROTOCOL_VERSION_V2,
-    b64_encode, format_typed_id,
+    DocKind, GroundingKind, IdKind, PersonalMutesStateV1, PersonalStateViewDto, PostPageItemDto,
+    PostViewDto, PublicRefDto, ReadTier, ReplyPolicy, format_typed_id,
 };
 
 /// The `mutes` slot sealed to the device of `ks`.
@@ -17,29 +17,13 @@ pub fn seal_mutes_slot(
     mutes: &PersonalMutesStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(mutes)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
         "mutes",
         version,
-        device_id,
-        &[dev_key],
         &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 /// One post on a page of the `following` read.

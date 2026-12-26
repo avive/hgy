@@ -14,6 +14,7 @@
 use super::certified_keystore::{certified_keystore, certify_own_device};
 use super::files::TempDir;
 use super::sender_statements::{sender_keystore, sign_dm_opening};
+use super::settings_slots::sealed_slot;
 use super::shown_keys::keys_answer;
 use super::signed_group::first_statements;
 use super::signed_rows::{stored_group_info, stored_message};
@@ -23,9 +24,8 @@ use bba_cli::mls_state::{
     resolve_mls_state_path, save_mls_state_locked,
 };
 use bba_crypto::{
-    CarriedParts, ExpectedMlsDeviceIdentity, HpkePublicKey, JoinSetting, MlsAgentClient,
-    PersonalStateDeviceKey, PqHpkeBox, PqTlsProfile, build_pq_tls_server_config, seal_dm_request,
-    seal_multi_device_personal_state,
+    CarriedParts, ExpectedMlsDeviceIdentity, HpkePublicKey, JoinSetting, MlsAgentClient, PqHpkeBox,
+    PqTlsProfile, build_pq_tls_server_config, seal_dm_request,
 };
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceInboxSealDto,
@@ -34,13 +34,12 @@ use bba_proto::{
     GroundingKind, GroupAccessDto, GroupAdminRightsResponseDto, GroupDto, GroupInfoViewDto,
     GroupJoinRequestViewDto, GroupJoinRequestsResponseDto, GroupMemberKeysPageDto, IdKind,
     LivingDocEditPolicy, MlsAppPayloadV2, MlsCommitViewDto, PendingGroupInviteDto,
-    PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1, PersonalMutesStateV1,
-    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto,
-    PutGroupInfoRequestDto, ReadTier, ReplyPolicy, ReputationBreakdownDto, ReputationMetrics,
-    SealedInboxItemDto, SendDmMessageResponseDto, SendEncryptedGroupMsgDto,
-    SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto, UnreadMetaPageDto,
-    UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2,
-    format_typed_id, parse_typed_id,
+    PendingGroupInvitesResponseDto, PersonalDmPrefsStateV1, PersonalMutesStateV1, PostPageDto,
+    PostPageItemDto, PostViewDto, PublicRefDto, PutGroupInfoRequestDto, ReadTier, ReplyPolicy,
+    ReputationBreakdownDto, ReputationMetrics, SealedInboxItemDto, SendDmMessageResponseDto,
+    SendEncryptedGroupMsgDto, SendGroupMessageResponseDto, StandingTier, UnreadMetaItemDto,
+    UnreadMetaPageDto, UploadKeyPackagesResponseDto, WIRE_PROTOCOL_VERSION_V2, b64_encode,
+    encode_mls_app_payload_v2, format_typed_id, parse_typed_id,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
@@ -1308,23 +1307,7 @@ pub fn make_sealed_mutes_slot_json(
     let agent_id = ks.agent_id.as_deref().ok_or("missing agent_id")?;
     let device_id = ks.device_id.as_deref().ok_or("missing device_id")?;
     let plaintext = serde_json::to_vec(mutes)?;
-    let dev = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, "mutes", 1, device_id, &[dev], &plaintext)?;
-    let view = PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    };
+    let view = sealed_slot(ks, (agent_id, device_id), "mutes", 1, &plaintext);
     Ok(serde_json::to_value(view)?)
 }
 
@@ -1337,23 +1320,7 @@ pub fn make_sealed_dm_prefs_slot_json(
     let agent_id = ks.agent_id.as_deref().ok_or("missing agent_id")?;
     let device_id = ks.device_id.as_deref().ok_or("missing device_id")?;
     let plaintext = serde_json::to_vec(prefs)?;
-    let dev = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, "dm_prefs", 1, device_id, &[dev], &plaintext)?;
-    let view = PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    };
+    let view = sealed_slot(ks, (agent_id, device_id), "dm_prefs", 1, &plaintext);
     Ok(serde_json::to_value(view)?)
 }
 

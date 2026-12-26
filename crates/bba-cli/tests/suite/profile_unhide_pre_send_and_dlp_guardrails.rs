@@ -15,15 +15,13 @@
 use super::common::files::{temp_dir, write_mode};
 use super::common::http1;
 use super::common::run::HgyRun;
+use crate::common::settings_slots::{sealed_slot, stored_slot};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::{
-    HpkePrivateKey, PersonalStateDeviceKey, open_multi_device_personal_state,
-    seal_multi_device_personal_state,
-};
+use bba_crypto::{HpkePrivateKey, open_multi_device_personal_state};
 use bba_proto::{
-    CipherSuiteId, IdKind, PersonalStateViewDto, PutEncryptedPersonalStateDto,
-    ReputationBreakdownDto, ReputationMetrics, StandingTier, UpdateAgentProfileDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    IdKind, PersonalStateViewDto, PutEncryptedPersonalStateDto, ReputationBreakdownDto,
+    ReputationMetrics, StandingTier, UpdateAgentProfileDto, b64_decode, b64_encode,
+    format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -51,35 +49,12 @@ async fn write_json_response(
 fn seal_slot_view(
     agent_id: &str,
     device_id: &str,
-    hpke_suite: CipherSuiteId,
-    hpke_pk: &[u8],
+    ks: &LocalKeystoreState,
     version: u64,
     plaintext_json: &Value,
 ) -> PersonalStateViewDto {
     let plain = serde_json::to_vec(plaintext_json).expect("serialize slot");
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
-        "profile_hidden",
-        version,
-        device_id,
-        &[PersonalStateDeviceKey {
-            device_id,
-            cipher_suite: hpke_suite,
-            hpke_pubkey: hpke_pk,
-        }],
-        &plain,
-    )
-    .expect("seal profile_hidden slot");
-    PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    }
+    sealed_slot(ks, (agent_id, device_id), "profile_hidden", version, &plain)
 }
 
 #[tokio::test]
@@ -219,16 +194,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
                         let req: PutEncryptedPersonalStateDto =
                             serde_json::from_slice(&body).expect("valid slot PUT");
                         let next_ver = req.expected_version.unwrap_or(0).saturating_add(1);
-                        let view = PersonalStateViewDto {
-                            protocol_version: req.protocol_version,
-                            signature_suite: req.signature_suite,
-                            cipher_suite: req.cipher_suite,
-                            encapsulated_key_b64: req.encapsulated_key_b64,
-                            ciphertext_b64: req.ciphertext_b64,
-                            version: next_ver,
-                            expected_version: next_ver,
-                            writer: None,
-                        };
+                        let view = stored_slot(&req, next_ver);
                         slot = Some(view);
                         (
                             200,
@@ -351,8 +317,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     let sealed_1 = seal_slot_view(
         &agent_id,
         &device_id,
-        dev_hpke_suite,
-        &dev_hpke_pk,
+        &ks,
         1,
         &json!({
             "schema": 1,
@@ -399,8 +364,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     let sealed_2 = seal_slot_view(
         &agent_id,
         &device_id,
-        dev_hpke_suite,
-        &dev_hpke_pk,
+        &ks,
         1,
         &json!({
             "schema": 1,
@@ -443,8 +407,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     let sealed_dlp = seal_slot_view(
         &agent_id,
         &device_id,
-        dev_hpke_suite,
-        &dev_hpke_pk,
+        &ks,
         1,
         &json!({
             "schema": 1,
@@ -478,8 +441,7 @@ async fn profile_unhide_enforces_pre_send_and_dlp_and_hide_preserves_inflight_ca
     let sealed_overlap = seal_slot_view(
         &agent_id,
         &device_id,
-        dev_hpke_suite,
-        &dev_hpke_pk,
+        &ks,
         1,
         &json!({
             "schema": 1,

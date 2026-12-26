@@ -1081,7 +1081,9 @@ async fn local_announcement_items(
     no_filter: bool,
 ) -> Result<(Vec<LocalAnnouncementItem>, usize), CliError> {
     let mut ctx = Ctx::open(opts)?;
-    let session = crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let mut session = crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    // The writer of the mutes is checked while this session is open.
+    session.ensure_remembered_keys_file(ctx.passphrase)?;
     let ids = marked_announcement_ids(&session.group_store, channel_id)?;
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts);
     let filter_engine = if no_filter || ids.is_empty() {

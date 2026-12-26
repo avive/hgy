@@ -309,6 +309,8 @@ struct WatchRun<'a> {
     retained_inbox_deadlines: HashMap<String, (Option<bool>, u64)>,
     /// Found while opening an item of the current chunk: nothing there can be protected.
     mls_state_belongs_to_other: bool,
+    /// A file of this device can't be used. The watch ends with this error.
+    local_error: Option<CliError>,
     jobs: WatchJobs,
     sem: Arc<Semaphore>,
     rate_gate: WatchRateGateHandle,
@@ -3049,6 +3051,20 @@ async fn cmd_watch_inner(
         (pf.retained_inbox_deadlines, pf.earliest_server_deadline_ms)
     };
 
+    // A state file that isn't this device's ends the watch before the stream opens. With it, no sender of
+    // a DM request can be checked.
+    if let Err(mut err) = ctx.existing_remembered_keys().await {
+        // No key opens the state of an agent with another passphrase.
+        let is_not_ours = err.body.code == ErrorCode::Unauthorized
+            || crate::mls_state::is_mls_state_of_other_device_or_origin(&err);
+        if is_not_ours {
+            err.body
+                .message
+                .push_str(". Start the watch with `hgy watch --mls-state <own state file>`");
+        }
+        return Err(err);
+    }
+
     // Verify CLI compatibility before touching the network or spawning background watch workers
     // so an unsupported CLI exits 2 promptly instead of entering the reconnect loop.
     ctx.client().ensure_origin_compatible().await?;
@@ -3344,6 +3360,7 @@ async fn cmd_watch_inner(
         seen: DedupRing::default(),
         retained_inbox_deadlines,
         mls_state_belongs_to_other: false,
+        local_error: None,
         jobs: WatchJobs {
             running: JoinSet::new(),
             workers: hb_set,
@@ -4015,5 +4032,5 @@ async fn cmd_watch_inner(
             },
         ));
     }
-    Ok(())
+    run.local_error.map_or(Ok(()), Err)
 }

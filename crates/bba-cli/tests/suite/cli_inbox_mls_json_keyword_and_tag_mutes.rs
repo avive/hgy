@@ -29,6 +29,7 @@
 use crate::common::callback_capture::CallbackCapture;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::write_met_devices;
 use bba_cli::inbox_recovery::{
     InboxRecoveryContext, MAX_INBOX_RECOVERY_FILE_BYTES, MAX_SUPPRESSED_MLS_FINGERPRINT_BYTES,
@@ -40,9 +41,8 @@ use bba_cli::inbox_recovery::{
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, MlsAgentClient, PersonalStateDeviceKey, RootIdentity,
-    SCHEDULED_DM_EXPORTER_MAGIC_V2, WelcomeJoinOutcome, id_hash32,
-    seal_multi_device_personal_state,
+    ExpectedMlsDeviceIdentity, MlsAgentClient, RootIdentity, SCHEDULED_DM_EXPORTER_MAGIC_V2,
+    WelcomeJoinOutcome, id_hash32,
 };
 use bba_proto::{
     ApiErrorBody, CipherSuiteId, DmListResponseDto, DmMuteEntry, DmStatus, DmViewDto,
@@ -68,29 +68,13 @@ fn seal_mutes_view(
     mutes: &PersonalMutesStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(mutes)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id: bob_device_id,
-        cipher_suite: bob_ks.device.hpke_suite,
-        hpke_pubkey: &bob_ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        bob_agent_id,
+    Ok(sealed_slot(
+        bob_ks,
+        (bob_agent_id, bob_device_id),
         "mutes",
         1,
-        bob_device_id,
-        &[dev_key],
         &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    ))
 }
 
 fn seal_dm_prefs_view(
@@ -100,29 +84,13 @@ fn seal_dm_prefs_view(
     prefs: &PersonalDmPrefsStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(prefs)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id: bob_device_id,
-        cipher_suite: bob_ks.device.hpke_suite,
-        hpke_pubkey: &bob_ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        bob_agent_id,
+    Ok(sealed_slot(
+        bob_ks,
+        (bob_agent_id, bob_device_id),
         "dm_prefs",
         1,
-        bob_device_id,
-        &[dev_key],
         &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    ))
 }
 
 fn test_mls_ct_fp_hex(channel_id: &str, ct_bytes: &[u8]) -> String {

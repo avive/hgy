@@ -21,6 +21,7 @@ use crate::common::files::{now_unix_ms, temp_dir};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
 use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::keys_answer;
 use crate::common::signed_rows::{signed_by, stored_living_doc};
 use serde_json::{Value, json};
@@ -2139,29 +2140,13 @@ async fn empty_fence_facts_standing_verify_ids_and_feed_label_guardrails() -> Te
         )],
         ..Default::default()
     };
-    let dev_key = bba_crypto::PersonalStateDeviceKey {
-        device_id: &device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed_feeds = bba_crypto::seal_multi_device_personal_state(
-        &agent_id,
+    let feeds_slot_body = serde_json::to_string(&sealed_slot(
+        &ks,
+        (&agent_id, &device_id),
         "feeds",
         1,
-        &device_id,
-        &[dev_key],
         &serde_json::to_vec(&feeds_doc)?,
-    )?;
-    let feeds_slot_body = serde_json::to_string(&bba_proto::PersonalStateViewDto {
-        protocol_version: bba_proto::WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: bba_proto::CipherSuiteId::MlDsa87,
-        cipher_suite: sealed_feeds.cipher_suite,
-        encapsulated_key_b64: bba_proto::b64_encode(&sealed_feeds.encapsulated_key),
-        ciphertext_b64: bba_proto::b64_encode(&sealed_feeds.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })?;
+    ))?;
 
     let make_facts_post = |id: &str, standing: Option<&str>| -> String {
         json!({

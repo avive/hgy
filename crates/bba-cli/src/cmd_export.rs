@@ -640,6 +640,7 @@ pub(crate) async fn cmd_export(
                                                 true,
                                             )
                                             .await
+                                            .map_err(CliError::from)
                                         {
                                             Ok(dec) => {
                                                 if dec.held_back.is_none() {

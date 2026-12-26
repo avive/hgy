@@ -17,7 +17,7 @@ use crate::hooks_runtime::{
     WatchDlqAppendOutcome, WatchDlqEntry, dispatch_watch_route, now_unix_ms,
 };
 use crate::inbox_decrypt::{
-    ClaimedMlsRawRead, DecryptedInboxItem, MlsReadOnlyBatch, MlsReplayRawRead,
+    ClaimedMlsRawRead, DecryptedInboxItem, MlsReadOnlyBatch, MlsReplayRawRead, OpenItemError,
 };
 use crate::inbox_filter::FilterDecision;
 use crate::inbox_recovery::INBOX_RECOVERY_TTL_MS;
@@ -285,7 +285,12 @@ impl WatchRun<'_> {
 
         let mut dec = match self.open_item(item).await {
             Ok(d) => d,
-            Err(e) => {
+            // Later requests would meet it too, and the cursor could never pass this one.
+            Err(OpenItemError::OwnFiles(e)) => {
+                self.local_error.get_or_insert(e);
+                return EventEnd::Stop;
+            }
+            Err(OpenItemError::ThisItem(e)) => {
                 crate::cli_eprintln!(
                     "hgy watch: decrypt error on {}: {}",
                     item.event_id,
@@ -397,7 +402,7 @@ impl WatchRun<'_> {
     async fn open_item(
         &mut self,
         item: &SealedInboxItemDto,
-    ) -> Result<DecryptedInboxItem, CliError> {
+    ) -> Result<DecryptedInboxItem, OpenItemError> {
         let mut waits = SENDER_KEY_WAITS.into_iter();
         loop {
             let dec = self

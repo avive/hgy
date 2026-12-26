@@ -19,20 +19,18 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::{sealed_slot, stored_slot};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
-use bba_crypto::personal_state::{
-    PersonalStateDeviceKey, open_multi_device_personal_state, seal_multi_device_personal_state,
-};
+use bba_crypto::personal_state::open_multi_device_personal_state;
 use bba_crypto::{
     HpkePrivateKey, ITEM_CONTENT_SALT_BYTES, ITEM_KEY_BYTES, SealedKeystore, item_key_commitment,
     open_item_content, open_mls_state, seal_mls_state,
 };
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, CreateItemRequestDto, ErrorCode, IdKind,
-    ItemDto, ItemFormat, ItemListResponseDto, ItemSalesCountersDto, ItemState,
-    OwedDeliveriesResponseDto, PersonalStateViewDto, PublicDeviceKeyDto,
-    PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, WIRE_PROTOCOL_VERSION_V2,
-    b64_decode, b64_encode, format_typed_id,
+    AgentDeviceKeysDto, ApiErrorBody, CreateItemRequestDto, ErrorCode, IdKind, ItemDto, ItemFormat,
+    ItemListResponseDto, ItemSalesCountersDto, ItemState, OwedDeliveriesResponseDto,
+    PersonalStateViewDto, PublicDeviceKeyDto, PutEncryptedPersonalStateDto,
+    PutPersonalStateResponseDto, b64_decode, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -107,29 +105,13 @@ fn seal_item_keys_slot(
     version: u64,
     plain: &[u8],
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
         "item_keys",
         version,
-        device_id,
-        &[dev_key],
         plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 fn open_item_keys_slot(
@@ -414,16 +396,7 @@ async fn item_create_and_recovery_keep_staging_until_post_create_slot_save_succe
                         return MockResp::err(409, ErrorCode::StaleVersion, "stale version");
                     }
                     let new_ver = cur_ver + 1;
-                    st.slot = Some(PersonalStateViewDto {
-                        protocol_version: dto.protocol_version,
-                        signature_suite: dto.signature_suite,
-                        cipher_suite: dto.cipher_suite,
-                        encapsulated_key_b64: dto.encapsulated_key_b64,
-                        ciphertext_b64: dto.ciphertext_b64,
-                        version: new_ver,
-                        expected_version: new_ver,
-                        writer: None,
-                    });
+                    st.slot = Some(stored_slot(&dto, new_ver));
                     MockResp::json(
                         200,
                         &PutPersonalStateResponseDto {
@@ -844,15 +817,7 @@ async fn prune_item_keys_slot_rereads_items_and_staging_inside_cas_loop_on_stale
                             return MockResp::err(409, ErrorCode::StaleVersion, "stale version");
                         }
                         let new_ver = cur_ver + 1;
-                        st.slot = Some(PersonalStateViewDto {
-                            protocol_version: dto.protocol_version,
-                            signature_suite: dto.signature_suite,
-                            cipher_suite: dto.cipher_suite,
-                            encapsulated_key_b64: dto.encapsulated_key_b64,
-                            ciphertext_b64: dto.ciphertext_b64,
-                            version: new_ver,
-                            expected_version: new_ver, writer: None,
-                        });
+                        st.slot = Some(stored_slot(&dto, new_ver));
                         MockResp::json(
                             200,
                             &PutPersonalStateResponseDto {

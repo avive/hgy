@@ -24,6 +24,7 @@ use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::format_imf_fixdate;
 use crate::common::run::hgy_bin;
 use crate::common::sender_statements::{sender_keystore, sign_inbox_request};
+use crate::common::settings_slots::sealed_slot;
 use crate::common::shown_keys::keys_answer;
 use bba_cli::client::HTTP_DATE_TRUNCATION_SLACK_MS;
 use bba_cli::hooks_state::callback_failure_retain_deadlines_for_item_at_server_time;
@@ -42,15 +43,14 @@ use bba_cli::inbox_recovery::{
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, HpkePublicKey, InboxRecoveryKeyCache, MlsAgentClient,
-    PersonalStateDeviceKey, PqHpkeBox, RootIdentity, WelcomeJoinOutcome,
-    seal_multi_device_personal_state,
+    ExpectedMlsDeviceIdentity, HpkePublicKey, InboxRecoveryKeyCache, MlsAgentClient, PqHpkeBox,
+    RootIdentity, WelcomeJoinOutcome,
 };
 use bba_proto::{
     ApiErrorBody, CipherSuiteId, DmListResponseDto, DmStatus, DmViewDto,
     EncryptedGroupMessageViewDto, ErrorCode, IdKind, MlsAppPayloadV2, MutedAccountEntry,
-    MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto, SealedInboxItemDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_encode, encode_mls_app_payload_v2, format_typed_id,
+    MutedKeywordEntry, PersonalMutesStateV1, PersonalStateViewDto, SealedInboxItemDto, b64_encode,
+    encode_mls_app_payload_v2, format_typed_id,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -177,29 +177,13 @@ fn seal_mutes_view(
     mutes: &PersonalMutesStateV1,
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
     let plain = serde_json::to_vec(mutes)?;
-    let dev_key = PersonalStateDeviceKey {
-        device_id: bob_device_id,
-        cipher_suite: bob_ks.device.hpke_suite,
-        hpke_pubkey: &bob_ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        bob_agent_id,
+    Ok(sealed_slot(
+        bob_ks,
+        (bob_agent_id, bob_device_id),
         "mutes",
         1,
-        bob_device_id,
-        &[dev_key],
         &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version: 1,
-        expected_version: 1,
-        writer: None,
-    })
+    ))
 }
 
 #[test]

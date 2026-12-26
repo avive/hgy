@@ -1,84 +1,226 @@
 //! Unified multi-device PQ-encrypted personal state slot I/O (`/v1/state/<slot>`).
 //!
 //! Owns the raw seal/open/PUT primitives (used directly by `hgy state get|put|sync` and batched
-//! readers in `inbox_filter`), the [`PersonalStateSlot`] codec/conflict-policy trait, and the
-//! single optimistic-CAS read-modify-write helper [`mutate_slot`] shared by `mutes`, `dm_prefs`,
-//! `feeds`, `item_keys`, and `profile_hidden`.
+//! readers in `inbox_filter`), the check of who wrote a slot, the [`PersonalStateSlot`]
+//! codec/conflict-policy trait, and the single optimistic-CAS read-modify-write helper
+//! [`mutate_slot`] shared by `mutes`, `dm_prefs`, `feeds`, `item_keys`, and `profile_hidden`.
 //!
 //! Private slot plaintext is held strictly in RAM (`Zeroizing<Vec<u8>>`) and never written to
 //! disk, logged, or interpolated into errors.
 
+use crate::blocking_io::run_blocking;
 use crate::cli_app::sign_request_with_device;
 use crate::client::CliError;
 use crate::cmd_board_actions::is_ambiguous_write_error;
 use crate::ctx::Ctx;
-use crate::key_check::recipients::{SentTo, check_own_devices};
+use crate::key_check::recipients::{SealTarget, SentTo, check_own_devices, own_device};
+use crate::key_check::refusal;
+use crate::key_check::signers::{SignerCheck, Signers};
 use crate::keystore::LocalKeystoreState;
+use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::{
     HpkePrivateKey, PersonalStateContext, PersonalStateDeviceKey, PersonalStateError,
-    open_multi_device_personal_state, seal_multi_device_personal_state,
+    SignedRequest as _, open_multi_device_personal_state, seal_multi_device_personal_state,
+    verify_ml_dsa_87,
 };
 use bba_proto::{
-    ErrorCode, IdKind, PersonalDmPrefsStateV1, PersonalMutesStateV1, PersonalStateViewDto,
-    PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, b64_decode, b64_encode,
-    parse_typed_id,
+    CipherSuiteId, ErrorCode, IdKind, PersonalDmPrefsStateV1, PersonalMutesStateV1,
+    PersonalStateViewDto, PutEncryptedPersonalStateDto, PutPersonalStateResponseDto, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
-/// Open one encrypted personal state slot response into RAM for `(agent_id, device_id)`.
+/// What this device makes of a slot that the server returned.
+pub(crate) enum OpenedSlot {
+    /// An accepted device of this agent signed it.
+    Signed {
+        plain: Zeroizing<Vec<u8>>,
+        version: u64,
+    },
+    /// It is sealed to other devices of this agent.
+    NotSealedToThisDevice,
+    /// It has no valid signature of an accepted device of this agent, so nothing in it counts.
+    NotSigned { version: u64 },
+}
+
+impl OpenedSlot {
+    /// The content with its version, for a command that can't go on without them.
+    pub(crate) fn needed(self, slot: &str) -> Result<(Zeroizing<Vec<u8>>, u64), CliError> {
+        match self {
+            Self::Signed { plain, version } => Ok((plain, version)),
+            Self::NotSealedToThisDevice => Err(not_sealed_to_this_device(slot)),
+            Self::NotSigned { .. } => Err(refusal::settings_not_signed(slot)),
+        }
+    }
+
+    /// The settings with their version, for a command that only filters with them. It goes on
+    /// without the ones that nobody signed: otherwise a server could stop every read of the inbox.
+    pub(crate) fn for_filter<S: PersonalStateSlot>(self) -> Result<(S, u64), CliError> {
+        if let Self::NotSigned { version } = self {
+            tell_once_not_signed(S::SLOT);
+            return Ok((S::empty(), version));
+        }
+        let (plain, version) = self.needed(S::SLOT)?;
+        Ok((S::decode(&plain)?, version))
+    }
+}
+
+fn not_sealed_to_this_device(slot: &str) -> CliError {
+    let msg = if matches!(slot, "mutes" | "dm_prefs") {
+        format!(
+            "encrypted {slot} state does not include this device; run 'hgy mute sync' from an earlier device or pass --no-filter"
+        )
+    } else {
+        format!(
+            "encrypted {slot} state does not include this device; run 'hgy state sync {slot}' from an earlier device"
+        )
+    };
+    CliError::local(ErrorCode::InvalidInput, msg)
+}
+
+/// Prints the refusal of a slot that a command only filters with. `hgy watch` and a read of many
+/// groups open the slot again and again, and say it once.
+pub(crate) fn tell_once_not_signed(slot: &'static str) {
+    static TOLD_MUTES: AtomicBool = AtomicBool::new(false);
+    static TOLD_DM_PREFS: AtomicBool = AtomicBool::new(false);
+    let told = if slot == PersonalMutesStateV1::SLOT {
+        &TOLD_MUTES
+    } else {
+        &TOLD_DM_PREFS
+    };
+    if told.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let refused = refusal::settings_not_signed(slot).body;
+    let hint = refused.hint.unwrap_or_default();
+    emit_structured(
+        StderrLevel::Warn,
+        Some("settings_not_signed"),
+        &refused.message,
+        Some(&hint),
+        &format!("warning: {} {hint}", refused.message),
+    );
+}
+
+/// Open a slot that the server returned, and check that a device of this agent wrote it.
 ///
-/// Fails closed with exit code `2` if the blob cannot be decrypted by this device (including
-/// [`PersonalStateError::DeviceNotWrapped`], which points to `hgy mute sync` for `mutes`/`dm_prefs`
-/// and `hgy state sync <slot>` for all other slots).
-pub(crate) fn decrypt_slot_plain(
+/// Whether it is sealed to this device comes first: a new device then hears what to do, and doesn't
+/// ask who wrote something that it can't read. An error means that the slot can't be read, or that
+/// the writer's keys can't be read now.
+///
+/// It can open this device's file of remembered keys. So a caller with an open MLS session first calls
+/// [`crate::mls_sync::MlsSession::ensure_remembered_keys_file`].
+pub(crate) async fn open_slot(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    slot: &str,
+    view: PersonalStateViewDto,
+) -> Result<OpenedSlot, CliError> {
+    let own = own_device(&ctx.ks)?;
+    let hpke_priv = HpkePrivateKey::new(ctx.ks.device.hpke_private_key.clone());
+    let slot_name = slot.to_string();
+    let (view, opened) = run_blocking("open a settings slot", move || {
+        let agent_id = format_typed_id(IdKind::Agent, own.agent_id);
+        let device_id = format_typed_id(IdKind::Device, own.device_id);
+        let opened = unseal_slot(&agent_id, &device_id, &slot_name, &hpke_priv, &view)?;
+        Ok((view, opened))
+    })
+    .await?;
+    let Some(plain) = opened else {
+        return Ok(OpenedSlot::NotSealedToThisDevice);
+    };
+
+    let mut version = view.version;
+    let Some((writer, signed_at_ms, write)) = signed_write(view) else {
+        return Ok(OpenedSlot::NotSigned { version });
+    };
+    let signer = signers
+        .check(ctx, own.agent_id, writer, signed_at_ms)
+        .await?;
+    let (signing_pubkey, revoked_since) = match signer {
+        SignerCheck::Accepted {
+            signing_pubkey,
+            revoked_since,
+        } => (signing_pubkey, revoked_since),
+        SignerCheck::Refused { .. } => return Ok(OpenedSlot::NotSigned { version }),
+        SignerCheck::NotChecked(unanswered) => return Err(unanswered),
+    };
+    let context = PersonalStateContext {
+        agent_id: own.agent_id,
+        slot: slot.to_string(),
+    };
+    let signed = run_blocking("check who wrote a settings slot", move || {
+        Ok(is_signed_by(&write, &context, &signing_pubkey))
+    });
+    if !signed.await? {
+        return Ok(OpenedSlot::NotSigned { version });
+    }
+    // The device that wrote it was revoked later. This device signs the slot now, so that nothing
+    // depends on the revoked one. When that fails, the next read does it.
+    if revoked_since && let Ok((written, _)) = put_slot_plain(ctx, slot, version, &plain).await {
+        version = written.version;
+    }
+    Ok(OpenedSlot::Signed { plain, version })
+}
+
+/// The content of the slot. `None` when it isn't sealed to this device.
+fn unseal_slot(
     agent_id: &str,
     device_id: &str,
     slot: &str,
-    ks: &LocalKeystoreState,
+    hpke_priv: &HpkePrivateKey,
     view: &PersonalStateViewDto,
-) -> Result<(Zeroizing<Vec<u8>>, u64), CliError> {
-    let _ = b64_decode(&view.encapsulated_key_b64).map_err(|e| {
-        CliError::local(
-            ErrorCode::InvalidInput,
-            format!("invalid {slot} encapsulated_key_b64: {e}"),
-        )
-    })?;
+) -> Result<Option<Zeroizing<Vec<u8>>>, CliError> {
     let ct = b64_decode(&view.ciphertext_b64).map_err(|e| {
         CliError::local(
             ErrorCode::InvalidInput,
             format!("invalid {slot} ciphertext_b64: {e}"),
         )
     })?;
-    let hpke_priv = HpkePrivateKey::new(ks.device.hpke_private_key.clone());
-    let plain = Zeroizing::new(
-        open_multi_device_personal_state(
-            agent_id,
-            slot,
-            view.version,
-            device_id,
-            &hpke_priv,
-            &ct,
-        )
-        .map_err(|err| match err {
-            PersonalStateError::DeviceNotWrapped { .. } => {
-                let msg = if matches!(slot, "mutes" | "dm_prefs") {
-                    format!(
-                        "encrypted {slot} state does not include this device; run 'hgy mute sync' from an earlier device or pass --no-filter"
-                    )
-                } else {
-                    format!(
-                        "encrypted {slot} state does not include this device; run 'hgy state sync {slot}' from an earlier device"
-                    )
-                };
-                CliError::local(ErrorCode::InvalidInput, msg)
-            }
-            other => CliError::local(
-                ErrorCode::InvalidInput,
-                format!("failed to decrypt encrypted {slot} state: {other}"),
-            ),
-        })?,
-    );
-    Ok((plain, view.version))
+    match open_multi_device_personal_state(agent_id, slot, view.version, device_id, hpke_priv, &ct)
+    {
+        Ok(plain) => Ok(Some(Zeroizing::new(plain))),
+        Err(PersonalStateError::DeviceNotWrapped { .. }) => Ok(None),
+        Err(other) => Err(CliError::local(
+            ErrorCode::InvalidInput,
+            format!("failed to decrypt encrypted {slot} state: {other}"),
+        )),
+    }
+}
+
+/// The write that stored this version of the slot, as its device signed it, with that device and
+/// the time. `None` when the answer names no write that could have made it.
+fn signed_write(view: PersonalStateViewDto) -> Option<(u64, u64, PutEncryptedPersonalStateDto)> {
+    let writer = view.writer?;
+    let device = parse_typed_id(IdKind::Device, &writer.device_id).ok()?;
+    let write = PutEncryptedPersonalStateDto {
+        protocol_version: view.protocol_version,
+        signature_suite: view.signature_suite,
+        cipher_suite: view.cipher_suite,
+        encapsulated_key_b64: view.encapsulated_key_b64,
+        ciphertext_b64: view.ciphertext_b64,
+        expected_version: Some(view.version.checked_sub(1)?),
+        signed_at_ms: Some(writer.signed_at_ms),
+        client_nonce_b64: Some(writer.client_nonce_b64),
+        signature_b64: writer.signature_b64,
+    };
+    Some((device, writer.signed_at_ms, write))
+}
+
+fn is_signed_by(
+    write: &PutEncryptedPersonalStateDto,
+    context: &PersonalStateContext,
+    signing_pubkey: &[u8],
+) -> bool {
+    let (Ok(signed), Ok(signature)) = (
+        write.signing_bytes(context),
+        b64_decode(&write.signature_b64),
+    ) else {
+        return false;
+    };
+    write.signature_suite == CipherSuiteId::MlDsa87
+        && verify_ml_dsa_87(signing_pubkey, &signed, &signature).is_ok()
 }
 
 /// Seal `plaintext` for the active devices of the authenticated agent that this device accepts, and
@@ -90,19 +232,30 @@ pub(crate) async fn put_slot_plain(
     expected_version: u64,
     plaintext: &[u8],
 ) -> Result<(PutPersonalStateResponseDto, SentTo), CliError> {
-    let agent_id =
-        ctx.ks.agent_id.clone().ok_or_else(|| {
-            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
-        })?;
-    let device_id =
-        ctx.ks.device_id.clone().ok_or_else(|| {
-            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
-        })?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
-
     let own = check_own_devices(ctx).await?;
-    let device_refs: Vec<PersonalStateDeviceKey<'_>> = own
-        .targets()
+    let (ks, targets) = (ctx.ks.clone(), own.targets().to_vec());
+    let (slot_name, plain) = (slot.to_string(), Zeroizing::new(plaintext.to_vec()));
+    let req = run_blocking("seal and sign a settings slot", move || {
+        sealed_write(&ks, &targets, slot_name, expected_version, &plain)
+    })
+    .await?;
+    let path = format!("/v1/state/{slot}");
+    let resp = ctx.put_json(&path, &req).await?;
+    let own = own.sent(ctx, None).await;
+    Ok((resp, own))
+}
+
+/// The write that stores `plaintext` as the version after `expected_version`: sealed to `targets`, and
+/// signed by the device of `ks`. It is CPU work, so it runs in a blocking worker.
+fn sealed_write(
+    ks: &LocalKeystoreState,
+    targets: &[SealTarget],
+    slot: String,
+    expected_version: u64,
+    plaintext: &[u8],
+) -> Result<PutEncryptedPersonalStateDto, CliError> {
+    let own = own_device(ks)?;
+    let devices: Vec<PersonalStateDeviceKey<'_>> = targets
         .iter()
         .map(|to| PersonalStateDeviceKey {
             device_id: to.device_id(),
@@ -110,14 +263,12 @@ pub(crate) async fn put_slot_plain(
             hpke_pubkey: to.hpke_pubkey(),
         })
         .collect();
-
-    let next_version = expected_version.saturating_add(1);
     let sealed = seal_multi_device_personal_state(
-        &agent_id,
-        slot,
-        next_version,
-        &device_id,
-        &device_refs,
+        &format_typed_id(IdKind::Agent, own.agent_id),
+        &slot,
+        expected_version.saturating_add(1),
+        &format_typed_id(IdKind::Device, own.device_id),
+        &devices,
         plaintext,
     )
     .map_err(|e| match e {
@@ -126,26 +277,19 @@ pub(crate) async fn put_slot_plain(
         }
         other => CliError::local(ErrorCode::InvalidInput, other.to_string()),
     })?;
-
-    let mut req = PutEncryptedPersonalStateDto {
+    let mut write = PutEncryptedPersonalStateDto {
         cipher_suite: sealed.cipher_suite,
         encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
         ciphertext_b64: b64_encode(&sealed.ciphertext),
         expected_version: Some(expected_version),
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &PersonalStateContext {
-            agent_id: agent_raw,
-            slot: slot.to_string(),
-        },
-    )?;
-    let path = format!("/v1/state/{slot}");
-    let resp = ctx.put_json(&path, &req).await?;
-    let own = own.sent(ctx, None).await;
-    Ok((resp, own))
+    let context = PersonalStateContext {
+        agent_id: own.agent_id,
+        slot,
+    };
+    sign_request_with_device(ks, &mut write, &context)?;
+    Ok(write)
 }
 
 /// Codec and optimistic-CAS conflict policy for one typed personal state slot.
@@ -183,40 +327,38 @@ pub(crate) trait PersonalStateSlot: Sized {
     }
 }
 
-/// Decrypt and decode a pre-fetched [`PersonalStateViewDto`] for typed slot `S`.
-pub(crate) fn decrypt_slot_view<S: PersonalStateSlot>(
-    agent_id: &str,
-    device_id: &str,
-    ks: &LocalKeystoreState,
-    view: &PersonalStateViewDto,
-) -> Result<(S, u64), CliError> {
-    let (plain, ver) = decrypt_slot_plain(agent_id, device_id, S::SLOT, ks, view)?;
-    let value = S::decode(&plain)?;
-    Ok((value, ver))
-}
-
-/// Fetch and decrypt `GET /v1/state/<S::SLOT>` into RAM (`404` -> `(S::empty(), 0)`).
-pub(crate) async fn fetch_slot<S: PersonalStateSlot>(
-    ctx: &mut Ctx<'_>,
-) -> Result<(S, u64), CliError> {
-    let agent_id =
-        ctx.ks.agent_id.clone().ok_or_else(|| {
-            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
-        })?;
-    let device_id =
-        ctx.ks.device_id.clone().ok_or_else(|| {
-            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
-        })?;
-
-    let path = format!("/v1/state/{}", S::SLOT);
-    let view: PersonalStateViewDto = match ctx.get_json(&path).await {
-        Ok(v) => v,
+/// Fetch, open and check `GET /v1/state/<slot>` in RAM. `None` when the server has no such slot.
+async fn read_slot(ctx: &mut Ctx<'_>, slot: &str) -> Result<Option<OpenedSlot>, CliError> {
+    let view: PersonalStateViewDto = match ctx.get_json(&format!("/v1/state/{slot}")).await {
+        Ok(view) => view,
         Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
-            return Ok((S::empty(), 0));
+            return Ok(None);
         }
         Err(e) => return Err(e),
     };
-    decrypt_slot_view(&agent_id, &device_id, &ctx.ks, &view)
+    let opened = open_slot(ctx, &mut Signers::default(), slot, view).await?;
+    Ok(Some(opened))
+}
+
+/// The slot `S` for a command that shows or changes it (`404` -> `(S::empty(), 0)`).
+pub(crate) async fn fetch_slot<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+) -> Result<(S, u64), CliError> {
+    let Some(opened) = read_slot(ctx, S::SLOT).await? else {
+        return Ok((S::empty(), 0));
+    };
+    let (plain, version) = opened.needed(S::SLOT)?;
+    Ok((S::decode(&plain)?, version))
+}
+
+/// The slot `S` for a command that only filters with it: [`OpenedSlot::for_filter`].
+pub(crate) async fn fetch_slot_to_filter_with<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+) -> Result<S, CliError> {
+    let Some(opened) = read_slot(ctx, S::SLOT).await? else {
+        return Ok(S::empty());
+    };
+    Ok(opened.for_filter()?.0)
 }
 
 /// Encode, seal for all active devices, and persist `value` to `PUT /v1/state/<S::SLOT>`.

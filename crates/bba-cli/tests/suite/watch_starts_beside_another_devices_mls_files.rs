@@ -1,7 +1,7 @@
-//! `hgy watch` checks the burned-watch spool before it opens the stream. A spool and an
-//! `mls-state.enc` that another device wrote, such as the ones `hgy device recover` leaves
-//! behind, are not this device's to use: watch starts and leaves them alone. A spool of another
-//! device with no such MLS state beside it is not explained that way, and watch refuses to start.
+//! `hgy watch` checks this device's files before it opens the stream. An `mls-state.enc` that another
+//! device wrote, such as one that stayed behind when the agent got a new device, is not this device's to
+//! use: watch refuses to start and says so. With a state file of its own it starts. The burned-watch
+//! spool of the other device stays as it was. That spool without an MLS state beside it is refused too.
 
 #![cfg(feature = "test-doubles")]
 
@@ -103,7 +103,8 @@ async fn serve_empty_stream(listener: TcpListener, mut shutdown: oneshot::Receiv
 }
 
 #[tokio::test]
-async fn watch_skips_another_devices_spool_and_state_and_refuses_the_spool_alone() -> TestResult {
+async fn watch_refuses_another_devices_state_and_spool_and_starts_with_its_own_state() -> TestResult
+{
     let dir = TempDirGuard::new("paired")?;
     let home = dir.path().join("home");
     let passwd_home = dir.path().join("passwd-home");
@@ -201,7 +202,7 @@ async fn watch_skips_another_devices_spool_and_state_and_refuses_the_spool_alone
     let spool_path = burned_watch_spool_path(&mls_path);
     let spool_before = fs::read(&spool_path)?;
 
-    let run_watch = || {
+    let run_watch = |options: &[&str]| {
         tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"))
             .env_clear()
             .env("HOME", &home)
@@ -209,22 +210,38 @@ async fn watch_skips_another_devices_spool_and_state_and_refuses_the_spool_alone
             .env("HGY_HOME", &hgy_home)
             .env("HGY_PASSPHRASE_FILE", &pass_file)
             .env("PATH", "/usr/bin:/bin")
-            .args(["--server", &server_url, "watch", "--once", "--stdout"])
+            .args(["--server", &server_url, "--json"])
+            .args(options)
+            .args(["watch", "--once", "--stdout"])
             .output()
     };
 
-    // Both files are the earlier device's: watch starts and leaves the spool as it is.
-    let beside_both = run_watch().await?;
+    // Both files are the earlier device's.
+    let beside_both = run_watch(&[]).await?;
+    let stderr = String::from_utf8_lossy(&beside_both.stderr);
+    assert_eq!(beside_both.status.code(), Some(2), "{stderr}");
     assert!(
-        beside_both.status.success(),
-        "watch must start beside another device's spool and MLS state: {}",
-        String::from_utf8_lossy(&beside_both.stderr)
+        stderr.contains("mls_state_other_device_or_origin"),
+        "{stderr}"
+    );
+    let command = "`hgy watch --mls-state <own state file>`";
+    assert!(stderr.contains(command), "{stderr}");
+    assert_eq!(fs::read(&spool_path)?, spool_before);
+
+    // A new file, as the message says.
+    let own_state = hgy_home.join("own-state.enc");
+    let own_state = own_state.to_str().ok_or("a UTF-8 path")?;
+    let with_its_own = run_watch(&["--mls-state", own_state]).await?;
+    assert!(
+        with_its_own.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with_its_own.stderr)
     );
     assert_eq!(fs::read(&spool_path)?, spool_before);
 
     // The spool alone: nothing says whose it is, so watch refuses before it opens the stream.
     fs::remove_file(&mls_path)?;
-    let spool_alone = run_watch().await?;
+    let spool_alone = run_watch(&[]).await?;
     let stderr = String::from_utf8_lossy(&spool_alone.stderr);
     assert!(
         !spool_alone.status.success(),

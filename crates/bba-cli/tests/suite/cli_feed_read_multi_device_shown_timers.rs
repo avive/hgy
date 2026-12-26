@@ -25,12 +25,11 @@
 use crate::common::files::{now_unix_ms, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::hgy_bin;
+use crate::common::settings_slots::{slot_sealed_to, slot_written_by};
 use crate::common::shown_keys::certificate_by;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{CachedMlsMessage, acquire_mls_state_lock, load_or_init_mls_state};
-use bba_crypto::personal_state::{
-    PersonalStateDeviceKey, open_multi_device_personal_state, seal_multi_device_personal_state,
-};
+use bba_crypto::personal_state::{PersonalStateDeviceKey, open_multi_device_personal_state};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, HpkePrivateKey, MlsAgentClient, RootIdentity, WelcomeJoinOutcome,
 };
@@ -111,24 +110,19 @@ fn seal_feeds_for_both(
             hpke_pubkey: &dev_b.1.device.hpke_public_key,
         },
     ];
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    let writer = if writer_device_id == dev_a.0 {
+        dev_a.1
+    } else {
+        dev_b.1
+    };
+    Ok(slot_sealed_to(
+        &keys,
+        writer,
+        (agent_id, writer_device_id),
         "feeds",
         version,
-        writer_device_id,
-        &keys,
         &plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 fn open_feeds_doc(
@@ -544,6 +538,7 @@ impl TwoDeviceFixture {
         let srv_bob = bob_aid_s.clone();
         let srv_alice = alice_aid_s.clone();
         let srv_grp = grp.clone();
+        let (srv_dev_a, srv_dev_b) = (dev_a_id.clone(), dev_b_id.clone());
         tasks.spawn(async move {
             let mut injected_once = injected_concurrent_view;
             let mut current_slot = feeds_slot_tx.borrow().clone();
@@ -558,8 +553,8 @@ impl TwoDeviceFixture {
                 let Some(HttpRequest {
                     method,
                     target,
+                    headers,
                     body,
-                    ..
                 }) = read_http_request(&mut stream).await
                 else {
                     continue;
@@ -604,16 +599,10 @@ impl TwoDeviceFixture {
                         )
                     } else {
                         let next_version = current_slot.version + 1;
-                        current_slot = PersonalStateViewDto {
-                            protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                            signature_suite: CipherSuiteId::MlDsa87,
-                            cipher_suite: req.cipher_suite,
-                            encapsulated_key_b64: req.encapsulated_key_b64,
-                            ciphertext_b64: req.ciphertext_b64,
-                            version: next_version,
-                            expected_version: next_version,
-                            writer: None,
-                        };
+                        let session_of_a = format!("Bearer bba_sess_{}", "a".repeat(64));
+                        let by_a = headers.iter().any(|(_, value)| *value == session_of_a);
+                        let writer = if by_a { &srv_dev_a } else { &srv_dev_b };
+                        current_slot = slot_written_by(writer, &req, next_version);
                         let _ = feeds_slot_tx.send(current_slot.clone());
                         ok(serde_json::to_vec(&PutPersonalStateResponseDto {
                             stored: true,

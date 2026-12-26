@@ -827,12 +827,12 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let mut ctx = Ctx::open(opts)?;
     const MAX_DM_FOLLOW_PAGES: usize = 8;
 
-    let dm_prefs = if no_filter && !only_archived {
+    let dm_prefs: bba_proto::PersonalDmPrefsStateV1 = if only_archived {
+        crate::personal_state_slot::fetch_slot(&mut ctx).await?.0
+    } else if no_filter {
         bba_proto::PersonalDmPrefsStateV1::default()
     } else {
-        crate::personal_state_slot::fetch_slot::<bba_proto::PersonalDmPrefsStateV1>(&mut ctx)
-            .await?
-            .0
+        crate::personal_state_slot::fetch_slot_to_filter_with(&mut ctx).await?
     };
     let now_ms = now_unix_ms();
 

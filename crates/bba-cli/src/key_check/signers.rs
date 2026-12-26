@@ -8,6 +8,7 @@
 use super::judge::{JudgedAgent, KeysAnswer, LeafVerdict, OwnDevice};
 use super::recipients::{own_device, why_not_accepted};
 use super::{answer_of_agent, answer_of_device, judge_and_remember};
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::keystore_err;
@@ -151,9 +152,12 @@ impl Signers {
     ) -> Result<SignerCheck, CliError> {
         let own = own_device(&ctx.ks)?;
         if (own.agent_id, own.device_id) == (agent_raw, device_raw) {
-            let signer = ctx.ks.device_signer().map_err(keystore_err)?;
+            let ks = ctx.ks.clone();
+            let own_key = run_blocking("read the own signing key", move || {
+                ks.device_signing_pubkey_bytes().map_err(keystore_err)
+            });
             return Ok(SignerCheck::Accepted {
-                signing_pubkey: signer.public_key_bytes().to_vec(),
+                signing_pubkey: own_key.await?,
                 revoked_since: false,
             });
         }

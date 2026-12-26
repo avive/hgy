@@ -11,15 +11,14 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
+use crate::common::settings_slots::{sealed_slot, stored_slot};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_read_budget::{
     BUDGET_LEASE_MS, BudgetReserveOutcome, BudgetReserveRequest, DeviceStoreUsageSnapshot,
     reserve_group_read_budget_with_liveness,
 };
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
-use bba_crypto::personal_state::{
-    PersonalStateDeviceKey, open_multi_device_personal_state, seal_multi_device_personal_state,
-};
+use bba_crypto::personal_state::open_multi_device_personal_state;
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, HpkePrivateKey, MlsAgentClient, RootIdentity, WelcomeJoinOutcome,
 };
@@ -56,23 +55,7 @@ fn seal_slot(
     version: u64,
     plain: &[u8],
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed =
-        seal_multi_device_personal_state(agent_id, slot, version, device_id, &[dev_key], plain)?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    Ok(sealed_slot(ks, (agent_id, device_id), slot, version, plain))
 }
 
 fn open_slot(
@@ -417,16 +400,7 @@ async fn feed_read_public_merger_dedup_mutes_fairness_rate_limit_and_private_lis
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("PutEncryptedPersonalStateDto");
                 let ver = feeds_slot.version + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {
@@ -962,16 +936,7 @@ async fn feed_read_private_mls_two_share_budget_peek_broken_pipe_and_no_space() 
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("PutEncryptedPersonalStateDto");
                 let ver = feeds_slot.version + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {
@@ -1641,16 +1606,7 @@ async fn feed_read_h1_frontier_h2_deadline_h3_shared_pos_timer_and_h4_boundary_d
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("PutEncryptedPersonalStateDto");
                 let ver = feeds_slot.version + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {
@@ -2207,16 +2163,7 @@ async fn feed_read_h5_catchup_unexpired_timed_dm_prints_once_without_skipping_no
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("PutEncryptedPersonalStateDto");
                 let ver = feeds_slot.version + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {
@@ -3288,16 +3235,7 @@ async fn feed_read_kept_timer_drain_order_budget_step4_and_interactive_limit_val
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("put feeds");
                 let ver = req.expected_version.unwrap_or(0) + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: req.protocol_version,
-                    signature_suite: req.signature_suite,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {
@@ -4437,16 +4375,7 @@ async fn feed_read_private_list_skips_page2_unauthed_retry_and_enforces_64_page_
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("PutEncryptedPersonalStateDto");
                 let ver = feeds_slot.version + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {
@@ -4979,16 +4908,7 @@ async fn feed_read_screens_cached_group_messages_with_post_decrypt_and_fences_un
                 let req: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&body).expect("PutEncryptedPersonalStateDto");
                 let ver = feeds_slot.version + 1;
-                feeds_slot = PersonalStateViewDto {
-                    protocol_version: WIRE_PROTOCOL_VERSION_V2,
-                    signature_suite: CipherSuiteId::MlDsa87,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                };
+                feeds_slot = stored_slot(&req, ver);
                 (
                     "200 OK",
                     serde_json::to_vec(&PutPersonalStateResponseDto {

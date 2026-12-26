@@ -24,14 +24,13 @@
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::run::HgyRun;
+use crate::common::settings_slots::{sealed_slot, stored_slot};
 use bba_cli::hooks_config::KNOWN_WATCH_ROUTES;
 #[cfg(feature = "test-doubles")]
 use bba_cli::hooks_config::{FloorPaths, load_hooks_config_with_paths};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::resolve_watch_route_name;
-use bba_crypto::personal_state::{
-    PersonalStateDeviceKey, open_multi_device_personal_state, seal_multi_device_personal_state,
-};
+use bba_crypto::personal_state::open_multi_device_personal_state;
 use bba_crypto::{
     HpkePrivateKey, item_key_commitment, open_item_content, open_item_key_from_device,
     seal_item_content_with_nonce, seal_item_key_to_device, seal_mls_state, sha384,
@@ -44,8 +43,8 @@ use bba_proto::{
     ItemPurchaseReceiptDto, ItemPurchaseState, ItemPurchaseSummaryDto, ItemReceivedResponseDto,
     ItemSalesCountersDto, ItemState, MyPurchasesResponseDto, OwedDeliveriesResponseDto,
     OwedDeliveryDto, PersonalStateViewDto, PublicDeviceKeyDto, PutEncryptedPersonalStateDto,
-    PutPersonalStateResponseDto, SkippedDeliveryBuyerDto, TerminalReceiptReason,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    PutPersonalStateResponseDto, SkippedDeliveryBuyerDto, TerminalReceiptReason, b64_decode,
+    b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -99,29 +98,13 @@ fn seal_item_keys_slot(
     version: u64,
     plain: &[u8],
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
         "item_keys",
         version,
-        device_id,
-        &[dev_key],
         plain,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 fn open_item_keys_slot(
@@ -400,16 +383,7 @@ async fn paid_item_create_refuses_invisible_chars_and_accepts_one_mib() -> TestR
                 let put: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&req.body).expect("put");
                 let new_ver = put.expected_version.unwrap_or(0) + 1;
-                st.slot = Some(PersonalStateViewDto {
-                    protocol_version: put.protocol_version,
-                    signature_suite: put.signature_suite,
-                    cipher_suite: put.cipher_suite,
-                    encapsulated_key_b64: put.encapsulated_key_b64,
-                    ciphertext_b64: put.ciphertext_b64,
-                    version: new_ver,
-                    expected_version: new_ver,
-                    writer: None,
-                });
+                st.slot = Some(stored_slot(&put, new_ver));
                 MockResp::json(
                     200,
                     &PutPersonalStateResponseDto {
@@ -678,16 +652,7 @@ async fn paid_item_staging_crash_recovery_commitment_idempotency_resign_and_fore
                 let put: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&req.body).expect("put");
                 let ver = put.expected_version.unwrap_or(0) + 1;
-                st.slot = Some(PersonalStateViewDto {
-                    protocol_version: put.protocol_version,
-                    signature_suite: put.signature_suite,
-                    cipher_suite: put.cipher_suite,
-                    encapsulated_key_b64: put.encapsulated_key_b64,
-                    ciphertext_b64: put.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                });
+                st.slot = Some(stored_slot(&put, ver));
                 MockResp::json(
                     200,
                     &PutPersonalStateResponseDto {
@@ -1441,16 +1406,7 @@ async fn paid_item_hooks_floor_pruning_auto_deliver_skip_and_wipe_local() -> Tes
                 let put: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&req.body).expect("put");
                 let ver = put.expected_version.unwrap_or(0) + 1;
-                st.slot = Some(PersonalStateViewDto {
-                    protocol_version: put.protocol_version,
-                    signature_suite: put.signature_suite,
-                    cipher_suite: put.cipher_suite,
-                    encapsulated_key_b64: put.encapsulated_key_b64,
-                    ciphertext_b64: put.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                });
+                st.slot = Some(stored_slot(&put, ver));
                 MockResp::json(
                     200,
                     &PutPersonalStateResponseDto {
@@ -1859,16 +1815,7 @@ async fn paid_item_trailing_globals_retried_create_dedup_and_buy_reconcile_h1_h2
                 let put: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&req.body).expect("put");
                 let ver = put.expected_version.unwrap_or(0) + 1;
-                st.slot = Some(PersonalStateViewDto {
-                    protocol_version: put.protocol_version,
-                    signature_suite: put.signature_suite,
-                    cipher_suite: put.cipher_suite,
-                    encapsulated_key_b64: put.encapsulated_key_b64,
-                    ciphertext_b64: put.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                });
+                st.slot = Some(stored_slot(&put, ver));
                 MockResp::json(
                     200,
                     &PutPersonalStateResponseDto {
@@ -2573,16 +2520,7 @@ async fn paid_item_staging_cap_refuses_oversize_write_and_preserves_recovery() -
                 let put: PutEncryptedPersonalStateDto =
                     serde_json::from_slice(&req.body).expect("put");
                 let ver = put.expected_version.unwrap_or(0) + 1;
-                st.slot = Some(PersonalStateViewDto {
-                    protocol_version: put.protocol_version,
-                    signature_suite: put.signature_suite,
-                    cipher_suite: put.cipher_suite,
-                    encapsulated_key_b64: put.encapsulated_key_b64,
-                    ciphertext_b64: put.ciphertext_b64,
-                    version: ver,
-                    expected_version: ver,
-                    writer: None,
-                });
+                st.slot = Some(stored_slot(&put, ver));
                 MockResp::json(
                     200,
                     &PutPersonalStateResponseDto {
@@ -2816,16 +2754,7 @@ async fn paid_item_key_pruning_follows_every_own_items_page_and_skips_an_incompl
                     let put: PutEncryptedPersonalStateDto =
                         serde_json::from_slice(&req.body).expect("put");
                     let ver = put.expected_version.unwrap_or(0) + 1;
-                    st.slot = Some(PersonalStateViewDto {
-                        protocol_version: put.protocol_version,
-                        signature_suite: put.signature_suite,
-                        cipher_suite: put.cipher_suite,
-                        encapsulated_key_b64: put.encapsulated_key_b64,
-                        ciphertext_b64: put.ciphertext_b64,
-                        version: ver,
-                        expected_version: ver,
-                        writer: None,
-                    });
+                    st.slot = Some(stored_slot(&put, ver));
                     MockResp::json(
                         200,
                         &PutPersonalStateResponseDto {

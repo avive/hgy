@@ -33,6 +33,7 @@
 //!   itself from `HGSTBN01` bundle packs while clearing stale proof on `bundle unpack`.
 
 use crate::common::callback_capture::CallbackCapture;
+use crate::common::settings_slots::stored_slot;
 use crate::common::signed_rows::{stored_group_info, stored_message};
 use crate::common::unread_mock_server::{
     TestResult, make_mls_commit_view, make_sealed_mutes_slot_json, now_unix_ms,
@@ -732,16 +733,7 @@ fn dispatch_burning_req(
                     .feeds_slot
                     .as_ref()
                     .map_or(1, |p| p.version.saturating_add(1));
-                let stored = PersonalStateViewDto {
-                    protocol_version: req.protocol_version,
-                    signature_suite: req.signature_suite,
-                    cipher_suite: req.cipher_suite,
-                    encapsulated_key_b64: req.encapsulated_key_b64,
-                    ciphertext_b64: req.ciphertext_b64,
-                    version: next_ver,
-                    expected_version: next_ver,
-                    writer: None,
-                };
+                let stored = stored_slot(&req, next_ver);
                 st.feeds_slot = Some(stored);
                 let resp = PutPersonalStateResponseDto {
                     stored: true,

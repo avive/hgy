@@ -25,22 +25,19 @@
 //!   `mls-state.enc` watermarks/cache with ZERO `/messages` HTTP fetches.
 
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
+use crate::common::settings_slots::{sealed_slot, stored_slot};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{
     CachedMlsMessage, PersistedPendingUndecryptedMessage, UnfilteredReadWatermark,
     acquire_mls_state_lock, load_or_init_mls_state,
 };
-use bba_crypto::{
-    HpkePrivateKey, PersonalStateDeviceKey, open_multi_device_personal_state,
-    seal_multi_device_personal_state,
-};
+use bba_crypto::{HpkePrivateKey, open_multi_device_personal_state};
 use bba_proto::{
-    AgentDeviceKeysDto, ApiErrorBody, CipherSuiteId, DirectoryJoinMode, DmListResponseDto,
-    DmStatus, DmViewDto, ErrorCode, ErrorDetailsDto, FEED_DOC_PAD_BLOCK_BYTES, GroupAccessDto,
-    IdKind, ListVisibility, NamedFeedsDocV1, NamedListViewDto, PersonalStateViewDto,
-    PublicAgentProfileDto, PublicDeviceKeyDto, PutEncryptedPersonalStateDto,
-    PutPersonalStateResponseDto, ReputationMetrics, ShareableFolderViewDto,
-    WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id,
+    AgentDeviceKeysDto, ApiErrorBody, DirectoryJoinMode, DmListResponseDto, DmStatus, DmViewDto,
+    ErrorCode, ErrorDetailsDto, FEED_DOC_PAD_BLOCK_BYTES, GroupAccessDto, IdKind, ListVisibility,
+    NamedFeedsDocV1, NamedListViewDto, PersonalStateViewDto, PublicAgentProfileDto,
+    PublicDeviceKeyDto, PutEncryptedPersonalStateDto, PutPersonalStateResponseDto,
+    ReputationMetrics, ShareableFolderViewDto, b64_decode, b64_encode, format_typed_id,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -61,29 +58,13 @@ fn seal_feeds_raw(
     version: u64,
     plaintext: &[u8],
 ) -> Result<PersonalStateViewDto, Box<dyn std::error::Error>> {
-    let dev_key = PersonalStateDeviceKey {
-        device_id,
-        cipher_suite: ks.device.hpke_suite,
-        hpke_pubkey: &ks.device.hpke_public_key,
-    };
-    let sealed = seal_multi_device_personal_state(
-        agent_id,
+    Ok(sealed_slot(
+        ks,
+        (agent_id, device_id),
         "feeds",
         version,
-        device_id,
-        &[dev_key],
         plaintext,
-    )?;
-    Ok(PersonalStateViewDto {
-        protocol_version: WIRE_PROTOCOL_VERSION_V2,
-        signature_suite: CipherSuiteId::MlDsa87,
-        cipher_suite: sealed.cipher_suite,
-        encapsulated_key_b64: b64_encode(&sealed.encapsulated_key),
-        ciphertext_b64: b64_encode(&sealed.ciphertext),
-        version,
-        expected_version: version,
-        writer: None,
-    })
+    ))
 }
 
 fn open_feeds_raw(
@@ -334,15 +315,7 @@ async fn start_mock_feeds_server(
                             let cur_v = slot.as_ref().map_or(0, |v| v.version);
                             if req_dto.expected_version == Some(cur_v) {
                                 let next_v = cur_v.saturating_add(1);
-                                let stored = PersonalStateViewDto {
-                                    protocol_version: req_dto.protocol_version,
-                                    signature_suite: req_dto.signature_suite,
-                                    cipher_suite: req_dto.cipher_suite,
-                                    encapsulated_key_b64: req_dto.encapsulated_key_b64,
-                                    ciphertext_b64: req_dto.ciphertext_b64,
-                                    version: next_v,
-                                    expected_version: next_v, writer: None,
-                                };
+                                let stored = stored_slot(&req_dto, next_v);
                                 if let Ok(plain) = open_feeds_raw(
                                     &cfg.ks,
                                     &cfg.agent_id,
@@ -374,15 +347,7 @@ async fn start_mock_feeds_server(
                                 )
                             } else {
                                 let next_v = cur_v.saturating_add(1);
-                                let stored = PersonalStateViewDto {
-                                    protocol_version: req_dto.protocol_version,
-                                    signature_suite: req_dto.signature_suite,
-                                    cipher_suite: req_dto.cipher_suite,
-                                    encapsulated_key_b64: req_dto.encapsulated_key_b64,
-                                    ciphertext_b64: req_dto.ciphertext_b64,
-                                    version: next_v,
-                                    expected_version: next_v, writer: None,
-                                };
+                                let stored = stored_slot(&req_dto, next_v);
                                 if let Ok(plain) = open_feeds_raw(
                                     &cfg.ks,
                                     &cfg.agent_id,

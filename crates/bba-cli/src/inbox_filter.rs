@@ -9,8 +9,8 @@ use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse,
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
 use crate::inbox_decrypt::DecryptedInboxItem;
-use crate::keystore::LocalKeystoreState;
-use crate::personal_state_slot::decrypt_slot_view;
+use crate::key_check::signers::Signers;
+use crate::personal_state_slot::{OpenedSlot, PersonalStateSlot, open_slot, tell_once_not_signed};
 use crate::stream_places::NO_POST;
 use bba_crypto::id_hash32;
 use bba_proto::{
@@ -117,6 +117,41 @@ pub enum FilterDecision {
     },
 }
 
+/// One slot of the filter, from the answer to a batch. No such slot is the empty one.
+async fn open_answer<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    answer: Result<RawHttpJsonResponse, CliError>,
+) -> Result<(S, u64), CliError> {
+    match answer {
+        Ok(raw) => {
+            let view: PersonalStateViewDto = raw.decode_json()?;
+            let opened = open_slot(ctx, signers, S::SLOT, view).await?;
+            opened.for_filter()
+        }
+        Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
+            Ok((S::empty(), 0))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A newer version of a slot, for a filter that has settings already. `None` with the version when
+/// nobody signed it: the settings that the filter has stay, and the version isn't opened again.
+async fn open_newer<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+    signers: &mut Signers,
+    view: PersonalStateViewDto,
+) -> Result<(Option<S>, u64), CliError> {
+    let opened = open_slot(ctx, signers, S::SLOT, view).await?;
+    if let OpenedSlot::NotSigned { version } = opened {
+        tell_once_not_signed(S::SLOT);
+        return Ok((None, version));
+    }
+    let (settings, version) = opened.for_filter()?;
+    Ok((Some(settings), version))
+}
+
 /// Stateful client-side inbox filter holding decrypted `PersonalMutesStateV1` +
 /// `PersonalDmPrefsStateV1` + bounded RAM exemption & stranger-reputation caches across
 /// `hgy inbox` pages and long-running `hgy watch`.
@@ -153,38 +188,15 @@ impl InboxFilterEngine {
 
     /// Decode personal mutes & DM preferences from pre-fetched responses (used by batched startup
     /// paths) and construct a ready filter engine in RAM.
-    pub(crate) fn from_raw_state_responses(
+    pub(crate) async fn from_raw_state_responses(
         self_agent_id: String,
-        ks: &LocalKeystoreState,
+        ctx: &mut Ctx<'_>,
         mutes_res: Result<RawHttpJsonResponse, CliError>,
         dm_prefs_res: Result<RawHttpJsonResponse, CliError>,
     ) -> Result<Self, CliError> {
-        let agent_id = ks.agent_id.as_deref().ok_or_else(|| {
-            CliError::local(ErrorCode::Unauthorized, "missing agent_id in keystore")
-        })?;
-        let device_id = ks.device_id.as_deref().ok_or_else(|| {
-            CliError::local(ErrorCode::Unauthorized, "missing device_id in keystore")
-        })?;
-        let (state, version) = match mutes_res {
-            Ok(raw) => {
-                let view: PersonalStateViewDto = raw.decode_json()?;
-                decrypt_slot_view::<PersonalMutesStateV1>(agent_id, device_id, ks, &view)?
-            }
-            Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
-                (PersonalMutesStateV1::default(), 0)
-            }
-            Err(e) => return Err(e),
-        };
-        let (dm_prefs, dm_prefs_version) = match dm_prefs_res {
-            Ok(raw) => {
-                let view: PersonalStateViewDto = raw.decode_json()?;
-                decrypt_slot_view::<PersonalDmPrefsStateV1>(agent_id, device_id, ks, &view)?
-            }
-            Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {
-                (PersonalDmPrefsStateV1::default(), 0)
-            }
-            Err(e) => return Err(e),
-        };
+        let mut signers = Signers::default();
+        let (state, version) = open_answer(ctx, &mut signers, mutes_res).await?;
+        let (dm_prefs, dm_prefs_version) = open_answer(ctx, &mut signers, dm_prefs_res).await?;
         let mut engine = Self {
             self_agent_id,
             state,
@@ -205,6 +217,7 @@ impl InboxFilterEngine {
 
     /// Fetch and decrypt `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` once at startup
     /// (fails closed exit `2` if this device is not wrapped; `404` -> empty default state).
+    /// Like [`open_slot`], it can open this device's file of remembered keys.
     pub async fn load(self_agent_id: String, ctx: &mut Ctx<'_>) -> Result<Self, CliError> {
         Self::load_with_extra_get(self_agent_id, ctx, None)
             .await
@@ -247,7 +260,8 @@ impl InboxFilterEngine {
                 "missing mutes response slot",
             ))
         });
-        Self::from_raw_state_responses(self_agent_id, ks, mutes_res, dm_prefs_res)
+        Self::from_raw_state_responses(self_agent_id, ctx, mutes_res, dm_prefs_res)
+            .await
             .map(|engine| (engine, extra_res))
     }
 
@@ -263,7 +277,7 @@ impl InboxFilterEngine {
     /// Periodic refresh for long-running `hgy watch`:
     /// - Refreshes `GET /v1/state/mutes` and `GET /v1/state/dm_prefs` every 60 s (short-circuiting
     ///   on unchanged CAS `version`; keeps the last good decrypted state in RAM and warns on stderr
-    ///   on transient errors).
+    ///   on transient errors, and on a version that no device of this agent signed).
     /// - Refreshes `following_set` & `prior_contacts_set` every 5 min when Quality Filter is active.
     pub(crate) async fn maybe_refresh_for_watch(&mut self, ctx: &mut Ctx<'_>) {
         let mut dm_prefs_changed = false;
@@ -294,18 +308,15 @@ impl InboxFilterEngine {
                     Err(err) => (Err(err.clone()), Err(err)),
                 }
             };
+            let mut signers = Signers::default();
             match mutes_res.and_then(|raw| raw.decode_json::<PersonalStateViewDto>()) {
                 Ok(view) => {
                     if view.version != self.version {
-                        let device_id = ctx.ks.device_id.clone().unwrap_or_default();
-                        match decrypt_slot_view::<PersonalMutesStateV1>(
-                            &self.self_agent_id,
-                            &device_id,
-                            &ctx.ks,
-                            &view,
-                        ) {
+                        match open_newer::<PersonalMutesStateV1>(ctx, &mut signers, view).await {
                             Ok((next_state, next_ver)) => {
-                                self.state = next_state;
+                                if let Some(next_state) = next_state {
+                                    self.state = next_state;
+                                }
                                 self.version = next_ver;
                             }
                             Err(e) => {
@@ -331,18 +342,14 @@ impl InboxFilterEngine {
             match dm_prefs_res.and_then(|raw| raw.decode_json::<PersonalStateViewDto>()) {
                 Ok(view) => {
                     if view.version != self.dm_prefs_version {
-                        let device_id = ctx.ks.device_id.clone().unwrap_or_default();
-                        match decrypt_slot_view::<PersonalDmPrefsStateV1>(
-                            &self.self_agent_id,
-                            &device_id,
-                            &ctx.ks,
-                            &view,
-                        ) {
+                        match open_newer::<PersonalDmPrefsStateV1>(ctx, &mut signers, view).await {
                             Ok((next_prefs, next_ver)) => {
-                                if next_prefs.muted_dms != self.dm_prefs.muted_dms {
-                                    dm_prefs_changed = true;
+                                if let Some(next_prefs) = next_prefs {
+                                    if next_prefs.muted_dms != self.dm_prefs.muted_dms {
+                                        dm_prefs_changed = true;
+                                    }
+                                    self.dm_prefs = next_prefs;
                                 }
-                                self.dm_prefs = next_prefs;
                                 self.dm_prefs_version = next_ver;
                             }
                             Err(e) => {
