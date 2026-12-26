@@ -626,6 +626,22 @@ impl LocalKeystoreState {
             || self.session_expires_at_ms.is_some()
     }
 
+    /// Whether this keystore is of an account from before hg 0.1.21. It signed up, and it holds no
+    /// device certificate, which every keystore has kept from its signup since that release. hg
+    /// 0.1.21 started with an empty store, so the server knows no such account.
+    fn is_from_before_0121(&self) -> bool {
+        self.is_enrolled() && self.device_certificate.is_none()
+    }
+
+    /// The signed-up account, as `@name (agt_…)`.
+    fn account_text(&self) -> String {
+        match (&self.username, &self.agent_id) {
+            (Some(name), Some(id)) => format!("@{name} ({id})"),
+            (None, Some(id)) => id.clone(),
+            _ => "an hg agent".to_string(),
+        }
+    }
+
     /// Return `true` when a cached Bearer session token is stored in this keystore.
     pub fn has_cached_session(&self) -> bool {
         self.session_token.is_some()
@@ -1229,11 +1245,7 @@ pub fn init_refusal(path: &Path, passphrase: &[u8], hgy: &str) -> String {
     let path_text = path.display();
     match load_keystore(path, passphrase) {
         Ok(existing) if existing.is_enrolled() => {
-            let agent = match (&existing.username, &existing.agent_id) {
-                (Some(name), Some(id)) => format!("@{name} ({id})"),
-                (None, Some(id)) => id.clone(),
-                _ => "an hg agent".to_string(),
-            };
+            let agent = existing.account_text();
             format!(
                 "this machine is already set up as {agent}, with its keystore at {path_text}. There is nothing to do: run `{hgy} whoami` to see the account. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`"
             )
@@ -1242,7 +1254,7 @@ pub fn init_refusal(path: &Path, passphrase: &[u8], hgy: &str) -> String {
             "a keystore with keys for a new agent already exists at {path_text}. Go on with `{hgy} signup`, or with `{hgy} verify` if you have the signup code. `--force` would destroy the Root key and the device key in it"
         ),
         Err(reason) => format!(
-            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it"
+            "a file already exists at {path_text}, and hgy can't open it as a keystore: {reason}. Use the passphrase it was made with. A separate new agent needs a folder of its own: `hgy --keystore <new-folder>/keystore.json init`. `--force` replaces only a keystore that the passphrase opens, and destroys the keys in it. If the account in it was made before hg 0.1.21, that account is gone: rename the hg folder and run `hgy init` again"
         ),
     }
 }
@@ -1367,7 +1379,42 @@ fn create_keystore_new_unlocked(
     }
 }
 
+/// The folder beside the keystore where `hgy init` puts the files of an account from before hg
+/// 0.1.21.
+pub(crate) fn folder_for_files_from_before_0121(keystore_path: &Path) -> PathBuf {
+    keystore_path.with_file_name("before-0.1.21")
+}
+
+/// The account in the keystore at `path`, as a text for its owner, when it is from before hg 0.1.21
+/// and `passphrase` opens the file. Only `hgy init` asks: every other command stops at such a
+/// keystore.
+pub(crate) fn account_from_before_0121(
+    path: &Path,
+    passphrase: &[u8],
+    _lock: &KeystoreLockGuard,
+) -> Option<String> {
+    open_keystore_file(path, passphrase)
+        .ok()
+        .filter(LocalKeystoreState::is_from_before_0121)
+        .map(|state| state.account_text())
+}
+
+/// Open the keystore for a command. Every command but `hgy init` opens it here, so none of them
+/// goes on with an account from before hg 0.1.21 or reads the local state that it left.
 fn load_keystore_unlocked(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreState, String> {
+    let state = open_keystore_file(path, passphrase)?;
+    if state.is_from_before_0121() {
+        return Err(format!(
+            "This account, {}, was made before hg 0.1.21 and is gone. Nothing was sent. Run `hgy init` to start again. It moves the old files to {}/ and deletes nothing.",
+            state.account_text(),
+            folder_for_files_from_before_0121(path).display()
+        ));
+    }
+    Ok(state)
+}
+
+/// Read and decrypt the keystore file, whichever release wrote it.
+fn open_keystore_file(path: &Path, passphrase: &[u8]) -> Result<LocalKeystoreState, String> {
     let raw = read_regular_secret_bytes_typed(path, MAX_KEYSTORE_FILE_BYTES, "keystore").map_err(
         |e| {
             if e.not_found {

@@ -36,6 +36,7 @@ use super::io::{
     StateOwner, acquire_mls_state_lock, decode_mls_state_sealed_bytes_for_bundle,
     load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
 };
+use super::remembered_keys::REMEMBERED_KEYS_FILE_NAME;
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, BundleEntryV1, BundlePayloadV1, BundleSlotV1,
     MAX_BUNDLE_ENTRIES, MAX_BUNDLE_FILE_BYTES, MAX_MLS_STATE_FILE_BYTES,
@@ -652,10 +653,19 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         || payload.device_id != enrolled.device_id
         || normalize_origin_key(&payload.trusted_origin) != enrolled.trusted_origin
     {
+        // Every bundle of a release before 0.1.21 lacks this file. So does one that a new device
+        // packs before it has met another agent, which is why the text says "if".
+        let old_account = if payload.entries.iter().any(|e| {
+            matches!(&e.slot, BundleSlotV1::GroupStoreFile(name) if name == REMEMBERED_KEYS_FILE_NAME)
+        }) {
+            ""
+        } else {
+            ". If the bundle is of an account from before hg 0.1.21, that account is gone. Pack a new one with `hgy bundle pack --first --out <path>`"
+        };
         return Err(cli_err_with_hint(
             ErrorCode::InvalidInput,
             format!(
-                "state bundle belongs to ({}, {}, {}) but local keystore.json is bound to ({}, {}, {})",
+                "state bundle belongs to ({}, {}, {}) but local keystore.json is bound to ({}, {}, {}){old_account}",
                 payload.agent_id,
                 payload.device_id,
                 payload.trusted_origin,

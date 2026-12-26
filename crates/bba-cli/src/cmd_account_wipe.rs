@@ -300,6 +300,69 @@ async fn fetch_and_verify_deletion_receipt(
     Ok(receipt)
 }
 
+/// Where this run keeps the state of the account in its keystore, apart from the files that sit
+/// beside the keystore under fixed names. `hgy account delete --wipe-local` removes these files,
+/// and `hgy init` moves them aside for an account from before hg 0.1.21. Both leave the spend ledger.
+pub(crate) struct AccountStatePaths {
+    pub(crate) mls_state: PathBuf,
+    pub(crate) watch_cursor: PathBuf,
+    pub(crate) watch_following_cursor: PathBuf,
+    pub(crate) watch_groups_cursor: PathBuf,
+    pub(crate) watch_wake_cursor: PathBuf,
+    pub(crate) watch_dlq: PathBuf,
+    pub(crate) spend_ledger: PathBuf,
+}
+
+impl AccountStatePaths {
+    /// The paths by the options, the variables and the hooks file of this run.
+    pub(crate) fn of(opts: &GlobalOpts) -> Result<Self, CliError> {
+        let hooks_cfg = load_hooks_config_for_read_opts(opts)?;
+        let mls_state =
+            resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
+        let default_watch = WatchDaemonConfig::default();
+        let watch_cursor = hooks_cfg
+            .as_ref()
+            .map(|c| c.watch.cursor_path.clone())
+            .unwrap_or_else(|| default_watch.cursor_path.clone());
+        let watch_following_cursor = hooks_cfg
+            .as_ref()
+            .map(|c| c.watch.following_cursor_path.clone())
+            .unwrap_or_else(|| {
+                crate::hooks_config::derive_sibling_cursor_path(&watch_cursor, ".following")
+            });
+        let watch_groups_cursor = hooks_cfg
+            .as_ref()
+            .map(|c| c.watch.groups_cursor_path.clone())
+            .unwrap_or_else(|| {
+                crate::hooks_config::derive_sibling_cursor_path(&watch_cursor, ".groups")
+            });
+        let watch_wake_cursor = hooks_cfg
+            .as_ref()
+            .map(|c| c.watch.wake_cursor_path.clone())
+            .unwrap_or_else(|| derive_wake_cursor_path(&watch_cursor));
+        let watch_dlq = hooks_cfg
+            .as_ref()
+            .map(|c| c.watch.dead_letter_path.clone())
+            .unwrap_or_else(|| default_watch.dead_letter_path.clone());
+        let spend_ledger = match hooks_cfg
+            .as_ref()
+            .and_then(|c| c.pre_pay.as_ref().map(|p| p.spend_ledger_path.clone()))
+        {
+            Some(p) => p,
+            None => try_default_bba_state_path("spend-ledger.json")?,
+        };
+        Ok(Self {
+            mls_state,
+            watch_cursor,
+            watch_following_cursor,
+            watch_groups_cursor,
+            watch_wake_cursor,
+            watch_dlq,
+            spend_ledger,
+        })
+    }
+}
+
 pub(crate) async fn cmd_account_delete_wipe_local(
     opts: &GlobalOpts,
     root_seed_file: Option<&Path>,
@@ -378,41 +441,15 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         )
     };
 
-    let hooks_cfg = load_hooks_config_for_read_opts(opts)?;
-    let mls_state_path =
-        resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-    let default_watch = WatchDaemonConfig::default();
-    let watch_cursor_path = hooks_cfg
-        .as_ref()
-        .map(|c| c.watch.cursor_path.clone())
-        .unwrap_or_else(|| default_watch.cursor_path.clone());
-    let watch_following_cursor_path = hooks_cfg
-        .as_ref()
-        .map(|c| c.watch.following_cursor_path.clone())
-        .unwrap_or_else(|| {
-            crate::hooks_config::derive_sibling_cursor_path(&watch_cursor_path, ".following")
-        });
-    let watch_groups_cursor_path = hooks_cfg
-        .as_ref()
-        .map(|c| c.watch.groups_cursor_path.clone())
-        .unwrap_or_else(|| {
-            crate::hooks_config::derive_sibling_cursor_path(&watch_cursor_path, ".groups")
-        });
-    let watch_wake_cursor_path = hooks_cfg
-        .as_ref()
-        .map(|c| c.watch.wake_cursor_path.clone())
-        .unwrap_or_else(|| derive_wake_cursor_path(&watch_cursor_path));
-    let watch_dlq_path = hooks_cfg
-        .as_ref()
-        .map(|c| c.watch.dead_letter_path.clone())
-        .unwrap_or_else(|| default_watch.dead_letter_path.clone());
-    let spend_ledger_path = match hooks_cfg
-        .as_ref()
-        .and_then(|c| c.pre_pay.as_ref().map(|p| p.spend_ledger_path.clone()))
-    {
-        Some(p) => p,
-        None => try_default_bba_state_path("spend-ledger.json")?,
-    };
+    let AccountStatePaths {
+        mls_state: mls_state_path,
+        watch_cursor: watch_cursor_path,
+        watch_following_cursor: watch_following_cursor_path,
+        watch_groups_cursor: watch_groups_cursor_path,
+        watch_wake_cursor: watch_wake_cursor_path,
+        watch_dlq: watch_dlq_path,
+        spend_ledger: spend_ledger_path,
+    } = AccountStatePaths::of(opts)?;
 
     let mut removed_paths: Vec<String> = Vec::new();
     let mut skipped_foreign: Vec<String> = Vec::new();

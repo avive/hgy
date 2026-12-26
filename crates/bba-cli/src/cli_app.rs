@@ -2111,6 +2111,21 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         })?;
         validate_keychain_passphrase(s).map_err(|e| bad_input(e.to_string()))?;
     }
+    let moved_aside =
+        crate::account_before_0121::move_aside(opts, pass, root_backup_file.as_deref())?;
+    if let Some(moved) = moved_aside.as_ref().filter(|_| !opts.json_output) {
+        println!(
+            "The old account, {}, was made before hg 0.1.21 and is gone. Its files are now in {}/, and nothing was deleted.",
+            moved.account,
+            moved.folder.display()
+        );
+        for backup in &moved.root_backups {
+            println!(
+                "The old Root backup is now at {}. It fits only the old account.",
+                backup.display()
+            );
+        }
+    }
     let already_exists = || {
         let (globals, _) = format_signup_next_command_globals(opts);
         CliError::local(
@@ -2233,6 +2248,10 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
                 "saved_to_keychain": save_keychain,
                 "root_backup_file": root_backup_file.as_ref().map(|p| p.display().to_string()),
                 "previous_keystore": previous_keystore.as_ref().map(|p| p.display().to_string()),
+                "old_files_moved_to": moved_aside.as_ref().map(|m| m.folder.display().to_string()),
+                "old_root_backups": moved_aside.as_ref().map(|m| {
+                    m.root_backups.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
+                }),
                 "root_fingerprint_prefix": hex,
                 "root_pubkey_bytes": root.public_key_bytes().len(),
                 "device_signing_pubkey_b64": dev_sig_pk_b64,
