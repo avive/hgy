@@ -13,7 +13,10 @@ use crate::cmd_channel_mls::{
 };
 use crate::ctx::Ctx;
 use crate::group_create_members::{FirstMembers, MAX_FIRST_MEMBERS};
+use crate::group_settings_statements::send_setting;
+use crate::group_statement_changes::{SettingsChange, join_setting_of_group};
 use crate::key_check::names::NamedAgent;
+use crate::mls_statements::ShownIn;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
@@ -21,7 +24,9 @@ use crate::{
     next_parse, next_str, parse_read_mode, print_json, sign_request_parts_with_device,
     sign_request_with_device,
 };
-use bba_crypto::{GroupActionContext, GroupTargetContext, SigningAgent};
+use bba_crypto::{
+    CommunityRuleAdmits, GroupActionContext, GroupTargetContext, JoinSetting, SigningAgent,
+};
 use bba_proto::{
     AccessPlaceKind, AgentExportPageDto, CommunityViewDto, CreateGroupDto, CreateInviteLinkSpecDto,
     DirectoryJoinMode, ErrorCode, ExpiredSubscribersResponseDto, ExportGroupMembershipDto,
@@ -722,7 +727,7 @@ async fn cmd_channel_create(
             since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
             is_dm: false,
             dm_peer_agent_id: None,
-            bootstrap_policy: BootstrapPolicy::Allow,
+            bootstrap_policy: BootstrapPolicy::NewGroup(JoinSetting::InviteOnly),
             allow_external_join: true,
             pause_after_new_epoch_bootstrap: false,
             non_bundle_catch_up_mode: CommitCatchUpMode::Skip,
@@ -1075,12 +1080,11 @@ async fn cmd_channel_update(
         ));
     }
 
-    let admin_ids = if clear_co_admins {
-        Some(Vec::new())
-    } else if !co_admins.is_empty() {
-        Some(sort_dedup_agent_ids(&co_admins)?.1)
+    let (admins, admin_ids) = if clear_co_admins || !co_admins.is_empty() {
+        let (raw, formatted) = sort_dedup_agent_ids(&co_admins)?;
+        (Some(raw), Some(formatted))
     } else {
-        None
+        (None, None)
     };
     let read_only_agent_ids = if clear_read_only {
         Some(Vec::new())
@@ -1219,7 +1223,7 @@ async fn cmd_channel_update(
         ));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -1258,18 +1262,32 @@ async fn cmd_channel_update(
         card_charter,
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &GroupActionContext {
-            agent_id: agent_raw,
-            group_id: channel_raw,
-        },
-    )?;
     let path = format!("/v1/groups/{}", percent_encode(&channel));
-    let res = ctx
-        .send(&ApiRequest::json(Method::PATCH, &path, &req)?)
-        .await?;
+    let change = SettingsChange {
+        admins,
+        join: join_mode.map(join_setting_of_group),
+        ..Default::default()
+    };
+    let (res, statements) = send_setting(
+        &mut ctx,
+        channel_raw,
+        ShownIn::Group,
+        change,
+        async |ctx, waiting| {
+            req.waiting_statements_b64 = waiting;
+            sign_request_with_device(
+                &ctx.ks,
+                &mut req,
+                &GroupActionContext {
+                    agent_id: agent_raw,
+                    group_id: channel_raw,
+                },
+            )?;
+            ctx.send(&ApiRequest::json(Method::PATCH, &path, &req)?)
+                .await
+        },
+    )
+    .await?;
     let mut resp: UpdateGroupResponseDto = res.decode_json()?;
     let patch_clock = res.server_clock;
     resp.group = frame_private_channel_dto(resp.group, opts.unsafe_raw)?;
@@ -1363,6 +1381,9 @@ async fn cmd_channel_update(
                 "For a private name only members see, use `hgy group rename {confirmed_group_id} --name <name>`"
             );
         }
+    }
+    if let Some(statements) = statements {
+        statements.commit(&mut ctx).await;
     }
     Ok(())
 }
@@ -1857,7 +1878,7 @@ async fn cmd_channel_access(
         return Err(bad_input("--key and --clear-key are mutually exclusive"));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let access_path = format!("/v1/groups/{}/access", percent_encode(&channel));
 
     let current: GroupAccessDto = ctx.get_json(&access_path).await?;
@@ -1915,6 +1936,18 @@ async fn cmd_channel_access(
         }
     };
 
+    let community_key = if clear_key {
+        Some(None)
+    } else {
+        // The server refuses a key for a group without a community.
+        let community = current.community_id.as_deref();
+        let community = community
+            .map(|id| parse_typed_id(IdKind::Community, id))
+            .transpose()?;
+        community
+            .zip(key_input.as_ref().and_then(community_rule_admits))
+            .map(Some)
+    };
     let next_admins_only_send = admins_only_send.unwrap_or(current.admins_only_send);
     let mut req = PutGroupAccessRequestDto {
         expected_version: current.version,
@@ -1923,17 +1956,43 @@ async fn cmd_channel_access(
         admins_only_send: next_admins_only_send,
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &GroupActionContext {
-            agent_id: agent_raw,
-            group_id: channel_raw,
+    let change = SettingsChange {
+        community_key,
+        ..Default::default()
+    };
+    let (resp, statements) = send_setting(
+        &mut ctx,
+        channel_raw,
+        ShownIn::Group,
+        change,
+        async |ctx, waiting| {
+            req.waiting_statements_b64 = waiting;
+            sign_request_with_device(
+                &ctx.ks,
+                &mut req,
+                &GroupActionContext {
+                    agent_id: agent_raw,
+                    group_id: channel_raw,
+                },
+            )?;
+            ctx.put_json::<_, GroupAccessDto>(&access_path, &req).await
         },
-    )?;
-    let resp: GroupAccessDto = ctx.put_json(&access_path, &req).await?;
+    )
+    .await?;
     print_group_access(&resp, opts)?;
+    if let Some(statements) = statements {
+        statements.commit(&mut ctx).await;
+    }
     Ok(())
+}
+
+/// Whom a community key lets into the group, as the roles statement says it.
+fn community_rule_admits(key: &GroupKeyInputDto) -> Option<CommunityRuleAdmits> {
+    match key.kind {
+        GroupKeyKind::Member => Some(CommunityRuleAdmits::Members),
+        GroupKeyKind::Staff => Some(CommunityRuleAdmits::Staff),
+        GroupKeyKind::Badge => key.badge_id.map(CommunityRuleAdmits::Badge),
+    }
 }
 
 /// List group members who no longer hold the group's current admission key

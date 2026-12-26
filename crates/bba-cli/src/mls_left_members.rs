@@ -192,6 +192,7 @@ impl MlsSession {
                         true,
                         false,
                         true,
+                        &[],
                         &mut hook_breaker,
                     )
                     .await
@@ -238,7 +239,7 @@ impl MlsSession {
 
     /// Whether moving `channel_id` to a new epoch would lose a message from another agent that this
     /// device hasn't read.
-    async fn has_unread_group_messages(
+    pub(crate) async fn has_unread_group_messages(
         &self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,

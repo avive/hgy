@@ -4,14 +4,17 @@ use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
 use crate::cmd_social::resolve_target_agent_id;
 use crate::ctx::Ctx;
+use crate::group_settings_statements::send_setting;
+use crate::group_statement_changes::SettingsChange;
+use crate::mls_statements::ShownIn;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json,
     sign_request_with_device,
 };
 use bba_crypto::GroupActionContext;
 use bba_proto::{
-    ErrorCode, GroupAdminRightsRequestDto, GroupAdminRightsResponseDto, IdKind, format_typed_id,
-    parse_rights_wire, parse_typed_id,
+    ErrorCode, GroupAdminRightsRequestDto, GroupAdminRightsResponseDto, IdKind,
+    WIRE_ALL_GROUP_RIGHTS, format_typed_id, parse_rights_wire, parse_typed_id,
 };
 
 fn print_group_admin_rights(
@@ -107,15 +110,16 @@ pub(crate) async fn cmd_channel_admin_rights(
         ));
     }
 
-    let (action, rights) = if reset {
-        ("reset", None)
+    // A reset gives the admin every right again.
+    let (action, rights, rights_after) = if reset {
+        ("reset", None, WIRE_ALL_GROUP_RIGHTS)
     } else {
-        parse_rights_wire(&raw_rights, false, false)
+        let mask = parse_rights_wire(&raw_rights, false, false)
             .map_err(|e| bad_input(format!("{} (hint: {})", e.message, e.hint)))?;
-        ("set", Some(raw_rights))
+        ("set", Some(raw_rights), mask)
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -124,7 +128,7 @@ pub(crate) async fn cmd_channel_admin_rights(
     })?;
     let actor_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let (_, target_agent_id) = resolve_target_agent_id(ctx.client(), &raw_target).await?;
+    let (target_raw, target_agent_id) = resolve_target_agent_id(ctx.client(), &raw_target).await?;
 
     let mut req = GroupAdminRightsRequestDto {
         target_agent_id,
@@ -132,14 +136,33 @@ pub(crate) async fn cmd_channel_admin_rights(
         rights,
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &GroupActionContext {
-            agent_id: actor_raw,
-            group_id: channel_raw,
+    let change = SettingsChange {
+        rights: Some((target_raw, rights_after)),
+        ..Default::default()
+    };
+    let (resp, statements) = send_setting(
+        &mut ctx,
+        channel_raw,
+        ShownIn::Group,
+        change,
+        async |ctx, waiting| {
+            req.waiting_statements_b64 = waiting;
+            sign_request_with_device(
+                &ctx.ks,
+                &mut req,
+                &GroupActionContext {
+                    agent_id: actor_raw,
+                    group_id: channel_raw,
+                },
+            )?;
+            ctx.post_json::<_, GroupAdminRightsResponseDto>(&path, &req)
+                .await
         },
-    )?;
-    let resp: GroupAdminRightsResponseDto = ctx.post_json(&path, &req).await?;
-    print_group_admin_rights(&resp, opts.json_output)
+    )
+    .await?;
+    print_group_admin_rights(&resp, opts.json_output)?;
+    if let Some(statements) = statements {
+        statements.commit(&mut ctx).await;
+    }
+    Ok(())
 }

@@ -10,6 +10,8 @@ use crate::CliResultExt as _;
 use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::group_statement_signing::StatementSigner;
+use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::judge::{LeafVerdict, OwnDevice, RootChanged};
 use crate::key_check::memory;
 use crate::key_check::places::{DmPlace, dms_by_group};
@@ -27,11 +29,12 @@ use crate::mls_state::{
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
-    ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity, GroupTargetContext, MlsAgentClient,
-    MlsCommitExtV2SignInput, MlsDeviceBindingCredential, MlsGroup, SigningDevice,
-    WelcomeAckContext, WelcomeJoinOutcome, canonical_mls_commit_expiry_cleanup_v2_bytes,
-    canonical_mls_commit_ext_v2_bytes, canonical_mls_group_info_v2_bytes,
-    inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
+    CarriedParts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity, GroupTargetContext,
+    JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput, MlsDeviceBindingCredential, MlsGroup,
+    MlsParts, SigningDevice, WelcomeAckContext, WelcomeJoinOutcome,
+    canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
+    canonical_mls_group_info_v2_bytes, inspect_mls_group_info_with_tree,
+    inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
 };
 use bba_proto::{
     AckMlsWelcomeRequestDto, AckMlsWelcomeResponseDto, CipherSuiteId,
@@ -136,6 +139,8 @@ pub(crate) struct VerifiedGroupInfo {
     pub(crate) group_id: Vec<u8>,
     /// The admin that approved this agent adds it: its place comes with a Welcome.
     pub(crate) add_follows: bool,
+    /// The group's signed statements that it carries. Each still needs its own check.
+    pub(crate) statements: MlsParts,
 }
 
 /// Optional inline `x402` payment fields for paid-group `hgy group join`.
@@ -168,9 +173,14 @@ pub(crate) enum JoinCommitProbeOutcome {
 pub(crate) enum BootstrapPolicy {
     /// Never bootstrap epoch 0 (e.g. bare `sync-mls` prior-group rejoin or read-only checks).
     Deny,
-    /// Caller already proved ownership or eligibility (e.g. immediately after `POST /v1/groups`,
-    /// `PUT /v1/social/to-followers`, or for a 1:1 DM participant).
+    /// Caller already proved ownership or eligibility (e.g. for a 1:1 DM participant, or a
+    /// followers-only stream that the agent owns).
     Allow,
+    /// The agent has just made the group (`POST /v1/groups`, or a first
+    /// `PUT /v1/social/to-followers`), and this is who may join it. Only then does the first
+    /// `GroupInfo` carry the group's signed statements: this device knows every setting in them
+    /// from its own command, and needs nothing of what the server says.
+    NewGroup(JoinSetting),
     /// Verify via `GET /v1/groups/{id}` (or `GET /v1/agents/{self}/to-followers` for an
     /// unbootstrapped followers-only stream) that the calling agent is the group owner at MLS
     /// epoch 0 before sending `PUT /v1/groups/{id}/mls/group-info`. Non-owners and non-members
@@ -609,7 +619,7 @@ impl PreparedCommit {
         mls: &MlsAgentClient,
         group: &mut MlsGroup,
         device_keys: &HashMap<(u64, u64), Vec<u8>>,
-    ) -> Result<(), bba_crypto::CryptoError> {
+    ) -> Result<MlsParts, bba_crypto::CryptoError> {
         let Some(expected) = &self.expected else {
             return Err(bba_crypto::CryptoError::Mls(
                 "hg no longer has the key of the device that sent it".into(),
@@ -1410,6 +1420,19 @@ impl MlsSession {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Self::open_from_params(params, max_wait).map(Some),
         }
+    }
+
+    /// [`Self::open`] in a `spawn_blocking` leaf worker.
+    pub(crate) async fn open_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+    ) -> Result<Self, CliError> {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        run_blocking("open mls state", move || {
+            Self::open_from_params(&params, None)
+        })
+        .await
     }
 
     /// [`Self::open_if_exists`] in a `spawn_blocking` leaf worker, with its own limit for the wait for
@@ -4111,6 +4134,7 @@ impl MlsSession {
             epoch: view.epoch,
             group_id: inspected.group_id,
             add_follows: view.add_follows,
+            statements: inspected.statements,
         })
     }
 
@@ -4239,6 +4263,7 @@ impl MlsSession {
                 let VerifiedGroupInfo {
                     ratchet_tree: tree_bytes,
                     group_id: verified_gid,
+                    statements,
                     ..
                 } = match self
                     .fetch_and_verify_group_info(ctx, &w.group_id, Some(w.epoch), None, false)
@@ -4491,6 +4516,8 @@ impl MlsSession {
                             &group,
                             ctx.passphrase,
                         )?;
+                        let in_force = self.statements_in_force_with(&w.group_id, &statements)?;
+                        self.keep_statements(&w.group_id, &in_force)?;
                         // Step 2: persist the joined MLS group state on disk.
                         self.save(ctx.passphrase)?;
                         if !was_already_indexed {
@@ -5408,23 +5435,25 @@ impl MlsSession {
                 };
                 let _ =
                     self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
-                let merge_res = commit.merge_into(&self.mls, &mut group, &self.device_keys);
-                if let Err(e) = merge_res {
-                    let mut rejoined = self
-                        .resync(
-                            ctx,
-                            channel_id,
-                            ResyncReason::Rejected {
-                                commit_epoch: c.epoch,
-                                why: e.to_string(),
-                            },
-                            allow_external_commit,
-                            OutgoingDocs::Captured(staged_doc_marks),
-                        )
-                        .await?;
-                    on_epoch_ready(self, &mut rejoined);
-                    return Ok(CatchUpOutcome::rejoined(merged + 1));
-                }
+                let carried = match commit.merge_into(&self.mls, &mut group, &self.device_keys) {
+                    Ok(carried) => carried,
+                    Err(e) => {
+                        let mut rejoined = self
+                            .resync(
+                                ctx,
+                                channel_id,
+                                ResyncReason::Rejected {
+                                    commit_epoch: c.epoch,
+                                    why: e.to_string(),
+                                },
+                                allow_external_commit,
+                                OutgoingDocs::Captured(staged_doc_marks),
+                            )
+                            .await?;
+                        on_epoch_ready(self, &mut rejoined);
+                        return Ok(CatchUpOutcome::rejoined(merged + 1));
+                    }
+                };
                 if !group.is_active() {
                     self.save(ctx.passphrase)?;
                     // Check for a pending re-add Welcome for this channel BEFORE falling back to
@@ -5487,6 +5516,9 @@ impl MlsSession {
                     on_epoch_ready(self, &mut rejoined);
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
+                // Before anything of the new epoch is read or saved: its messages are judged by the
+                // statements of the commit that began it.
+                self.take_statements(channel_id, &carried)?;
                 // Apply staged outgoing-epoch pending re-wrap marks strictly AFTER the commit
                 // merged into the successor epoch so failed merges never leave current-epoch docs
                 // pinned.
@@ -5517,27 +5549,40 @@ impl MlsSession {
     /// Bootstrap an uninitialized channel (`404` on `GET /mls/group-info`) at epoch 0 by creating
     /// a fresh CNSA 2.0 Level-5 OpenMLS group and publishing `PUT /v1/groups/{id}/mls/group-info`.
     /// Persists into `mls-state.enc` ONLY after `200 OK`.
+    ///
+    /// `new_group` is who may join a group that this agent has just made. Its `GroupInfo` then
+    /// carries the group's first signed statements, when this device has a certificate.
     #[inline(never)]
-    pub fn bootstrap_channel_epoch0<'a, 'c>(
+    fn bootstrap_channel_epoch0<'a, 'c>(
         &'a mut self,
         ctx: &'a mut Ctx<'c>,
         channel_id: &'a str,
+        new_group: Option<JoinSetting>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsGroup, CliError>> + 'a>> {
-        Box::pin(self.bootstrap_channel_epoch0_inner(ctx, channel_id))
+        Box::pin(self.bootstrap_channel_epoch0_inner(ctx, channel_id, new_group))
     }
 
     async fn bootstrap_channel_epoch0_inner(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
+        new_group: Option<JoinSetting>,
     ) -> Result<MlsGroup, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+        let first_statements = match (new_group, StatementSigner::of(&ctx.ks)) {
+            (Some(join), Some(signer)) => signer.of_new_group(chn_raw, join)?,
+            _ => GroupStatementsInForce::default(),
+        };
+        let carried = CarriedParts {
+            group_info: first_statements.group_info_parts(),
+            ..Default::default()
+        };
         let group = self.mls.create_group_for_ds().internal_err()?;
         let gid = group.group_id().as_slice().to_vec();
         let (gi_bytes, tree_bytes) = self
             .mls
-            .export_group_info_and_tree_bytes(&group)
+            .export_group_info_and_tree_carrying(&group, &carried)
             .internal_err()?;
         let mut req = PutGroupInfoRequestDto {
             group_info_b64: b64_encode(&gi_bytes),
@@ -5563,7 +5608,10 @@ impl MlsSession {
                 // Pre-fence `bundle-claim.enc` strictly BEFORE persisting the bootstrapped epoch
                 // to `<grp>.enc` so a failed sidecar write or crash in between can never leave an
                 // unmarked new epoch on disk.
-                if let Err(err) = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id) {
+                let kept = self
+                    .mark_unconfirmed_epoch_if_bundle_managed(channel_id)
+                    .and_then(|_| self.keep_statements(channel_id, &first_statements));
+                if let Err(err) = kept {
                     self.mls.remove_group_provider(&gid);
                     return Err(err);
                 }
@@ -5762,7 +5810,14 @@ impl MlsSession {
                 if bootstrap_policy == BootstrapPolicy::OwnerOnly {
                     authorize_owner_epoch0_bootstrap(ctx, channel_id, err).await?;
                 }
-                match self.bootstrap_channel_epoch0(ctx, channel_id).await {
+                let new_group = match bootstrap_policy {
+                    BootstrapPolicy::NewGroup(join) => Some(join),
+                    _ => None,
+                };
+                match self
+                    .bootstrap_channel_epoch0(ctx, channel_id, new_group)
+                    .await
+                {
                     Ok(mut g) => {
                         bootstrapped = true;
                         // On a freshly bootstrapped 1:1 DM, if the peer already uploaded

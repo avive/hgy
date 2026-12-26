@@ -9,9 +9,12 @@ use crate::client::{
 };
 use crate::cmd_social::format_agent_lookup_path_segment;
 use crate::ctx::Ctx;
+use crate::group_settings_statements::send_setting;
+use crate::group_statement_changes::{SettingsChange, join_setting_of_stream};
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{MlsChatTarget, MlsReadArgs, MlsSendArgs, run_mls_read, run_mls_send};
+use crate::mls_statements::ShownIn;
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
     JoinCommitProbeOutcome, MlsSession, now_unix_ms,
@@ -138,7 +141,7 @@ async fn cmd_stream_configure(
         .with_hint("price_required"));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_id = ctx
         .ks
         .agent_id
@@ -231,15 +234,32 @@ async fn cmd_stream_configure(
         auto_delete_ttl_ms: ttl_ms,
         ..Default::default()
     };
-    sign_request_with_device(
-        &ctx.ks,
-        &mut req,
-        &SigningAgent {
-            agent_id: self_agent_raw,
-        },
-    )?;
-
-    let resp: ToFollowersStreamDto = ctx.put_json("/v1/social/to-followers", &req).await?;
+    let mut send = async |ctx: &mut Ctx<'_>, waiting: Option<String>| {
+        req.waiting_statements_b64 = waiting;
+        sign_request_with_device(
+            &ctx.ks,
+            &mut req,
+            &SigningAgent {
+                agent_id: self_agent_raw,
+            },
+        )?;
+        ctx.put_json::<_, ToFollowersStreamDto>("/v1/social/to-followers", &req)
+            .await
+    };
+    let (resp, statements) = match current.as_ref().or(existing_stream.as_ref()) {
+        Some(stream) => {
+            let change = SettingsChange {
+                // `enable` always sends a policy.
+                join: (bootstrap_mls || policy_opt.is_some())
+                    .then(|| join_setting_of_stream(policy)),
+                ..Default::default()
+            };
+            let stream_raw = parse_typed_id(IdKind::Channel, &stream.group_id)?;
+            send_setting(&mut ctx, stream_raw, ShownIn::OwnStream, change, send).await?
+        }
+        // A new stream gets its first statements with its first GroupInfo, below.
+        None => (send(&mut ctx, None).await?, None),
+    };
     parse_typed_id(IdKind::Channel, &resp.group_id).map_err(|_| {
         CliError::local(
             ErrorCode::InternalError,
@@ -259,7 +279,7 @@ async fn cmd_stream_configure(
                 since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
                 is_dm: false,
                 dm_peer_agent_id: None,
-                bootstrap_policy: BootstrapPolicy::Allow,
+                bootstrap_policy: BootstrapPolicy::NewGroup(join_setting_of_stream(policy)),
                 allow_external_join: false,
                 pause_after_new_epoch_bootstrap: false,
                 non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
@@ -308,6 +328,9 @@ async fn cmd_stream_configure(
             "warning: followers-only stream {} configured on hg, but initial PQ-MLS GroupInfo setup failed ({code}: {reason}); next: run `{next_command}`",
             resp.group_id
         );
+    }
+    if let Some(statements) = statements {
+        statements.commit(&mut ctx).await;
     }
     Ok(())
 }
@@ -1287,6 +1310,7 @@ async fn cmd_stream_evict_pending(
             false,
             false,
             false,
+            &[],
             &mut hook_breaker,
         )
         .await?;

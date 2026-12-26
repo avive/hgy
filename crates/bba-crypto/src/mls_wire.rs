@@ -7,9 +7,9 @@
 use crate::{
     BBA_PQ_MLS_CIPHERSUITE, BbaMlsProvider, CryptoError, GROUP_STATEMENTS_EXTENSION_TYPE,
     MAX_WELCOME_RECEIPTS, ML_DSA_87_SIGNATURE_BYTES, MlsAgentClient, MlsDeviceBindingCredential,
-    MlsPart, RootIdentity, WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal, encode_commit_parts,
-    encode_group_statements, inspect_ratchet_tree, sha384, verify_bound_mls_credential,
-    verify_ml_dsa_87,
+    MlsPart, MlsParts, RootIdentity, WelcomeReceipt, aes256_gcm_open, aes256_gcm_seal,
+    decode_commit_parts, encode_commit_parts, encode_group_statements, inspect_ratchet_tree,
+    sha384, verify_bound_mls_credential, verify_ml_dsa_87,
 };
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
@@ -1291,13 +1291,15 @@ impl MlsAgentClient {
     /// committer leaf, AND required post-commit removal postcondition to BOTH `resolve_device_pk`
     /// AND the signed BBA ACL transition [`ExpectedMlsCommitTransition`] BEFORE calling
     /// `merge_staged_commit`.
+    ///
+    /// Returns the parts that the commit carries. What they say is not verified yet.
     pub fn merge_verified_commit_bytes<F>(
         &self,
         group: &mut MlsGroup,
         commit_bytes: &[u8],
         expected: &ExpectedMlsCommitTransition,
         resolve_device_pk: F,
-    ) -> Result<(), CryptoError>
+    ) -> Result<MlsParts, CryptoError>
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
@@ -1321,7 +1323,7 @@ impl MlsAgentClient {
         expected: &ExpectedMlsCommitTransition,
         accept_secs: u64,
         resolve_device_pk: F,
-    ) -> Result<(), CryptoError>
+    ) -> Result<MlsParts, CryptoError>
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
@@ -1341,7 +1343,7 @@ impl MlsAgentClient {
         expected: &ExpectedMlsCommitTransition,
         lifetime_policy: openmls::group::LeafNodeLifetimePolicy,
         resolve_device_pk: F,
-    ) -> Result<(), CryptoError>
+    ) -> Result<MlsParts, CryptoError>
     where
         F: Fn(u64, u64) -> Option<Vec<u8>>,
     {
@@ -1362,6 +1364,7 @@ impl MlsAgentClient {
             .process_message_with_lifetime_policy(prov, proto, lifetime_policy)
             .map_err(|e| CryptoError::Mls(format!("process commit failed: {e:?}")))?;
         let sender = processed.sender().clone();
+        let carried = decode_commit_parts(processed.aad());
         match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 validate_allowed_commit_proposals(&sender, &staged)?;
@@ -1539,7 +1542,8 @@ impl MlsAgentClient {
                 }
                 group
                     .merge_staged_commit(prov, *staged)
-                    .map_err(|e| CryptoError::Mls(format!("merge staged commit failed: {e:?}")))
+                    .map_err(|e| CryptoError::Mls(format!("merge staged commit failed: {e:?}")))?;
+                Ok(carried)
             }
             other => Err(CryptoError::Mls(format!(
                 "expected StagedCommitMessage, got {other:?}"

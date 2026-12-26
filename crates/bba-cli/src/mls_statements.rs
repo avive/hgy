@@ -1,0 +1,342 @@
+//! A group's signed statements in a session: what this device holds, and what the GroupInfo that it
+//! makes carries.
+
+use crate::client::{CliError, CliResultExt as _, percent_encode};
+use crate::ctx::Ctx;
+use crate::group_statement_signing::SignedStatements;
+use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
+use crate::mls_doc_rewrap::HookPassBreaker;
+use crate::mls_state::GroupStatementsRecord;
+use crate::mls_sync::{
+    CatchUpOptions, MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileMode,
+};
+use bba_crypto::{
+    AgentIdentity, MlsPart, MlsParts, decode_group_statements, inspect_mls_commit_message,
+};
+use bba_proto::{ErrorCode, GroupDto, IdKind, ToFollowersStreamDto, b64_decode, parse_typed_id};
+
+/// Where the server shows a group's statements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShownIn {
+    Group,
+    /// The followers-only stream of this device's own agent.
+    OwnStream,
+}
+
+impl ShownIn {
+    /// The command that reads the group's unread messages.
+    pub(crate) fn read_command(self, channel_id: &str) -> String {
+        match self {
+            Self::Group => format!("hgy group read {channel_id} --unread"),
+            Self::OwnStream => "hgy social stream read".to_string(),
+        }
+    }
+}
+
+/// What the server shows of a group's statements. Nothing in it is checked yet.
+struct ShownStatements {
+    owner_agent_id: String,
+    in_force: MlsParts,
+    waiting: MlsParts,
+}
+
+fn parts_in(field: Option<&str>) -> MlsParts {
+    field
+        .and_then(|text| b64_decode(text).ok())
+        .map(|bytes| decode_group_statements(&bytes))
+        .unwrap_or_default()
+}
+
+/// What came of [`MlsSession::commit_statements`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatementsCommit {
+    /// They are in force, by our commit or by another one.
+    InForce,
+    /// A commit would make unread messages unreadable.
+    LeftForUnread,
+}
+
+impl MlsSession {
+    /// The newest statements of a group, for this device to sign the next ones: those that this
+    /// device holds, that are in force at the server and that wait there, whichever has the highest
+    /// number. In a group of this device's own agent they must be signed under its own Root key.
+    pub(crate) async fn newest_statements(
+        &self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        shown_in: ShownIn,
+        own: &AgentIdentity,
+    ) -> Result<GroupStatementsInForce, CliError> {
+        let shown = self.shown_statements(ctx, channel_id, shown_in).await?;
+        let is_owner = parse_typed_id(IdKind::Agent, &shown.owner_agent_id)? == own.agent_id;
+        let known_owner = is_owner.then_some(own);
+        let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+        let held = self.statements_in_force(channel_id)?;
+        let newest = [shown.in_force, shown.waiting]
+            .iter()
+            .fold(held, |newest, shown| {
+                apply_group_statements(group_id, &newest, known_owner, shown).in_force
+            });
+        Ok(newest)
+    }
+
+    async fn shown_statements(
+        &self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        shown_in: ShownIn,
+    ) -> Result<ShownStatements, CliError> {
+        let (owner_agent_id, in_force, waiting) = match shown_in {
+            ShownIn::Group => {
+                let path = format!("/v1/groups/{}?with=statements", percent_encode(channel_id));
+                let group: GroupDto = ctx.get_json(&path).await?;
+                (
+                    group.owner_agent_id,
+                    group.statements_b64,
+                    group.waiting_statements_b64,
+                )
+            }
+            ShownIn::OwnStream => {
+                let path = format!(
+                    "/v1/agents/{}/to-followers?with=statements",
+                    percent_encode(&self.self_agent_id)
+                );
+                let stream: ToFollowersStreamDto = ctx.get_json(&path).await?;
+                (
+                    stream.owner_agent_id,
+                    stream.statements_b64,
+                    stream.waiting_statements_b64,
+                )
+            }
+        };
+        Ok(ShownStatements {
+            owner_agent_id,
+            in_force: parts_in(in_force.as_deref()),
+            waiting: parts_in(waiting.as_deref()),
+        })
+    }
+
+    /// Remember what this device signed and the server took, until a commit carries it.
+    pub(crate) fn note_signed(
+        &self,
+        channel_id: &str,
+        signed: &SignedStatements,
+    ) -> Result<(), CliError> {
+        let store = self.group_store.group_statements();
+        let mut kept = store
+            .read(channel_id)?
+            .map(|file| file.into_record())
+            .unwrap_or_default();
+        if let Some(roles) = &signed.roles {
+            kept.pending_local_roles_number = Some(roles.parsed.number);
+        }
+        if let Some(rule) = &signed.join_rule {
+            kept.pending_local_join_rule_number = Some(rule.parsed.number);
+        }
+        store.write(channel_id, &kept)?;
+        Ok(())
+    }
+
+    /// Bring the group to its newest epoch, unless a message is unread: a commit would make it
+    /// unreadable. Says whether it did.
+    pub(crate) async fn catch_up_unless_unread(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<bool, CliError> {
+        if self.has_unread_group_messages(ctx, channel_id).await? {
+            return Ok(false);
+        }
+        let options = CatchUpOptions {
+            allow_external_commit: false,
+            pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
+            ..CatchUpOptions::default()
+        };
+        self.catch_up_commits(ctx, channel_id, options).await?;
+        Ok(true)
+    }
+
+    /// Commit the statements in `waiting` that are newer than the ones in force. Another member may
+    /// commit them first, and then nothing is left to do.
+    pub(crate) async fn commit_statements(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        waiting: &MlsParts,
+    ) -> Result<StatementsCommit, CliError> {
+        let mut lost_to = None;
+        for _ in 0..=MAX_MLS_CONFLICT_RETRIES {
+            if !self.catch_up_unless_unread(ctx, channel_id).await? {
+                return Ok(StatementsCommit::LeftForUnread);
+            }
+            match self.commit_statements_once(ctx, channel_id, waiting).await {
+                Err(err)
+                    if err.body.code == ErrorCode::Conflict
+                        && !self.has_pending_commit(channel_id) =>
+                {
+                    lost_to = Some(err);
+                }
+                Err(err) => return Err(err),
+                Ok(()) => return Ok(StatementsCommit::InForce),
+            }
+        }
+        Err(lost_to.unwrap_or_else(|| {
+            CliError::local(ErrorCode::Conflict, "other commits came first each time")
+        }))
+    }
+
+    /// The same for a group that is at its newest epoch with nothing unread. A `409` says that
+    /// another commit came first.
+    async fn commit_statements_once(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        waiting: &MlsParts,
+    ) -> Result<(), CliError> {
+        let newer = self.newer_than_in_force(channel_id, waiting)?;
+        if newer.is_empty() {
+            return Ok(());
+        }
+        let committed = self
+            .commit_remove_agents_with_breaker(
+                ctx,
+                channel_id,
+                &[],
+                &[],
+                false,
+                true,
+                true,
+                &newer,
+                &mut HookPassBreaker::new(),
+            )
+            .await?;
+        if let Some(err) = committed.rewrap_error {
+            crate::cli_eprintln!(
+                "hgy mls: the change to {channel_id} is in force, but re-sealing its Living Documents failed ({}: {}); run `hgy group sync-mls {channel_id}`",
+                err.body.code.wire_name(),
+                err.body.message
+            );
+        }
+        Ok(())
+    }
+
+    /// The statements in `waiting` that would change what is in force, each with its signer's proof.
+    fn newer_than_in_force(
+        &self,
+        channel_id: &str,
+        waiting: &MlsParts,
+    ) -> Result<Vec<MlsPart>, CliError> {
+        let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+        let held = self.statements_in_force(channel_id)?;
+        let judged = apply_group_statements(group_id, &held, None, waiting);
+        let newer = SignedStatements {
+            roles: judged.in_force.roles.filter(|_| judged.roles_updated),
+            join_rule: judged
+                .in_force
+                .join_rule
+                .filter(|_| judged.join_rule_updated),
+        };
+        Ok(newer.parts())
+    }
+
+    /// The statements in force in a group, as this device took them from its commits. Empty in a
+    /// group without statements.
+    pub(crate) fn statements_in_force(
+        &self,
+        channel_id: &str,
+    ) -> Result<GroupStatementsInForce, CliError> {
+        let Some(file) = self.group_store.group_statements().read(channel_id)? else {
+            return Ok(GroupStatementsInForce::default());
+        };
+        GroupStatementsInForce::decode_verified(
+            parse_typed_id(IdKind::Channel, channel_id)?,
+            None,
+            &file.statements_bytes,
+            file.last_accepted_join_rule_number,
+        )
+        .map_err(|err| CliError::local(ErrorCode::InvalidInput, err.to_string()))
+    }
+
+    /// The statements in force once those that a commit or a GroupInfo carries are judged. One that
+    /// doesn't count changes nothing. An older `hgy` carries none, so what this device holds stays.
+    pub(crate) fn statements_in_force_with(
+        &self,
+        channel_id: &str,
+        carried: &MlsParts,
+    ) -> Result<GroupStatementsInForce, CliError> {
+        let held = self.statements_in_force(channel_id)?;
+        let group_id = parse_typed_id(IdKind::Channel, channel_id)?;
+        Ok(apply_group_statements(group_id, &held, None, carried).in_force)
+    }
+
+    /// Keep `in_force` as the statements in force in a group. What this device signed counts as
+    /// arrived from the commit that carries its number on.
+    ///
+    /// Call this before the group's own state is saved. Taking a statement twice changes nothing,
+    /// and one that is lost comes back with no later commit.
+    pub(crate) fn keep_statements(
+        &self,
+        channel_id: &str,
+        in_force: &GroupStatementsInForce,
+    ) -> Result<(), CliError> {
+        let store = self.group_store.group_statements();
+        let kept = store
+            .read(channel_id)?
+            .map(|file| file.into_record())
+            .unwrap_or_default();
+        let roles_number = in_force.roles.as_ref().map_or(0, |r| r.parsed.number);
+        let rule_number = in_force.highest_join_rule_number();
+        let next = GroupStatementsRecord {
+            statements_bytes: in_force
+                .encode_for_storage()
+                .map_err(|err| CliError::local(ErrorCode::InternalError, err.to_string()))?,
+            last_accepted_join_rule_number: rule_number,
+            pending_local_roles_number: kept
+                .pending_local_roles_number
+                .filter(|signed| *signed > roles_number),
+            pending_local_join_rule_number: kept
+                .pending_local_join_rule_number
+                .filter(|signed| *signed > rule_number),
+            next_check_at_ms: kept.next_check_at_ms,
+        };
+        if next != kept {
+            store.write(channel_id, &next)?;
+        }
+        Ok(())
+    }
+
+    /// Take the statements that a commit carries, as [`Self::keep_statements`] keeps them.
+    pub(crate) fn take_statements(
+        &self,
+        channel_id: &str,
+        carried: &MlsParts,
+    ) -> Result<(), CliError> {
+        if carried.roles().is_none() && carried.join_rule().is_none() {
+            return Ok(());
+        }
+        let in_force = self.statements_in_force_with(channel_id, carried)?;
+        self.keep_statements(channel_id, &in_force)
+    }
+
+    /// Take the statements of our own staged commit, which the server has accepted.
+    pub(crate) fn take_statements_of_own_commit(&self, channel_id: &str) -> Result<(), CliError> {
+        let Some(staged) = self.load_pending_commit_payload(channel_id) else {
+            return Ok(());
+        };
+        let carried = inspect_mls_commit_message(&staged.commit_bytes)
+            .internal_err()?
+            .parts;
+        self.take_statements(channel_id, &carried)
+    }
+
+    /// What the GroupInfo of a commit carries, so that a joining device needs nothing else to check
+    /// the group: the statements in force after the commit, which itself carries `signed_now`.
+    pub(crate) fn statements_for_group_info(
+        &self,
+        channel_id: &str,
+        signed_now: &[MlsPart],
+    ) -> Result<Vec<MlsPart>, CliError> {
+        let in_force = self.statements_in_force_with(channel_id, &MlsParts(signed_now.to_vec()))?;
+        Ok(in_force.group_info_parts())
+    }
+}

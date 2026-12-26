@@ -6,6 +6,7 @@ use crate::client::{
     ApiRequest, CliError, SettledAccessPassContext, TerminalDirectPayReceiptContext, percent_encode,
 };
 use crate::ctx::Ctx;
+use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
 use crate::mls_keep_unread::{UnreadOnLeave, UnreadOutcome};
 use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
@@ -18,7 +19,7 @@ use crate::pay_quotes::signed_payment_on_quote;
 use crate::{keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, ExternalCommitContext, GroupTargetContext,
-    MlsDeviceBindingCredential, MlsGroup, sha384,
+    MlsDeviceBindingCredential, MlsGroup, MlsPart, sha384,
 };
 use bba_proto::{
     AcceptGroupInviteDto, AccessPassDto, AccessPlaceKind, ClaimKeyPackagesRequestDto,
@@ -889,6 +890,7 @@ impl MlsSession {
                 epoch: expected_epoch,
                 group_id: verified_gid,
                 add_follows,
+                statements,
             } = self
                 .fetch_and_verify_group_info(ctx, channel_id, None, invite_token, explicit_join)
                 .await?;
@@ -930,11 +932,15 @@ impl MlsSession {
             {
                 return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
+            let in_force = self.statements_in_force_with(channel_id, &statements)?;
+            let carried =
+                build_member_commit_carried_parts(&ctx.ks, Vec::new(), in_force.group_info_parts());
             let keys_snapshot = self.device_keys_snapshot();
-            let staged = match self.mls.stage_external_commit_bytes(
+            let staged = match self.mls.stage_external_commit_carrying(
                 &gi_bytes,
                 tree_bytes.as_deref(),
                 |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
+                &carried,
             ) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1007,6 +1013,7 @@ impl MlsSession {
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
                     let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
+                    self.keep_statements(channel_id, &in_force)?;
                     self.save(ctx.passphrase)?;
                     if !was_already_indexed {
                         self.record_first_join_epoch_best_effort(
@@ -1186,7 +1193,7 @@ impl MlsSession {
                 group,
                 &kp_refs,
                 Vec::new(),
-                Vec::new(),
+                self.statements_for_group_info(channel_id, &[])?,
             )
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
             if staged.per_target_welcomes.len() != pending_targets.len() {
@@ -2053,12 +2060,15 @@ impl MlsSession {
     /// When `return_on_conflict` is `true`, losing the epoch to another commit returns the conflict
     /// instead of staging the same targets again, so the caller can read its target list again.
     ///
+    /// The commit carries `statements`, which this device signed or which waited on the server. With
+    /// them `remove_agents` may be empty: the commit then only brings the statements into force.
+    ///
     /// Once the `Remove` commit has been accepted by the server and merged locally, any post-commit
     /// doc re-seal failure is returned in `RemoveCommitOutcome::rewrap_error` (never as `Err`) so
     /// the CLI emits the committed removal JSON plus `rewrap_error` and exits `0`.
     #[allow(
         clippy::too_many_arguments,
-        reason = "handles staged Remove commit, optional expiry-only domain, keyless member check, 409 catch-up retry, and shared Living Doc hook breaker"
+        reason = "handles staged Remove commit, optional expiry-only domain, keyless member check, 409 catch-up retry, carried statements, and shared Living Doc hook breaker"
     )]
     pub(crate) async fn commit_remove_agents_with_breaker(
         &mut self,
@@ -2069,6 +2079,7 @@ impl MlsSession {
         remove_if_expired_only: bool,
         allow_keyless_group_members: bool,
         return_on_conflict: bool,
+        statements: &[MlsPart],
         hook_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker,
     ) -> Result<RemoveCommitOutcome, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
@@ -2170,6 +2181,7 @@ impl MlsSession {
                 .filter(|aid| !leaf_agents.contains(aid) && seen_missing.insert(*aid))
                 .collect();
             if targets.is_empty()
+                && statements.is_empty()
                 && attempt == 0
                 && replayed_pending
                 && let Some(ref prev_removed) = pending_removed_agents
@@ -2264,8 +2276,8 @@ impl MlsSession {
                 &ctx.ks,
                 &mut group,
                 &targets,
-                Vec::new(),
-                Vec::new(),
+                statements.to_vec(),
+                self.statements_for_group_info(channel_id, statements)?,
             )
             .internal_err()?;
             // Persist the staged Remove commit + SHA-384 intent + isolated `.pending.enc` replay

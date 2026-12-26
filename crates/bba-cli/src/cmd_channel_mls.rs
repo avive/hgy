@@ -1692,6 +1692,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
             remove_if_expired_only,
             !remove_if_expired_only,
             false,
+            &[],
             &mut hook_breaker,
         )
         .await

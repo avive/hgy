@@ -1,0 +1,229 @@
+//! The signed statements of a command that changes a group's settings.
+//!
+//! The setting and the statement that says the same go to the server in one request, and the
+//! statement waits there. It counts for the members from the commit that carries it, which this
+//! command makes right after. When it can't, for example with a message unread, the statement goes
+//! on waiting, and a later command commits it.
+//!
+//! Two commands may change settings at once. The server takes only a number above the newest one. So
+//! after a refusal this command reads the newest statements again and makes its own change in those:
+//! a higher number on what it read before would undo the other change.
+
+use crate::client::{CliError, CliResultExt as _};
+use crate::ctx::Ctx;
+use crate::group_statement_changes::SettingsChange;
+use crate::group_statement_signing::{SignedStatements, StatementSigner};
+use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
+use crate::key_check::recipients::{check_agent, show_code_once};
+use crate::mls_statements::{ShownIn, StatementsCommit};
+use crate::mls_sync::{MAX_MLS_CONFLICT_RETRIES, MlsSession};
+use crate::stderr_out::{StderrLevel, emit_structured};
+use bba_crypto::{AgentIdentity, MlsParts, encode_group_statements};
+use bba_proto::{ErrorCode, IdKind, WIRE_RIGHT_MANAGE_SPACES, b64_encode, format_typed_id};
+use std::collections::{BTreeMap, btree_map::Entry};
+
+/// The start of the hint of a `409` for a statement whose number isn't above the newest one.
+const NEWEST_NUMBER_HINT: &str = "newest_number=";
+
+/// Send a setting with `send`, together with the statements that say the same. `send` gets the field
+/// `waiting_statements_b64` and signs its request anew each time.
+///
+/// The caller prints the answer first, and then calls [`SettingsStatements::commit`].
+pub(crate) async fn send_setting<T>(
+    ctx: &mut Ctx<'_>,
+    channel_raw: u64,
+    shown_in: ShownIn,
+    change: SettingsChange,
+    mut send: impl AsyncFnMut(&mut Ctx<'_>, Option<String>) -> Result<T, CliError>,
+) -> Result<(T, Option<SettingsStatements>), CliError> {
+    let Some(mut statements) = SettingsStatements::open(ctx, channel_raw, shown_in, change).await?
+    else {
+        return Ok((send(ctx, None).await?, None));
+    };
+    loop {
+        let waiting = statements.sign(ctx).await?;
+        match send(ctx, waiting).await {
+            Ok(answer) => return Ok((answer, Some(statements))),
+            Err(err) if statements.number_was_taken(&err) => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+pub(crate) struct SettingsStatements {
+    session: MlsSession,
+    signer: StatementSigner,
+    channel_raw: u64,
+    channel_id: String,
+    shown_in: ShownIn,
+    change: SettingsChange,
+    /// The agents that the change makes admins, by their IDs. Their keys were checked just now.
+    new_admins: BTreeMap<u64, AgentIdentity>,
+    signed: SignedStatements,
+    /// The newest statements with the signed ones in them. Others can still wait beside ours, and a
+    /// join rule can count only under roles that wait too. So one commit carries them all.
+    newest: GroupStatementsInForce,
+    refusals: usize,
+}
+
+impl SettingsStatements {
+    /// `None` when nothing in the change is in a statement, or when this device has no certificate:
+    /// then its signature counts for nobody, and the setting goes without one.
+    async fn open(
+        ctx: &Ctx<'_>,
+        channel_raw: u64,
+        shown_in: ShownIn,
+        change: SettingsChange,
+    ) -> Result<Option<Self>, CliError> {
+        if change == SettingsChange::default() {
+            return Ok(None);
+        }
+        let Some(signer) = StatementSigner::of(&ctx.ks) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            session: MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?,
+            signer,
+            channel_raw,
+            channel_id: format_typed_id(IdKind::Channel, channel_raw),
+            shown_in,
+            change,
+            new_admins: BTreeMap::new(),
+            signed: SignedStatements::default(),
+            newest: GroupStatementsInForce::default(),
+            refusals: 0,
+        }))
+    }
+
+    /// The field `waiting_statements_b64` of the next request. `None` when no statement changes, and
+    /// in a group that has none: its first ones come from the group owner's next read.
+    async fn sign(&mut self, ctx: &mut Ctx<'_>) -> Result<Option<String>, CliError> {
+        let newest = self
+            .session
+            .newest_statements(ctx, &self.channel_id, self.shown_in, &self.signer.agent())
+            .await?;
+        self.signed = self.sign_on(ctx, &newest).await?;
+        let parts = self.signed.parts();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let field = b64_encode(&encode_group_statements(&parts).internal_err()?);
+        self.newest =
+            apply_group_statements(self.channel_raw, &newest, None, &MlsParts(parts)).in_force;
+        Ok(Some(field))
+    }
+
+    async fn sign_on(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        newest: &GroupStatementsInForce,
+    ) -> Result<SignedStatements, CliError> {
+        let Some(roles) = newest.roles.as_ref().map(|held| &held.parsed) else {
+            return Ok(SignedStatements::default());
+        };
+        let own = self.signer.agent();
+        let mut signed = SignedStatements::default();
+        if roles.owner == own {
+            for admin in self.change.new_admins(roles) {
+                if let Entry::Vacant(entry) = self.new_admins.entry(admin) {
+                    entry.insert(check_agent(ctx, admin).await?.identity()?);
+                }
+            }
+            if let Some(next) = self.change.roles_after(roles, &self.new_admins) {
+                signed.roles = Some(self.signer.roles(next)?);
+            }
+        }
+        let roles = signed.roles.as_ref().map_or(roles, |next| &next.parsed);
+        if roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) == Some(&own)
+            && let Some(next) =
+                self.change
+                    .join_rule_after(roles, newest, self.signer.signing_device())
+        {
+            signed.join_rule = Some(self.signer.join_rule(next)?);
+        }
+        Ok(signed)
+    }
+
+    /// Whether the server refused the statement because of another one with this number. Then the
+    /// request is signed again, a few times.
+    fn number_was_taken(&mut self, err: &CliError) -> bool {
+        self.refusals += 1;
+        self.refusals <= MAX_MLS_CONFLICT_RETRIES
+            && err.parsed_from_api_error
+            && err.body.code == ErrorCode::Conflict
+            && err
+                .body
+                .hint
+                .as_deref()
+                .is_some_and(|hint| hint.starts_with(NEWEST_NUMBER_HINT))
+    }
+
+    /// The owner's signature makes these agents admins, so their key codes are worth a comparison.
+    async fn show_codes_of_new_admins(&self, ctx: &mut Ctx<'_>) {
+        for admin in self.new_admins.keys() {
+            if let Ok(store) = ctx.remembered_keys().await {
+                let agent_id = format_typed_id(IdKind::Agent, *admin);
+                show_code_once(ctx, store, &agent_id, None).await;
+            }
+        }
+    }
+
+    /// Bring the signed statements into force, now that the server has the setting. The command has
+    /// its result already. So nothing here fails it, and a line says what the change waits for.
+    pub(crate) async fn commit(mut self, ctx: &mut Ctx<'_>) {
+        self.show_codes_of_new_admins(ctx).await;
+        if self.signed.parts().is_empty() {
+            return;
+        }
+        let committed = self.commit_signed(ctx).await;
+        let group = &self.channel_id;
+        let next = match committed {
+            Ok(Some(StatementsCommit::InForce)) => return,
+            Ok(Some(StatementsCommit::LeftForUnread)) => {
+                let read = self.shown_in.read_command(group);
+                format!(
+                    "This group has unread messages, and a commit now would make them unreadable. Read them with `{read}`. That sends the change too."
+                )
+            }
+            Ok(None) => format!(
+                "This device keeps its state in a state bundle. Run `hgy group sync-mls {group}`, then pack the bundle."
+            ),
+            Err(err) => {
+                let read = self.shown_in.read_command(group);
+                format!(
+                    "The commit failed ({}: {}). Your next `{read}` sends it.",
+                    err.body.code.wire_name(),
+                    err.body.message
+                )
+            }
+        };
+        let line = format!(
+            "The change to {group} is saved, and has not reached the group's members yet. {next}"
+        );
+        emit_structured(
+            StderrLevel::Warn,
+            Some("change_not_in_group_yet"),
+            &line,
+            None,
+            &format!("warning: {line}"),
+        );
+    }
+
+    /// `None` on a device that packs its state into a bundle after each commit: there only a command
+    /// that its agent runs for that makes one.
+    async fn commit_signed(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<Option<StatementsCommit>, CliError> {
+        let parts = MlsParts(self.newest.group_info_parts());
+        self.session.note_signed(&self.channel_id, &self.signed)?;
+        if self.session.is_bundle_managed()? {
+            return Ok(None);
+        }
+        let committed = self
+            .session
+            .commit_statements(ctx, &self.channel_id, &parts)
+            .await?;
+        Ok(Some(committed))
+    }
+}

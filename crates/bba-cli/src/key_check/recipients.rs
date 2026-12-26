@@ -21,7 +21,7 @@ use crate::mls_state::{
     KeyHash, LeftOutReason, RememberedKeysFileV1, RememberedKeysStore, StoredKeys,
 };
 use crate::stderr_out::{StderrLevel, emit_structured};
-use bba_crypto::{agent_identity_hash, format_key_code, key_code_groups};
+use bba_crypto::{AgentIdentity, format_key_code, key_code_groups};
 use bba_proto::{
     AgentDeviceKeysDto, CipherSuiteId, ErrorCode, IdKind, format_typed_id, parse_typed_id,
 };
@@ -61,8 +61,8 @@ pub(crate) struct CheckedAgent {
     agent_id: String,
     is_own: bool,
     confirmed: bool,
-    /// The key code of the agent's Root key. `None` when the answer named no Root key.
-    code: Option<String>,
+    /// The agent with its Root key. `None` when the answer named no Root key.
+    identity: Option<AgentIdentity>,
     /// In ascending order of the device ID.
     targets: Vec<SealTarget>,
     left_out: BTreeMap<u64, LeftOutReason>,
@@ -114,10 +114,10 @@ pub(crate) async fn check_agent(
     let mut checked = CheckedAgent {
         is_own: agent_raw == own.agent_id,
         confirmed: verdicts.confirmed,
-        code: answer
+        identity: answer
             .root_pubkey
             .as_deref()
-            .map(|root| format_key_code(&key_code_groups(&agent_identity_hash(agent_raw, root)))),
+            .map(|root| AgentIdentity::of(agent_raw, root)),
         targets: Vec::with_capacity(answer.devices.len()),
         left_out: left_out(&verdicts, &readable),
         agent_id,
@@ -206,6 +206,16 @@ impl CheckedAgent {
         &self.left_out
     }
 
+    /// The agent with its Root key, for a signed text that names it.
+    pub(crate) fn identity(&self) -> Result<AgentIdentity, CliError> {
+        self.identity.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InvalidInput,
+                format!("the server didn't show the Root key of `{}`", self.agent_id),
+            )
+        })
+    }
+
     /// The server lists no active device of the agent at all.
     pub(crate) fn has_no_device(&self) -> bool {
         self.targets.is_empty() && self.left_out.is_empty()
@@ -289,11 +299,14 @@ impl SentTo {
         if agent.is_own {
             return json!({ "agent_id": agent.agent_id, "left_out": left_out });
         }
+        let code = agent
+            .identity
+            .map(|agent| code_of(&KeyHash(agent.identity_hash)));
         let mut key_check = contact_json(
             &agent.agent_id,
             agent.confirmed,
             self.first_contact,
-            agent.code.as_deref(),
+            code.as_deref(),
         );
         key_check["left_out"] = json!(left_out);
         key_check
