@@ -523,8 +523,9 @@ impl MlsSession {
         Ok(())
     }
 
-    /// Whether the messages of `rows` fit in the pins. For a removal, the messages of the removed
-    /// agents make room for the others: first those pinned before, then those in `rows`.
+    /// Whether the messages of `rows` fit in the pins. For a removal, what the removed agents wrote
+    /// in this group makes room for the others: first the messages pinned before, then those in
+    /// `rows`.
     fn make_room(
         &mut self,
         rows: &mut Vec<EncryptedGroupMessageViewDto>,
@@ -539,7 +540,7 @@ impl MlsSession {
         }
         released.extend(
             self.state
-                .release_unread_pins_of(&self.epoch_leave.removing),
+                .release_unread_pins_of(canon, &self.epoch_leave.removing),
         );
         if self.fits_in_pins(rows) {
             return true;

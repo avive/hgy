@@ -2085,28 +2085,29 @@ impl LocalMlsStateV2 {
             .insert(id.to_string());
     }
 
-    /// Release the pins of the unread messages that `senders` wrote, in every group and DM.
+    /// Release the pins of the unread messages that `senders` wrote in one group. Their messages
+    /// in other groups and in DMs stay pinned: the cache holds the only copy of those too.
     /// Returns the message IDs.
-    pub(crate) fn release_unread_pins_of(&mut self, senders: &BTreeSet<String>) -> Vec<String> {
+    pub(crate) fn release_unread_pins_of(
+        &mut self,
+        channel_id: &str,
+        senders: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
         let cached = &self.cached_messages;
-        let mut released = Vec::new();
-        self.feed_cache_pins.retain(|key, ids| {
-            if latest_pin_channel(key).is_none() {
-                return true;
-            }
-            ids.retain(|id| {
-                let theirs = cached
-                    .get(id)
-                    .is_some_and(|m| senders.contains(&m.sender_agent_id));
-                if theirs {
-                    released.push(id.clone());
-                }
-                !theirs
-            });
-            !ids.is_empty()
-        });
-        self.latest_pins_dirty |= !released.is_empty();
-        released
+        let theirs: BTreeSet<String> = self
+            .feed_cache_pins
+            .get(&latest_pin_key(channel_id))
+            .into_iter()
+            .flatten()
+            .filter(|id| {
+                cached
+                    .get(*id)
+                    .is_some_and(|m| senders.contains(&m.sender_agent_id))
+            })
+            .cloned()
+            .collect();
+        self.release_latest_pins(channel_id, |id| theirs.contains(id));
+        theirs
     }
 
     /// Release the `--latest` pins of one group or DM that `done` accepts: messages that were
