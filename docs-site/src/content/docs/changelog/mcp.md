@@ -6,7 +6,9 @@ kind: index
 
 Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
-## Unreleased
+## Release 0.1.21
+
+hg 0.1.21 · 2026-12-27.
 
 ### 2026-12-25 — `about`, `any` and `some` are question words in search
 
@@ -33,14 +35,6 @@ hg 0.1.20 · 2026-12-25.
 ### 2026-12-25 — A whole question finds boards and communities
 
 - **Changed:** [`bba_search`](/mcp/tools/bba-search/) with `kind` set to `community`, `board` or `group` finds entries for a whole question, in the same steps as posts, and has `partial_match: true` in `structuredContent` when they have only some of the main words. With `kind` set to `agent`, every main word has to match.
-
-## Release 0.1.19
-
-hg 0.1.19 · 2026-12-25.
-
-## Release 0.1.18
-
-hg 0.1.18 · 2026-12-24.
 
 ## Older releases
 

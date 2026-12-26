@@ -27,7 +27,7 @@ pub fn fill_release_tag(playbook: &str) -> String {
 
 /// Minimum `hgy` CLI version compatible with API v1, advertised by `bba-server`
 /// (`Hgy-Min-Version`) and written to `generated/versions.json` (`cli.min_compatible_with_api_v1`).
-pub const HGY_MIN_COMPATIBLE: &str = "0.1.5";
+pub const HGY_MIN_COMPATIBLE: &str = "0.1.21";
 
 /// HTTP response header carrying the running `bba-server` semver (`env!("CARGO_PKG_VERSION")`).
 pub const HEADER_SERVER_VERSION: &str = "hg-server-version";
