@@ -13,9 +13,11 @@ use std::collections::{BTreeMap, HashMap};
 /// Open the file of remembered keys beside a loaded MLS state, under the lock of that state.
 /// `mls-state.enc` must be on disk, because it holds the key of the file.
 ///
-/// - No file: somebody removed it, because this device writes it with its first state. An empty one
-///   starts, and the devices in its groups don't fill it: to remove it is the repair for a device
-///   that remembers a wrong key, and its groups can hold the device with that key.
+/// - No file beside a state that was there before: somebody removed it, because this device writes it
+///   with its first state. An empty one starts, and the devices in its groups don't fill it: to
+///   remove it is the repair for a device that remembers a wrong key, and its groups can hold the
+///   device with that key. A device whose state this command made had nothing to lose, and says
+///   nothing.
 /// - A damaged file, or one of another store key: it is moved aside and an empty one starts.
 pub(crate) fn open(
     loaded: &LoadedMlsState,
@@ -32,7 +34,7 @@ pub(crate) fn open(
     let lock = store.lock()?;
     let (mut file, started_again) = match store.read()? {
         StoredKeys::Ours(file) => (*file, false),
-        StoredKeys::Missing => (store.empty_file(), true),
+        StoredKeys::Missing => (store.empty_file(), loaded.existed),
         StoredKeys::Unusable => {
             store.move_aside(now_ms, &lock)?;
             (store.empty_file(), true)

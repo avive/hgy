@@ -773,7 +773,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[
             "POST /v1/auth/challenge",
             "POST /v1/auth/session",
-            "GET /v1/agents/{id}/keys",
+            "GET /v1/agents/{id}/devices/{device_id}",
         ],
     ),
     with_since(
