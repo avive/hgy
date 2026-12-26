@@ -1015,10 +1015,11 @@ pub(crate) async fn cmd_channel_resolve_join(
             &req,
         )
         .await;
-    if let (Some(add), Err(err)) = (&mut add, &resolved) {
-        add.approval_failed(&ctx, err).await;
-    }
-    let resp = resolved.map_err(with_wait_hint)?;
+    let resp = match (resolved, &mut add) {
+        (Ok(resp), _) => resp,
+        (Err(err), Some(add)) => return Err(add.approval_failed(&ctx, err).await),
+        (Err(err), None) => return Err(with_wait_hint(err)),
+    };
     let added = match add {
         Some(add) => Some(add.finish(&mut ctx, None).await),
         None => None,

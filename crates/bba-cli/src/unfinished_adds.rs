@@ -49,22 +49,25 @@ fn tell(level: StderrLevel, code: &'static str, line: &str) {
 
 impl MlsSession {
     /// Remember the add of an agent before the request that lets it in goes out. A command that stops
-    /// in between leaves the add to the next one.
+    /// in between leaves the add to the next one. Says whether the agent is new on the list: an earlier
+    /// request may have let it in already.
     pub(crate) async fn owe_add(
         &mut self,
         passphrase: &[u8],
         channel_id: &str,
         agent: u64,
-    ) -> Result<(), CliError> {
+    ) -> Result<bool, CliError> {
+        let owed = self.statements_record(channel_id).await?.unfinished_adds;
+        if owed.contains(&agent) || owed.len() >= MAX_UNFINISHED_ADDS {
+            return Ok(false);
+        }
         self.change_statements_record(passphrase, channel_id, move |kept| {
-            let owed = &mut kept.unfinished_adds;
-            if !owed.contains(&agent) && owed.len() < MAX_UNFINISHED_ADDS {
-                owed.push(agent);
-                // The next command for the group makes it, without waiting for the hour.
-                kept.next_check_at_ms = 0;
-            }
+            kept.unfinished_adds.push(agent);
+            // The next command for the group makes it, without waiting for the hour.
+            kept.next_check_at_ms = 0;
         })
-        .await
+        .await?;
+        Ok(true)
     }
 
     /// Forget adds that are done or that nobody waits for any more.

@@ -30,6 +30,8 @@ pub(crate) struct ReadyForRequest {
     add_waits: Option<CliError>,
     /// The group owner, as the roles statement in force on this device names it.
     group_owner: Option<AgentIdentity>,
+    /// The agents whose add this command put on the list of unfinished adds.
+    newly_owed: BTreeSet<u64>,
 }
 
 impl ReadyForRequest {
@@ -54,6 +56,7 @@ impl ReadyForRequest {
             channel_id: channel_id.to_string(),
             add_waits,
             group_owner: roles.map(|roles| roles.parsed.owner),
+            newly_owed: BTreeSet::new(),
         })
     }
 
@@ -82,15 +85,20 @@ impl ReadyForRequest {
 
     /// Keep the add of an agent on disk until it is made. Its request goes out right after this.
     async fn owe_add(&mut self, ctx: &Ctx<'_>, agent: u64) -> Result<(), CliError> {
-        self.session
+        let is_new = self
+            .session
             .owe_add(ctx.passphrase, &self.channel_id, agent)
-            .await
+            .await?;
+        if is_new {
+            self.newly_owed.insert(agent);
+        }
+        Ok(())
     }
 
     /// The request came back with an error. When the server refused it, nobody waits for the add. A
-    /// lost answer keeps the add.
+    /// lost answer keeps the add, and so does an earlier request that let the agent in.
     async fn request_failed(&mut self, ctx: &Ctx<'_>, agent: u64, err: &CliError) {
-        if is_ambiguous_write_error(err) {
+        if is_ambiguous_write_error(err) || !self.newly_owed.remove(&agent) {
             return;
         }
         // Without this the next command for the group finds that the agent isn't let in.
@@ -368,9 +376,18 @@ impl AddAfterRequest {
         self.ready.owe_add(ctx, self.agent_raw).await
     }
 
-    /// The approval came back with an error.
-    pub(crate) async fn approval_failed(&mut self, ctx: &Ctx<'_>, err: &CliError) {
-        self.ready.request_failed(ctx, self.agent_raw, err).await;
+    /// The approval came back with an error, which comes back for the agent to read. An earlier approval
+    /// has used up the join request, so the server knows none when only the add is still missing.
+    pub(crate) async fn approval_failed(&mut self, ctx: &Ctx<'_>, err: CliError) -> CliError {
+        let was_let_in = !self.ready.newly_owed.contains(&self.agent_raw);
+        self.ready.request_failed(ctx, self.agent_raw, &err).await;
+        if was_let_in && err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
+            let (agent_id, group_id) = (&self.agent_id, &self.ready.channel_id);
+            return err.with_hint(format!(
+                "an earlier approval of `{agent_id}` went out from this device, and its add is still missing: run `hgy group add-member {group_id} --agent {agent_id}`"
+            ));
+        }
+        with_wait_hint(err)
     }
 
     /// Send the invite that the add follows.
