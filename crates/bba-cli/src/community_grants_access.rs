@@ -697,15 +697,9 @@ pub(crate) async fn run_group_access_sign_listed(
             .iter()
             .map(|h| (h.agent_raw, h.identity_hash))
             .collect();
-        let signed_batch = sign_grants_batch_blocking(
-            &ctx.ks,
-            signer,
-            args.community_id,
-            gives,
-            grant_number,
-            targets,
-        )
-        .await?;
+        let signed_batch =
+            sign_grants_batch_blocking(signer, args.community_id, gives, grant_number, targets)
+                .await?;
 
         match upload_grants_batch(ctx, signer, args.community_id, &signed_batch).await {
             Ok(outcome) => {

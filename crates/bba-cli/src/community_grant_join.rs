@@ -130,7 +130,12 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
         return Ok(Vec::new());
     }
 
-    let local_proof = local_device_proof(&ctx.ks).ok_or_else(|| {
+    let ks = ctx.ks.clone();
+    let local_proof = run_blocking("load this device's certificate", move || {
+        Ok(local_device_proof(&ks))
+    })
+    .await?
+    .ok_or_else(|| {
         refusal::this_device_not_certified(self_agent_raw, channel_id, payment_in_question)
     })?;
 

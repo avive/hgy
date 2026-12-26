@@ -182,7 +182,7 @@ pub(crate) async fn cmd_community_badge(
     };
 
     let (signed_grant_b64, signed_meta) = if action_code == 1 && is_owner {
-        let signer = load_own_grant_signer(&ctx.ks)?;
+        let signer = load_own_grant_signer(&ctx.ks).await?;
         let state = sync_community_numbers(&mut ctx, community_id, &signer.agent()).await?;
         let grant_number = next_number_for_direct_grant(&state, badge_kind, target.agent_raw);
         let (signed, checked) = prepare_direct_grant(

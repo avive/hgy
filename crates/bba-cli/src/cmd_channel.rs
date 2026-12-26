@@ -2047,7 +2047,7 @@ async fn cmd_channel_access(
     let mut grant_signer: Option<crate::group_statement_signing::StatementSigner> = None;
 
     if let (Some(cmy_raw), Some(admits)) = (community_raw, desired_admits) {
-        let signer = crate::community_grants::load_own_grant_signer(&ctx.ks)?;
+        let signer = crate::community_grants::load_own_grant_signer(&ctx.ks).await?;
         // Drop `session` right after `newest_statements` so `.bba-mls-state.lock` is released
         // before `prepare_community_rule_for_group` calls `ctx.remembered_keys()` (which opens a
         // session on a brand-new device that has no `remembered-keys.enc` yet).

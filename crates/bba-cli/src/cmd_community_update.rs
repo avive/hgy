@@ -414,7 +414,7 @@ pub(crate) async fn cmd_community_update(
                 .iter()
                 .any(|(&aid, (_, mask))| *mask != 0 && aid != actor_agent_id);
         let owner_signer_and_state = if needs_owner_signing {
-            let signer = load_own_grant_signer(&ctx.ks)?;
+            let signer = load_own_grant_signer(&ctx.ks).await?;
             let state = sync_community_numbers(&mut ctx, community_id, &signer.agent()).await?;
             Some((signer, state))
         } else {
@@ -659,7 +659,7 @@ pub(crate) async fn cmd_community_update(
         }
     }
     if !retired_badge_ids.is_empty()
-        && let Ok(signer) = load_own_grant_signer(&ctx.ks)
+        && let Ok(signer) = load_own_grant_signer(&ctx.ks).await
     {
         crate::community_grants_access::clear_retired_badge_group_rules(
             &mut ctx,

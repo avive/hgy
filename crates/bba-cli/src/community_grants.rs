@@ -82,8 +82,10 @@ pub const fn gives_of_kind_key(kind: CommunityGrantKindKey) -> CommunityGrantGiv
 
 /// Load this device's certified [`StatementSigner`] for signing community grants, failing closed
 /// when the keystore lacks a valid device certificate.
-pub(crate) fn load_own_grant_signer(ks: &LocalKeystoreState) -> Result<StatementSigner, CliError> {
-    StatementSigner::of(ks).ok_or_else(|| {
+pub(crate) async fn load_own_grant_signer(
+    ks: &LocalKeystoreState,
+) -> Result<StatementSigner, CliError> {
+    StatementSigner::of_in_worker(ks).await?.ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "this device has no valid device certificate under its agent's Root key and cannot sign community grants",
@@ -513,9 +515,9 @@ pub(crate) async fn prepare_direct_grant(
         agent: identity,
         signer: signer.signing_device(),
     };
-    let device_signer = ctx.ks.device_signer().internal_err()?;
+    let signer = signer.clone();
     let signed = run_blocking("sign community grant", move || {
-        grant.sign(&device_signer).internal_err()
+        signer.community_grant(grant)
     })
     .await?;
     Ok((signed, checked))
@@ -524,15 +526,13 @@ pub(crate) async fn prepare_direct_grant(
 /// Sign one batch (`<= 256`) of [`CommunityGrant`] statements inside a blocking worker so batch
 /// ML-DSA-87 signing never blocks the async runtime.
 pub(crate) async fn sign_grants_batch_blocking(
-    ks: &LocalKeystoreState,
     signer: &StatementSigner,
     community_id: u64,
     gives: CommunityGrantGives,
     grant_number: u64,
     targets: Vec<(u64, KeyHash)>,
 ) -> Result<Vec<(u64, SignedGroupStatement)>, CliError> {
-    let device_signer = ks.device_signer().internal_err()?;
-    let signing_device = signer.signing_device();
+    let signer = signer.clone();
     run_blocking("sign community grants batch", move || {
         let mut out = Vec::with_capacity(targets.len());
         for (agent_id, identity_hash) in targets {
@@ -544,9 +544,9 @@ pub(crate) async fn sign_grants_batch_blocking(
                     agent_id,
                     identity_hash: identity_hash.0,
                 },
-                signer: signing_device,
+                signer: signer.signing_device(),
             };
-            let signed = grant.sign(&device_signer).internal_err()?;
+            let signed = signer.community_grant(grant)?;
             out.push((agent_id, signed));
         }
         Ok(out)
