@@ -264,6 +264,43 @@ fn skip_lp(cur: &mut &[u8]) -> Result<(), CryptoError> {
     Ok(())
 }
 
+/// What the Root key signed in a `bba-device-revoke-v1` payload.
+struct DeviceRevokeV1 {
+    agent_id: u64,
+    device_id: u64,
+    signed_at_ms: u64,
+}
+
+fn parse_device_revoke_v1(payload: &[u8]) -> Result<DeviceRevokeV1, CryptoError> {
+    let mut cur = payload
+        .strip_prefix(b"bba-device-revoke-v1\0")
+        .ok_or(CryptoError::MlDsaVerify)?;
+    let proto_ver = read_u16_be(&mut cur)?;
+    if proto_ver != PROTOCOL_VERSION {
+        return Err(CryptoError::UnsupportedProtocolVersion(proto_ver));
+    }
+    let suite_raw = read_u16_be(&mut cur)?;
+    if suite_raw != CipherSuiteId::MlDsa87 as u16 {
+        return Err(CryptoError::MlDsaVerify);
+    }
+    let revoke = DeviceRevokeV1 {
+        agent_id: read_u64_be(&mut cur)?,
+        device_id: read_u64_be(&mut cur)?,
+        signed_at_ms: read_u64_be(&mut cur)?,
+    };
+    if !cur.is_empty() {
+        return Err(CryptoError::MlDsaVerify);
+    }
+    Ok(revoke)
+}
+
+/// The time that the Root key signed in a `bba-device-revoke-v1` payload. Whoever checks that
+/// signature again needs this time: the time of the server's own record differs from it. Reads the
+/// payload only, and verifies no signature.
+pub fn device_revoke_v1_signed_at_ms(proof_payload: &[u8]) -> Result<u64, CryptoError> {
+    parse_device_revoke_v1(proof_payload).map(|revoke| revoke.signed_at_ms)
+}
+
 /// Strictly verify an archived Root-signed device revocation or replacement-recovery proof payload
 /// during offline backup restore: confirms BOTH that `proof_payload` is a valid canonical
 /// `bba-device-revoke-v1` or `bba-device-recover-replace-v2` layout naming the exact
@@ -280,26 +317,8 @@ pub fn verify_revocation_proof_payload(
     let mut cur = proof_payload;
     match source {
         "revoke_v1" => {
-            let prefix = b"bba-device-revoke-v1\0";
-            if !cur.starts_with(prefix) {
-                return Err(CryptoError::MlDsaVerify);
-            }
-            cur = &cur[prefix.len()..];
-            let proto_ver = read_u16_be(&mut cur)?;
-            if proto_ver != PROTOCOL_VERSION {
-                return Err(CryptoError::UnsupportedProtocolVersion(proto_ver));
-            }
-            let suite_raw = read_u16_be(&mut cur)?;
-            if suite_raw != CipherSuiteId::MlDsa87 as u16 {
-                return Err(CryptoError::MlDsaVerify);
-            }
-            let agent_id = read_u64_be(&mut cur)?;
-            let target_device_id = read_u64_be(&mut cur)?;
-            let _revoked_at_ms = read_u64_be(&mut cur)?;
-            if !cur.is_empty()
-                || agent_id != expected_agent_id
-                || target_device_id != expected_device_id
-            {
+            let revoke = parse_device_revoke_v1(cur)?;
+            if revoke.agent_id != expected_agent_id || revoke.device_id != expected_device_id {
                 return Err(CryptoError::MlDsaVerify);
             }
         }
