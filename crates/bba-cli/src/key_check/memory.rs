@@ -16,9 +16,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Open the file of remembered keys beside a loaded MLS state, under the lock of that state.
 /// `mls-state.enc` must be on disk, because it holds the key of the file.
 ///
-/// - No file: the state comes from an `hgy` before 0.1.21. The devices in its groups become known
-///   keys, see [`known_keys_of_groups`].
-/// - A damaged file, or one of another store key: it is moved aside and a new one starts.
+/// - No file, and none before: the state comes from an `hgy` before 0.1.21. The devices in its groups
+///   become known keys, see [`known_keys_of_groups`].
+/// - The file was removed: an empty one starts. To remove it is the repair for a device that remembers
+///   a wrong key, and its groups can hold the device with that key.
+/// - A damaged file, or one of another store key: it is moved aside and an empty one starts.
 pub(crate) fn open(
     loaded: &LoadedMlsState,
     device_signer: &RootIdentity,
@@ -33,17 +35,23 @@ pub(crate) fn open(
         return Ok((store, *file));
     }
     let lock = store.lock()?;
-    let mut file = match store.read()? {
-        StoredKeys::Ours(file) => *file,
-        StoredKeys::Missing => known_keys_of_groups(&store, loaded, device_signer, own, now_ms),
+    let (mut file, started_again) = match store.read()? {
+        StoredKeys::Ours(file) => (*file, false),
+        StoredKeys::Missing if store.had_a_file(&lock)? => (store.empty_file(), true),
+        StoredKeys::Missing => {
+            let known = known_keys_of_groups(&store, loaded, device_signer, own, now_ms);
+            (known, false)
+        }
         StoredKeys::Unusable => {
             store.move_aside(now_ms, &lock)?;
-            print_started_again();
-            store.empty_file()
+            (store.empty_file(), true)
         }
     };
     take_own_root(&mut file, own, ks);
     store.write(&file, &lock)?;
+    if started_again {
+        print_started_again();
+    }
     Ok((store, file))
 }
 

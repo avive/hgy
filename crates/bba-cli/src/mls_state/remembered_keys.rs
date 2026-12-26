@@ -30,6 +30,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -48,6 +49,9 @@ const AAD_PREFIX_REMEMBERED_KEYS: &[u8] = b"bba-mls-remembered-keys-v1:";
 const LABEL: &str = "remembered keys";
 /// Prefix of this file's temporary files, between `.bba-` and `-`.
 pub(super) const TMP_PREFIX: &str = "rky";
+/// What the lock file holds once this device has written a file of remembered keys. An empty lock is
+/// no sign of one: `hgy bundle unpack` takes the lock for the bundle of an older `hgy` too.
+const HAD_A_FILE_MARK: &[u8] = b"1";
 /// How long a command waits for another one that has the file open for a change.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -209,7 +213,7 @@ pub enum StoredKeys {
 
 /// Held while the file is read, changed and written.
 pub struct RememberedKeysLock {
-    _file: File,
+    file: File,
 }
 
 /// The file of one device. It can be cloned into a blocking worker.
@@ -300,11 +304,41 @@ impl RememberedKeysStore {
         }
     }
 
-    /// Whether this computer has had a file for this MLS state. The lock stays behind when the state
-    /// and its folder are removed, as `hgy`'s own repair hint says to do. A new device has none.
-    #[must_use]
-    pub fn had_a_file(&self) -> bool {
-        self.lock_path.exists()
+    /// Whether this computer has had a file for this MLS state. The lock file holds the mark, because
+    /// it stays behind when the file is removed, or the state with its folder: both are repairs. So
+    /// only a state without a file and without the mark comes from an older `hgy`.
+    pub fn had_a_file(&self, lock: &RememberedKeysLock) -> Result<bool, MlsStateError> {
+        let meta = lock.file.metadata();
+        meta.map(|meta| meta.len() > 0).map_err(|e| {
+            internal(format!(
+                "read {LABEL} lock {}: {e}",
+                self.lock_path.display()
+            ))
+        })
+    }
+
+    /// Set or clear the mark of [`Self::had_a_file`]. [`Self::write`] sets it. Only a state bundle
+    /// brings the file, or a state from before the file, without it.
+    pub fn mark_had_a_file(
+        &self,
+        had_a_file: bool,
+        lock: &RememberedKeysLock,
+    ) -> Result<(), MlsStateError> {
+        if self.had_a_file(lock)? == had_a_file {
+            return Ok(());
+        }
+        let mut file = &lock.file;
+        let marked = if had_a_file {
+            file.write_all(HAD_A_FILE_MARK)
+        } else {
+            file.set_len(0)
+        };
+        marked.and_then(|()| file.sync_all()).map_err(|e| {
+            internal(format!(
+                "mark {LABEL} lock {}: {e}",
+                self.lock_path.display()
+            ))
+        })
     }
 
     /// Wait for the file's lock, for at most [`LOCK_TIMEOUT`].
@@ -335,7 +369,7 @@ impl RememberedKeysStore {
         let locked = wait_for_lock(&file, LOCK_TIMEOUT)
             .map_err(|e| internal(format!("lock {LABEL} {}: {e}", path.display())))?;
         if locked {
-            return Ok(RememberedKeysLock { _file: file });
+            return Ok(RememberedKeysLock { file });
         }
         Err(internal(format!(
             "another hgy has had {} open for {} seconds; nothing was sent",
@@ -404,7 +438,7 @@ impl RememberedKeysStore {
     pub fn write(
         &self,
         file: &RememberedKeysFileV1,
-        _lock: &RememberedKeysLock,
+        lock: &RememberedKeysLock,
     ) -> Result<(), MlsStateError> {
         ensure_private_dir_no_symlink(&self.groups_root, "mls-groups root")?;
         ensure_private_dir_no_symlink(&self.device_dir, "mls-groups device")?;
@@ -418,7 +452,8 @@ impl RememberedKeysStore {
             LABEL,
             "",
         )?;
-        atomic_write_secret_file(&self.path(), TMP_PREFIX, &sealed, LABEL)
+        atomic_write_secret_file(&self.path(), TMP_PREFIX, &sealed, LABEL)?;
+        self.mark_had_a_file(true, lock)
     }
 
     /// Change the file under its lock. `change` says whether there is something to write. What it

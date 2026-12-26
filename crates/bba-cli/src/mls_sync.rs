@@ -1281,8 +1281,8 @@ impl MlsSession {
         let Some(file) = &self.new_remembered_keys else {
             return Ok(());
         };
-        let started_again = self.remembered_keys.had_a_file();
         let lock = self.remembered_keys.lock()?;
+        let started_again = self.remembered_keys.had_a_file(&lock)?;
         self.remembered_keys.write(file, &lock)?;
         self.new_remembered_keys = None;
         if started_again {

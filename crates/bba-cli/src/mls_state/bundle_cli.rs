@@ -997,7 +997,11 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     })?;
     sync_parent_dir(&layout.home_dir)?;
 
-    // 7. Give the keystore back what the bundle carries for it. It takes its own lock again, which
+    // 7. A bundle from before the file of remembered keys brings a state that never had one.
+    let brought_the_file = bundled_group_files.contains_key(REMEMBERED_KEYS_FILE_NAME);
+    remembered_keys.mark_had_a_file(brought_the_file, &remembered_keys_lock)?;
+
+    // 8. Give the keystore back what the bundle carries for it. It takes its own lock again, which
     //    comes before the other three in the lock order.
     drop(remembered_keys_lock);
     drop(spool_lock);

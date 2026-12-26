@@ -1044,16 +1044,12 @@ pub fn rotate_mls_state_for_device_recovery(
 
     // The remembered keys of other agents stay valid for the replacement device. They are written
     // before the new state takes its place, so that no command finds that state without them. When
-    // they can't be carried over, those agents are a first contact again, and the device says so.
+    // they can't be carried over, the next command starts with an empty file and says so.
     let new_store = MlsGroupStore::from_state(path, &fresh)?;
-    if super::remembered_keys::carry_over(
+    let _ = super::remembered_keys::carry_over(
         &old_store.remembered_keys(),
         &new_store.remembered_keys(),
-    )
-    .is_err()
-    {
-        crate::key_check::memory::print_started_again();
-    }
+    );
 
     // Link the previous state to its backup FIRST without removing `path`, then atomically
     // replace `path` with the staged new state in a single rename so `mls-state.enc` is never
