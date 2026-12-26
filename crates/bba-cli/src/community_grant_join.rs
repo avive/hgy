@@ -2,6 +2,7 @@
 //! accounting (`GET /v1/communities/{id}/grants/{agent_id}`), and the `hgy group members` head
 //! line (design doc 35 §5).
 
+use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements, local_device_proof};
@@ -151,56 +152,127 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
             .map(|item| item.signed_grant_b64.as_str()),
     });
 
-    if let Some(grant_b64) = candidate_b64
-        && let Some((grant, signer_proof)) =
-            verify_grant_b64_against_roles(&roles.parsed, grant_b64, &local_proof)
-    {
-        let mut parts = vec![MlsPart::CommunityGrant(grant)];
-        if signer_proof.device != local_proof.device {
-            parts.push(MlsPart::DeviceProof(signer_proof));
+    if let Some(grant_b64) = candidate_b64 {
+        let roles_clone = roles.parsed.clone();
+        let grant_b64_owned = grant_b64.to_string();
+        let local_proof_clone = local_proof.clone();
+        if let Some((grant, signer_proof)) = run_blocking("verify_community_grant", move || {
+            Ok(verify_grant_b64_against_roles(
+                &roles_clone,
+                &grant_b64_owned,
+                &local_proof_clone,
+            ))
+        })
+        .await?
+        {
+            let mut parts = vec![MlsPart::CommunityGrant(grant)];
+            if signer_proof.device != local_proof.device {
+                parts.push(MlsPart::DeviceProof(signer_proof));
+            }
+            return Ok(parts);
         }
-        return Ok(parts);
     }
 
     Err(no_counting_grant_error(ctx, channel_id, self_agent_raw, rule).await)
 }
 
-/// Pre-payment join check for `hgy group join --payment-proof`, `hgy social stream join
-/// --payment-proof`, and `hgy group pay` (design doc 34 §5.3, design doc 35 §5).
+/// Where the `statements_b64` passed to [`check_community_grant_join_eligibility`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatementCheckSource {
+    /// From a `200` or `402` response on `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements`,
+    /// which already proves the caller is entering by self-serve admission.
+    GroupInfo,
+    /// From a `402` response on `POST /v1/groups/{id}/access/pay?with=statements`, which may belong
+    /// either to self-serve entry or to a pending `request_to_join` applicant; self-serve entry is
+    /// always confirmed via `GET /mls/group-info?intent=join&with=statements` first.
+    AccessPay402,
+    /// From `GET /v1/groups/{id}/directory?mode=facts_only&with=statements` after `POST /access/pay`
+    /// or `GET /mls/group-info?intent=join` returned `403`/`404` and [`holds_community_rule_on_roster`]
+    /// confirmed the caller holds the community staff or badge on the roster.
+    DirectoryCardAfter404,
+}
+
+/// Check community-grant and waiting-rule join eligibility against `statements_b64` across
+/// `hgy group pay`, `hgy group join` (free and paid), and `hgy social stream join` (design doc
+/// 34 §5.3, design doc 35 §5).
 ///
-/// Runs the full [`resolve_joiner_community_grant_parts`] check against `statements_b64` before
-/// any fresh payment is reserved or settled, so both missing/stale signed grants AND waiting
-/// signed rules (such as a followers-only stream switched from `approval_required` to
-/// `paid_subscription` or a keyed/open group whose signed rule has not reached the group yet)
-/// refuse with `" Nothing was paid."`.
+/// Runs the full [`resolve_joiner_community_grant_parts`] check so missing/stale signed grants and
+/// waiting signed rules (including a followers-only stream whose policy switched from
+/// `approval_required` to `paid_subscription` while its commit waits) refuse before any fresh
+/// payment is quoted, reserved, or settled. Appends `" Nothing was paid."` only when
+/// `payment_in_question` is `true`.
 ///
-/// When `from_group_info` is `true`, `statements_b64` came from a `200` or `402` response on
-/// `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements`, which proves the caller is
-/// entering by self-serve admission (never a pending `request_to_join` applicant). When
-/// `from_group_info` is `false`, a `roles` without a community rule is checked only when
-/// `GET /mls/group-info?intent=join&with=statements` confirms self-serve admission (`200`/`402`),
-/// preserving prepayment of pending `request_to_join` applications.
-pub(crate) async fn check_community_grant_before_pay(
+/// When `source` is [`StatementCheckSource::AccessPay402`], self-serve admission is always
+/// confirmed via `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements` first (including
+/// when `roles` carries a community rule): `200`/`402` confirms self-serve entry and runs the
+/// grant/waiting-rule check, while `404` means the caller is not entering by self-serve (for
+/// example a pending `request_to_join` applicant) and lets the payment proceed.
+pub(crate) async fn check_community_grant_join_eligibility(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
     invite_token: Option<&str>,
     statements_b64: Option<&str>,
-    from_group_info: bool,
+    source: StatementCheckSource,
+    payment_in_question: bool,
 ) -> Result<(), CliError> {
     if invite_token.is_some() {
         return Ok(());
     }
-    let Some(b64) = statements_b64 else {
-        return Ok(());
-    };
-    let Ok(bytes) = b64_decode(b64) else {
-        return Ok(());
-    };
-    let parts = decode_group_statements(&bytes);
     let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
-    let in_force =
-        apply_group_statements(chn_raw, &GroupStatementsInForce::default(), None, &parts).in_force;
+    let decoded_in_force: Option<GroupStatementsInForce> = match statements_b64 {
+        None => None,
+        Some(b64) => {
+            let b64_owned = b64.to_string();
+            run_blocking("verify_group_statements_for_join", move || {
+                let Ok(bytes) = b64_decode(&b64_owned) else {
+                    return Ok(None);
+                };
+                let parts = decode_group_statements(&bytes);
+                Ok(Some(
+                    apply_group_statements(
+                        chn_raw,
+                        &GroupStatementsInForce::default(),
+                        None,
+                        &parts,
+                    )
+                    .in_force,
+                ))
+            })
+            .await?
+        }
+    };
+    let in_force = match decoded_in_force {
+        Some(in_force) if in_force.roles.is_some() => in_force,
+        _ => {
+            return match source {
+                StatementCheckSource::AccessPay402 => {
+                    Box::pin(check_group_pay_community_grant_via_group_info(
+                        ctx,
+                        channel_id,
+                        self_agent_raw,
+                        None,
+                        false,
+                        false,
+                    ))
+                    .await
+                }
+                StatementCheckSource::GroupInfo => {
+                    if has_independent_way_in(ctx, channel_id).await? {
+                        return Ok(());
+                    }
+                    let mut msg = format!(
+                        "The group `{channel_id}` returned no valid signed roles statement; refusing to join before its statements are verified."
+                    );
+                    if payment_in_question {
+                        msg.push_str(" Nothing was paid.");
+                    }
+                    Err(CliError::local(ErrorCode::KeyCheckFailed, msg))
+                }
+                StatementCheckSource::DirectoryCardAfter404 => Ok(()),
+            };
+        }
+    };
     let Some(roles) = in_force.roles.as_ref() else {
         return Ok(());
     };
@@ -211,12 +283,13 @@ pub(crate) async fn check_community_grant_before_pay(
     {
         return Ok(());
     }
-    if roles.parsed.community_rule.is_none() && !from_group_info {
+    if source == StatementCheckSource::AccessPay402 {
         return Box::pin(check_group_pay_community_grant_via_group_info(
             ctx,
             channel_id,
             self_agent_raw,
             None,
+            false,
             false,
         ))
         .await;
@@ -249,10 +322,10 @@ pub(crate) async fn check_community_grant_before_pay(
                             .and_then(|d| d.pending.as_deref()),
                         Some("community_rule" | "stream_policy")
                     ));
-            if is_join_refusal && has_independent_way_in_for_pay(ctx, channel_id).await? {
+            if is_join_refusal && has_independent_way_in(ctx, channel_id).await? {
                 return Ok(());
             }
-            if !err.body.message.ends_with(" Nothing was paid.") {
+            if payment_in_question && !err.body.message.ends_with(" Nothing was paid.") {
                 err.body.message.push_str(" Nothing was paid.");
             }
             Err(err)
@@ -262,13 +335,18 @@ pub(crate) async fn check_community_grant_before_pay(
 
 /// Fetch statements via `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements` (with an
 /// optional directory-card fallback on `404` when `allow_directory_fallback` is true) and run
-/// [`check_community_grant_before_pay`] before dispatching a fresh `POST /v1/groups/{id}/access/pay`.
+/// [`check_community_grant_join_eligibility`] before dispatching a fresh `POST /v1/groups/{id}/access/pay`.
+///
+/// When `allow_settlement_pending` is `true` (used strictly during `--proof` submission, never
+/// during quote discovery), a `409 OPERATION_PENDING` with `details.pending == "settlement"`
+/// passes through so the original proof can reach `/access/pay` for server reconciliation.
 pub(crate) async fn check_group_pay_community_grant_via_group_info(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
     invite_token: Option<&str>,
     allow_directory_fallback: bool,
+    allow_settlement_pending: bool,
 ) -> Result<(), CliError> {
     if invite_token.is_some() {
         return Ok(());
@@ -284,12 +362,13 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
         .and_then(|res| res.decode_json::<GroupInfoViewDto>())
     {
         Ok(view) => {
-            check_community_grant_before_pay(
+            check_community_grant_join_eligibility(
                 ctx,
                 channel_id,
                 self_agent_raw,
                 None,
                 view.statements_b64.as_deref(),
+                StatementCheckSource::GroupInfo,
                 true,
             )
             .await
@@ -304,15 +383,22 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                 .details
                 .as_deref()
                 .and_then(|d| d.statements_b64.as_deref());
-            check_community_grant_before_pay(
+            check_community_grant_join_eligibility(
                 ctx,
                 channel_id,
                 self_agent_raw,
                 None,
                 statements_b64,
+                StatementCheckSource::GroupInfo,
                 true,
             )
             .await
+        }
+        Err(err)
+            if allow_settlement_pending
+                && crate::mls_sync_commits::is_settlement_pending_conflict(&err) =>
+        {
+            Ok(())
         }
         Err(err)
             if err.parsed_from_api_error
@@ -320,7 +406,7 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
                     || err.body.code == ErrorCode::NotFound) =>
         {
             if allow_directory_fallback {
-                check_directory_card_grant_before_pay(ctx, channel_id, self_agent_raw, false)
+                check_directory_card_community_grant(ctx, channel_id, self_agent_raw, false, true)
                     .await?;
             }
             Ok(())
@@ -329,16 +415,19 @@ pub(crate) async fn check_group_pay_community_grant_via_group_info(
     }
 }
 
-/// Best-effort directory-card check on `403`/`404` during `hgy group pay` so an unsigned badge or
-/// staff holder on a public keyed group sees the actionable owner command with `"Nothing was paid."`
-/// instead of a bare `404`/`403`. When `include_request_to_join` is `false`, `request_to_join`
-/// cards are skipped so applicants with an existing pending join request are not blocked before
-/// the server checks `has_pending_join_req`.
-pub(crate) async fn check_directory_card_grant_before_pay(
+/// Directory-card check on `403`/`404` during `hgy group pay` or plain `hgy group join` so an
+/// unsigned badge or staff holder on a public keyed group sees the actionable owner command
+/// instead of a bare `404`/`403`, while ordinary outsiders and cardless groups keep the server's
+/// refusal. When `include_request_to_join` is `false`, `request_to_join` cards are skipped so
+/// applicants with an existing pending join request are not blocked before the server checks
+/// `has_pending_join_req`. Appends `" Nothing was paid."` only when `payment_in_question` is
+/// `true`.
+pub(crate) async fn check_directory_card_community_grant(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
     include_request_to_join: bool,
+    payment_in_question: bool,
 ) -> Result<(), CliError> {
     let dir_path = format!(
         "/v1/groups/{}/directory?mode=facts_only&with=statements",
@@ -369,69 +458,82 @@ pub(crate) async fn check_directory_card_grant_before_pay(
         self_agent_raw,
         card.statements_b64.as_deref(),
     )
-    .await
+    .await?
     {
         return Ok(());
     }
-    check_community_grant_before_pay(
+    check_community_grant_join_eligibility(
         ctx,
         channel_id,
         self_agent_raw,
         None,
         card.statements_b64.as_deref(),
-        false,
+        StatementCheckSource::DirectoryCardAfter404,
+        payment_in_question,
     )
     .await
 }
 
-/// Best-effort check whether `self_agent_raw` currently holds the staff or badge named by the
-/// group's community rule on the community roster.
+/// Check whether `self_agent_raw` currently holds the staff or badge named by the group's
+/// community rule on the community roster. Propagates transient/rate-limit lookup errors rather
+/// than treating them as absence; `403`/`404` or an absent/unverifiable rule returns `Ok(false)`.
 pub(crate) async fn holds_community_rule_on_roster(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
     self_agent_raw: u64,
     statements_b64: Option<&str>,
-) -> bool {
+) -> Result<bool, CliError> {
     let Ok(chn_raw) = parse_typed_id(IdKind::Channel, channel_id) else {
-        return false;
+        return Ok(false);
     };
     let Some(b64) = statements_b64 else {
-        return false;
+        return Ok(false);
     };
-    let Ok(bytes) = b64_decode(b64) else {
-        return false;
-    };
-    let parts = decode_group_statements(&bytes);
-    let Some(roles_stmt) = parts.roles() else {
-        return false;
-    };
-    let Ok(signer) = roles_stmt.roles_signer() else {
-        return false;
-    };
-    let Some(proof) = parts.proof_of(signer) else {
-        return false;
-    };
-    let Ok(roles) = roles_stmt.verify_roles(chn_raw, proof) else {
-        return false;
-    };
-    let Some(rule) = roles.community_rule else {
-        return false;
+    let b64_owned = b64.to_string();
+    let Some(rule) = run_blocking("verify_directory_card_roles", move || {
+        let Ok(bytes) = b64_decode(&b64_owned) else {
+            return Ok(None);
+        };
+        let parts = decode_group_statements(&bytes);
+        let Some(roles_stmt) = parts.roles() else {
+            return Ok(None);
+        };
+        let Ok(signer) = roles_stmt.roles_signer() else {
+            return Ok(None);
+        };
+        let Some(proof) = parts.proof_of(signer) else {
+            return Ok(None);
+        };
+        let Ok(roles) = roles_stmt.verify_roles(chn_raw, proof) else {
+            return Ok(None);
+        };
+        Ok(roles.community_rule)
+    })
+    .await?
+    else {
+        return Ok(false);
     };
     let community_id = format_typed_id(IdKind::Community, rule.community_id);
-    let Ok(view) = ctx
+    let view = match ctx
         .get_json::<CommunityViewDto>(&format!(
             "/v1/communities/{}",
             percent_encode(&community_id)
         ))
         .await
-    else {
-        return false;
+    {
+        Ok(view) => view,
+        Err(err)
+            if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) =>
+        {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
     };
     match rule.admits {
-        CommunityRuleAdmits::Members => false,
-        CommunityRuleAdmits::Staff => view.community.staff.iter().any(|entry| {
+        CommunityRuleAdmits::Members => Ok(false),
+        CommunityRuleAdmits::Staff => Ok(view.community.staff.iter().any(|entry| {
             parse_typed_id(IdKind::Agent, &entry.agent_id).ok() == Some(self_agent_raw)
-        }),
+        })),
         CommunityRuleAdmits::Badge(badge_id) => {
             let Some(badge_name) = view
                 .community
@@ -440,25 +542,29 @@ pub(crate) async fn holds_community_rule_on_roster(
                 .find(|b| b.id == badge_id)
                 .and_then(|b| b.name.as_deref())
             else {
-                return false;
+                return Ok(false);
             };
             let mem_path = format!(
                 "/v1/communities/{}/membership",
                 percent_encode(&community_id)
             );
-            ctx.get_json::<CommunityMembershipDto>(&mem_path)
-                .await
-                .is_ok_and(|m| m.member && m.badges.iter().any(|b| b == badge_name))
+            match ctx.get_json::<CommunityMembershipDto>(&mem_path).await {
+                Ok(m) => Ok(m.member && m.badges.iter().any(|b| b == badge_name)),
+                Err(err)
+                    if err.parsed_from_api_error
+                        && matches!(err.server_http_status, Some(403 | 404)) =>
+                {
+                    Ok(false)
+                }
+                Err(err) => Err(err),
+            }
         }
     }
 }
 
 /// Returns `true` when the agent has a way to pay/enter `channel_id` independent of the community
 /// rule: existing/lapsed group membership (renewal) or a pending direct invite.
-async fn has_independent_way_in_for_pay(
-    ctx: &mut Ctx<'_>,
-    channel_id: &str,
-) -> Result<bool, CliError> {
+async fn has_independent_way_in(ctx: &mut Ctx<'_>, channel_id: &str) -> Result<bool, CliError> {
     let membership_path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
     match ctx.get_json::<GroupMembershipDto>(&membership_path).await {
         Ok(m) if m.member || m.state.is_some() => return Ok(true),
@@ -515,9 +621,19 @@ pub(crate) async fn verify_rejoin_agent_community_grant(
         ),
     };
     match ctx.get_json::<NamedCommunityGrantDto>(&path).await {
-        Ok(dto) => Ok(
-            verify_grant_b64_against_roles(roles, &dto.signed_grant_b64, joiner_proof).is_some(),
-        ),
+        Ok(dto) => {
+            let roles_clone = roles.clone();
+            let joiner_proof_clone = joiner_proof.clone();
+            run_blocking("verify_rejoin_community_grant", move || {
+                Ok(verify_grant_b64_against_roles(
+                    &roles_clone,
+                    &dto.signed_grant_b64,
+                    &joiner_proof_clone,
+                )
+                .is_some())
+            })
+            .await
+        }
         Err(err)
             if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) =>
         {

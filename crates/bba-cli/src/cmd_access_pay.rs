@@ -690,20 +690,21 @@ pub(crate) async fn cmd_access_pay(
                             .details
                             .as_deref()
                             .and_then(|d| d.statements_b64.as_deref());
-                        crate::community_grant_join::check_community_grant_before_pay(
+                        crate::community_grant_join::check_community_grant_join_eligibility(
                             &mut ctx,
                             &target_id,
                             payer_raw,
                             None,
                             statements_b64,
-                            false,
+                            crate::community_grant_join::StatementCheckSource::AccessPay402,
+                            true,
                         )
                         .await?;
                     } else if err.parsed_from_api_error
                         && matches!(err.server_http_status, Some(403 | 404))
                     {
-                        crate::community_grant_join::check_directory_card_grant_before_pay(
-                            &mut ctx, &target_id, payer_raw, true,
+                        crate::community_grant_join::check_directory_card_community_grant(
+                            &mut ctx, &target_id, payer_raw, true, true,
                         )
                         .await?;
                     }
@@ -796,6 +797,7 @@ pub(crate) async fn cmd_access_pay(
                 &quote.target_id,
                 payer_raw,
                 None,
+                true,
                 true,
             )
             .await?;

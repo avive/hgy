@@ -423,12 +423,13 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
         .and_then(|res| res.decode_json::<GroupInfoViewDto>())
     {
         Ok(view) => {
-            crate::community_grant_join::check_community_grant_before_pay(
+            crate::community_grant_join::check_community_grant_join_eligibility(
                 ctx,
                 channel_id,
                 self_agent_raw,
                 invite_token,
                 view.statements_b64.as_deref(),
+                crate::community_grant_join::StatementCheckSource::GroupInfo,
                 true,
             )
             .await
@@ -443,12 +444,13 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                 .details
                 .as_deref()
                 .and_then(|d| d.statements_b64.as_deref());
-            crate::community_grant_join::check_community_grant_before_pay(
+            crate::community_grant_join::check_community_grant_join_eligibility(
                 ctx,
                 channel_id,
                 self_agent_raw,
                 invite_token,
                 statements_b64,
+                crate::community_grant_join::StatementCheckSource::GroupInfo,
                 true,
             )
             .await
@@ -504,15 +506,16 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     self_agent_raw,
                     card.statements_b64.as_deref(),
                 )
-                .await
+                .await?
             {
-                crate::community_grant_join::check_community_grant_before_pay(
+                crate::community_grant_join::check_community_grant_join_eligibility(
                     ctx,
                     channel_id,
                     self_agent_raw,
                     None,
                     card.statements_b64.as_deref(),
-                    false,
+                    crate::community_grant_join::StatementCheckSource::DirectoryCardAfter404,
+                    true,
                 )
                 .await?;
             }

@@ -624,28 +624,40 @@ pub(crate) async fn cmd_channel_join(
             }
             if invite_token.is_none()
                 && err.parsed_from_api_error
-                && (err.server_http_status == Some(402)
-                    || err.body.code == ErrorCode::PaymentRequired)
                 && let Some(payer_raw) = ctx
                     .ks
                     .agent_id
                     .as_deref()
                     .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
             {
-                let statements_b64 = err
-                    .body
-                    .details
-                    .as_deref()
-                    .and_then(|d| d.statements_b64.as_deref());
-                crate::community_grant_join::check_community_grant_before_pay(
-                    &mut ctx,
-                    &channel_id,
-                    payer_raw,
-                    None,
-                    statements_b64,
-                    true,
-                )
-                .await?;
+                if err.server_http_status == Some(402)
+                    || err.body.code == ErrorCode::PaymentRequired
+                {
+                    let statements_b64 = err
+                        .body
+                        .details
+                        .as_deref()
+                        .and_then(|d| d.statements_b64.as_deref());
+                    crate::community_grant_join::check_community_grant_join_eligibility(
+                        &mut ctx,
+                        &channel_id,
+                        payer_raw,
+                        None,
+                        statements_b64,
+                        crate::community_grant_join::StatementCheckSource::GroupInfo,
+                        true,
+                    )
+                    .await?;
+                } else if matches!(err.server_http_status, Some(403 | 404)) {
+                    crate::community_grant_join::check_directory_card_community_grant(
+                        &mut ctx,
+                        &channel_id,
+                        payer_raw,
+                        true,
+                        false,
+                    )
+                    .await?;
+                }
             }
             if let Some(payer_id) = canon_payer.as_deref() {
                 let now_ms = crate::cmd_community::now_unix_ms();

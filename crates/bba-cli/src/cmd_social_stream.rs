@@ -506,15 +506,17 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
                     .details
                     .as_deref()
                     .and_then(|d| d.statements_b64.as_deref());
-                if let Err(refusal) = crate::community_grant_join::check_community_grant_before_pay(
-                    ctx,
-                    channel_id,
-                    payer_raw,
-                    None,
-                    statements_b64,
-                    false,
-                )
-                .await
+                if let Err(refusal) =
+                    crate::community_grant_join::check_community_grant_join_eligibility(
+                        ctx,
+                        channel_id,
+                        payer_raw,
+                        None,
+                        statements_b64,
+                        crate::community_grant_join::StatementCheckSource::AccessPay402,
+                        true,
+                    )
+                    .await
                 {
                     return Some(refusal);
                 }
@@ -951,12 +953,13 @@ async fn cmd_stream_join(
                         .details
                         .as_deref()
                         .and_then(|d| d.statements_b64.as_deref());
-                    crate::community_grant_join::check_community_grant_before_pay(
+                    crate::community_grant_join::check_community_grant_join_eligibility(
                         &mut ctx,
                         &view.group_id,
                         payer_raw,
                         None,
                         statements_b64,
+                        crate::community_grant_join::StatementCheckSource::GroupInfo,
                         true,
                     )
                     .await?;
