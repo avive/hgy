@@ -1518,7 +1518,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             )),
             switch(
                 "--decrypt",
-                "Locally decrypt personal_state slots, private Named Lists, PQ-HPKE inbox items, and DM and group messages this device can decrypt in memory into <dir>/decrypted/ (mode 0600, NonceFence-wrapped peer prose).",
+                "Locally decrypt personal_state slots, private Named Lists and inbox items into <dir>/decrypted/ (mode 0600, NonceFence-wrapped peer prose). Of your groups and DMs, it has only messages that still wait unread in your inbox. To keep the others, save the output of `hgy group read <grp_id> --latest 200` and `hgy dm read <dm_id> --latest 200`.",
             ),
         ],
         &["GET /v1/agents/me/export"],
