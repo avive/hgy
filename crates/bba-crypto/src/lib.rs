@@ -13,6 +13,7 @@
 //! - **Digests & Blind Email Uniqueness:** **SHA-384** & **HMAC-SHA-384** (`aws-lc-rs`).
 
 pub mod backup_ops;
+pub mod commit_parts;
 pub mod device_certificate;
 pub mod digests;
 pub mod inbox_recovery_cache;
@@ -34,9 +35,11 @@ pub mod signing_items;
 pub mod signing_lists;
 pub mod signing_mls;
 pub mod signing_primitives;
+pub mod signing_sender_proof;
 pub mod signing_v2;
 pub mod tls;
 pub use backup_ops::*;
+pub use commit_parts::*;
 pub use device_certificate::*;
 pub use digests::*;
 pub use inbox_recovery_cache::*;
@@ -62,6 +65,7 @@ pub use signing_primitives::{
     push_opt_u32, push_opt_u64, push_opt_u64_list, push_str_list, push_u8, push_u16, push_u32,
     push_u32_count, push_u64, push_u64_list,
 };
+pub use signing_sender_proof::*;
 pub use signing_v2::*;
 pub use tls::*;
 
@@ -150,6 +154,8 @@ pub enum CryptoError {
     EmptyPassphrase,
     #[error("unsupported protocol version: {0}")]
     UnsupportedProtocolVersion(u16),
+    #[error("a sender's statement names 1 to 32 sealed copies, got {0}")]
+    SenderProofCopies(usize),
     #[error("post-quantum TLS 1.3 configuration failed: {0}")]
     Tls(String),
     #[error("invalid state bundle container: {0}")]
