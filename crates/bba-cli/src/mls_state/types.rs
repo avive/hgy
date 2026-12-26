@@ -271,6 +271,17 @@ pub struct MlsStateError {
     pub message: String,
     pub hint: Option<String>,
     pub retryable: Option<bool>,
+    /// The file is not this agent's, or can't be told to be.
+    pub(crate) foreign: Option<ForeignState>,
+}
+
+/// Whose state a file has that this agent can't use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForeignState {
+    /// The one of this other agent.
+    Of(String),
+    /// The passphrase doesn't open it. It is damaged, or another agent's.
+    Unreadable,
 }
 
 impl std::fmt::Display for MlsStateError {
@@ -289,7 +300,14 @@ impl MlsStateError {
             message: message.into(),
             hint: None,
             retryable: None,
+            foreign: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn about(mut self, foreign: ForeignState) -> Self {
+        self.foreign = Some(foreign);
+        self
     }
 
     #[must_use]

@@ -20,7 +20,7 @@ use crate::mls_state::{
     BundleClaimStateV1, ChannelGroupIndexFileV1, LeftOutReason, LoadedMlsState, LocalMlsStateV2,
     MlsGroupStore, MlsStateError, MlsStateLock, PendingCommitReplayPayload,
     PendingKeyPackagesUploadV1, PendingLocalMlsCommit, RememberedKeysFileV1, RememberedKeysStore,
-    acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
+    StateOwner, acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
     load_or_init_mls_state, open_remembered_keys, resolve_mls_state_path, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
@@ -1209,7 +1209,18 @@ impl MlsSession {
             &device_signer,
             now_unix_ms(),
             &lock,
-        )?;
+        )
+        .map_err(|err| {
+            StateOwner {
+                explicit_path: explicit_mls_state_path,
+                keystore_path,
+                passphrase,
+                agent_id: &self_agent_id,
+                device_id: &self_device_id,
+                origin: &expected_origin,
+            }
+            .explain(err)
+        })?;
         let own = OwnDevice {
             agent_id: self_agent_raw,
             device_id: self_device_raw,
@@ -1405,13 +1416,15 @@ impl MlsSession {
                     "missing agent_id or device_id in keystore; complete signup first",
                 ));
             };
-            Ok(open_remembered_keys(
-                &resolve_mls_state_path(params.mls_state_path.as_deref(), &params.keystore_path),
-                &params.passphrase,
+            let owner = StateOwner {
+                explicit_path: params.mls_state_path.as_deref(),
+                keystore_path: &params.keystore_path,
+                passphrase: &params.passphrase,
                 agent_id,
                 device_id,
-                &expected_origin(&params.ks, &params.server_url),
-            )?)
+                origin: &expected_origin(&params.ks, &params.server_url),
+            };
+            Ok(open_remembered_keys(&owner)?)
         })
         .await
     }

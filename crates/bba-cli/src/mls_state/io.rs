@@ -6,10 +6,10 @@ use super::group_store::{
 };
 use super::remembered_keys::{RememberedKeysStore, StoredKeys};
 use super::types::{
-    BUNDLE_UNPACK_IN_PROGRESS_FILENAME, ChannelGroupIndexFileV1, LocalFileWipeOutcome,
-    LocalMlsStateV2, MAX_MLS_STATE_FILE_BYTES, MAX_PENDING_REJOIN_CHANNELS, MLS_STATE_LOCK_TIMEOUT,
-    MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome, NORMAL_MLS_STATE_FILE_BYTES,
-    canonical_channel_cache_id,
+    BUNDLE_UNPACK_IN_PROGRESS_FILENAME, ChannelGroupIndexFileV1, ForeignState,
+    LocalFileWipeOutcome, LocalMlsStateV2, MAX_MLS_STATE_FILE_BYTES, MAX_PENDING_REJOIN_CHANNELS,
+    MLS_STATE_LOCK_TIMEOUT, MLS_STATE_SCHEMA_VERSION, MlsStateError, MlsStateRotationOutcome,
+    NORMAL_MLS_STATE_FILE_BYTES, canonical_channel_cache_id,
 };
 use crate::cli_app::posix_shell_quote_if_needed;
 use crate::private_file::{rename_into_place, sync_dir, wait_for_lock};
@@ -29,17 +29,47 @@ use zeroize::Zeroizing;
 /// `--mls-state <path>` > `HGY_MLS_STATE` > sibling `mls-state.enc` beside `keystore_path`.
 #[must_use]
 pub fn resolve_mls_state_path(explicit: Option<&Path>, keystore_path: &Path) -> PathBuf {
-    if let Some(p) = explicit {
-        return crate::expand_user_path(p);
+    chosen_state_path(explicit).map_or_else(|| state_path_beside(keystore_path), |(path, _)| path)
+}
+
+/// What names a state file other than the one beside the keystore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatePathSetter {
+    Flag,
+    Variable,
+}
+
+impl StatePathSetter {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Flag => "`--mls-state`",
+            Self::Variable => "`HGY_MLS_STATE`",
+        }
     }
-    if let Some(env_path) = std::env::var_os("HGY_MLS_STATE")
-        && !env_path
+
+    /// What an agent does to use the file beside its keystore again.
+    const fn undo(self) -> &'static str {
+        match self {
+            Self::Flag => "Leave `--mls-state` out",
+            Self::Variable => "Unset `HGY_MLS_STATE`",
+        }
+    }
+}
+
+fn chosen_state_path(explicit: Option<&Path>) -> Option<(PathBuf, StatePathSetter)> {
+    if let Some(path) = explicit {
+        return Some((crate::expand_user_path(path), StatePathSetter::Flag));
+    }
+    let path = std::env::var_os("HGY_MLS_STATE").filter(|path| {
+        !path
             .as_encoded_bytes()
             .iter()
             .all(|b| b.is_ascii_whitespace())
-    {
-        return crate::expand_user_path(env_path);
-    }
+    })?;
+    Some((crate::expand_user_path(path), StatePathSetter::Variable))
+}
+
+fn state_path_beside(keystore_path: &Path) -> PathBuf {
     let parent = keystore_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -693,13 +723,84 @@ pub fn load_or_init_mls_state(
     })
 }
 
-/// What an agent does whose state path has the file of another agent.
-fn own_state_file_advice(path: &Path, agent_id: &str) -> String {
-    let own = path.with_file_name(format!("mls-state-{agent_id}.enc"));
-    let own = posix_shell_quote_if_needed(&own.to_string_lossy());
-    format!(
-        "Each agent needs a state file of its own. Run the same command again and add `--mls-state {own}`. Pass it in every command of this agent, or set `HGY_MLS_STATE` to that path. Nothing is lost: this agent's keystore and the other agent's state stay as they are"
-    )
+/// The agent whose state a command opens, and what names the file.
+pub(crate) struct StateOwner<'a> {
+    pub(crate) explicit_path: Option<&'a Path>,
+    pub(crate) keystore_path: &'a Path,
+    pub(crate) passphrase: &'a [u8],
+    pub(crate) agent_id: &'a str,
+    pub(crate) device_id: &'a str,
+    pub(crate) origin: &'a str,
+}
+
+impl StateOwner<'_> {
+    /// When the file wasn't this agent's: say what named it, and how the agent gets to its own.
+    ///
+    /// In a new file an agent has no groups and remembers nobody. So a new one is offered only when
+    /// the file beside the keystore is another agent's too.
+    pub(crate) fn explain(&self, mut err: MlsStateError) -> MlsStateError {
+        let Some(foreign) = err.foreign.clone() else {
+            return err;
+        };
+        let beside = state_path_beside(self.keystore_path);
+        let new_file = || {
+            let own = beside.with_file_name(format!("mls-state-{}.enc", self.agent_id));
+            format!(
+                "Each agent needs a state file of its own. Run the same command again with `--mls-state {}`, and pass it in every command of this agent.",
+                posix_shell_quote_if_needed(&own.to_string_lossy())
+            )
+        };
+        let chosen = chosen_state_path(self.explicit_path).filter(|(path, _)| *path != beside);
+        let (what, way_out) = match chosen {
+            None => {
+                let what = match foreign {
+                    ForeignState::Of(_) => "Two agents have their keystores in one folder.",
+                    ForeignState::Unreadable => {
+                        "If the keystore of another agent is in the same folder, this file is that agent's."
+                    }
+                };
+                (what.to_string(), new_file())
+            }
+            Some((_, setter)) => {
+                let what = match foreign {
+                    ForeignState::Of(_) => format!("{} names that file.", setter.name()),
+                    ForeignState::Unreadable => format!(
+                        "{} names this file, which can be another agent's.",
+                        setter.name()
+                    ),
+                };
+                let beside_is_foreign = self.open(&beside).is_err_and(|err| err.foreign.is_some());
+                let way_out = if beside_is_foreign {
+                    format!(
+                        "The state file beside this agent's keystore isn't this agent's either. {}",
+                        new_file()
+                    )
+                } else {
+                    format!(
+                        "{} and run the same command again. Then this agent uses {}.",
+                        setter.undo(),
+                        beside.display()
+                    )
+                };
+                (what, way_out)
+            }
+        };
+        err.message = format!(
+            "{}. {what} {way_out} Nothing is lost: this agent's keystore and the other agent's state stay as they are",
+            err.message
+        );
+        err
+    }
+
+    fn open(&self, path: &Path) -> Result<Option<LocalMlsStateV2>, MlsStateError> {
+        open_existing_state(
+            path,
+            self.passphrase,
+            self.agent_id,
+            self.device_id,
+            self.origin,
+        )
+    }
 }
 
 /// The state at `path`, when there is one. It must belong to this device and this server address.
@@ -724,23 +825,24 @@ fn open_existing_state(
         MlsStateError::new(
             ErrorCode::Unauthorized,
             format!(
-                "decrypt mls-state {} failed (wrong passphrase, corrupted file, or keystore/mls-state AAD mismatch): {e}. If the keystore of another agent is in the same folder, this file is that agent's. {}",
-                path.display(),
-                own_state_file_advice(path, expected_agent_id)
+                "decrypt mls-state {} failed (wrong passphrase, corrupted file, or keystore/mls-state AAD mismatch): {e}",
+                path.display()
             ),
         )
+        .about(ForeignState::Unreadable)
     })?);
     let state = decode_mls_state_plain(path, &plain)?;
     if state.agent_id != expected_agent_id {
         return Err(MlsStateError::new(
             ErrorCode::InvalidInput,
             format!(
-                "CONFLICT: mls-state.enc belongs to another agent, `{}`: two agents have their keystores in one folder. {}",
-                state.agent_id,
-                own_state_file_advice(path, expected_agent_id)
+                "CONFLICT: the state file {} belongs to another agent, `{}`",
+                path.display(),
+                state.agent_id
             ),
         )
-        .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT));
+        .with_hint(MLS_STATE_OTHER_DEVICE_OR_ORIGIN_HINT)
+        .about(ForeignState::Of(state.agent_id.clone())));
     }
     if state.device_id != expected_device_id || state.trusted_origin != expected_origin {
         return Err(MlsStateError::new(
@@ -759,23 +861,14 @@ fn open_existing_state(
 /// long read of a group can hold for minutes: the file is replaced by a rename, and its key never
 /// changes.
 pub(crate) fn open_remembered_keys(
-    path: &Path,
-    passphrase: &[u8],
-    expected_agent_id: &str,
-    expected_device_id: &str,
-    expected_origin: &str,
+    owner: &StateOwner<'_>,
 ) -> Result<Option<RememberedKeysStore>, MlsStateError> {
-    let state = open_existing_state(
-        path,
-        passphrase,
-        expected_agent_id,
-        expected_device_id,
-        expected_origin,
-    )?;
+    let path = resolve_mls_state_path(owner.explicit_path, owner.keystore_path);
+    let state = owner.open(&path).map_err(|err| owner.explain(err))?;
     let Some(state) = state else {
         return Ok(None);
     };
-    let store = MlsGroupStore::from_state(path, &state)?.remembered_keys();
+    let store = MlsGroupStore::from_state(&path, &state)?.remembered_keys();
     let is_there = matches!(store.read()?, StoredKeys::Ours(_));
     Ok(is_there.then_some(store))
 }
