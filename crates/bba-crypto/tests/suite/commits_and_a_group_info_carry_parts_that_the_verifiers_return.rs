@@ -87,6 +87,7 @@ fn the_verifiers_return_what_each_message_carries() -> TestResult {
         signed_at_ms: 1_798_000_000_000,
         protocol_version: PROTOCOL_VERSION,
         signature_suite: CipherSuiteId::MlDsa87,
+        root_pubkey: vec![8; 2_592],
         signature: vec![9; 4_627],
     });
     let adds = CarriedParts {

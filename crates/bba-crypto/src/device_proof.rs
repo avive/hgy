@@ -121,6 +121,9 @@ impl DeviceKey {
 }
 
 /// The revocation of one device, `bba-device-revoke-v1`, with what a reader needs to check it.
+///
+/// It carries the Root public key, because a member remembers an agent's identity hash and not its
+/// key. A server that hides the revocation would not show that key either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedDeviceRevocation {
     pub agent_id: u64,
@@ -129,13 +132,20 @@ pub struct SignedDeviceRevocation {
     pub signed_at_ms: u64,
     pub protocol_version: u16,
     pub signature_suite: CipherSuiteId,
+    pub root_pubkey: Vec<u8>,
     pub signature: Vec<u8>,
 }
 
 impl SignedDeviceRevocation {
-    /// Verify the revocation under the agent's Root public key. Refuses a protocol version or a
-    /// signature suite it doesn't know.
-    pub fn verify(&self, root_public_key: &[u8]) -> Result<(), CryptoError> {
+    /// Verify that the Root key of `agent` revoked this device of its own. Pass the identity that the
+    /// reader remembers, and never one made from [`Self::root_pubkey`]: anybody can sign with a Root
+    /// key of their own. Refuses a protocol version or a signature suite it doesn't know.
+    pub fn verify(&self, agent: &AgentIdentity) -> Result<(), CryptoError> {
+        if AgentIdentity::of(self.agent_id, &self.root_pubkey) != *agent {
+            return Err(CryptoError::GroupStatement(
+                "the revocation carries another agent's Root key",
+            ));
+        }
         if self.protocol_version != PROTOCOL_VERSION {
             return Err(CryptoError::UnsupportedProtocolVersion(
                 self.protocol_version,
@@ -151,18 +161,19 @@ impl SignedDeviceRevocation {
             self.device_id,
             self.signed_at_ms,
         );
-        verify_ml_dsa_87(root_public_key, &signed, &self.signature)
+        verify_ml_dsa_87(&self.root_pubkey, &signed, &self.signature)
     }
 
     /// `agent_id u64 BE || device_id u64 BE || signed_at_ms u64 BE || protocol_version u16 BE ||
-    /// suite u16 BE || LP(signature)`.
+    /// suite u16 BE || LP(root_pubkey) || LP(signature)`.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.signature.len() + 32);
+        let mut out = Vec::with_capacity(self.root_pubkey.len() + self.signature.len() + 36);
         push_u64(&mut out, self.agent_id);
         push_u64(&mut out, self.device_id);
         push_u64(&mut out, self.signed_at_ms);
         push_u16(&mut out, self.protocol_version);
         push_u16(&mut out, self.signature_suite as u16);
+        push_lp(&mut out, &self.root_pubkey);
         push_lp(&mut out, &self.signature);
         out
     }
@@ -175,6 +186,7 @@ impl SignedDeviceRevocation {
             signed_at_ms: rest.u64()?,
             protocol_version: rest.u16()?,
             signature_suite: rest.signature_suite()?,
+            root_pubkey: rest.lp()?.to_vec(),
             signature: rest.lp()?.to_vec(),
         };
         rest.end_with(revocation)

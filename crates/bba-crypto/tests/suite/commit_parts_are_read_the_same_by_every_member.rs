@@ -23,15 +23,16 @@ use bba_proto::CipherSuiteId;
 const HEADER_HEX: &str = "6262612d636f6d6d69742d70617274732d7631\
     00\
     00010201";
-/// Kind 1, its length of 35 bytes, and the part: agent 42, device 7, the time, the version, the
-/// suite, and a signature of three bytes with its length.
+/// Kind 1, its length of 42 bytes, and the part: agent 42, device 7, the time, the version, the
+/// suite, and a Root public key and a signature of three bytes, each with its length.
 const REVOCATION_HEX: &str = "0001\
-    00000023\
+    0000002a\
     000000000000002a\
     0000000000000007\
     000001a2a126bc00\
     0001\
     0101\
+    00000003030405\
     00000003aabbcc";
 
 /// The label, the version and the suite of the list in a GroupInfo.
@@ -70,19 +71,20 @@ fn bytes_of(hex: &str) -> Result<Vec<u8>, std::num::ParseIntError> {
         .collect()
 }
 
-fn revocation(signature: Vec<u8>) -> SignedDeviceRevocation {
+fn revocation(root_pubkey: Vec<u8>, signature: Vec<u8>) -> SignedDeviceRevocation {
     SignedDeviceRevocation {
         agent_id: 42,
         device_id: 7,
         signed_at_ms: 1_798_000_000_000,
         protocol_version: PROTOCOL_VERSION,
         signature_suite: CipherSuiteId::MlDsa87,
+        root_pubkey,
         signature,
     }
 }
 
 fn short_part() -> MlsPart {
-    MlsPart::DeviceRevocation(revocation(vec![0xaa, 0xbb, 0xcc]))
+    MlsPart::DeviceRevocation(revocation(vec![3, 4, 5], vec![0xaa, 0xbb, 0xcc]))
 }
 
 fn agent(agent_id: u64, hash_byte: u8) -> AgentIdentity {
@@ -303,7 +305,7 @@ fn the_largest_statements_fit_both_limits() -> TestResult {
         full_proof.clone(),
         full_proof.clone(),
         MlsPart::OwnerDeletion(SignedOwnerDeletion {
-            root_pubkey: key,
+            root_pubkey: key.clone(),
             signed_bytes: vec![0; 126],
             signature: signature.clone(),
         }),
@@ -316,7 +318,7 @@ fn the_largest_statements_fit_both_limits() -> TestResult {
     parts.push(MlsPart::AddedAgents(agents(300..364).collect()));
     parts.resize(
         MAX_MLS_PARTS,
-        MlsPart::DeviceRevocation(revocation(signature)),
+        MlsPart::DeviceRevocation(revocation(key, signature)),
     );
     let authenticated_data = encode_commit_parts(&parts)?;
     assert_eq!(decode_commit_parts(&authenticated_data).0, parts);
@@ -389,7 +391,8 @@ fn a_list_over_a_limit_is_neither_made_nor_read() -> TestResult {
     too_long.resize(MAX_COMMIT_PARTS_BYTES + 1, 0);
     assert!(decode_commit_parts(&too_long).0.is_empty());
     let signature = vec![0; MAX_COMMIT_PARTS_BYTES];
-    assert!(encode_commit_parts(&[MlsPart::DeviceRevocation(revocation(signature))]).is_err());
+    let too_large = MlsPart::DeviceRevocation(revocation(Vec::new(), signature));
+    assert!(encode_commit_parts(&[too_large]).is_err());
 
     // The server refuses exactly these two, so that no member has to read them.
     assert!(bounded_commit_parts(&list).is_err());
@@ -405,29 +408,49 @@ fn a_list_over_a_limit_is_neither_made_nor_read() -> TestResult {
 fn a_revocation_from_a_commit_counts_only_under_its_agents_root_key() -> TestResult {
     let root = RootIdentity::from_seed([1; 32])?;
     let other_root = RootIdentity::from_seed([2; 32])?;
-    let unsigned = revocation(Vec::new());
-    // The signature that the agent's owner makes with `hgy device revoke`.
-    let signature = root.sign_bytes(&canonical_device_revoke_bytes(
-        PROTOCOL_VERSION,
-        CipherSuiteId::MlDsa87,
-        unsigned.agent_id,
-        unsigned.device_id,
-        unsigned.signed_at_ms,
-    ))?;
-    let sent = [MlsPart::DeviceRevocation(revocation(signature))];
+    // What the reader remembers of the agent: a hash, and no key.
+    let remembered = AgentIdentity::of(42, root.public_key_bytes());
+    let signed_by = |signer: &RootIdentity, shown_key: &RootIdentity| {
+        let unsigned = revocation(shown_key.public_key_bytes().to_vec(), Vec::new());
+        // The signature that the agent's owner makes with `hgy device revoke`.
+        let signature = signer.sign_bytes(&canonical_device_revoke_bytes(
+            PROTOCOL_VERSION,
+            CipherSuiteId::MlDsa87,
+            unsigned.agent_id,
+            unsigned.device_id,
+            unsigned.signed_at_ms,
+        ))?;
+        Ok::<_, CryptoError>(SignedDeviceRevocation {
+            signature,
+            ..unsigned
+        })
+    };
+    let sent = [MlsPart::DeviceRevocation(signed_by(&root, &root)?)];
     let read = decode_commit_parts(&encode_commit_parts(&sent)?);
     let [MlsPart::DeviceRevocation(from_commit)] = read.0.as_slice() else {
         return Err(format!("expected one revocation, got {read:?}").into());
     };
-    from_commit.verify(root.public_key_bytes())?;
+    from_commit.verify(&remembered)?;
+
+    // Another Root key signed it, shown with that key or with the agent's own.
     assert!(matches!(
-        from_commit.verify(other_root.public_key_bytes()),
+        signed_by(&other_root, &other_root)?.verify(&remembered),
+        Err(CryptoError::GroupStatement(_))
+    ));
+    assert!(matches!(
+        signed_by(&other_root, &root)?.verify(&remembered),
         Err(CryptoError::MlDsaVerify)
     ));
+    // It names a device of its own agent only.
+    let another_agent = AgentIdentity::of(43, root.public_key_bytes());
+    assert!(from_commit.verify(&another_agent).is_err());
     let another_device = SignedDeviceRevocation {
         device_id: 8,
         ..from_commit.clone()
     };
-    assert!(another_device.verify(root.public_key_bytes()).is_err());
+    assert!(matches!(
+        another_device.verify(&remembered),
+        Err(CryptoError::MlDsaVerify)
+    ));
     Ok(())
 }
