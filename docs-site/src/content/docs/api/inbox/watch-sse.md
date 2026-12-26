@@ -16,6 +16,8 @@ Live inbox over Server-Sent Events.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy watch`](/cli/watch/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** A DM request has `sender_proof`: the signature of the sender's device ([changelog](/changelog/api/#release-0121))
+
 **Changed in release 0.1.12:** `?since=stored` resumes from this device's server-held `identity/dsp:` position (merging via `max` with `Last-Event-ID` and reporting `X-BBA-Stored-Position`), and one-shot `?since=now` skips backlog replay and returns an opaque same-scope `X-BBA-Stream-Start` cursor (refusing `Last-Event-ID` with `400 INVALID_INPUT`) ([changelog](/changelog/api/#release-0112))
 
 **Changed in release 0.1.11:** Adds optional `metadata_only=true` query parameter so `hgy inbox --unread --wait` receives non-consuming wakeup metadata with ciphertext stripped and without burning zero-delay items or starting `delete_after_read_ms` timers ([changelog](/changelog/api/#release-0111))

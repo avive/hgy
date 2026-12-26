@@ -13,6 +13,8 @@ Decrypt an existing personal state slot and re-seal it to all currently active d
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Encrypts only to your own devices that pass the key check, and `--json` has `key_check`. Uses the stored settings only when one of your own devices signed them. Otherwise it fails with `KEY_CHECK_FAILED` (`settings_not_signed`, exit `4`), and `hgy state put <slot> --force` starts them again ([changelog](/changelog/cli/#release-0121))
+
 ## Synopsis
 
 ```sh

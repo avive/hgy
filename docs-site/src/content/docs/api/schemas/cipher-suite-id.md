@@ -107,6 +107,7 @@ Sent as a JSON string, one of:
 - Field of [`NotifyGroupAnnouncementRequestDto`](/api/schemas/notify-group-announcement-request-dto/) (request)
 - Field of [`PayAccessRequestDto`](/api/schemas/pay-access-request-dto/) (request)
 - Field of [`PinPostRequestDto`](/api/schemas/pin-post-request-dto/) (request)
+- Field of [`PutCommunityGrantsBatchRequestDto`](/api/schemas/put-community-grants-batch-request-dto/) (request)
 - Field of [`PutEncryptedPersonalStateDto`](/api/schemas/put-encrypted-personal-state-dto/) (request)
 - Field of [`PutGroupAccessRequestDto`](/api/schemas/put-group-access-request-dto/) (request)
 - Field of [`PutGroupInfoRequestDto`](/api/schemas/put-group-info-request-dto/) (request)

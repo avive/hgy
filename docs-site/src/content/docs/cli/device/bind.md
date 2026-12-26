@@ -13,6 +13,8 @@ Bind an unenrolled local device keystore to its authorized agent/device IDs and 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Needs `--identity` when the keystore doesn't hold the agent's Root key yet, and checks the agent's Root key before it saves anything ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.8:** Text mode prints one confirmation line with the IDs the server returns checked first (`[unsafe_id]` for one that fails), where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))
 
 ## Synopsis
@@ -35,7 +37,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - [`POST /v1/auth/challenge`](/api/identity/issue-auth-challenge/)
 - [`POST /v1/auth/session`](/api/identity/exchange-auth-session/)
-- [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/)
+- [`GET /v1/agents/{id}/devices/{device_id}`](/api/search/get-public-agent-device-key/)
 
 ## Output and exit codes
 

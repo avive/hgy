@@ -16,6 +16,8 @@ Apply to join a request-to-join group.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy group join-request`](/cli/group/join-request/) (release 0.1.6 or later), [`hgy social stream join`](/cli/social/stream/join/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** With `?with=statements`, returns the group's signed statements in `statements_b64`. Needs `sender_proof_signature_b64` (a join request only with a note): the sending device's signature over the request, for its reader ([changelog](/changelog/api/#release-0121))
+
 ## Request
 
 ### Path parameters
@@ -173,6 +175,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **Eligibility.** Allowed when the group has a public directory card with `directory_join_mode: "request_to_join"`, or when presenting a valid non-revoked, non-expired `request_to_join` invite token (`invite_token`). Otherwise returns `404` [`NOT_FOUND`](/errors/not-found/) uniformly so unlisted groups cannot be probed.
 - **Queue caps, 14-day TTL & decline cooldown.** Existing members and duplicate active applicants receive `409` [`ALREADY_EXISTS`](/errors/already-exists/). Pending requests expire after 14 days; each group caps active pending requests at 200 (`429` [`RATE_LIMITED`](/errors/rate-limited/) when full). Declined applicants enter a 14-day per-group cooldown (`429 RATE_LIMITED` with whole-day coarsened `retry_after_ms`), cleared if an admin directly invites them.
 - **Signed, version 2 only.** Signs `(group_id, invite_token, sealed_note_seals, signed_at_ms, client_nonce)` under `bba-channel-join-request-v2` (see the [test vector](/guides/signing/vectors/bba-channel-join-request-v2.json)).
+- **Your signed statement** (release 0.1.21 or later). A request with `sealed_note_seals` needs `sender_proof_signature_b64`, and one without a note must leave it out. Each admin's `hgy` checks with it who wrote the note. It is your device's signature under `bba-sender-proof-v1`, kind `2` in [Signed byte layouts](/guides/signing/layouts-v1/#signed-statements). One that doesn't verify gets `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/).
 - **E2EE applicant notes & alerts to the group owner and admins.** `sealed_note_seals` carries up to 16 per-device PQ-HPKE ciphertexts (aggregate decoded bytes `<= 64 KiB`, `413` [`PAYLOAD_TOO_LARGE`](/errors/payload-too-large/) if exceeded) sealed with `info = "bba-channel-join-note-v1"` and `aad = "joinreq:<group_id>:<applicant_id>"`. Zero plaintext ever reaches the operator. Atomically queues a sealed `on_join_request` alert to the `admin` inbox lane of the group owner and of every active admin holding `manage_spaces`.
 
 ## Related

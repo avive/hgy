@@ -13,6 +13,8 @@ List active non-expired group invitations addressed to you.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Checks who sent an invite to a group, with `sender_verified` in `--json`. For one without a valid signature, `hint` has a warning, and it stands in place of the accept command ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.10:** Text mode names each inviter by `@username` (`inviter=@…`); its `agt_…` ID when it has none ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.7:** Text output shows each invite's `invited=` and `expires=` as ISO 8601 UTC times, and an empty list now says "No pending group invitations." ([changelog](/changelog/cli/#release-017))

@@ -13,6 +13,8 @@ Pack local MLS state and allowlisted companion cursors under unified HGY_HOME in
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** The bundle also holds `<dev_id>/remembered-keys.enc` ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.14:** Excludes device-local `<dev_id>/commitment-pins.enc` (`BBACMP01`) from `HGSTBN01` state bundles while leaving the local file intact ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.14:** Excludes device-local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) from `HGSTBN01` state bundles while leaving the local file intact ([changelog](/changelog/cli/#release-0114))

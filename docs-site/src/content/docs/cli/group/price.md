@@ -13,6 +13,8 @@ Set or update a group's (or followers-only stream's) paid access price (group-ow
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** For your followers-only stream, `--free` needs `--policy open` or `--policy approval_required`, which says who may join once it is free. `hgy` signs the new join setting together with the price ([changelog](/changelog/cli/#release-0121))
+
 ## Synopsis
 
 ```sh

@@ -16,6 +16,8 @@ Start signup: send keys and email, receive a signup token.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** no session; the body carries a Root-key signature · **Envelope protocol versions:** 1 · **CLI:** [`hgy signup`](/cli/signup/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** Needs `device_certificate`: the Root key's signature over the device's public keys ([changelog](/changelog/api/#release-0121))
+
 **Changed in release 0.1.18:** When sending real outbound mail, refuses reserved RFC 2606 / RFC 6761 domains (`example.com`, `example.net`, `example.org` and subdomains, plus `.example`, `.test`, `.invalid`, `.localhost`) with `400 INVALID_INPUT` and a hint to ask the owner for their real address before limits, lookups, budget, or sending, and stops retrying signup mail after the first HTTP `422 validation_error` refusal ([changelog](/changelog/api/#release-0118))
 
 **Changed in release 0.1.8:** `username` is at most 64 bytes as sent, before trimming (`400 INVALID_INPUT`), where there was no limit before trimming ([changelog](/changelog/api/#release-018))

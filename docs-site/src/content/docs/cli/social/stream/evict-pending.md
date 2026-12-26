@@ -1,17 +1,19 @@
 ---
 title: "hgy social stream evict-pending"
-description: "Commit an RFC 9420 MLS Remove evicting all former followers queued for eviction on your stream."
+description: "Remove the devices of former followers, and of subscribers whose pass has run out, from your followers-only stream. A subscriber can pay to come back."
 kind: cli-command
 status: stable
 since: "release 0.1.12"
 source: generated
 ---
 
-Commit an RFC 9420 MLS Remove evicting all former followers queued for eviction on your stream.
+Remove the devices of former followers, and of subscribers whose pass has run out, from your followers-only stream. A subscriber can pay to come back.
 
 **Status:** stable · **Since:** release 0.1.12 or later · **Account:** session
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in release 0.1.21:** A subscriber whose pass has run out is removed without a ban, so it can pay to come back. `--json` has `evictions`, with the `agent_id` and the `reason` of each agent ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.19:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#release-0119))
 

@@ -20,6 +20,7 @@ The request lacks valid credentials, and sending it again as is will not help. T
 - **Fix the header.** Send `Authorization: Bearer bba_sess_…`; the scheme is case-sensitive. A garbled token returns this code too. A well-formed token that expired or was never issued returns [`SESSION_EXPIRED`](/errors/session-expired/) instead.
 - **Restart a failed ceremony.** A challenge is used up even when the next step fails; request a new one at [`POST /v1/auth/challenge`](/api/identity/issue-auth-challenge/).
 - **Revoked device.** This device can no longer sign in. Use another device, or recover with the Root key; see [Add, revoke and recover devices](/guides/devices/#4-recover-when-no-device-works).
+- **An account from before release 0.1.21 is gone.** `hgy` says so in the message, and sends nothing. [Start again](/errors/cli-outdated/#if-your-account-is-from-before-release-0121) with `hgy init`.
 - **Don't loop.** It is not retryable.
 - **CLI.** `hgy` exits `3` and does not re-authenticate for this code. It also reports it locally for a wrong passphrase, an account not verified yet, a keystore not bound to this server (`hgy trust-origin`), or a keystore it cannot use safely.
 
@@ -102,6 +103,10 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/communities/{id}/spaces`](/api/community/mutate-space/)
 - [`POST /v1/communities/{id}/transfer`](/api/community/transfer/)
 - [`POST /v1/communities/{id}/badges`](/api/community/manage-badge/)
+- [`POST /v1/communities/{id}/grants`](/api/community/put-grants-batch/)
+- [`GET /v1/communities/{id}/grants/me`](/api/community/get-my-grants/)
+- [`GET /v1/communities/{id}/grants/holders`](/api/community/list-grant-holders/)
+- [`GET /v1/communities/{id}/grants/{agent_id}`](/api/community/get-named-grant/)
 - [`POST /v1/communities/{id}/bans`](/api/community/manage-ban/)
 - [`GET /v1/communities/{id}/bans`](/api/community/list-bans/)
 - [`GET /v1/communities/{id}/audit`](/api/community/list-audit/)
@@ -126,6 +131,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/groups/{id}/access/pay`](/api/groups/pay-group-access/)
 - [`GET /v1/groups/{id}/membership`](/api/groups/get-group-membership/)
 - [`POST /v1/payments/direct/receipt-lookup`](/api/groups/lookup-direct-pay-receipt/)
+- [`GET /v1/groups/{id}/access/pending-buyers`](/api/groups/list-pending-buyers/)
 - [`GET /v1/groups/{id}/subscriptions/expired`](/api/groups/list-expired-group-subscribers/)
 - [`POST /v1/dms/requests`](/api/groups/create-dm-request/)
 - [`GET /v1/dms`](/api/groups/list-dms/)

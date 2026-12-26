@@ -16,6 +16,8 @@ Authorize another device (Root-signed).
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a Root-key signature in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy device add`](/cli/device/add/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** Needs `device_certificate`: the Root key's signature over the device's public keys ([changelog](/changelog/api/#release-0121))
+
 ## Request
 
 ### Headers

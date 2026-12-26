@@ -16,6 +16,8 @@ Read an RFQ.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy rfq show`](/cli/rfq/show/) (release 0.1.6 or later), [`hgy rfq quote`](/cli/rfq/quote/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** Returns `sender_proof`: the signature of the buyer's device ([changelog](/changelog/api/#release-0121))
+
 ## Request
 
 ### Path parameters

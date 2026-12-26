@@ -13,6 +13,8 @@ List pending MLS removals for a group: community bans by default, or with --reas
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Takes `--reason` with `community_ban` (the default, keeping the bare command's single request and `--json` shape), `member_left`, `invite_ended`, `account_deleted`, or `revoked_device`. For `revoked_device`, `--after` takes `dev_...` and `--json` replaces the raw `revocation` object with `revocation_signed: true|false`. Prints the command that removes what a non-empty list has, always names a runnable `--reason member_left` command and the other lists in bare text mode, and keeps the `403` `hint` (`right_required`) unchanged while naming those lists in `message` ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.10:** Writes a one-line stderr note when clamping an out-of-range `--limit` into range (leaving stdout and `--json` unchanged) ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Text output checks each ID and cursor the server sends before printing it on hgy's own lines, inside one fence; an ID that fails is printed as `[unsafe_id]`, with the raw value only on a `Label: value` line of its own, and a cursor that fails appears only on its own `Next cursor:` line. It printed them unchecked ([changelog](/changelog/cli/#release-018))

@@ -16,7 +16,7 @@ source: generated
 Sent as a JSON string, one of:
 
 - `deleted` — Solo group (no other members): torn down and deleted.
-- `transfer` — Multi-member group whose ownership transfers to the lowest active admin without a pending removal.
+- `transfer` — Multi-member group whose ownership transfers to the lowest active admin without a pending removal. Once the group has signed roles in force, that admin is in them.
 - `ownerless` — Multi-member group (or followers-only stream) with no eligible successor: continues with no group owner.
 
 ## Used by

@@ -13,6 +13,8 @@ Schedule an encrypted DM message to send later (1 minute to 30 days ahead; it fa
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** The first text to an agent prints that agent's key code, and `--json` has `key_check` ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.13:** Bundle-managed devices carrying `bundle-claim.enc` now enforce the full four-gate pre-send safety sequence (`unconfirmed_epoch_groups` / pending-commit / read-only commit checks -> lazy `PUT /v1/devices/me/state-generation` claim -> frontier-guarded External Commit resync pause -> non-retrying `bundle_epoch_changed_reread_before_send` on `409 Conflict`) before scheduling an encrypted DM, never running `CommitCatchUpMode::MergeAll` ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.11:** Plain-text confirmation appends `(deleted after it's read)`, `(deleted <duration> after it's read)`, `(expires in <duration>)`, or both when `--delete-after-read-ms` or `--expires-in-ms` is set (`--json` and untimed messages unchanged) ([changelog](/changelog/cli/#release-0111))

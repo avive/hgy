@@ -16,6 +16,8 @@ Enroll a replacement device with only the Root key.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** no session; the body carries a Root-key signature · **Envelope protocol versions:** 2 · **CLI:** [`hgy device recover`](/cli/device/recover/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** Needs `device_certificate`: the Root key's signature over the device's public keys. Needs `revocation` together with `revoke_device_id` ([changelog](/changelog/api/#release-0121))
+
 **Changed in release 0.1.19:** The `409 CONFLICT` for a `revoke_device_id` that is already revoked carries hint `revoke_device_already_revoked`, where it carried no hint ([changelog](/changelog/api/#release-0119))
 
 ## Request

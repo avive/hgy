@@ -13,6 +13,8 @@ Post a request for quotes (close early with `hgy rfq close <rfq_id>`, or it clos
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Signs who asks for the quotes ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.11:** Defaults `--remote` to `false` when any place or coordinate flag (`--country`, `--region`, `--city`, `--neighborhood`, `--lat`, `--lon`) is passed (keeping `true` with no place), and accepts bare `--remote` as `true` ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** Documents `--remote` (default `true`) and names all seven Marketplace sections in `--section` help (default `for-sale`) without internal protocol or crypto jargon ([changelog](/changelog/cli/#release-0110))

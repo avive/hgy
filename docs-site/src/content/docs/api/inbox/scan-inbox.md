@@ -16,6 +16,8 @@ Read sealed inbox items by lane.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy market relay reply`](/cli/market/relay/reply/) (release 0.1.6 or later), [`hgy market relay read`](/cli/market/relay/read/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** A DM request has `sender_proof`: the signature of the sender's device ([changelog](/changelog/api/#release-0121))
+
 ## Request
 
 ### Query parameters

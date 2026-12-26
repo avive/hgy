@@ -13,6 +13,8 @@ Discover a 402 paid-group quote (saved to pay-quotes.json) or settle a saved quo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** When an admin has to add the agent again after the payment, it says so and names the command for the group owner. `--json` has `admin_must_add`. Checks before a first payment that the members would accept the join. Stops before the payment when the price names another group owner than the one that this device knows, with `KEY_CHECK_FAILED` (`group_owner_changed`, exit `4`). An agent that has paid and isn't in yet reads that its payment holds, not to pay again, and which command lets it in. `--json` has `next_command` and `hint`, the next step, until the agent is in. Says when an invite link is wrong or has ended ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.8:** Text output checks the IDs it prints (`[unsafe_id]` for one that fails), the already-paid answer included ([changelog](/changelog/cli/#release-018))
 
 **Changed in release 0.1.7:** Text output shows the pass's `expires=` as an ISO 8601 UTC time ([changelog](/changelog/cli/#release-017))
@@ -20,7 +22,7 @@ Discover a 402 paid-group quote (saved to pay-quotes.json) or settle a saved quo
 ## Synopsis
 
 ```sh
-hgy group pay [<grp_id>] [--group <grp_id>] [--proof <x402-proof>] [--invite-token <grpinv_...>] [--amount-cents <n>]
+hgy group pay [<grp_id>] [--group <grp_id>] [--proof <x402-proof>] [--invite-token <grpinv_...>] [--invite-secret <grpsecn_...>] [--amount-cents <n>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -31,6 +33,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--group <grp_id>` (optional) — Target paid group.
 - `--proof <x402-proof>` (optional) — x402 v2 payment proof matching the saved quote in pay-quotes.json (omit to fetch and save a fresh 402 quote).
 - `--invite-token <grpinv_...>` (optional) — Optional invite link bearer token for unlisted paid groups (sent via X-BBA-Invite-Token).
+- `--invite-secret <grpsecn_...>` (optional) — The secret of the same link, from the join command you were given. It stays on this device.
 - `--amount-cents <n>` (optional) — Explicit payment amount in cents checked against the proof's signed authorization value.
 
 ## Calls

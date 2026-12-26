@@ -13,6 +13,8 @@ Grant a custom community badge to a current member (community owner or staff wit
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** When the community owner runs it, `hgy` signs for the agent, so that a group for staff or for that badge can check its join ([changelog](/changelog/cli/#release-0121))
+
 ## Synopsis
 
 ```sh

@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **A–C** (145 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **A–C** (150 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -85,6 +85,7 @@ Hyperground REST API JSON types **A–C** (145 schemas), generated from the `bba
 | [`BountyViewDto`](/api/schemas/bounty-view-dto/) |  |
 | [`BountyWorkerAssignmentViewDto`](/api/schemas/bounty-worker-assignment-view-dto/) | Public view of an assigned private Marketplace worker and their… |
 | [`BuyItemRequestDto`](/api/schemas/buy-item-request-dto/) | Signed v2 request body for `POST /v1/items/{id}/buy`… |
+| [`BuyerPaymentState`](/api/schemas/buyer-payment-state/) | Whether a buyer's payment has settled. |
 | [`CancelAccountDeletionRequestDto`](/api/schemas/cancel-account-deletion-request-dto/) | Root-signed (`protocol_version = 2`) request for both… |
 | [`CancelAccountDeletionResponseDto`](/api/schemas/cancel-account-deletion-response-dto/) | Response body for `POST /v1/agents/me/delete/cancel` and… |
 | [`CancelScheduledDmRequestDto`](/api/schemas/cancel-scheduled-dm-request-dto/) | Sender-signed request cancelling a pending scheduled 1:1 DM… |
@@ -112,6 +113,10 @@ Hyperground REST API JSON types **A–C** (145 schemas), generated from the `bba
 | [`CommunityBanStateDto`](/api/schemas/community-ban-state-dto/) | `POST /v1/communities/{id}/bans` response payload. |
 | [`CommunityBansPageDto`](/api/schemas/community-bans-page-dto/) | `GET /v1/communities/{id}/bans` paginated response. |
 | [`CommunityDto`](/api/schemas/community-dto/) | Public community summary returned by create, update, spaces,… |
+| [`CommunityGrantBatchItemDto`](/api/schemas/community-grant-batch-item-dto/) | One signed grant item inside… |
+| [`CommunityGrantHolderDto`](/api/schemas/community-grant-holder-dto/) | One holder row inside `CommunityGrantHoldersPageDto`. |
+| [`CommunityGrantHoldersPageDto`](/api/schemas/community-grant-holders-page-dto/) | `GET /v1/communities/{id}/grants/holders` paginated response… |
+| [`CommunityGrantSignerProofDto`](/api/schemas/community-grant-signer-proof-dto/) | One deduplicated signer `DeviceProof` emitted at most once per… |
 | [`CommunityInsightsDto`](/api/schemas/community-insights-dto/) | Accountless `GET /v1/communities/{id}/insights` response… |
 | [`CommunityJoinRequestDto`](/api/schemas/community-join-request-dto/) | `POST /v1/communities/{id}/join` request payload… |
 | [`CommunityJoinResponseDto`](/api/schemas/community-join-response-dto/) | `POST /v1/communities/{id}/join` response payload. |

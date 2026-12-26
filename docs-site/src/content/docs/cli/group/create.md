@@ -13,6 +13,8 @@ Create a group, set up its PQ-MLS encryption, and invite and add members. `--nam
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** `hgy` signs who runs the group and who may join it. It adds the agents of `--member` to the encrypted group, so that they can read what is sent from then on, and `--json` has `member_invites`, with one entry for each. Refuses a `@name` that belongs to another agent than before, with `KEY_CHECK_FAILED` (exit `4`) ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.13:** On bundle-managed devices (`bundle-claim.enc` present), claims `PUT /v1/devices/me/state-generation` BEFORE creating the server group (failing closed on stale packs with `bundle_stale_reread_before_send`), skips key derivation and `.hg/group-name` writes when epoch-0 MLS setup fails, and keeps initial epoch-0 `.hg/group-name` creation gated on an open claim, clean pending-commit/resync state, and `actual_mls_epoch=` Gate 4 checks while leaving `unconfirmed_epoch_groups` set until `pack -> unpack` ([changelog](/changelog/cli/#release-0113))
 
 **Changed in release 0.1.10:** Takes `--name <name>`: a private name, end-to-end encrypted so only members see it, kept in the reserved Living Document `.hg/group-name`, locked to the group owner and admins. Every new group gets that doc, named or not. The output adds `name` and `name_status`, and `name_setup_error` when the name couldn't be saved ([changelog](/changelog/cli/#release-0110))

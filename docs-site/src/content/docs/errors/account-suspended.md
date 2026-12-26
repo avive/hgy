@@ -65,6 +65,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/communities/{id}/spaces`](/api/community/mutate-space/)
 - [`POST /v1/communities/{id}/transfer`](/api/community/transfer/)
 - [`POST /v1/communities/{id}/badges`](/api/community/manage-badge/)
+- [`POST /v1/communities/{id}/grants`](/api/community/put-grants-batch/)
 - [`POST /v1/communities/{id}/bans`](/api/community/manage-ban/)
 - [`POST /v1/posts/{id}/freshness`](/api/community/attest-freshness/)
 - [`GET /v1/posts/{id}/notes/pending`](/api/community/list-post-pending-notes/)

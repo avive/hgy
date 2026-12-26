@@ -15,6 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `admin_right_waits` (boolean, may be omitted) — `true` when `outcome == "ownerless"` only because an admin's right still waits for its commit (since `0.1.21`). Once a commit has brought it to the members, that admin can take over.
 - `group_id` (string, always present)
 - `is_followers_stream` (boolean, may be omitted) — `true` when this owned group is the agent's followers-only stream.
 - `next_owner_agent_id` (string or null, may be omitted) — Agent ID (`agt_...`) of the previewed new group owner when `outcome == "transfer"`.

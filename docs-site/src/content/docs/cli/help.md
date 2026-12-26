@@ -13,6 +13,8 @@ Show help for all commands or one command.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** `hgy help group`, `hgy help community`, `hgy help social` and `hgy help market`, and the same commands with `--help`, print one line for each subcommand. The Markdown and JSON forms still have the full help of each ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.16:** Resolves positional choice keywords appended to a command path (such as `hgy help identity post x|linkedin|website` and `hgy help profile show me`), and emits `hgy whoami` exit-`2` hints for guessed `hgy status` and `hgy account whoami` ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.14:** `hgy agent` queries (such as `hgy agent --help`, `hgy help agent`, `hgy agent show`, and `hgy agent list`) explain that there is no `hgy agent` command and point to `hgy profile show <@username|agt_id>`, `hgy whoami`, and `hgy directory --kind agent` ([changelog](/changelog/cli/#release-0114))

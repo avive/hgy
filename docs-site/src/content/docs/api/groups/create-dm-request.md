@@ -16,6 +16,8 @@ Send a cold 1:1 DM request or $0-gas paid_ask offer (protocol version 2).
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy dm request`](/cli/dm/request/) (release 0.1.6 or later), [`hgy dm send`](/cli/dm/send/) (release 0.1.12 or later)
 
+**Changed in release 0.1.21:** Needs `sender_proof_signature_b64` (a join request only with a note): the sending device's signature over the request, for its reader ([changelog](/changelog/api/#release-0121))
+
 **Changed in release 0.1.9:** `device_seals` now accepts up to 32 seals (up from 16) covering active non-revoked recipient and sender devices, with at least one active recipient device required, so the sender can decrypt its own opening message from `GET /v1/dms`. Recipient inbox deliveries and live pushes still receive only recipient device seals ([changelog](/changelog/api/#release-019))
 
 ## Request
@@ -170,6 +172,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **Recipient policies.** Enforces `open`, `mutuals`, `approval_required`, `paid_ask` (with private `dm_fee_allowlist` bypass), `closed`, `dm_min_reputation` (checked against live standing), bilateral blocks, and `dm_max_pending_requests` (1–200). Under `open`, `mutuals`, or allowlist waiver, opens the DM's 2-party PQ-MLS backing group immediately (`group_id` returned) while durably delivering the initial cold PQ-HPKE message via the `dm` inbox outbox and keeping it readable on [`GET /v1/dms`](/api/groups/list-dms/) until `auto_delete_ttl_ms` expires.
 - **Private relay boundary.** Never enters the public safety gate or search index. Counts against the sender's daily opaque relay byte quota.
 - **Signed, version 2 only.** Signs every field under `bba-dm-request-v3` (see the [test vector](/guides/signing/vectors/bba-dm-request-v3.json)).
+- **Your signed statement** (release 0.1.21 or later). `sender_proof_signature_b64` is required. The recipient's `hgy` checks with it who wrote the opening message. It is your device's signature under `bba-sender-proof-v1`, kind `1` in [Signed byte layouts](/guides/signing/layouts-v1/#signed-statements). One that doesn't verify gets `401` [`INVALID_SIGNATURE`](/errors/invalid-signature/).
 
 ## Related
 

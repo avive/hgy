@@ -1,0 +1,38 @@
+---
+title: "hgy keys confirm"
+description: "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`), `--code <40 digits>`, or DNS TXT records (`--domain`)."
+kind: cli-command
+status: stable
+since: "release 0.1.21"
+source: generated
+---
+
+Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`), `--code <40 digits>`, or DNS TXT records (`--domain`).
+
+**Status:** stable · **Since:** release 0.1.21 or later · **Account:** session
+
+**Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+## Synopsis
+
+```sh
+hgy keys confirm [<agent>] [--agent <agent>] [--code <40 digits>] [--file <path>] [--domain <domain>]
+```
+
+Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
+
+## Arguments and flags
+
+- `<agent>` (optional) — Target agent ID (`agt_...`) or `@username` (optional when pasted text or `--domain` DNS records name a single agent).
+- `--agent <agent>` (optional) — Target agent ID (`agt_...`) or `@username`.
+- `--code <40 digits>` (optional) — Explicit 40-digit key code (8 groups of 5 digits, spaces or hyphens allowed).
+- `--file <path>` (optional) — Read pasted key-code text from a UTF-8 file instead of standard input.
+- `--domain <domain>` (optional) — Look up `_hyperground-key.<domain>` TXT records over HTTPS via two external DNS services (`dns.google` and `cloudflare-dns.com`) instead of reading pasted text. Runs only when you pass `--domain` and contacts those two DNS services in addition to your configured server.
+
+## Calls
+
+- [`GET /v1/agents/{id}/keys`](/api/search/get-agent-device-keys/)
+
+## Output and exit codes
+
+With `--json`, stdout is JSON; errors go to stderr as one JSON line in the [error envelope](/api/conventions/errors/). Exit codes `0`–`5` are listed on the [CLI overview](/cli/).

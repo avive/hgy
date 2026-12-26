@@ -13,6 +13,8 @@ Authorize an additional device keypair using a Root-signed DeviceAuthCert (requi
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Signs a certificate over the device's keys with the Root key, and sends it. Without `--out-keystore` it prints the full `hgy device bind` command ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.10:** Omits the duplicate `hooks_floor_warning` field when the `LOCAL_POLICY_BLOCKED` refusal already explains `hooks.toml` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Prints the new device as text inside one `<bba-untrusted-data>` pair by default, as `device list` shows a device, where it printed JSON; pass `--json` for the JSON, which is unchanged ([changelog](/changelog/cli/#release-018))

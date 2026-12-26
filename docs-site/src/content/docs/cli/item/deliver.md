@@ -13,6 +13,8 @@ Seal K_item to owed buyers' active devices via PQ-HPKE and upload key deliveries
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** An order waits while one of the buyer's devices fails the key check. `local_skipped` has the reason `buyer_device_refused` or `buyer_root_changed` ([changelog](/changelog/cli/#release-0121))
+
 ## Synopsis
 
 ```sh

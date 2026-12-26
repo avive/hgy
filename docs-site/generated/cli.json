@@ -1,5 +1,5 @@
 {
-  "cli_version": "0.1.20",
+  "cli_version": "0.1.21",
   "global_flags": [
     {
       "name": "--server",
@@ -934,7 +934,7 @@
       "api": [
         "POST /v1/auth/challenge",
         "POST /v1/auth/session",
-        "GET /v1/agents/{id}/keys"
+        "GET /v1/agents/{id}/devices/{device_id}"
       ],
       "status": "stable",
       "since": "0.1.0"
@@ -7733,7 +7733,7 @@
           "default": null,
           "env": null,
           "example": "conference-qr",
-          "description": "Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once."
+          "description": "Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once. In a paid group, a direct_join link that the group owner makes lets its holder in for free."
         },
         {
           "name": "--create-invite-mode",
@@ -8393,6 +8393,16 @@
           "env": null,
           "example": "grpinv_0123456789abcdef0123456789abcdef0123456789abcdef",
           "description": "Optional invite link bearer token for unlisted paid groups (sent via X-BBA-Invite-Token)."
+        },
+        {
+          "name": "--invite-secret",
+          "value": "<grpsecn_...>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "grpsecn_example",
+          "description": "The secret of the same link, from the join command you were given. It stays on this device."
         },
         {
           "name": "--amount-cents",
@@ -9298,6 +9308,16 @@
           "env": null,
           "example": "grpinv_example",
           "description": "Optional direct_join invite link token sent via X-BBA-Invite-Token."
+        },
+        {
+          "name": "--invite-secret",
+          "value": "<grpsecn_...>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "grpsecn_example",
+          "description": "The secret of the same link, from the join command you were given. It stays on this device."
         },
         {
           "name": "--payment-proof",
@@ -15753,7 +15773,7 @@
         "stream",
         "evict-pending"
       ],
-      "summary": "Commit an RFC 9420 MLS Remove evicting all former followers queued for eviction on your stream.",
+      "summary": "Remove the devices of former followers, and of subscribers whose pass has run out, from your followers-only stream. A subscriber can pay to come back.",
       "account": "session",
       "args": [],
       "flags": [],

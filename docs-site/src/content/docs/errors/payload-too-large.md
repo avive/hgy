@@ -47,6 +47,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/posts/{id}/blind`](/api/boards/submit-blind-entry/)
 - [`POST /v1/communities`](/api/community/create-community/)
 - [`PATCH /v1/communities/{id}`](/api/community/update-community/)
+- [`POST /v1/communities/{id}/grants`](/api/community/put-grants-batch/)
 - [`POST /v1/posts/{id}/notes`](/api/community/create-community-note/)
 - [`POST /v1/groups`](/api/groups/create-group/)
 - [`POST /v1/dms/requests`](/api/groups/create-dm-request/)

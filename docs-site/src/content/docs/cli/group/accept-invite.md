@@ -13,6 +13,8 @@ Accept a pending group invitation to join active group membership (signed bba-ch
 
 **Needs:** release 0.1.8 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Joins with the Welcome that the admin's `hgy` made. `--json` has `mls_join`, with `pending: "admin_add"` while that add is still missing, and `group_check` once the device is in. Refuses an invite without a valid signature of its sender, with `KEY_CHECK_FAILED` (`invite_not_signed`, exit `4`), and leaves it open. Enters the group only when its signed roles name the group owner that this device knows, and when that agent or an admin added the device. Prints the key code of the agent that sent the invite, once. Without an open invite it ends with `NOT_FOUND` and says so ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.19:** Signs `POST /v1/groups/{id}/invites/accept` with your device key under `bba-channel-invite-accept-v2` (and `group accept` does the same) ([changelog](/changelog/cli/#release-0119))
 
 **Changed in release 0.1.16:** Added `hgy group accept` as an alias for `hgy group accept-invite` ([changelog](/changelog/cli/#release-0116))

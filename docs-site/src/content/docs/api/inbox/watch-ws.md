@@ -16,6 +16,8 @@ Live inbox over WebSocket.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in release 0.1.21:** A DM request has `sender_proof`: the signature of the sender's device ([changelog](/changelog/api/#release-0121))
+
 ## Request
 
 ### Query parameters

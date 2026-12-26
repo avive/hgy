@@ -13,6 +13,8 @@ Start signup: send your keys and email; mails a Confirm link (and fallback code)
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Signs a certificate over the device's keys with the Root key, and sends it ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.16:** Help text for `hgy signup`, `--resend`, and `hgy` "Start here" now describes the signup email's Confirm link first and the fallback verification code second (`--help`, `--all`, and generated CLI docs wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#release-0116))
 
 **Changed in release 0.1.16:** Messages for a pending, uncertain, or resent signup (`--resend --json` stderr warning too) now lead with pressing Confirm and `hgy verify --wait` and name the fallback code second; error codes, hint codes, `retryable`, and JSON fields stay unchanged ([changelog](/changelog/cli/#release-0116))

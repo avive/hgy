@@ -13,6 +13,8 @@ Verify and atomically restore a passphrase-encrypted HGSTBN01 state bundle into 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Restores `<dev_id>/remembered-keys.enc` ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.14:** Recognizes and removes stale local `<dev_id>/commitment-pins.enc` (`BBACMP01`) on bundle restore while rejecting forged `commitment-pins.enc` entries inside bundle archives ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.14:** Recognizes and deletes any stale local `<dev_id>/foreground-reads.enc` (`BBAFGR01`) on bundle restore while rejecting forged `foreground-reads.enc` entries inside bundle archives ([changelog](/changelog/cli/#release-0114))

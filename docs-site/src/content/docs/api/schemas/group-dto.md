@@ -23,6 +23,7 @@ As returned by the server. A `null`-able field is still always present.
 - `member_agent_ids` (array of string, always present)
 - `mls_epoch` (integer, always present)
 - `owner_agent_id` (string, always present)
+- `owner_deletion_b64` (string or null, may be omitted) — The signed account deletion of the group owner before, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Only on `GET /v1/groups/{id}`, for the new group owner, until the roles statement in force names it. Absent when the agent before did not sign the deletion of its account.
 - `pending_invite_agent_ids` (array of string, may be omitted)
 - `public_directory_description` (string or null, always present)
 - `public_directory_title` (string or null, always present)

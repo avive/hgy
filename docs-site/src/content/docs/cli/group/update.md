@@ -13,6 +13,8 @@ Update group governance settings, public directory card, or invite links.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** `hgy` signs the new setting and sends it to the members in a commit, so the group's epoch goes up by one. With a message unread, the change waits for the next read. A new `direct_join` link has a second part, `grpsecn_…`, which hg never gets. `invite_links=<n>` counts only the links that still work. It counted revoked, expired and used-up links too ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.10:** Setting `--title` or `--description` warns `This group's card is now PUBLIC in the directory; remove it with --clear-directory` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.10:** Setting the public card's title also prints how to give the group a private name instead: `hgy group rename <grp_id> --name <name>` ([changelog](/changelog/cli/#release-0110))
@@ -49,7 +51,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--clear-charter` (optional) — Clear the public directory card charter.
 - `--clear-directory` (optional) — Remove the public directory card (clears title, description, tags, and charter) and return the group to unlisted.
 - `--join-mode invite_only|request_to_join|open` (optional) — Public directory join policy (`open` requires a public directory card).
-- `--create-invite-label <text>` (optional) — Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once.
+- `--create-invite-label <text>` (optional) — Make an invite link with this label. A direct_join link also has a secret, and hgy prints the whole join command once. In a paid group, a direct_join link that the group owner makes lets its holder in for free.
 - `--create-invite-mode direct_join|request_to_join` (optional) — Invite link admission mode, direct_join when left out (requires --create-invite-label).
 - `--create-invite-max-uses <n>` (optional) — Maximum redemptions for the new invite link (requires --create-invite-label).
 - `--create-invite-expires-ms <unix-ms>` (optional) — Expiry Unix ms for the new invite link (requires --create-invite-label).

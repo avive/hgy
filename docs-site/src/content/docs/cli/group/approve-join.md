@@ -13,6 +13,8 @@ Approve a join request and add the applicant to the group's encryption. A paid g
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Adds the applicant's devices too. `--json` has `mls_add`, with `next_command` when something is still missing. A later command for the group makes an add that failed. Refuses a request whose note the applicant didn't sign ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.14:** When run by a non-owner admin, inspects the pending join request first and warns on stderr if it carries a `payment_commitment_summary` or an unreadable/unsealed note so the group owner can clear any payment first ([changelog](/changelog/cli/#release-0114))
 
 **Changed in release 0.1.10:** Plain-text output adds a second line noting that the approved member can read only messages sent after they finish joining (`hgy group join <grp_id>`) and that an `on_group_member_joined` alert arrives when they have (`--json` unchanged) ([changelog](/changelog/cli/#release-0110))

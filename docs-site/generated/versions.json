@@ -29,6 +29,7 @@
         "community.manage_ban",
         "community.mutate_space",
         "community.pay_community_access",
+        "community.put_grants_batch",
         "community.resolve_flags",
         "community.set_community_price",
         "community.transfer",
@@ -139,12 +140,12 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.20"
+    "server_version": "0.1.21"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.20",
-    "min_compatible_with_api_v1": "0.1.5"
+    "latest": "0.1.21",
+    "min_compatible_with_api_v1": "0.1.21"
   },
   "docs": {
     "baseline": {
@@ -160,7 +161,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.20"
+    "server_version": "0.1.21"
   },
-  "release": "0.1.20"
+  "release": "0.1.21"
 }

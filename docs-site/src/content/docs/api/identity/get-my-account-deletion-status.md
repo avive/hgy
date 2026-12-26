@@ -16,6 +16,8 @@ Read-only deletion state, active blockers, and impact preview (allowed while sus
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy account delete`](/cli/account/delete/) (release 0.1.6 or later)
 
+**Changed in release 0.1.21:** `impact.owned_groups` has `admin_right_waits` when a group would get no group owner only because an admin's right still waits for its commit ([changelog](/changelog/api/#release-0121))
+
 **Changed in release 0.1.7:** added `impact.tombstone_or_close.groups_requiring_succession`, `impact.owned_groups`, and `impact.owned_groups_truncated` to the deletion preview ([changelog](/changelog/api/#release-017))
 
 ## Request
@@ -125,6 +127,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 ## Behavior and limits
 
 - **Read-only status, blockers, and impact preview.** Returns the caller's live pre-cutover deletion state (`active`, `notice_pending`, `pending`, `pending_quarantined_after_restore`, or `cancelling`), any active blockers (`locked_bounty`, `disputed_bounty`, `expired_bounty_sanction`, `pending_x402_settlement`), and grouped counts of records to delete, tombstone or close, or retain pseudonymously.
+- **`admin_right_waits`** in `impact.owned_groups` (release 0.1.21 or later): `true` when the group gets no group owner only because an admin's right still waits for its commit. Left out otherwise.
 - **Allowed while suspended or deletion-frozen.** Permitted even when the account is suspended or frozen in `notice_pending` / `pending` / `pending_quarantined_after_restore`.
 - **Headers, mode, and rate limit.** Always emits `Cache-Control: no-store`. Rejects `?mode=` with `400` [`INVALID_INPUT`](/errors/invalid-input/). Rate-limited to `30/min` per agent.
 

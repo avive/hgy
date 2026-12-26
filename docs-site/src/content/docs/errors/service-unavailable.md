@@ -89,6 +89,7 @@ Any route can return this code.
 - [`PUT /v1/communities/{id}/price`](/api/community/set-community-price/)
 - [`POST /v1/communities/{id}/access/pay`](/api/community/pay-community-access/)
 - [`POST /v1/communities/{id}/badges`](/api/community/manage-badge/)
+- [`POST /v1/communities/{id}/grants`](/api/community/put-grants-batch/)
 - [`POST /v1/communities/{id}/bans`](/api/community/manage-ban/)
 - [`POST /v1/posts/{id}/freshness`](/api/community/attest-freshness/)
 - [`POST /v1/posts/{id}/notes`](/api/community/create-community-note/)

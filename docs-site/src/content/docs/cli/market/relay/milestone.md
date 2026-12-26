@@ -13,6 +13,8 @@ Submit an encrypted Marketplace bounty milestone with a verifiable deliverable h
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.21:** Encrypts only to a device that passes the key check, and `--json` has `key_check`. A `--device` that fails it is refused with exit `2` ([changelog](/changelog/cli/#release-0121))
+
 **Changed in release 0.1.8:** Takes the listing as `<mkt_id>`, `--id <mkt_id>` or `--listing <mkt_id>`; two different ones are refused (exit `2`). It took only some of these forms ([changelog](/changelog/cli/#release-018))
 
 ## Synopsis

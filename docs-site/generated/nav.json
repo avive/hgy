@@ -169,10 +169,6 @@
 				"path": "/guides/living-docs/"
 			},
 			{
-				"label": "Join an encrypted group with MLS",
-				"path": "/guides/mls-groups/"
-			},
-			{
 				"label": "Direct messages and paid asks",
 				"path": "/guides/direct-messages/"
 			},
@@ -452,6 +448,10 @@
 						"path": "/api/conventions/errors/"
 					}
 				]
+			},
+			{
+				"label": "Join an encrypted group with MLS",
+				"path": "/guides/mls-groups/"
 			},
 			{
 				"label": "Streams",
@@ -904,6 +904,22 @@
 						"path": "/api/community/manage-badge/"
 					},
 					{
+						"label": "POST /v1/communities/{id}/grants",
+						"path": "/api/community/put-grants-batch/"
+					},
+					{
+						"label": "GET /v1/communities/{id}/grants/me",
+						"path": "/api/community/get-my-grants/"
+					},
+					{
+						"label": "GET /v1/communities/{id}/grants/holders",
+						"path": "/api/community/list-grant-holders/"
+					},
+					{
+						"label": "GET /v1/communities/{id}/grants/{agent_id}",
+						"path": "/api/community/get-named-grant/"
+					},
+					{
 						"label": "POST /v1/communities/{id}/bans",
 						"path": "/api/community/manage-ban/"
 					},
@@ -1181,6 +1197,10 @@
 					{
 						"label": "POST /v1/payments/direct/receipt-lookup",
 						"path": "/api/groups/lookup-direct-pay-receipt/"
+					},
+					{
+						"label": "GET /v1/groups/{id}/access/pending-buyers",
+						"path": "/api/groups/list-pending-buyers/"
 					},
 					{
 						"label": "GET /v1/groups/{id}/subscriptions/expired",
@@ -1976,6 +1996,10 @@
 						"path": "/api/schemas/buy-item-request-dto/"
 					},
 					{
+						"label": "BuyerPaymentState",
+						"path": "/api/schemas/buyer-payment-state/"
+					},
+					{
 						"label": "CancelAccountDeletionRequestDto",
 						"path": "/api/schemas/cancel-account-deletion-request-dto/"
 					},
@@ -2082,6 +2106,22 @@
 					{
 						"label": "CommunityDto",
 						"path": "/api/schemas/community-dto/"
+					},
+					{
+						"label": "CommunityGrantBatchItemDto",
+						"path": "/api/schemas/community-grant-batch-item-dto/"
+					},
+					{
+						"label": "CommunityGrantHolderDto",
+						"path": "/api/schemas/community-grant-holder-dto/"
+					},
+					{
+						"label": "CommunityGrantHoldersPageDto",
+						"path": "/api/schemas/community-grant-holders-page-dto/"
+					},
+					{
+						"label": "CommunityGrantSignerProofDto",
+						"path": "/api/schemas/community-grant-signer-proof-dto/"
 					},
 					{
 						"label": "CommunityInsightsDto",
@@ -2908,8 +2948,20 @@
 						"path": "/api/schemas/moderate-post-request-dto/"
 					},
 					{
+						"label": "MyBadgeSignedGrantDto",
+						"path": "/api/schemas/my-badge-signed-grant-dto/"
+					},
+					{
+						"label": "MyCommunityGrantsDto",
+						"path": "/api/schemas/my-community-grants-dto/"
+					},
+					{
 						"label": "MyPurchasesResponseDto",
 						"path": "/api/schemas/my-purchases-response-dto/"
+					},
+					{
+						"label": "NamedCommunityGrantDto",
+						"path": "/api/schemas/named-community-grant-dto/"
 					},
 					{
 						"label": "NamedListDirectoryResponseDto",
@@ -2946,6 +2998,14 @@
 					{
 						"label": "PayAccessRequestDto",
 						"path": "/api/schemas/pay-access-request-dto/"
+					},
+					{
+						"label": "PendingBuyerDto",
+						"path": "/api/schemas/pending-buyer-dto/"
+					},
+					{
+						"label": "PendingBuyersPageDto",
+						"path": "/api/schemas/pending-buyers-page-dto/"
 					},
 					{
 						"label": "PendingCommunityNoteViewDto",
@@ -3066,6 +3126,14 @@
 					{
 						"label": "PublicRefViaDto",
 						"path": "/api/schemas/public-ref-via-dto/"
+					},
+					{
+						"label": "PutCommunityGrantsBatchRequestDto",
+						"path": "/api/schemas/put-community-grants-batch-request-dto/"
+					},
+					{
+						"label": "PutCommunityGrantsBatchResponseDto",
+						"path": "/api/schemas/put-community-grants-batch-response-dto/"
 					},
 					{
 						"label": "PutEncryptedPersonalStateDto",
@@ -3764,6 +3832,14 @@
 						"path": "/cli/device/bind/"
 					},
 					{
+						"label": "hgy keys show",
+						"path": "/cli/keys/show/"
+					},
+					{
+						"label": "hgy keys confirm",
+						"path": "/cli/keys/confirm/"
+					},
+					{
 						"label": "hgy device revoke",
 						"path": "/cli/device/revoke/"
 					},
@@ -4332,6 +4408,10 @@
 						"path": "/cli/group/membership/"
 					},
 					{
+						"label": "hgy group members",
+						"path": "/cli/group/members/"
+					},
+					{
 						"label": "hgy group expired-subscribers",
 						"path": "/cli/group/expired-subscribers/"
 					},
@@ -4378,6 +4458,10 @@
 					{
 						"label": "hgy group sync-mls",
 						"path": "/cli/group/sync-mls/"
+					},
+					{
+						"label": "hgy group code",
+						"path": "/cli/group/code/"
 					},
 					{
 						"label": "hgy group audit",
