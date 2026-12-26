@@ -27,7 +27,7 @@ use bba_crypto::{
 };
 use bba_proto::{CipherSuiteId, ErrorCode};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
@@ -114,6 +114,57 @@ pub struct RememberedKeysFileV1 {
     pub names: BTreeMap<String, u64>,
     /// Remembered group owners by group ID, pinned against statement and Welcome owner drift.
     pub group_owners: BTreeMap<u64, RememberedGroupOwner>,
+    /// Local bookkeeping for the synced `key_memory` slot across this agent's own devices.
+    pub shared: SharedMemoryState,
+}
+
+/// A Root-key conflict reported by a counting entry in the agent's shared `key_memory` copy.
+/// While present, sending to this agent stops with `root_changed` while reading continues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedRootConflict {
+    /// Identity hash held by the shared copy, so `hgy keys confirm` can compare a code against it
+    /// even while the server shows a wrong key.
+    pub shared_identity_hash: KeyHash,
+    /// An active (non-revoked) own device that stood behind the conflicting shared entry (may
+    /// equal this device's own ID when an earlier file of this device stood behind it).
+    pub witness_device_id: u64,
+}
+
+/// A Root-signed `bba-device-revoke-v1` revocation for one of this agent's own devices, stored
+/// locally (newest 10 kept) and carried inside `key_memory` so every device learns of a revoked
+/// stolen own device even when the server hides the revocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOwnRevocation {
+    pub protocol_version: u16,
+    pub signature_suite: CipherSuiteId,
+    pub device_id: u64,
+    pub revoked_at_ms: u64,
+    pub root_signature: Vec<u8>,
+}
+
+/// Local bookkeeping for the synced `key_memory` slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedMemoryState {
+    /// Last server version of `key_memory` merged or written by this device.
+    pub version: Option<u64>,
+    /// SHA-384 of `project_shared_memory(local, own, None).encoded` at the last sync, compared
+    /// against a fresh local projection to tell whether local memory needs uploading.
+    pub synced: Option<KeyHash>,
+    /// Contact `(agent_id, device_id)` revocations seen in `key_memory` that still need server
+    /// verification outside the file lock (sorted, deduplicated, bounded).
+    pub pending_revocations: Vec<(u64, u64)>,
+    /// Whether this device already printed the one-time notice that `key_memory` is not yet
+    /// wrapped for it.
+    pub reported_unwrapped: bool,
+    /// Verified Root-signed revocations of this agent's own devices (newest 10 kept), keyed by
+    /// `device_id`, so every device includes them when sealing `key_memory`.
+    pub own_revocations: BTreeMap<u64, SignedOwnRevocation>,
+    /// Groups whose owner this device itself saw or verified locally (so projection adds
+    /// `own.device_id` to `seen_by_device_ids`).
+    pub group_owners_seen_here: BTreeSet<u64>,
+    /// Groups whose owner this device replaced via a checked succession; cleared after upload so
+    /// projection replaces rather than unions the old owner.
+    pub group_owners_replaced: BTreeSet<u64>,
 }
 
 /// The keys of this device's own agent.
@@ -177,6 +228,12 @@ pub struct RememberedAgent {
     /// Set once the agent's Root key has been confirmed out of band. Confirmed agents accept only
     /// certified devices (no `Known` keys) and are never forgotten above the agent cap.
     pub confirmed: Option<ConfirmedKey>,
+    /// Own device ID that wrote the `key_memory` copy this entry was imported from (`None` when
+    /// learned locally by this device).
+    pub learned_from: Option<u64>,
+    /// Active Root-key conflict between this device's remembered key and a counting shared-copy
+    /// entry. Sending stops with `root_changed` while this is set.
+    pub root_conflict_from_shared: Option<SharedRootConflict>,
 }
 
 /// One device of an agent. The keys of an entry never change: a device keeps its keys for life.
@@ -270,7 +327,7 @@ impl GroupOwnerSource {
     /// agent can sign an invite naming itself, so a later invite must never overwrite `Link` or
     /// `FollowedAgent`.
     #[must_use]
-    const fn strength(self) -> u8 {
+    pub(crate) const fn strength(self) -> u8 {
         match self {
             Self::ServerWord => 0,
             Self::Invite => 1,
@@ -349,19 +406,29 @@ impl RememberedKeysFileV1 {
                 seen_day,
             },
         );
+        self.evict_group_owners_over_limit(group_id);
+        Ok(true)
+    }
+
+    /// Enforce [`MAX_REMEMBERED_GROUP_OWNERS`] on `group_owners`, evicting the weakest and oldest
+    /// entries first (never evicting `keep_group_id`) and removing each evicted group ID from
+    /// `shared.group_owners_seen_here` and `shared.group_owners_replaced` so a later import never
+    /// inherits stale local witness or succession marks.
+    pub(crate) fn evict_group_owners_over_limit(&mut self, keep_group_id: u64) {
         while self.group_owners.len() > MAX_REMEMBERED_GROUP_OWNERS {
             let evict_id = self
                 .group_owners
                 .iter()
-                .filter(|(id, _)| **id != group_id)
+                .filter(|(id, _)| **id != keep_group_id)
                 .min_by_key(|(id, owner)| (owner.learned_via.strength(), owner.seen_day, **id))
                 .map(|(id, _)| *id);
             let Some(evict_id) = evict_id else {
                 break;
             };
             self.group_owners.remove(&evict_id);
+            self.shared.group_owners_seen_here.remove(&evict_id);
+            self.shared.group_owners_replaced.remove(&evict_id);
         }
-        Ok(true)
     }
 }
 
@@ -430,6 +497,15 @@ pub(super) fn carry_over(
         streams: file.streams,
         names: file.names,
         group_owners: file.group_owners,
+        shared: SharedMemoryState {
+            version: None,
+            synced: None,
+            pending_revocations: file.shared.pending_revocations,
+            reported_unwrapped: false,
+            own_revocations: file.shared.own_revocations,
+            group_owners_seen_here: file.shared.group_owners_seen_here,
+            group_owners_replaced: file.shared.group_owners_replaced,
+        },
         ..new.empty_file()
     };
     new.write(&carried, &lock)
@@ -472,6 +548,7 @@ impl RememberedKeysStore {
             streams: BTreeMap::new(),
             names: BTreeMap::new(),
             group_owners: BTreeMap::new(),
+            shared: SharedMemoryState::default(),
         }
     }
 

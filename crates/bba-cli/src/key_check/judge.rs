@@ -161,6 +161,13 @@ pub fn judge(
     let today = day_of(now_ms);
     let never_met = remembered.is_none();
     let mut agent = remembered.cloned().unwrap_or_else(|| met_on(today));
+    if is_own {
+        // Honor verified own-device revocations retained in `memory.shared.own_revocations` even
+        // when `own.agent_id` could not be admitted into `memory.agents` at the agent cap.
+        for (&dev_id, rev) in &memory.shared.own_revocations {
+            let _ = mark_own_device_revoked(&mut agent, dev_id, rev.revoked_at_ms);
+        }
+    }
     agent.identity_hash = agent.identity_hash.or(shown);
     agent.seen_here |= shown.is_some();
     let mut look = Look {
@@ -213,11 +220,18 @@ pub fn judge(
     limit_devices(&mut agent);
     // The leaves of a deleted account name no Root key.
     let teaches = agent.identity_hash.is_some() || !agent.devices.is_empty();
-    let changed = teaches && remembered != Some(&agent);
+    let mut changed = teaches && remembered != Some(&agent);
     let confirmed = agent.confirmed.is_some();
     if changed {
-        memory.agents.insert(answer.agent_id, agent);
-        limit_agents(memory, own, answer.agent_id);
+        let admit = memory.agents.contains_key(&answer.agent_id)
+            || memory.agents.len() < MAX_REMEMBERED_AGENTS
+            || evict_one_unprotected_agent(memory, own, Some(answer.agent_id));
+        if admit {
+            memory.agents.insert(answer.agent_id, agent);
+            limit_agents(memory, own, answer.agent_id);
+        } else {
+            changed = false;
+        }
     }
     (
         Ok(JudgedAgent {
@@ -321,6 +335,8 @@ fn met_on(today: u32) -> RememberedAgent {
         list_read_at_ms: None,
         devices: BTreeMap::new(),
         confirmed: None,
+        learned_from: None,
+        root_conflict_from_shared: None,
     }
 }
 
@@ -595,10 +611,65 @@ fn parse_hash(hex: &str) -> Option<KeyHash> {
         .map(KeyHash)
 }
 
+/// Mark `dev_id` on `own_agent` as Root-signed `DeviceState::Revoked`, preserving any known key
+/// hashes and `was_accepted = true`. Returns `(entry_changed, newly_revoked)`.
+pub(crate) fn mark_own_device_revoked(
+    own_agent: &mut RememberedAgent,
+    dev_id: u64,
+    revoked_at_ms: u64,
+) -> (bool, bool) {
+    match own_agent.devices.get_mut(&dev_id) {
+        Some(existing) => match existing.state {
+            DeviceState::Revoked {
+                signed_at_ms,
+                was_accepted,
+            } => {
+                if revoked_at_ms < signed_at_ms {
+                    existing.state = DeviceState::Revoked {
+                        signed_at_ms: revoked_at_ms,
+                        was_accepted,
+                    };
+                    (true, false)
+                } else {
+                    (false, false)
+                }
+            }
+            DeviceState::Certified | DeviceState::Known => {
+                existing.state = DeviceState::Revoked {
+                    signed_at_ms: revoked_at_ms,
+                    was_accepted: true,
+                };
+                (true, true)
+            }
+            DeviceState::Refused { .. } => {
+                existing.state = DeviceState::Revoked {
+                    signed_at_ms: revoked_at_ms,
+                    was_accepted: false,
+                };
+                (true, true)
+            }
+        },
+        None => {
+            own_agent.devices.insert(
+                dev_id,
+                RememberedDevice {
+                    signing_sha384: None,
+                    hpke_sha384: None,
+                    state: DeviceState::Revoked {
+                        signed_at_ms: revoked_at_ms,
+                        was_accepted: false,
+                    },
+                },
+            );
+            (true, true)
+        }
+    }
+}
+
 /// Forget devices of one agent above the limit. Refused ones go first. Then certified ones, whose
 /// certificate the next answer shows again, then revoked ones. Known ones go last, because nothing
 /// brings them back.
-fn limit_devices(agent: &mut RememberedAgent) {
+pub(crate) fn limit_devices(agent: &mut RememberedAgent) {
     while agent.devices.len() > MAX_REMEMBERED_DEVICES {
         let oldest = agent
             .devices
@@ -621,21 +692,34 @@ fn limit_devices(agent: &mut RememberedAgent) {
 /// Forget agents above the limit, the longest unseen first. A forgotten agent is a first contact
 /// again. The agent of a DM or a stream, one with a remembered name, or a confirmed agent is never
 /// forgotten.
-fn limit_agents(memory: &mut RememberedKeysFileV1, own: OwnDevice, just_judged: u64) {
+pub(crate) fn limit_agents(memory: &mut RememberedKeysFileV1, own: OwnDevice, just_judged: u64) {
     while memory.agents.len() > MAX_REMEMBERED_AGENTS {
-        let longest_unseen = memory
-            .agents
-            .iter()
-            .filter(|(id, agent)| {
-                **id != own.agent_id && **id != just_judged && agent.confirmed.is_none()
-            })
-            .filter(|(id, _)| !super::places::keeps(memory, **id))
-            .filter(|(id, _)| !super::names::keeps(memory, **id))
-            .min_by_key(|(id, agent)| (agent.seen_day, **id))
-            .map(|(id, _)| *id);
-        let Some(longest_unseen) = longest_unseen else {
+        if !evict_one_unprotected_agent(memory, own, Some(just_judged)) {
             return;
-        };
-        memory.agents.remove(&longest_unseen);
+        }
     }
+}
+
+/// Evict the single longest-unseen unprotected agent from `memory.agents`. Returns `false` when
+/// every entry is protected (`own`, `keep_agent`, confirmed, DM/stream peer, or named).
+pub(crate) fn evict_one_unprotected_agent(
+    memory: &mut RememberedKeysFileV1,
+    own: OwnDevice,
+    keep_agent: Option<u64>,
+) -> bool {
+    let longest_unseen = memory
+        .agents
+        .iter()
+        .filter(|(id, agent)| {
+            **id != own.agent_id && Some(**id) != keep_agent && agent.confirmed.is_none()
+        })
+        .filter(|(id, _)| !super::places::keeps(memory, **id))
+        .filter(|(id, _)| !super::names::keeps(memory, **id))
+        .min_by_key(|(id, agent)| (agent.seen_day, **id))
+        .map(|(id, _)| *id);
+    let Some(longest_unseen) = longest_unseen else {
+        return false;
+    };
+    memory.agents.remove(&longest_unseen);
+    true
 }

@@ -89,13 +89,11 @@ pub(crate) use io::{
     read_remembered_keys_readonly,
 };
 pub use remembered_keys::{
-    ConfirmedHow, ConfirmedKey, DeviceState, KeyHash, LeftOutReason,
-    MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate, OwnKeys, REMEMBERED_KEYS_FILE_NAME,
-    RememberedAgent, RememberedDevice, RememberedDm, RememberedKeysFileV1, RememberedKeysLock,
-    RememberedKeysStore, RememberedStream, StoredKeys,
-};
-pub use remembered_keys::{
-    GroupOwnerConflict, GroupOwnerSource, MAX_REMEMBERED_GROUP_OWNERS, RememberedGroupOwner,
+    ConfirmedHow, ConfirmedKey, DeviceState, GroupOwnerConflict, GroupOwnerSource, KeyHash,
+    LeftOutReason, MAX_REMEMBERED_GROUP_OWNERS, MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate,
+    OwnKeys, REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedDm,
+    RememberedGroupOwner, RememberedKeysFileV1, RememberedKeysLock, RememberedKeysStore,
+    RememberedStream, SharedMemoryState, SharedRootConflict, SignedOwnRevocation, StoredKeys,
 };
 pub use types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,

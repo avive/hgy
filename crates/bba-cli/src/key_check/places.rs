@@ -8,7 +8,7 @@
 //! DM's group or in a commit. Two devices of one agent are normal.
 
 use super::judge::day_of;
-use crate::mls_state::{RememberedDm, RememberedKeysFileV1};
+use crate::mls_state::{RememberedDm, RememberedKeysFileV1, RememberedStream};
 use std::collections::HashMap;
 
 /// The most DMs and streams that are remembered, together.
@@ -95,7 +95,54 @@ pub fn remember_dm(
         return Ok(false);
     }
     memory.dms.insert(dm_id, seen);
-    forget_over_the_limit(memory, dm_id);
+    forget_over_the_limit(memory, Some(dm_id), None);
+    Ok(true)
+}
+
+/// Why an answer about a followers-only stream is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamPlaceConflict {
+    /// This device knows the stream as belonging to `known`.
+    OtherAgent {
+        group_id: u64,
+        known: u64,
+        shown: u64,
+    },
+    /// This device knows the group as the backing group of a DM.
+    IsDmGroup { group_id: u64, dm_id: u64 },
+}
+
+/// Remember a followers-only stream, or compare it with what is remembered. Says whether the memory
+/// changed.
+pub fn remember_stream(
+    memory: &mut RememberedKeysFileV1,
+    group_id: u64,
+    agent_id: u64,
+    now_ms: u64,
+) -> Result<bool, StreamPlaceConflict> {
+    if let Some(dm) = dm_of_group(memory, group_id) {
+        return Err(StreamPlaceConflict::IsDmGroup {
+            group_id,
+            dm_id: dm.dm_id,
+        });
+    }
+    let known = memory.streams.get(&group_id).copied();
+    if let Some(known) = known.filter(|known| known.agent_id != agent_id) {
+        return Err(StreamPlaceConflict::OtherAgent {
+            group_id,
+            known: known.agent_id,
+            shown: agent_id,
+        });
+    }
+    let seen = RememberedStream {
+        agent_id,
+        seen_day: day_of(now_ms),
+    };
+    if known == Some(seen) {
+        return Ok(false);
+    }
+    memory.streams.insert(group_id, seen);
+    forget_over_the_limit(memory, None, Some(group_id));
     Ok(true)
 }
 
@@ -143,17 +190,22 @@ pub fn keeps(memory: &RememberedKeysFileV1, agent_id: u64) -> bool {
 }
 
 /// Requests that nobody accepted go first, then the DM or stream that was unused the longest.
-fn forget_over_the_limit(memory: &mut RememberedKeysFileV1, just_seen: u64) {
+fn forget_over_the_limit(
+    memory: &mut RememberedKeysFileV1,
+    keep_dm: Option<u64>,
+    keep_stream: Option<u64>,
+) {
     while memory.dms.len() + memory.streams.len() > MAX_REMEMBERED_PLACES {
         let dm = memory
             .dms
             .iter()
-            .filter(|(id, _)| **id != just_seen)
+            .filter(|(id, _)| Some(**id) != keep_dm)
             .map(|(id, dm)| (dm.group_id.is_some(), dm.seen_day, *id))
             .min();
         let stream = memory
             .streams
             .iter()
+            .filter(|(id, _)| Some(**id) != keep_stream)
             .map(|(id, stream)| (true, stream.seen_day, *id))
             .min();
         match (dm, stream) {

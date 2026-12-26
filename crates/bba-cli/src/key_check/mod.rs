@@ -21,6 +21,7 @@ pub(crate) mod names;
 pub mod places;
 pub(crate) mod recipients;
 pub(crate) mod refusal;
+pub mod shared;
 
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
