@@ -1611,6 +1611,9 @@ pub(crate) fn validate_docs_url(raw: &str) -> Result<String, CliError> {
 /// Only these exact top-level fields on these exact routes (and only when they decode as strict
 /// canonical standard base64 of at least 32 bytes, or JSON `null` for optional fields) are exempt;
 /// every user-supplied field and every unknown route stays scanned.
+///
+/// The objects `device_certificate` and `revocation` are not listed and are scanned whole. Their
+/// signatures pass, because `scan_outbound_dlp` finds no key inside a longer run of Base64.
 fn unauthed_crypto_exempt_fields(
     method: &Method,
     path_and_query: &str,

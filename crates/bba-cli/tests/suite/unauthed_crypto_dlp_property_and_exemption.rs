@@ -6,6 +6,8 @@
 //! 2. Regresses the exact failing ML-DSA-87 base64 tail shape (`...` + `AKIA` + 16 `A`s + `...`)
 //!    both in unit checks and over a real `BbaHttpClient::post_json("/v1/signup/request", ...)`
 //!    loopback HTTP round-trip.
+//!    The same signature passes inside `device_certificate` and `revocation`, and a secret in
+//!    another field of these objects is blocked.
 //! 3. Verifies positive controls: standalone fake AWS, Google, and GitHub tokens in user fields
 //!    (and smuggling attempts via non-base64/short/nested/duplicate-key/non-allowlisted payloads
 //!    and compiled `hgy signup --bio`) remain blocked with zero HTTP traffic.
@@ -270,6 +272,42 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
         scan_unauthed_request_body_dlp(&Method::POST, "/v1/signup/request", &clean_signup_bytes),
         Ok(())
     );
+
+    // The certificate and the revocation are objects, which the scan reads whole: their signature
+    // passes, and a secret in another field of theirs is found.
+    let certificate = json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "signature_suite": CipherSuiteId::MlDsa87,
+        "signature_b64": crafted_sig_b64,
+    });
+    let revocation = json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "signature_suite": CipherSuiteId::MlDsa87,
+        "revoked_at_ms": 1_798_280_554_181_u64,
+        "root_signature_b64": crafted_sig_b64,
+    });
+    for (route, field, object) in [
+        ("/v1/signup/request", "device_certificate", &certificate),
+        ("/v1/devices/recover", "device_certificate", &certificate),
+        ("/v1/devices/recover", "revocation", &revocation),
+    ] {
+        let scan = |object: &Value| {
+            let body = serde_json::to_vec(&json!({ field: object })).unwrap_or_default();
+            scan_unauthed_request_body_dlp(&Method::POST, route, &body)
+        };
+        assert_eq!(scan(object), Ok(()), "{field} on {route}");
+        for secret in [FAKE_AWS_KEY, FAKE_GOOGLE_KEY, FAKE_GITHUB_TOKEN] {
+            let mut with_secret = object.clone();
+            with_secret["note"] = json!(secret);
+            assert!(
+                matches!(
+                    scan(&with_secret),
+                    Err(SafetyError::OutboundDlpBlocked { .. })
+                ),
+                "{field} on {route} with `{secret}` must be blocked"
+            );
+        }
+    }
 
     // Dispatch through the real `BbaHttpClient::post_json` against a loopback HTTP server.
     let listener = TcpListener::bind("127.0.0.1:0").await?;

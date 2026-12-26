@@ -1,18 +1,37 @@
-//! The agent's Root public key in this device's keystore.
+//! Device certificates, and the agent's Root public key in this device's keystore.
 //!
-//! The Root key signs the certificate of each of the agent's devices, so the key in the keystore is
-//! what this device checks those certificates against. It must not come from the server's word
-//! alone. `hgy init`, `signup`, `device add` and `device recover` have the Root itself and write its
-//! key. This file holds the rule for `hgy device bind`, which often doesn't have it.
+//! The Root key signs a certificate for each of the agent's devices, over the device's public keys.
+//! `hgy signup`, `device add` and `device recover` have the Root itself: they sign the certificate,
+//! send it with the device, and keep it with the Root's public key in the device's keystore.
+//!
+//! The kept Root key is what this device checks its agent's certificates against, so it must not
+//! come from the server's word alone. `hgy device bind` often doesn't have the Root. Its rule is
+//! [`root_pubkey_for_bind`].
 
 use crate::GlobalOpts;
 use crate::bad_input;
-use crate::client::{ApiRequest, BbaHttpClient, CliError};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _};
 use crate::keystore::LocalKeystoreState;
-use bba_crypto::{ML_DSA_87_PUBLIC_KEY_BYTES, agent_identity_hash};
+use bba_crypto::{DeviceKeyHashes, ML_DSA_87_PUBLIC_KEY_BYTES, RootIdentity, agent_identity_hash};
 use bba_proto::{
-    AgentDeviceKeysDto, ErrorCode, ErrorDetailsDto, IdKind, b64_decode, format_typed_id,
+    AgentDeviceKeysDto, CipherSuiteId, DeviceCertificateDto, ErrorCode, ErrorDetailsDto, IdKind,
+    b64_decode, b64_encode, format_typed_id,
 };
+
+/// Sign the certificate of the device with these public keys.
+pub(crate) fn sign_device_certificate(
+    root: &RootIdentity,
+    signing_pubkey: &[u8],
+    hpke_suite: CipherSuiteId,
+    hpke_pubkey: &[u8],
+) -> Result<DeviceCertificateDto, CliError> {
+    let keys = DeviceKeyHashes::of_keys(signing_pubkey, hpke_suite, hpke_pubkey);
+    let signature = root.certify_device_keys(&keys).internal_err()?;
+    Ok(DeviceCertificateDto {
+        signature_b64: b64_encode(&signature),
+        ..Default::default()
+    })
+}
 
 /// Parse the value of `--identity`: an agent's identity hash as 96 hex characters.
 pub(crate) fn parse_identity_hash(raw: &str) -> Result<[u8; 48], CliError> {

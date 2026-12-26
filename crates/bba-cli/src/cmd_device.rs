@@ -11,7 +11,7 @@
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::device_certificate::{
-    bind_command_for_new_device, parse_identity_hash, root_pubkey_for_bind,
+    bind_command_for_new_device, parse_identity_hash, root_pubkey_for_bind, sign_device_certificate,
 };
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
@@ -449,6 +449,7 @@ async fn cmd_device_add(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref())?;
 
+    let certificate = sign_device_certificate(&root, &dev_sig_pk, suite, &dev_hpke_pk)?;
     let cert = root
         .authorize_device(DeviceAuthRequest {
             agent_id: agent_raw,
@@ -467,7 +468,7 @@ async fn cmd_device_add(
             "/v1/devices",
             &AuthorizeDeviceRequestDto {
                 cert,
-                device_certificate: None,
+                device_certificate: Some(certificate.clone()),
             },
         )
         .await?;
@@ -479,7 +480,7 @@ async fn cmd_device_add(
         new_ks.agent_id = Some(agent_id_str.clone());
         new_ks.device_id = Some(resp.device_id.clone());
         new_ks.username = ctx.ks.username.clone();
-        new_ks.set_root_pubkey(Some(root.public_key_bytes()));
+        new_ks.keep_new_certificate(root.public_key_bytes(), certificate.clone());
         new_ks
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
@@ -763,6 +764,24 @@ pub fn format_device_recover_plain(
     )
 }
 
+/// The Root key's revocation of one device, `bba-device-revoke-v1`, which other agents can check.
+fn sign_device_revocation(
+    root: &RootIdentity,
+    agent_id: u64,
+    device_id: u64,
+) -> Result<RootRevokeDeviceRequestDto, CliError> {
+    let mut revocation = RootRevokeDeviceRequestDto::default();
+    sign_request_with_root(
+        root,
+        &mut revocation,
+        &DeviceRevokeContext {
+            agent_id,
+            device_id,
+        },
+    )?;
+    Ok(revocation)
+}
+
 async fn cmd_device_revoke(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
@@ -811,15 +830,7 @@ async fn cmd_device_revoke(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
     let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref())?;
 
-    let mut req = RootRevokeDeviceRequestDto::default();
-    sign_request_with_root(
-        &root,
-        &mut req,
-        &DeviceRevokeContext {
-            agent_id: agent_raw,
-            device_id: target_device_raw,
-        },
-    )?;
+    let req = sign_device_revocation(&root, agent_raw, target_device_raw)?;
     let resp: RevokeDeviceResponseDto = ctx
         .post_json(
             &format!("/v1/devices/{}/revoke", percent_encode(&canonical_device)),
@@ -1321,11 +1332,21 @@ async fn cmd_device_recover(
         })?;
 
     let target_hpke_suite = target_device.hpke_suite;
+    let certificate = sign_device_certificate(&root, &dev_sig_pk, target_hpke_suite, &dev_hpke_pk)?;
     let mut revoke_str = effective_revoke_parsed.map(|(_, s)| s);
     let build_recover_req = |challenge_id: String,
                              chal_bytes: &[u8; 32],
                              revoke_device_id: Option<String>|
      -> Result<RecoverDeviceRequestDto, CliError> {
+        // The recovery's own signature revokes the replaced device too, but it covers the new
+        // device's label, so the server can't show it to others.
+        let revocation = revoke_device_id
+            .as_deref()
+            .map(|id| {
+                let revoked = parse_typed_id(IdKind::Device, id)?;
+                sign_device_revocation(&root, resolved_agent_raw, revoked)
+            })
+            .transpose()?;
         let mut req = RecoverDeviceRequestDto {
             agent_id: canonical_agent.clone(),
             challenge_id,
@@ -1334,6 +1355,8 @@ async fn cmd_device_recover(
             device_hpke_suite: target_hpke_suite,
             device_hpke_pubkey_b64: b64_encode(&dev_hpke_pk),
             revoke_device_id,
+            device_certificate: Some(certificate.clone()),
+            revocation,
             ..Default::default()
         };
         sign_request_with_root(
@@ -1403,7 +1426,7 @@ async fn cmd_device_recover(
         if keep_root_seed {
             staged_out.root_seed = Some(*root.seed());
         }
-        staged_out.set_root_pubkey(Some(root.public_key_bytes()));
+        staged_out.keep_new_certificate(root.public_key_bytes(), certificate.clone());
         staged_out.device = target_device;
         if let Some(ref prev) = existing_ks
             && prev.agent_id.as_deref() == Some(canonical_agent.as_str())
@@ -1417,7 +1440,7 @@ async fn cmd_device_recover(
     } else if rotated_device_key && writing_new_target {
         let mut staged =
             LocalKeystoreState::from_device_and_optional_root(target_root_seed, target_device);
-        staged.set_root_pubkey(Some(root.public_key_bytes()));
+        staged.keep_new_certificate(root.public_key_bytes(), certificate.clone());
         staged.agent_id = Some(canonical_agent.clone());
         staged.username = existing_ks.as_ref().and_then(|ks| ks.username.clone());
         if let Some(ref prev) = existing_ks
@@ -1442,7 +1465,7 @@ async fn cmd_device_recover(
         let staging_path = recovery_staging_keystore_path(&target_keystore_path)?;
         let mut staged =
             LocalKeystoreState::from_device_and_optional_root(target_root_seed, target_device);
-        staged.set_root_pubkey(Some(root.public_key_bytes()));
+        staged.keep_new_certificate(root.public_key_bytes(), certificate.clone());
         staged.agent_id = Some(canonical_agent.clone());
         staged.username = existing_ks.as_ref().and_then(|ks| ks.username.clone());
         if let Some(ref prev) = existing_ks
@@ -1670,7 +1693,7 @@ async fn cmd_device_recover(
                     latest.clear_rfq_ephemeral_keys();
                 }
                 latest.root_seed = new_root_seed;
-                latest.set_root_pubkey(Some(root.public_key_bytes()));
+                latest.keep_new_certificate(root.public_key_bytes(), certificate.clone());
                 latest.device = new_device;
                 latest.agent_id = Some(new_agent);
                 latest.device_id = Some(new_device_id);
@@ -1705,7 +1728,7 @@ async fn cmd_device_recover(
                     latest.clear_rfq_ephemeral_keys();
                 }
                 latest.root_seed = new_root_seed;
-                latest.set_root_pubkey(Some(root.public_key_bytes()));
+                latest.keep_new_certificate(root.public_key_bytes(), certificate.clone());
                 latest.device = new_device;
                 latest.agent_id = Some(new_agent);
                 latest.device_id = Some(new_device_id);

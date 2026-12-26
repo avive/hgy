@@ -4157,6 +4157,12 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     };
     let dev_signer = ks.device_signer().map_err(keystore_err)?;
 
+    let certificate = crate::device_certificate::sign_device_certificate(
+        &root,
+        dev_signer.public_key_bytes(),
+        ks.device.hpke_suite,
+        &ks.device.hpke_public_key,
+    )?;
     let mut req = SignupRequestDto {
         email: normalized_email,
         root_pubkey_b64: b64_encode(root.public_key_bytes()),
@@ -4169,6 +4175,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         owner_name: clean_owner_name,
         headline: clean_headline,
         bio: clean_bio,
+        device_certificate: Some(certificate.clone()),
         ..Default::default()
     };
     sign_request_with_root(&root, &mut req, &())?;
@@ -4215,7 +4222,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         latest
             .bind_initial_signup_origin(&signup_origin)
             .inspect_err(|_| origin_refused = true)?;
-        latest.set_root_pubkey(Some(root.public_key_bytes()));
+        latest.keep_new_certificate(root.public_key_bytes(), certificate.clone());
         latest.clear_all_pending_signups();
         latest.pending_signup = Some(PendingSignup {
             token: validated_token.to_string(),

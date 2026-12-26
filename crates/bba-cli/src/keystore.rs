@@ -16,7 +16,10 @@ use bba_crypto::{
     CryptoError, DeviceKeyMaterial, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SEED_BYTES, PqHpkeBox,
     RootIdentity, SealedKeystore, open_keystore, seal_keystore, serde_b64_or_bytes, sha384,
 };
-use bba_proto::{CipherSuiteId, IdKind, b64_decode, b64_encode, format_typed_id, parse_typed_id};
+use bba_proto::{
+    CipherSuiteId, DeviceCertificateDto, IdKind, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -185,6 +188,16 @@ impl std::fmt::Debug for PendingSignup {
     }
 }
 
+/// The certificate of the keystore's own device, as this device keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptDeviceCertificate {
+    pub certificate: DeviceCertificateDto,
+    /// The server has shown this certificate back. Its answer to the request that brought it is not
+    /// enough: a server that doesn't know certificates accepts the request and drops the field.
+    #[serde(default)]
+    pub on_server: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalKeystoreState {
     /// Optional local copy of the 32-byte ML-DSA-87 Root seed. High-security hosts may strip
@@ -197,6 +210,10 @@ pub struct LocalKeystoreState {
     /// key that matched the agent's identity hash, never from the server's word alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     root_pubkey_b64: Option<String>,
+    /// The Root key's certificate for `device`. It counts only while it verifies under the kept Root
+    /// public key over the keys in `device`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_certificate: Option<KeptDeviceCertificate>,
     pub device: DeviceKeyMaterial,
     #[serde(default)]
     pub agent_id: Option<String>,
@@ -257,6 +274,7 @@ impl std::fmt::Debug for LocalKeystoreState {
         f.debug_struct("LocalKeystoreState")
             .field("has_root_seed", &self.root_seed.is_some())
             .field("has_root_pubkey", &self.root_pubkey_b64.is_some())
+            .field("has_device_certificate", &self.device_certificate.is_some())
             .field("device", &self.device)
             .field("agent_id", &self.agent_id)
             .field("device_id", &self.device_id)
@@ -299,6 +317,7 @@ impl LocalKeystoreState {
         Self {
             root_seed,
             root_pubkey_b64: None,
+            device_certificate: None,
             device,
             agent_id: None,
             device_id: None,
@@ -326,6 +345,16 @@ impl LocalKeystoreState {
     /// Keep `root_pubkey` as the agent's Root public key, or forget the one that is here.
     pub fn set_root_pubkey(&mut self, root_pubkey: Option<&[u8]>) {
         self.root_pubkey_b64 = root_pubkey.map(b64_encode);
+    }
+
+    /// Keep a certificate that the Root with this public key just signed for the keystore's device,
+    /// and the key with it.
+    pub fn keep_new_certificate(&mut self, root_pubkey: &[u8], certificate: DeviceCertificateDto) {
+        self.set_root_pubkey(Some(root_pubkey));
+        self.device_certificate = Some(KeptDeviceCertificate {
+            certificate,
+            on_server: false,
+        });
     }
 
     /// Zeroize and clear any stored pending signup entry.
