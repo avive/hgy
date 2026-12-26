@@ -13,15 +13,21 @@
 //! - **Digests & Blind Email Uniqueness:** **SHA-384** & **HMAC-SHA-384** (`aws-lc-rs`).
 
 pub mod backup_ops;
-pub mod commit_parts;
+mod byte_reader;
+pub mod community_rule;
 pub mod device_certificate;
+pub mod device_proof;
 pub mod digests;
+pub mod group_link_join;
 pub mod group_link_key;
+pub mod group_statements;
 pub mod inbox_recovery_cache;
 pub mod item_crypto;
 pub mod mls_inspect;
+pub mod mls_parts;
 pub mod mls_storage;
 pub mod mls_wire;
+pub mod owner_deletion;
 pub mod personal_state;
 pub mod release_verify;
 pub mod signed_request;
@@ -40,15 +46,20 @@ pub mod signing_sender_proof;
 pub mod signing_v2;
 pub mod tls;
 pub use backup_ops::*;
-pub use commit_parts::*;
+pub use community_rule::*;
 pub use device_certificate::*;
+pub use device_proof::*;
 pub use digests::*;
+pub use group_link_join::*;
 pub use group_link_key::*;
+pub use group_statements::*;
 pub use inbox_recovery_cache::*;
 pub use item_crypto::*;
 pub use mls_inspect::*;
+pub use mls_parts::*;
 pub use mls_storage::*;
 pub use mls_wire::*;
+pub use owner_deletion::*;
 pub use personal_state::*;
 pub use release_verify::*;
 pub use signed_request::*;
@@ -158,6 +169,8 @@ pub enum CryptoError {
     UnsupportedProtocolVersion(u16),
     #[error("a sender's statement names 1 to 32 sealed copies, got {0}")]
     SenderProofCopies(usize),
+    #[error("a group's signed statement doesn't count: {0}")]
+    GroupStatement(&'static str),
     #[error("post-quantum TLS 1.3 configuration failed: {0}")]
     Tls(String),
     #[error("invalid state bundle container: {0}")]

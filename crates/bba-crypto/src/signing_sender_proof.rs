@@ -3,7 +3,7 @@
 //!
 //! The signature on the request itself can't be handed on: it covers fields that the server
 //! changes or drops, and some that only the server may see. This statement is made for being
-//! shown. It covers sealed bytes and public keys only, so nothing in it is private.
+//! shown. It covers sealed bytes, public keys and what the server knows, so nothing in it is private.
 //!
 //! The server drops the sealed copies that a reader's agent has no use for. So a statement about a
 //! sealed text covers one digest for each copy, and the answer carries the whole list: a reader
@@ -12,9 +12,12 @@
 //! The bytes are final once a release has them: stored statements must stay checkable. A later
 //! form needs a new label.
 
-use crate::signing_primitives::{push_hdr, push_lp, push_u8, push_u16, push_u32_count, push_u64};
+use crate::signing_primitives::{
+    push_bool, push_hdr, push_lp, push_u8, push_u16, push_u32_count, push_u64,
+};
 use crate::{
-    CryptoError, PROTOCOL_VERSION, SavedDeviceSealSignItem, SigningDevice, sha384, verify_ml_dsa_87,
+    AgentIdentity, CryptoError, PROTOCOL_VERSION, SavedDeviceSealSignItem, SigningDevice, sha384,
+    verify_ml_dsa_87,
 };
 use bba_proto::CipherSuiteId;
 
@@ -43,6 +46,14 @@ pub enum SenderProofSubject<'a> {
         hpke_suite: CipherSuiteId,
         hpke_pubkey: &'a [u8],
     },
+    /// An invite to a group: whose group it is, for whom the invite is, and whether the group is
+    /// marked.
+    GroupInvite {
+        group_id: u64,
+        owner: AgentIdentity,
+        invited: AgentIdentity,
+        marked: bool,
+    },
 }
 
 impl SenderProofSubject<'_> {
@@ -62,6 +73,18 @@ impl SenderProofSubject<'_> {
                 push_u16(&mut input, hpke_suite as u16);
                 push_lp(&mut input, hpke_pubkey);
                 (3, 0, sha384(&input))
+            }
+            Self::GroupInvite {
+                group_id,
+                owner,
+                invited,
+                marked,
+            } => {
+                let mut input = Vec::with_capacity(113);
+                owner.push(&mut input);
+                invited.push(&mut input);
+                push_bool(&mut input, marked);
+                (4, group_id, sha384(&input))
             }
         })
     }
@@ -102,8 +125,8 @@ pub fn sealed_copies_sha384(copies: &[SavedDeviceSealSignItem<'_>]) -> Vec<[u8; 
 /// `HDR("bba-sender-proof-v1") || kind u8 || sender_agent_id u64 BE || sender_device_id u64 BE ||
 /// target_id u64 BE || signed_at_ms u64 BE || digest (48 B)`.
 ///
-/// The target is the recipient of a DM request, the group of a join note, and 0 for a request for
-/// quotes. Refuses a list of copies that is empty or longer than [`MAX_SENDER_PROOF_COPIES`].
+/// The target is the recipient of a DM request, the group of a join note or an invite, and 0 for a
+/// request for quotes. Refuses a list of copies that is empty or longer than [`MAX_SENDER_PROOF_COPIES`].
 pub fn canonical_sender_proof_v1_bytes(
     protocol_version: u16,
     suite: CipherSuiteId,

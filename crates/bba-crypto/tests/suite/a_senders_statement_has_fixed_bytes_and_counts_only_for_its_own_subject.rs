@@ -8,9 +8,9 @@
 //! `docs/crypto-and-auth-spec.md` §3.1.
 
 use bba_crypto::{
-    CryptoError, MAX_SENDER_PROOF_COPIES, PROTOCOL_VERSION, RootIdentity, SavedDeviceSealSignItem,
-    SenderProofSubject, SigningDevice, canonical_sender_proof_v1_bytes, sealed_copies_sha384,
-    verify_sender_proof,
+    AgentIdentity, CryptoError, MAX_SENDER_PROOF_COPIES, PROTOCOL_VERSION, RootIdentity,
+    SavedDeviceSealSignItem, SenderProofSubject, SigningDevice, canonical_sender_proof_v1_bytes,
+    sealed_copies_sha384, verify_sender_proof,
 };
 use bba_proto::CipherSuiteId;
 
@@ -25,6 +25,9 @@ const SIGNED_AT_HEX: &str = "000001a2a126bc00";
 const TEXT_DIGEST_HEX: &str = "19b18f42dcafa0390dbd212b2483e92907d728ede4da9bbbb65be5fe95f5f27c6ef91692f002da33bece9693e63e8384";
 /// The digest over the HPKE suite and the one-time key of a request for quotes.
 const RFQ_KEY_DIGEST_HEX: &str = "a9e8b82002b178e312ed937cb22db189d8da68c227648e50ed9bae1afad52cf383f30b1d89dd9ac97b7fe14e6ac5a21d";
+
+/// The digest over the group owner, the invited agent and the mark of [`INVITE`].
+const INVITE_DIGEST_HEX: &str = "665bef18c92d545a0f478f1aa4c2406d17e2eb01857c092dee400186375c0a5271817e4ec43c7767bafb09504d053291";
 
 const SUITE: CipherSuiteId = CipherSuiteId::MlDsa87;
 const SENDER: SigningDevice = SigningDevice {
@@ -65,6 +68,20 @@ const RFQ_KEY: SenderProofSubject<'static> = SenderProofSubject::RfqKey {
     hpke_pubkey: &[10, 20, 30],
 };
 
+/// An invite of agent 99 to the marked group 77 of agent 42.
+const INVITE: SenderProofSubject<'static> = SenderProofSubject::GroupInvite {
+    group_id: 77,
+    owner: AgentIdentity {
+        agent_id: 42,
+        identity_hash: [0xa1; 48],
+    },
+    invited: AgentIdentity {
+        agent_id: 99,
+        identity_hash: [0xd1; 48],
+    },
+    marked: true,
+};
+
 fn signed_bytes(subject: &SenderProofSubject<'_>) -> Result<Vec<u8>, CryptoError> {
     canonical_sender_proof_v1_bytes(PROTOCOL_VERSION, SUITE, SENDER, SIGNED_AT_MS, subject)
 }
@@ -89,6 +106,7 @@ fn each_kind_signs_its_documented_bytes() -> TestResult {
         ),
         (note, "02", "000000000000004d", TEXT_DIGEST_HEX),
         (RFQ_KEY, "03", "0000000000000000", RFQ_KEY_DIGEST_HEX),
+        (INVITE, "04", "000000000000004d", INVITE_DIGEST_HEX),
     ] {
         let hex: String = signed_bytes(&subject)?
             .iter()
@@ -146,6 +164,53 @@ fn a_statement_counts_only_for_what_it_was_made_for() -> TestResult {
     ] {
         assert!(matches!(
             verify(sender, time, &subject),
+            Err(CryptoError::MlDsaVerify)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_invite_counts_only_for_its_group_owner_invited_agent_and_mark() -> TestResult {
+    let device = device()?;
+    let signature = device.sign_bytes(&signed_bytes(&INVITE)?)?;
+    let verify = |subject: &SenderProofSubject<'_>| {
+        verify_sender_proof(
+            device.public_key_bytes(),
+            PROTOCOL_VERSION,
+            SUITE,
+            SENDER,
+            SIGNED_AT_MS,
+            subject,
+            &signature,
+        )
+    };
+    verify(&INVITE)?;
+    let owner = AgentIdentity {
+        agent_id: 42,
+        identity_hash: [0xa1; 48],
+    };
+    let invited = AgentIdentity {
+        agent_id: 99,
+        identity_hash: [0xd1; 48],
+    };
+    let another_root = |agent: AgentIdentity| AgentIdentity {
+        identity_hash: [0xee; 48],
+        ..agent
+    };
+    for (group_id, owner, invited, marked) in [
+        (78, owner, invited, true),
+        (77, another_root(owner), invited, true),
+        (77, owner, another_root(invited), true),
+        (77, owner, invited, false),
+    ] {
+        assert!(matches!(
+            verify(&SenderProofSubject::GroupInvite {
+                group_id,
+                owner,
+                invited,
+                marked,
+            }),
             Err(CryptoError::MlDsaVerify)
         ));
     }

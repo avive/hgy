@@ -11,6 +11,7 @@
 //! has them: certificates are signed on computers that never reach hg, and codes are printed on
 //! paper and on websites. A later form needs a new label.
 
+use crate::byte_reader::ByteReader;
 use crate::signing_primitives::{push_hdr, push_lp, push_u16, push_u64};
 use crate::{CryptoError, PROTOCOL_VERSION, RootIdentity, sha384, verify_ml_dsa_87};
 use bba_proto::CipherSuiteId;
@@ -105,6 +106,36 @@ pub fn agent_identity_hash(agent_id: u64, root_public_key: &[u8]) -> [u8; 48] {
     push_u64(&mut input, agent_id);
     push_lp(&mut input, root_public_key);
     sha384(&input)
+}
+
+/// An agent's ID with its identity hash, which ties the ID to one Root key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentIdentity {
+    pub agent_id: u64,
+    pub identity_hash: [u8; 48],
+}
+
+impl AgentIdentity {
+    #[must_use]
+    pub fn of(agent_id: u64, root_public_key: &[u8]) -> Self {
+        Self {
+            agent_id,
+            identity_hash: agent_identity_hash(agent_id, root_public_key),
+        }
+    }
+
+    /// `agent_id u64 BE || identity_hash (48 B)`.
+    pub(crate) fn push(&self, out: &mut Vec<u8>) {
+        push_u64(out, self.agent_id);
+        out.extend_from_slice(&self.identity_hash);
+    }
+
+    pub(crate) fn read(from: &mut ByteReader<'_>) -> Option<Self> {
+        Some(Self {
+            agent_id: from.u64()?,
+            identity_hash: from.array()?,
+        })
+    }
 }
 
 /// The eight groups of a key code. Group `i` is bytes `5i..5i + 5` of the hash, read as a
