@@ -25,8 +25,8 @@ use bba_proto::{
     AcceptGroupInviteDto, AccessPassDto, AccessPlaceKind, ClaimKeyPackagesRequestDto,
     ClaimKeyPackagesResponseDto, DirectPayKind, DirectPayReceiptLookupRequestDto,
     DirectoryJoinMode, ErrorCode, ErrorDetailsDto, ExternalCommitRequestDto, GroupDirectoryCardDto,
-    GroupDto, GroupMembershipDto, IdKind, MlsCommitRequestDto, MlsWelcomeUploadDto, b64_decode,
-    b64_encode, format_typed_id, parse_typed_id,
+    GroupDto, GroupInfoViewDto, GroupMembershipDto, IdKind, MlsCommitRequestDto,
+    MlsWelcomeUploadDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::Method;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -400,12 +400,18 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
     channel_id: &str,
     invite_token: Option<&str>,
 ) -> Result<(), CliError> {
+    let self_agent_raw = ctx
+        .ks
+        .agent_id
+        .as_deref()
+        .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))
+        .and_then(|id| parse_typed_id(IdKind::Agent, id).map_err(CliError::from))?;
     let mut extra_hdrs: Vec<(&str, &str)> = Vec::new();
     if let Some(tok) = invite_token {
         extra_hdrs.push(("x-bba-invite-token", tok));
     }
     let gi_path = format!(
-        "/v1/groups/{}/mls/group-info?intent=join",
+        "/v1/groups/{}/mls/group-info?intent=join&with=statements",
         percent_encode(channel_id)
     );
     let group_info = ApiRequest::get(&gi_path)
@@ -414,15 +420,38 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
     match ctx
         .send(&group_info)
         .await
-        .and_then(|res| res.decode_json::<serde_json::Value>())
+        .and_then(|res| res.decode_json::<GroupInfoViewDto>())
     {
-        Ok(_) => Ok(()),
+        Ok(view) => {
+            crate::community_grant_join::check_community_grant_before_pay(
+                ctx,
+                channel_id,
+                self_agent_raw,
+                invite_token,
+                view.statements_b64.as_deref(),
+                true,
+            )
+            .await
+        }
         Err(e)
             if e.parsed_from_api_error
                 && (e.server_http_status == Some(402)
                     || e.body.code == ErrorCode::PaymentRequired) =>
         {
-            Ok(())
+            let statements_b64 = e
+                .body
+                .details
+                .as_deref()
+                .and_then(|d| d.statements_b64.as_deref());
+            crate::community_grant_join::check_community_grant_before_pay(
+                ctx,
+                channel_id,
+                self_agent_raw,
+                invite_token,
+                statements_b64,
+                true,
+            )
+            .await
         }
         Err(e) if is_settlement_pending_conflict(&e) => Ok(()),
         Err(e)
@@ -440,7 +469,7 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
             // accidentally on `hgy group join --payment-proof`; explicit `hgy group pay`
             // remains the deliberate prepayment path.
             let dir_path = format!(
-                "/v1/groups/{}/directory?mode=facts_only",
+                "/v1/groups/{}/directory?mode=facts_only&with=statements",
                 percent_encode(channel_id)
             );
             let card = match ctx
@@ -468,6 +497,25 @@ pub(crate) async fn ensure_channel_join_eligible_before_pay(
                     return Err(dir_err);
                 }
             };
+            if invite_token.is_none()
+                && crate::community_grant_join::holds_community_rule_on_roster(
+                    ctx,
+                    channel_id,
+                    self_agent_raw,
+                    card.statements_b64.as_deref(),
+                )
+                .await
+            {
+                crate::community_grant_join::check_community_grant_before_pay(
+                    ctx,
+                    channel_id,
+                    self_agent_raw,
+                    None,
+                    card.statements_b64.as_deref(),
+                    false,
+                )
+                .await?;
+            }
             if card.directory_join_mode == DirectoryJoinMode::RequestToJoin
                 || !card.owner_and_admin_ids.is_empty()
             {

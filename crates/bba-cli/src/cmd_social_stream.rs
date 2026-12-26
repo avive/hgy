@@ -484,7 +484,10 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
         },
     )
     .ok()?;
-    let path = format!("/v1/groups/{}/access/pay", percent_encode(channel_id));
+    let path = format!(
+        "/v1/groups/{}/access/pay?with=statements",
+        percent_encode(channel_id)
+    );
     let ask = ApiRequest::json(Method::POST, &path, &req).ok()?;
     match ctx
         .send(&ask)
@@ -497,6 +500,25 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
                 && disc_err.payment_required().is_some())
                 || crate::mls_sync_commits::is_settlement_pending_conflict(&disc_err) =>
         {
+            if disc_err.parsed_from_api_error && disc_err.body.code == ErrorCode::PaymentRequired {
+                let statements_b64 = disc_err
+                    .body
+                    .details
+                    .as_deref()
+                    .and_then(|d| d.statements_b64.as_deref());
+                if let Err(refusal) = crate::community_grant_join::check_community_grant_before_pay(
+                    ctx,
+                    channel_id,
+                    payer_raw,
+                    None,
+                    statements_b64,
+                    false,
+                )
+                .await
+                {
+                    return Some(refusal);
+                }
+            }
             if let Ok(origin) = ctx.client().validate_transport_policy() {
                 let now_ms = now_unix_ms();
                 if let Some(quote) = crate::pay_quotes::extract_saved_quote_from_402(
@@ -914,6 +936,31 @@ async fn cmd_stream_join(
                 return Err(err);
             }
             Err(err) => {
+                if settled_pass.is_none()
+                    && err.parsed_from_api_error
+                    && (err.server_http_status == Some(402)
+                        || err.body.code == ErrorCode::PaymentRequired)
+                    && let Some(payer_raw) = ctx
+                        .ks
+                        .agent_id
+                        .as_deref()
+                        .and_then(|s| parse_typed_id(IdKind::Agent, s).ok())
+                {
+                    let statements_b64 = err
+                        .body
+                        .details
+                        .as_deref()
+                        .and_then(|d| d.statements_b64.as_deref());
+                    crate::community_grant_join::check_community_grant_before_pay(
+                        &mut ctx,
+                        &view.group_id,
+                        payer_raw,
+                        None,
+                        statements_b64,
+                        true,
+                    )
+                    .await?;
+                }
                 if settled_pass.is_none()
                     && let Some(payer_id) = ctx
                         .ks

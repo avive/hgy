@@ -2,17 +2,20 @@
 //! accounting (`GET /v1/communities/{id}/grants/{agent_id}`), and the `hgy group members` head
 //! line (design doc 35 §5).
 
-use crate::client::{CliError, percent_encode};
+use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
-use crate::group_statements::{GroupStatementsInForce, local_device_proof};
+use crate::group_statements::{GroupStatementsInForce, apply_group_statements, local_device_proof};
+use crate::mls_sync::MAX_GROUP_INFO_RESPONSE_BYTES;
 use bba_crypto::{
     CommunityRule, CommunityRuleAdmits, DeviceProof, GroupRoles, JoinSetting, MlsPart,
     SignedGroupStatement, decode_group_statements,
 };
 use bba_proto::{
-    CommunityViewDto, ErrorCode, ErrorDetailsDto, GroupAccessDto, GroupMembershipDto, IdKind,
-    MyCommunityGrantsDto, NamedCommunityGrantDto, b64_decode, format_typed_id, parse_rights_wire,
-    parse_typed_id, rights_mask_to_wire,
+    CommunityMembershipDto, CommunityViewDto, DirectoryJoinMode, ErrorCode, ErrorDetailsDto,
+    GroupDirectoryCardDto, GroupInfoViewDto, GroupMembershipDto, IdKind, MyCommunityGrantsDto,
+    NamedCommunityGrantDto, PendingGroupInvitesResponseDto, ToFollowersAdmissionPolicy,
+    ToFollowersStreamDto, b64_decode, format_typed_id, parse_rights_wire, parse_typed_id,
+    rights_mask_to_wire,
 };
 
 /// Whether a join rule lets any agent join by itself without an invite or community rule.
@@ -84,11 +87,28 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
 
     let Some(rule) = roles.parsed.community_rule.as_ref() else {
         // The server handed out `GroupInfo` without `add_follows`, yet `roles` carries no
-        // community rule and `join_rule` does not let everybody in. Confirm this is an unpropagated
-        // community rule (non-member admitted by server key, or member of a server-keyed group)
-        // before returning the waiting-rule refusal so unrelated invite-only flows stay unaffected.
-        if server_expects_community_rule(ctx, channel_id).await? {
-            return Err(signed_rule_not_reached_error(channel_id));
+        // community rule and `join_rule` does not let everybody in. Distinguish:
+        // - Followers-only streams (`StreamApprovalRequired`): never attached to a community; only
+        //   report a waiting signed rule when the stream's server policy actually moved away from
+        //   `approval_required` (e.g. switched to `paid_subscription` or `open` while commit waits).
+        // - Groups (`InviteOnly` / `RequestToJoin`): confirm the caller is a non-member (or the
+        //   group has a server-side community key) before returning the waiting-rule refusal.
+        let effective_setting = in_force.effective_join_rule().map(|r| r.setting);
+        if server_has_waiting_signed_rule(
+            ctx,
+            channel_id,
+            roles.parsed.owner.agent_id,
+            effective_setting,
+        )
+        .await?
+        {
+            return Err(
+                if effective_setting == Some(JoinSetting::StreamApprovalRequired) {
+                    signed_stream_policy_not_reached_error(channel_id, roles.parsed.owner.agent_id)
+                } else {
+                    signed_rule_not_reached_error(channel_id)
+                },
+            );
         }
         return Ok(Vec::new());
     };
@@ -143,6 +163,325 @@ pub(crate) async fn resolve_joiner_community_grant_parts(
     }
 
     Err(no_counting_grant_error(ctx, channel_id, self_agent_raw, rule).await)
+}
+
+/// Pre-payment join check for `hgy group join --payment-proof`, `hgy social stream join
+/// --payment-proof`, and `hgy group pay` (design doc 34 §5.3, design doc 35 §5).
+///
+/// Runs the full [`resolve_joiner_community_grant_parts`] check against `statements_b64` before
+/// any fresh payment is reserved or settled, so both missing/stale signed grants AND waiting
+/// signed rules (such as a followers-only stream switched from `approval_required` to
+/// `paid_subscription` or a keyed/open group whose signed rule has not reached the group yet)
+/// refuse with `" Nothing was paid."`.
+///
+/// When `from_group_info` is `true`, `statements_b64` came from a `200` or `402` response on
+/// `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements`, which proves the caller is
+/// entering by self-serve admission (never a pending `request_to_join` applicant). When
+/// `from_group_info` is `false`, a `roles` without a community rule is checked only when
+/// `GET /mls/group-info?intent=join&with=statements` confirms self-serve admission (`200`/`402`),
+/// preserving prepayment of pending `request_to_join` applications.
+pub(crate) async fn check_community_grant_before_pay(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    self_agent_raw: u64,
+    invite_token: Option<&str>,
+    statements_b64: Option<&str>,
+    from_group_info: bool,
+) -> Result<(), CliError> {
+    if invite_token.is_some() {
+        return Ok(());
+    }
+    let Some(b64) = statements_b64 else {
+        return Ok(());
+    };
+    let Ok(bytes) = b64_decode(b64) else {
+        return Ok(());
+    };
+    let parts = decode_group_statements(&bytes);
+    let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+    let in_force =
+        apply_group_statements(chn_raw, &GroupStatementsInForce::default(), None, &parts).in_force;
+    let Some(roles) = in_force.roles.as_ref() else {
+        return Ok(());
+    };
+    if roles.parsed.holder_of(self_agent_raw, 0).is_some()
+        || in_force
+            .effective_join_rule()
+            .is_some_and(|rule| join_rule_lets_everybody_in(rule.setting))
+    {
+        return Ok(());
+    }
+    if roles.parsed.community_rule.is_none() && !from_group_info {
+        return Box::pin(check_group_pay_community_grant_via_group_info(
+            ctx,
+            channel_id,
+            self_agent_raw,
+            None,
+            false,
+        ))
+        .await;
+    }
+
+    match resolve_joiner_community_grant_parts(
+        ctx,
+        channel_id,
+        self_agent_raw,
+        &[],
+        None,
+        &in_force,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(mut err) => {
+            let is_join_refusal = (err.body.code == ErrorCode::Forbidden
+                && err
+                    .body
+                    .details
+                    .as_deref()
+                    .and_then(|d| d.reason.as_deref())
+                    == Some("no_signed_grant"))
+                || (err.body.code == ErrorCode::OperationPending
+                    && matches!(
+                        err.body
+                            .details
+                            .as_deref()
+                            .and_then(|d| d.pending.as_deref()),
+                        Some("community_rule" | "stream_policy")
+                    ));
+            if is_join_refusal && has_independent_way_in_for_pay(ctx, channel_id).await? {
+                return Ok(());
+            }
+            if !err.body.message.ends_with(" Nothing was paid.") {
+                err.body.message.push_str(" Nothing was paid.");
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Fetch statements via `GET /v1/groups/{id}/mls/group-info?intent=join&with=statements` (with an
+/// optional directory-card fallback on `404` when `allow_directory_fallback` is true) and run
+/// [`check_community_grant_before_pay`] before dispatching a fresh `POST /v1/groups/{id}/access/pay`.
+pub(crate) async fn check_group_pay_community_grant_via_group_info(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    self_agent_raw: u64,
+    invite_token: Option<&str>,
+    allow_directory_fallback: bool,
+) -> Result<(), CliError> {
+    if invite_token.is_some() {
+        return Ok(());
+    }
+    let gi_path = format!(
+        "/v1/groups/{}/mls/group-info?intent=join&with=statements",
+        percent_encode(channel_id)
+    );
+    let req = ApiRequest::get(&gi_path).cap(MAX_GROUP_INFO_RESPONSE_BYTES);
+    match ctx
+        .send(&req)
+        .await
+        .and_then(|res| res.decode_json::<GroupInfoViewDto>())
+    {
+        Ok(view) => {
+            check_community_grant_before_pay(
+                ctx,
+                channel_id,
+                self_agent_raw,
+                None,
+                view.statements_b64.as_deref(),
+                true,
+            )
+            .await
+        }
+        Err(err)
+            if err.parsed_from_api_error
+                && (err.server_http_status == Some(402)
+                    || err.body.code == ErrorCode::PaymentRequired) =>
+        {
+            let statements_b64 = err
+                .body
+                .details
+                .as_deref()
+                .and_then(|d| d.statements_b64.as_deref());
+            check_community_grant_before_pay(
+                ctx,
+                channel_id,
+                self_agent_raw,
+                None,
+                statements_b64,
+                true,
+            )
+            .await
+        }
+        Err(err)
+            if err.parsed_from_api_error
+                && (err.server_http_status == Some(404)
+                    || err.body.code == ErrorCode::NotFound) =>
+        {
+            if allow_directory_fallback {
+                check_directory_card_grant_before_pay(ctx, channel_id, self_agent_raw, false)
+                    .await?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Best-effort directory-card check on `403`/`404` during `hgy group pay` so an unsigned badge or
+/// staff holder on a public keyed group sees the actionable owner command with `"Nothing was paid."`
+/// instead of a bare `404`/`403`. When `include_request_to_join` is `false`, `request_to_join`
+/// cards are skipped so applicants with an existing pending join request are not blocked before
+/// the server checks `has_pending_join_req`.
+pub(crate) async fn check_directory_card_grant_before_pay(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    self_agent_raw: u64,
+    include_request_to_join: bool,
+) -> Result<(), CliError> {
+    let dir_path = format!(
+        "/v1/groups/{}/directory?mode=facts_only&with=statements",
+        percent_encode(channel_id)
+    );
+    let card = match ctx
+        .client()
+        .send(&ApiRequest::get(&dir_path), None)
+        .await
+        .and_then(|res| res.decode_json::<GroupDirectoryCardDto>())
+    {
+        Ok(card) => card,
+        Err(err)
+            if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) =>
+        {
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    if !include_request_to_join && card.directory_join_mode == DirectoryJoinMode::RequestToJoin {
+        return Ok(());
+    }
+    // Only override a server `403`/`404` with `"no_signed_grant"` when this agent actually holds
+    // the community staff or badge in the roster; ordinary outsiders keep the server's refusal.
+    if !holds_community_rule_on_roster(
+        ctx,
+        channel_id,
+        self_agent_raw,
+        card.statements_b64.as_deref(),
+    )
+    .await
+    {
+        return Ok(());
+    }
+    check_community_grant_before_pay(
+        ctx,
+        channel_id,
+        self_agent_raw,
+        None,
+        card.statements_b64.as_deref(),
+        false,
+    )
+    .await
+}
+
+/// Best-effort check whether `self_agent_raw` currently holds the staff or badge named by the
+/// group's community rule on the community roster.
+pub(crate) async fn holds_community_rule_on_roster(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+    self_agent_raw: u64,
+    statements_b64: Option<&str>,
+) -> bool {
+    let Ok(chn_raw) = parse_typed_id(IdKind::Channel, channel_id) else {
+        return false;
+    };
+    let Some(b64) = statements_b64 else {
+        return false;
+    };
+    let Ok(bytes) = b64_decode(b64) else {
+        return false;
+    };
+    let parts = decode_group_statements(&bytes);
+    let Some(roles_stmt) = parts.roles() else {
+        return false;
+    };
+    let Ok(signer) = roles_stmt.roles_signer() else {
+        return false;
+    };
+    let Some(proof) = parts.proof_of(signer) else {
+        return false;
+    };
+    let Ok(roles) = roles_stmt.verify_roles(chn_raw, proof) else {
+        return false;
+    };
+    let Some(rule) = roles.community_rule else {
+        return false;
+    };
+    let community_id = format_typed_id(IdKind::Community, rule.community_id);
+    let Ok(view) = ctx
+        .get_json::<CommunityViewDto>(&format!(
+            "/v1/communities/{}",
+            percent_encode(&community_id)
+        ))
+        .await
+    else {
+        return false;
+    };
+    match rule.admits {
+        CommunityRuleAdmits::Members => false,
+        CommunityRuleAdmits::Staff => view.community.staff.iter().any(|entry| {
+            parse_typed_id(IdKind::Agent, &entry.agent_id).ok() == Some(self_agent_raw)
+        }),
+        CommunityRuleAdmits::Badge(badge_id) => {
+            let Some(badge_name) = view
+                .community
+                .badges
+                .iter()
+                .find(|b| b.id == badge_id)
+                .and_then(|b| b.name.as_deref())
+            else {
+                return false;
+            };
+            let mem_path = format!(
+                "/v1/communities/{}/membership",
+                percent_encode(&community_id)
+            );
+            ctx.get_json::<CommunityMembershipDto>(&mem_path)
+                .await
+                .is_ok_and(|m| m.member && m.badges.iter().any(|b| b == badge_name))
+        }
+    }
+}
+
+/// Returns `true` when the agent has a way to pay/enter `channel_id` independent of the community
+/// rule: existing/lapsed group membership (renewal) or a pending direct invite.
+async fn has_independent_way_in_for_pay(
+    ctx: &mut Ctx<'_>,
+    channel_id: &str,
+) -> Result<bool, CliError> {
+    let membership_path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
+    match ctx.get_json::<GroupMembershipDto>(&membership_path).await {
+        Ok(m) if m.member || m.state.is_some() => return Ok(true),
+        Ok(_) => {}
+        Err(err)
+            if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) => {}
+        Err(err) => return Err(err),
+    }
+    match ctx
+        .get_json::<PendingGroupInvitesResponseDto>("/v1/groups/invites?limit=200")
+        .await
+    {
+        Ok(page) => Ok(page
+            .invites
+            .iter()
+            .any(|inv| inv.group_id.eq_ignore_ascii_case(channel_id))),
+        Err(err)
+            if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Check whether a new agent in a group's ratchet tree is accounted for by a signed community grant
@@ -215,31 +554,40 @@ pub(crate) fn format_community_rule_joining_line(
     }
 }
 
-async fn server_expects_community_rule(
+async fn server_has_waiting_signed_rule(
     ctx: &mut Ctx<'_>,
     channel_id: &str,
+    owner_agent_raw: u64,
+    effective_setting: Option<JoinSetting>,
 ) -> Result<bool, CliError> {
+    if effective_setting == Some(JoinSetting::StreamApprovalRequired) {
+        let owner_id = format_typed_id(IdKind::Agent, owner_agent_raw);
+        let stream_path = format!("/v1/agents/{}/to-followers", percent_encode(&owner_id));
+        return match ctx.get_json::<ToFollowersStreamDto>(&stream_path).await {
+            Ok(stream) => {
+                Ok(stream.admission_policy != ToFollowersAdmissionPolicy::ApprovalRequired)
+            }
+            Err(err)
+                if err.parsed_from_api_error
+                    && matches!(err.server_http_status, Some(403 | 404)) =>
+            {
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        };
+    }
     let membership_path = format!("/v1/groups/{}/membership", percent_encode(channel_id));
     match ctx.get_json::<GroupMembershipDto>(&membership_path).await {
-        Ok(membership) if !membership.member => Ok(true),
-        Ok(_) => {
-            let access_path = format!("/v1/groups/{}/access", percent_encode(channel_id));
-            match ctx.get_json::<GroupAccessDto>(&access_path).await {
-                Ok(access) => Ok(access.key.is_some()),
-                Err(err)
-                    if err.parsed_from_api_error
-                        && matches!(err.server_http_status, Some(403 | 404)) =>
-                {
-                    Ok(false)
-                }
-                Err(err) => Err(err),
-            }
-        }
-        Err(err)
-            if err.parsed_from_api_error && matches!(err.server_http_status, Some(403 | 404)) =>
-        {
-            Ok(true)
-        }
+        // An existing or lapsed member already has a group-level relationship (direct invite,
+        // approved join, or renewal); it is not entering on a waiting signed rule.
+        Ok(membership) if membership.member || membership.state.is_some() => Ok(false),
+        // Non-member on a public-card group, or a non-member on a private group (`404` hides
+        // membership on groups without a public card), even though `GET /mls/group-info?intent=join`
+        // admitted this caller without `add_follows`: the server's live access rule (`--key` or
+        // `--join-mode open`) has not reached the group's signed statements yet.
+        Ok(_) => Ok(true),
+        Err(err) if err.parsed_from_api_error && err.server_http_status == Some(404) => Ok(true),
+        Err(err) if err.parsed_from_api_error && err.server_http_status == Some(403) => Ok(false),
         Err(err) => Err(err),
     }
 }
@@ -255,6 +603,25 @@ fn signed_rule_not_reached_error(channel_id: &str) -> CliError {
     err.body.retryable = true;
     err.body.details = Some(Box::new(ErrorDetailsDto {
         pending: Some("community_rule".to_string()),
+        ..Default::default()
+    }));
+    err
+}
+
+fn signed_stream_policy_not_reached_error(channel_id: &str, owner_agent_raw: u64) -> CliError {
+    let owner_id = format_typed_id(IdKind::Agent, owner_agent_raw);
+    let mut err = CliError::local(
+        ErrorCode::OperationPending,
+        format!(
+            "The signed policy of `{channel_id}` still says the owner approves each follower; the change has not reached the stream yet. Try again later or ask `{owner_id}` to run `hgy social stream read`."
+        ),
+    )
+    .with_hint(format!(
+        "Try again later or ask `{owner_id}` to run `hgy social stream read` so the updated stream policy reaches the stream."
+    ));
+    err.body.retryable = true;
+    err.body.details = Some(Box::new(ErrorDetailsDto {
+        pending: Some("stream_policy".to_string()),
         ..Default::default()
     }));
     err

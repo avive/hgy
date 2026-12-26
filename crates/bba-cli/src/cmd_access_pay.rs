@@ -30,9 +30,9 @@ use crate::pay_quotes::{
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, unexpected_arg_err};
 use bba_crypto::{AccessPayContext, AccessPriceContext};
 use bba_proto::{
-    AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind, AccessPriceDto,
-    CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto, CommunityViewDto,
-    ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
+    AccessAdmissionKind, AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind,
+    AccessPriceDto, CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto,
+    CommunityViewDto, ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
     SetAccessPriceRequestDto, ToFollowersAdmissionPolicy, b64_decode, format_typed_id,
     parse_typed_id,
 };
@@ -635,11 +635,15 @@ pub(crate) async fn cmd_access_pay(
                 payment_proof: String::new(),
             },
         )?;
-        let path = format!(
-            "/v1/{}/{}/access/pay",
-            route_collection(place_kind),
-            percent_encode(&target_id)
-        );
+        let path = match place_kind {
+            AccessPlaceKind::Group => format!(
+                "/v1/groups/{}/access/pay?with=statements",
+                percent_encode(&target_id)
+            ),
+            AccessPlaceKind::Community => {
+                format!("/v1/communities/{}/access/pay", percent_encode(&target_id))
+            }
+        };
         let ask = ApiRequest::json(Method::POST, &path, &req)?.headers(&extra_headers);
         match ctx
             .send(&ask)
@@ -676,6 +680,34 @@ pub(crate) async fn cmd_access_pay(
                 return Ok(());
             }
             Err(err) => {
+                if place_kind == AccessPlaceKind::Group && invite_token.is_none() {
+                    if err.parsed_from_api_error
+                        && (err.server_http_status == Some(402)
+                            || err.body.code == ErrorCode::PaymentRequired)
+                    {
+                        let statements_b64 = err
+                            .body
+                            .details
+                            .as_deref()
+                            .and_then(|d| d.statements_b64.as_deref());
+                        crate::community_grant_join::check_community_grant_before_pay(
+                            &mut ctx,
+                            &target_id,
+                            payer_raw,
+                            None,
+                            statements_b64,
+                            false,
+                        )
+                        .await?;
+                    } else if err.parsed_from_api_error
+                        && matches!(err.server_http_status, Some(403 | 404))
+                    {
+                        crate::community_grant_join::check_directory_card_grant_before_pay(
+                            &mut ctx, &target_id, payer_raw, true,
+                        )
+                        .await?;
+                    }
+                }
                 let now_ms = now_unix_ms();
                 if let Some(quote) = extract_saved_quote_from_402(
                     &canonical_origin,
@@ -744,6 +776,31 @@ pub(crate) async fn cmd_access_pay(
         AccessPlaceKind::Group => parse_typed_id(IdKind::Channel, &quote.target_id),
         AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
     }?;
+    // For a fresh group admission without an invite link, verify that a required signed community
+    // grant counts before reserving or settling payment (design doc 34 §5.3, design doc 35 §5).
+    // Already-settled receipts skip this pre-check so retries always recover their receipt.
+    if place_kind == AccessPlaceKind::Group
+        && invite_token.is_none()
+        && quote.admission == AccessAdmissionKind::First
+    {
+        let already_settled = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
+            &mut ctx,
+            Some(&quote.target_id),
+            effective_proof,
+        )
+        .await?
+        .is_some();
+        if !already_settled {
+            crate::community_grant_join::check_group_pay_community_grant_via_group_info(
+                &mut ctx,
+                &quote.target_id,
+                payer_raw,
+                None,
+                true,
+            )
+            .await?;
+        }
+    }
     let req = signed_payment_on_quote(&ctx.ks, payer_raw, target_raw, &quote, effective_proof)?;
     let pre_pay_receipt = pre_pay_guard.take();
 

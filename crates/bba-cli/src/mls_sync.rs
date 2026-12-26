@@ -4160,7 +4160,7 @@ impl MlsSession {
         }
         if explicit_join {
             path.push_str(if epoch.is_some() { "&" } else { "?" });
-            path.push_str("intent=join");
+            path.push_str("intent=join&with=statements");
         }
         let mut hdrs: Vec<(&str, &str)> = Vec::new();
         if let Some(tok) = invite_token {
