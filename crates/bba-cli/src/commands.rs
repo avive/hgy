@@ -10727,7 +10727,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["social", "stream", "evict-pending"],
-        "Commit an RFC 9420 MLS Remove evicting all former followers queued for eviction on your stream.",
+        "Remove the devices of everyone who may no longer read your followers-only stream: former followers, and subscribers whose pass has run out. A subscriber can pay to come back.",
         AccountNeed::Session,
         &[],
         &[],

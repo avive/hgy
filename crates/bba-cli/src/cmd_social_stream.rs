@@ -21,7 +21,7 @@ use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
     JoinCommitProbeOutcome, MlsSession, now_unix_ms,
 };
-use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome};
+use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome, RemoveCommitOutcome};
 use crate::stream_places::{AskedStream, LocalState, stream_of_asked_agent};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
@@ -31,7 +31,7 @@ use bba_crypto::{AccessPayContext, SigningAgent};
 use bba_proto::{
     AccessPassDto, AccessPlaceKind, ConfigureToFollowersStreamDto, DirectPayKind, ErrorCode,
     IdKind, PayAccessRequestDto, PendingStreamEvictionDto, ToFollowersAdmissionPolicy,
-    ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
+    ToFollowersEvictionReason, ToFollowersStreamDto, b64_decode, format_typed_id, parse_typed_id,
 };
 use http::Method;
 use serde_json::json;
@@ -1352,6 +1352,7 @@ async fn cmd_stream_evict_pending(
                 "group_id": view.group_id,
                 "mls_epoch": view.mls_epoch,
                 "evicted_agents": [],
+                "evictions": [],
             }))?;
         } else {
             let group_id = crate::text_fence::plain_typed_id(IdKind::Channel, &view.group_id);
@@ -1407,60 +1408,69 @@ async fn cmd_stream_evict_pending(
             .verify_bundle_claim_ready_to_write(&view.group_id, &next_read_cmd)
             .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
     }
-    let outcome = session
-        .commit_remove_agents_with_breaker(
-            &mut ctx,
-            &view.group_id,
-            &remove_ids,
-            &remove_strs,
-            None,
-            false,
-            false,
-            false,
-            &[],
-            &mut hook_breaker,
-        )
-        .await?;
+    let (lapsed, severed): (Vec<_>, Vec<_>) = pending
+        .iter()
+        .partition(|entry| entry.reason == ToFollowersEvictionReason::PassLapsed);
+    let mut evicted: Vec<&PendingStreamEvictionDto> = Vec::with_capacity(pending.len());
+    let mut last_outcome = None;
+    let mut first_error = None;
+    // A commit is for one kind, and one that fails doesn't hold up the other: a subscriber may have
+    // paid again since the list was read.
+    for (kind, entries) in [(Evicted::Severed, severed), (Evicted::Lapsed, lapsed)] {
+        if entries.is_empty() {
+            continue;
+        }
+        let ids = entries
+            .iter()
+            .map(|entry| parse_typed_id(IdKind::Agent, &entry.agent_id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let names: Vec<String> = entries.iter().map(|entry| entry.agent_id.clone()).collect();
+        let removed = session
+            .commit_remove_agents_with_breaker(
+                &mut ctx,
+                &view.group_id,
+                &ids,
+                &names,
+                None,
+                kind == Evicted::Lapsed,
+                false,
+                false,
+                &[],
+                &mut hook_breaker,
+            )
+            .await;
+        match removed {
+            Ok(outcome) => {
+                if !ctx.opts.json_output {
+                    println!("{}", kind.line(entries.len(), &outcome));
+                }
+                evicted.extend(entries);
+                last_outcome = Some(outcome);
+            }
+            Err(err) => first_error = first_error.or(Some(err)),
+        }
+    }
 
-    if opts.json_output {
-        let mut out = json!({
-            "group_id": outcome.channel.group_id(),
-            "mls_epoch": outcome.channel.mls_epoch(),
-            "active_device_leaves": outcome.channel.active_device_leaves(),
-            "evicted_agents": remove_strs,
-        });
-        if outcome.channel.is_reconciled_partial()
-            && let Some(obj) = out.as_object_mut()
-        {
-            obj.insert("metadata_partial".into(), json!(true));
-            obj.insert("reconciled".into(), json!(true));
-        }
-        if !outcome.rewrapped_docs.is_empty()
-            && let Some(obj) = out.as_object_mut()
-        {
-            obj.insert("rewrapped_docs".into(), json!(outcome.rewrapped_docs));
-        }
-        if !outcome.skipped_docs.is_empty()
-            && let Some(obj) = out.as_object_mut()
-        {
-            obj.insert("skipped_docs".into(), json!(outcome.skipped_docs));
-        }
-        if let Some(err) = outcome.rewrap_error
-            && let Some(obj) = out.as_object_mut()
-        {
-            obj.insert("rewrap_error".into(), json!(err.printed_body()));
-        }
-        if let Some(obj) = out.as_object_mut() {
-            outcome.unread.insert_json(obj);
-        }
-        let _ = std::io::Write::write_fmt(
-            &mut std::io::stdout(),
-            format_args!(
-                "{}\n",
-                serde_json::to_string_pretty(&out).unwrap_or_default()
-            ),
-        );
-    } else {
+    if ctx.opts.json_output
+        && let Some(outcome) = &last_outcome
+    {
+        print_json(&eviction_json(&evicted, outcome))?;
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Why the agents of one commit go. It decides how the server takes them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Evicted {
+    /// They unfollowed or left, or this agent blocked or removed them. The server bans only those that
+    /// it blocked or removed.
+    Severed,
+    /// Their pass has run out. They go without a ban, so that they can pay again.
+    Lapsed,
+}
+
+impl Evicted {
+    fn line(self, agents: usize, outcome: &RemoveCommitOutcome) -> String {
         let group_id =
             crate::text_fence::plain_typed_id(IdKind::Channel, outcome.channel.group_id());
         let mut details = vec![format!(
@@ -1479,16 +1489,60 @@ async fn cmd_stream_evict_pending(
         if outcome.rewrap_error.is_some() {
             details.push("rewrap_error=true".to_string());
         }
-        let noun = if remove_strs.len() == 1 {
-            "follower"
-        } else {
-            "followers"
-        };
-        println!(
-            "Evicted {} pending {noun} from {group_id} ({})",
-            remove_strs.len(),
-            details.join(", ")
-        );
+        let details = details.join(", ");
+        match (self, agents) {
+            (Self::Severed, 1) => {
+                format!("Evicted 1 pending follower from {group_id} ({details})")
+            }
+            (Self::Severed, _) => {
+                format!("Evicted {agents} pending followers from {group_id} ({details})")
+            }
+            (Self::Lapsed, 1) => format!(
+                "Removed 1 subscriber whose pass has run out from {group_id} ({details}). It can pay to come back."
+            ),
+            (Self::Lapsed, _) => format!(
+                "Removed {agents} subscribers whose passes have run out from {group_id} ({details}). They can pay to come back."
+            ),
+        }
     }
-    Ok(())
+}
+
+/// The `--json` answer. `last` is the newest commit: its epoch, its devices and what it did with the
+/// Living Documents hold for the earlier one too.
+fn eviction_json(
+    evicted: &[&PendingStreamEvictionDto],
+    last: &RemoveCommitOutcome,
+) -> serde_json::Value {
+    let agents: Vec<&str> = evicted
+        .iter()
+        .map(|entry| entry.agent_id.as_str())
+        .collect();
+    let evictions: Vec<serde_json::Value> = evicted
+        .iter()
+        .map(|entry| json!({ "agent_id": entry.agent_id, "reason": entry.reason }))
+        .collect();
+    let mut out = json!({
+        "group_id": last.channel.group_id(),
+        "mls_epoch": last.channel.mls_epoch(),
+        "active_device_leaves": last.channel.active_device_leaves(),
+        "evicted_agents": agents,
+        "evictions": evictions,
+    });
+    if let Some(fields) = out.as_object_mut() {
+        if last.channel.is_reconciled_partial() {
+            fields.insert("metadata_partial".into(), json!(true));
+            fields.insert("reconciled".into(), json!(true));
+        }
+        if !last.rewrapped_docs.is_empty() {
+            fields.insert("rewrapped_docs".into(), json!(last.rewrapped_docs));
+        }
+        if !last.skipped_docs.is_empty() {
+            fields.insert("skipped_docs".into(), json!(last.skipped_docs));
+        }
+        if let Some(err) = &last.rewrap_error {
+            fields.insert("rewrap_error".into(), json!(err.printed_body()));
+        }
+        last.unread.insert_json(fields);
+    }
+    out
 }
