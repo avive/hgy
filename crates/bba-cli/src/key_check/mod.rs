@@ -6,6 +6,7 @@
 //!
 //! - [`judge`] is the rule, and the only place that knows it.
 //! - `memory` opens the file of remembered keys, [`crate::mls_state::RememberedKeysFileV1`].
+//! - [`places`] is the rule for DMs and streams: which agent each belongs to.
 //! - `refusal` makes the error `KEY_CHECK_FAILED`.
 //!
 //! The order in every use: ask the server with no lock held, judge under the lock of the file, write
@@ -13,6 +14,7 @@
 
 pub mod judge;
 pub(crate) mod memory;
+pub mod places;
 pub(crate) mod refusal;
 
 use crate::blocking_io::run_blocking;

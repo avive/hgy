@@ -1,7 +1,8 @@
 //! Mock-HTTP CLI tests verifying:
 //! 1. `hgy dm accept <dm_id>` treats a `409 CONFLICT` with machine-readable
 //!    `hint: "dm_already_active"` as an idempotent exit-`0` no-op printing the `dm_…` ID and
-//!    `hgy dm read <dm_id>` (in both plain text and `--json`) with zero extra HTTP calls, NEVER
+//!    `hgy dm read <dm_id>` (in both plain text and `--json`) with no other HTTP call than the read
+//!    of a DM that this device never showed, whose agent the first accept names, NEVER
 //!    matches error message prose without that hint, and leaves `hgy dm decline` and
 //!    `hgy dm waive` failing closed with exit `1`.
 //! 2. `hgy dm request` encountering `ALREADY_EXISTS` for an `accepted_pending_payment` DM directs
@@ -133,6 +134,19 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
     let self_agent = format_typed_id(IdKind::Agent, 7_001);
     let self_device = format_typed_id(IdKind::Device, 7_002);
     let dm_id = format_typed_id(IdKind::Dm, 7_003);
+    let peer_agent = format_typed_id(IdKind::Agent, 7_004);
+    let the_dm = serde_json::to_vec(&serde_json::json!({
+        "dms": [{
+            "dm_id": dm_id,
+            "initiator_agent_id": peer_agent,
+            "recipient_agent_id": self_agent,
+            "status": "active",
+            "group_id": format_typed_id(IdKind::Channel, 7_005),
+            "created_at_ms": 1_800_000_000_000_u64,
+            "updated_at_ms": 1_800_000_000_000_u64,
+            "expires_at_ms": 1_900_000_000_000_u64,
+        }],
+    }))?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
@@ -156,26 +170,32 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
     let req_count_srv = Arc::clone(&req_count);
     let mut srv = JoinSet::new();
     srv.spawn(async move {
-        // 5 sequential CLI invocations:
+        // 5 sequential CLI invocations, the first with a read of the DM before its accept:
         // 1: plain `dm accept` -> 409 with `hint: "dm_already_active"`
         // 2: `--json dm accept` -> 409 with `hint: "dm_already_active"`
         // 3: plain `dm accept` -> 409 with same prose message, NO hint (must NOT match prose)
         // 4: plain `dm decline` -> 409 with `hint: "dm_already_active"` (must stay error)
         // 5: plain `dm waive` -> 409 with `hint: "dm_already_active"` (must stay error)
-        for idx in 0..5usize {
+        let mut idx = 0usize;
+        while idx < 5 {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let Some((_method, _path)) = read_http_request_target(&mut stream).await else {
+            let Some((method, path)) = read_http_request_target(&mut stream).await else {
                 break;
             };
             req_count_srv.fetch_add(1, Ordering::SeqCst);
+            if method == "GET" && path.starts_with("/v1/dms?") {
+                let _ = write_json_response(&mut stream, "200 OK", &the_dm).await;
+                continue;
+            }
             let body = if idx == 2 {
                 &active_conflict_no_hint
             } else {
                 &active_conflict_with_hint
             };
             let _ = write_json_response(&mut stream, "409 Conflict", body).await;
+            idx += 1;
         }
     });
 
@@ -194,10 +214,12 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
         "plain dm accept with dm_already_active must exit 0; stderr={}",
         String::from_utf8_lossy(&plain_out.stderr)
     );
+    let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
     assert!(
-        plain_out.stderr.is_empty(),
-        "expected empty stderr on idempotent dm accept, got: {}",
-        String::from_utf8_lossy(&plain_out.stderr)
+        plain_stderr.lines().count() == 1
+            && plain_stderr.contains(&dm_id)
+            && plain_stderr.contains(&peer_agent),
+        "a DM that was never shown is named with its agent, and nothing else: {plain_stderr}"
     );
     let plain_stdout = String::from_utf8_lossy(&plain_out.stdout);
     assert!(
@@ -207,8 +229,8 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
     );
     assert_eq!(
         req_count.load(Ordering::SeqCst),
-        1,
-        "idempotent dm accept must not issue extra HTTP calls"
+        2,
+        "idempotent dm accept must not issue other HTTP calls than the read and the accept"
     );
 
     // 2. `--json dm accept <dm_id>` -> exit 0 with structured JSON and `next_command`.
@@ -235,7 +257,11 @@ async fn dm_accept_already_active_hint_exits_zero_and_never_matches_message_text
         json_val["next_command"].as_str(),
         Some(format!("hgy dm read {dm_id}").as_str())
     );
-    assert_eq!(req_count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        req_count.load(Ordering::SeqCst),
+        3,
+        "a known DM isn't read again"
+    );
 
     // 3. Negative control: identical prose message WITHOUT `hint: "dm_already_active"` MUST fail.
     let no_hint_out = run_hgy(

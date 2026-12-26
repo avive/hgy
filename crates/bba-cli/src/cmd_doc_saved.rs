@@ -806,7 +806,6 @@ pub(crate) async fn cmd_doc(
                         .sync_channel_commits_defer_unread(
                             &mut ctx,
                             &channel,
-                            None,
                             crate::mls_sync::DeferUnreadOptions::default(),
                         )
                         .await?;
@@ -1377,7 +1376,6 @@ pub(crate) async fn cmd_doc(
                         .sync_channel_commits_defer_unread(
                             &mut ctx,
                             &channel,
-                            None,
                             crate::mls_sync::DeferUnreadOptions::default(),
                         )
                         .await?;

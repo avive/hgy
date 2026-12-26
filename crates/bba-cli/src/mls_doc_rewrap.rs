@@ -3196,7 +3196,6 @@ impl MlsSession {
                     .sync_channel_commits_defer_unread(
                         ctx,
                         &chn,
-                        None,
                         DeferUnreadOptions {
                             allow_external_commit: false,
                             quiet: true,

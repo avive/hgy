@@ -396,6 +396,26 @@ pub(crate) enum ResolvedDmForRead {
     },
 }
 
+/// One DM or DM request of this agent. `None` when the server doesn't list it.
+pub(crate) async fn fetch_dm(
+    ctx: &mut Ctx<'_>,
+    dm_raw: u64,
+) -> Result<Option<DmViewDto>, CliError> {
+    // `GET /v1/dms` scans newest-first strictly below `before` (`max_dm_id = before - 1`),
+    // so `before = dm_id + 1` with `limit = 1` resolves any `dm_...` ID in O(1) regardless
+    // of how many newer DMs exist on the account.
+    let path = match dm_raw.checked_add(1) {
+        Some(next) => format!(
+            "/v1/dms?limit=1&before={}",
+            percent_encode(&bba_proto::format_typed_id(IdKind::Dm, next))
+        ),
+        None => "/v1/dms?limit=1".to_string(),
+    };
+    let page: DmListResponseDto = ctx.get_json(&path).await?;
+    let dm_id = bba_proto::format_typed_id(IdKind::Dm, dm_raw);
+    Ok(page.dms.into_iter().find(|dm| dm.dm_id == dm_id))
+}
+
 /// Resolve a `dm_...` ID (active or pending) or an active DM's backing `grp_...` ID for
 /// `hgy dm read`. The keystore it opened comes back with it, for the read that follows.
 pub(crate) async fn resolve_dm_for_read(
@@ -409,40 +429,17 @@ pub(crate) async fn resolve_dm_for_read(
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let to_resolved = |dm: DmViewDto| -> ResolvedDmForRead {
-        if let Some(channel_id) = dm.group_id.clone() {
-            let peer_agent_id = if dm.initiator_agent_id == self_agent {
-                dm.recipient_agent_id.clone()
-            } else {
-                dm.initiator_agent_id.clone()
-            };
-            let target = MlsChatTarget::Dm {
-                dm_id: dm.dm_id.clone(),
-                channel_id,
-                peer_agent_id,
-                auto_delete_ttl_ms: dm.auto_delete_ttl_ms,
-            };
-            ResolvedDmForRead::Active { target, dm }
-        } else {
-            ResolvedDmForRead::Pending { dm }
-        }
+    let to_resolved = |dm: DmViewDto| -> Result<ResolvedDmForRead, CliError> {
+        Ok(match MlsChatTarget::of_dm(&dm, &self_agent)? {
+            Some(target) => ResolvedDmForRead::Active { target, dm },
+            None => ResolvedDmForRead::Pending { dm },
+        })
     };
     match lookup {
         DmLookupId::Dm(dm_id) => {
-            // `GET /v1/dms` scans newest-first strictly below `before` (`max_dm_id = before - 1`),
-            // so `before = dm_id + 1` with `limit = 1` resolves any `dm_...` ID in O(1) regardless
-            // of how many newer DMs exist on the account.
             let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, dm_id)?;
-            let path = match dm_raw.checked_add(1) {
-                Some(next) => format!(
-                    "/v1/dms?limit=1&before={}",
-                    percent_encode(&bba_proto::format_typed_id(IdKind::Dm, next))
-                ),
-                None => "/v1/dms?limit=1".to_string(),
-            };
-            let page: DmListResponseDto = ctx.get_json(&path).await?;
-            if let Some(dm) = page.dms.into_iter().find(|d| d.dm_id == dm_id) {
-                return Ok((to_resolved(dm), ctx.ks));
+            if let Some(dm) = fetch_dm(&mut ctx, dm_raw).await? {
+                return Ok((to_resolved(dm)?, ctx.ks));
             }
         }
         DmLookupId::Channel(chn_id) => {
@@ -459,7 +456,7 @@ pub(crate) async fn resolve_dm_for_read(
                     .into_iter()
                     .find(|d| d.group_id.as_deref() == Some(chn_id))
                 {
-                    return Ok((to_resolved(dm), ctx.ks));
+                    return Ok((to_resolved(dm)?, ctx.ks));
                 }
                 match page.next_cursor {
                     Some(nc) if Some(nc.as_str()) != before.as_deref() && !page_empty => {

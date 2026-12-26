@@ -12,6 +12,7 @@ use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::key_check::judge::{LeafVerdict, OwnDevice};
 use crate::key_check::memory;
+use crate::key_check::places::{DmPlace, dms_by_group};
 use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
 use crate::mls_keep_unread::UnreadOnLeave;
@@ -646,7 +647,8 @@ pub(crate) struct WelcomeSyncResult {
     pub adopted: usize,
     /// Channels whose matching pending Welcome(s) encountered a transient or retained retryable
     /// verification error (such as `503`/`429`/`5xx` on historical `GroupInfo` or a retained
-    /// `<3`-attempt `403`/`409`/`400`) and remain pending on the server. Callers MUST NOT fall
+    /// `<3`-attempt `403`/`409`/`400`) and remain pending on the server, and DMs whose Welcome led
+    /// into a group with a third agent (`KEY_CHECK_FAILED`, acknowledged). Callers MUST NOT fall
     /// through to External Commit for any channel in this map.
     pub paused_channels: HashMap<String, CliError>,
     /// Channels whose pending Welcome caused Welcome sync to stop early (transport, non-JSON,
@@ -678,6 +680,8 @@ pub(crate) struct MlsSession {
     /// The content of a new file of remembered keys. It waits for `mls-state.enc`, which holds the
     /// key of that file.
     pub(crate) new_remembered_keys: Option<RememberedKeysFileV1>,
+    /// The DMs that this device remembers, by the ID of their group.
+    pub(crate) dms_by_group: HashMap<u64, DmPlace>,
     /// The signing key of each device, also of one that this device doesn't accept.
     pub(crate) device_keys: HashMap<(u64, u64), Vec<u8>>,
     /// What this device makes of each device.
@@ -1225,6 +1229,7 @@ impl MlsSession {
         let mut device_keys = memory::usable_cached_keys(&remembered, &state.cached_device_keys);
         let mut leaf_verdicts = memory::remembered_verdicts(&remembered);
         Self::insert_own_key(own, self_pk, &mut device_keys, &mut leaf_verdicts);
+        let dms_by_group = dms_by_group(&remembered);
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
@@ -1241,6 +1246,7 @@ impl MlsSession {
             self_device_raw,
             remembered_keys,
             new_remembered_keys: (!existed).then_some(remembered),
+            dms_by_group,
             device_keys,
             leaf_verdicts,
             answered_devices: HashSet::new(),
@@ -3898,6 +3904,8 @@ impl MlsSession {
         )
         .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
         self.ensure_group_id_not_bound_to_other_channel(channel_id, &inspected.group_id)?;
+        let agents = inspected.member_devices.iter().map(|(agent, _)| *agent);
+        self.check_dm_agents(channel_id, agents)?;
         if inspected
             .member_devices
             .iter()
@@ -4073,9 +4081,11 @@ impl MlsSession {
                     .await
                 {
                     Ok(res) => res,
+                    // `KEY_CHECK_FAILED`: a third agent in a DM. The other Welcomes go on.
                     Err(err)
                         if (err.body.code == ErrorCode::NotFound && err.parsed_from_api_error)
                             || err.body.code == ErrorCode::InvalidSignature
+                            || err.body.code == ErrorCode::KeyCheckFailed
                             || (err.body.code == ErrorCode::Conflict
                                 && err.body.hint.as_deref()
                                     == Some(MLS_GROUP_ID_COLLISION_HINT)) =>
@@ -4091,6 +4101,9 @@ impl MlsSession {
                             let _ = self.save(ctx.passphrase);
                         }
                         let _ = self.discard_welcome(ctx, &w.welcome_id).await;
+                        if err.body.code == ErrorCode::KeyCheckFailed {
+                            paused_channels.entry(w.group_id.clone()).or_insert(err);
+                        }
                         continue;
                     }
                     Err(err)
@@ -4637,7 +4650,6 @@ impl MlsSession {
         channel_raw: u64,
         group: &MlsGroup,
         commit: &MlsCommitViewDto,
-        dm_peer: Option<u64>,
     ) -> Result<PreparedCommit, CliError> {
         let bytes = b64_decode(&commit.commit_ciphertext_b64).map_err(|_| {
             CliError::local(ErrorCode::InvalidSignature, "invalid commit_ciphertext_b64")
@@ -4647,6 +4659,9 @@ impl MlsSession {
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
         let committer_device_id = parse_typed_id(IdKind::Device, &commit.committer_device_id)
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
+        // Before anything else, because a commit that is refused for another reason makes this
+        // device rejoin, and the server would then give it the group that this commit made.
+        self.check_dm_agents(channel_id, [committer_agent_id])?;
         let Some(committer_pk) = self
             .committer_pubkey(ctx, channel_id, (committer_agent_id, committer_device_id))
             .await?
@@ -4663,10 +4678,11 @@ impl MlsSession {
             removed_agents: allowed_remove_agents,
             removed_device,
         } = Self::verify_commit_outer_signature(&committer_pk, channel_raw, commit, &bytes)?;
-        if let Some(peer) = dm_peer
+        self.check_dm_agents(channel_id, allowed_add_agents.iter().copied())?;
+        if let Some(dm) = self.dm_of(channel_id)
             && allowed_add_agents.is_empty()
         {
-            allowed_add_agents.push(peer);
+            allowed_add_agents.push(dm.peer);
         }
         let fetched_keys = self
             .resolve_commit_referenced_device_keys(
@@ -4829,7 +4845,6 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
         options: DeferUnreadOptions,
     ) -> Result<CatchUpOutcome, CliError> {
         let DeferUnreadOptions {
@@ -4838,6 +4853,7 @@ impl MlsSession {
             quiet,
         } = options;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+        let is_dm = self.dm_of(channel_id).is_some();
         let mut merged = 0usize;
         let mut cur_reconcile_mode = pending_commit;
 
@@ -4882,7 +4898,7 @@ impl MlsSession {
                         local_epoch: local_ep,
                     },
                     allow_external_commit,
-                    OutgoingDocs::to_capture(dm_peer_agent_raw, None, None),
+                    OutgoingDocs::to_capture(is_dm, None, None),
                 )
                 .await?;
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
@@ -4903,14 +4919,14 @@ impl MlsSession {
                         local_epoch: local_ep,
                     },
                     allow_external_commit,
-                    OutgoingDocs::to_capture(dm_peer_agent_raw, None, None),
+                    OutgoingDocs::to_capture(is_dm, None, None),
                 )
                 .await?;
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
 
             let commit = self
-                .prepare_commit(ctx, channel_id, chn_raw, &group, &c, dm_peer_agent_raw)
+                .prepare_commit(ctx, channel_id, chn_raw, &group, &c)
                 .await?;
 
             // Verify the next contiguous commit on a non-mutating single-group staging clone so live
@@ -4948,7 +4964,7 @@ impl MlsSession {
                         why: e.to_string(),
                     },
                     allow_external_commit,
-                    OutgoingDocs::to_capture(dm_peer_agent_raw, None, None),
+                    OutgoingDocs::to_capture(is_dm, None, None),
                 )
                 .await?;
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
@@ -4972,7 +4988,6 @@ impl MlsSession {
                     .catch_up_commits_with_epoch_hook(
                         ctx,
                         channel_id,
-                        dm_peer_agent_raw,
                         Some(1),
                         CatchUpOptions {
                             allow_external_commit,
@@ -4992,7 +5007,6 @@ impl MlsSession {
                 let dm_id = self.resolve_dm_id_for_channel(ctx, channel_id).await;
                 let read_hint = match dm_id {
                     Some(ref dm) => format!("hgy dm read {dm}"),
-                    None if dm_peer_agent_raw.is_some() => "hgy dm read <dm_id>".to_string(),
                     None => format!("hgy group read {channel_id}"),
                 };
                 crate::cli_eprintln!(
@@ -5021,7 +5035,6 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
         options: CatchUpOptions<'_>,
     ) -> Result<CatchUpOutcome, CliError> {
         let unread = options.unread;
@@ -5035,23 +5048,10 @@ impl MlsSession {
                 // guaranteed to have zero prior-epoch messages to drain. Multi-epoch jumps from
                 // epoch 0 (e.g. `0 -> 2`, where a peer joined at epoch 1 and wrote messages before
                 // a second commit advanced to epoch 2) MUST still warn.
-                let other_member_present = match dm_peer_agent_raw {
-                    Some(peer_raw) => {
-                        Self::group_has_agent_leaf(&g, peer_raw) || g.members().count() > 1
-                    }
-                    None => g.members().count() > 1,
-                };
-                (ep, other_member_present)
+                (ep, g.members().count() > 1)
             });
         let outcome = self
-            .catch_up_commits_with_epoch_hook(
-                ctx,
-                channel_id,
-                dm_peer_agent_raw,
-                None,
-                options,
-                |_, _| {},
-            )
+            .catch_up_commits_with_epoch_hook(ctx, channel_id, None, options, |_, _| {})
             .await?;
         if unread == UnreadOnLeave::GiveUp
             && let Some((prev_epoch, other_member_present)) = pre_advance
@@ -5063,11 +5063,9 @@ impl MlsSession {
             && new_epoch > prev_epoch
             && !(prev_epoch == 0 && new_epoch == 1 && !other_member_present)
         {
-            let (display_target, read_hint) = if dm_peer_agent_raw.is_some() {
-                match self.resolve_dm_id_for_channel(ctx, channel_id).await {
-                    Some(dm_id) => (dm_id.clone(), format!("hgy dm read {dm_id}")),
-                    None => (channel_id.to_string(), "hgy dm read <dm_id>".to_string()),
-                }
+            let (display_target, read_hint) = if let Some(dm) = self.dm_of(channel_id) {
+                let dm_id = format_typed_id(IdKind::Dm, dm.dm_id);
+                (dm_id.clone(), format!("hgy dm read {dm_id}"))
             } else {
                 (
                     channel_id.to_string(),
@@ -5089,7 +5087,6 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        dm_peer_agent_raw: Option<u64>,
         max_target_epoch: Option<u64>,
         options: CatchUpOptions<'_>,
         mut on_epoch_ready: F,
@@ -5129,6 +5126,7 @@ impl MlsSession {
             on_epoch_ready(self, &mut group);
         }
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
+        let is_dm = self.dm_of(channel_id).is_some();
         let mut merged = usize::from(reconciled);
         if !group.is_active() {
             let mut rejoined = self
@@ -5165,7 +5163,7 @@ impl MlsSession {
                             local_epoch: cur_epoch,
                         },
                         allow_external_commit,
-                        OutgoingDocs::to_capture(dm_peer_agent_raw, Some(active_breaker), None),
+                        OutgoingDocs::to_capture(is_dm, Some(active_breaker), None),
                     )
                     .await?;
                 on_epoch_ready(self, &mut rejoined);
@@ -5214,7 +5212,7 @@ impl MlsSession {
                             },
                             allow_external_commit,
                             OutgoingDocs::to_capture(
-                                dm_peer_agent_raw,
+                                is_dm,
                                 Some(active_breaker),
                                 Some(&mut page_docs_cache),
                             ),
@@ -5224,7 +5222,7 @@ impl MlsSession {
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
                 let commit = self
-                    .prepare_commit(ctx, channel_id, chn_raw, &group, &c, dm_peer_agent_raw)
+                    .prepare_commit(ctx, channel_id, chn_raw, &group, &c)
                     .await?;
                 // Capture ALL live current-epoch Living Doc heads & policies (including newly
                 // created docs and edits over already-cached versions) strictly BEFORE retiring
@@ -5232,7 +5230,7 @@ impl MlsSession {
                 // `remove-member` or `sync-mls` runs never lose unread edits across intervening
                 // peer commits. Retryable list/GET/key-lookup/save errors propagate before merging
                 // so outgoing epoch keys are never retired prematurely.
-                let staged_doc_marks = if dm_peer_agent_raw.is_none() {
+                let staged_doc_marks = if !is_dm {
                     self.capture_live_doc_heads_at_current_epoch(
                         ctx,
                         channel_id,
@@ -5487,10 +5485,6 @@ impl MlsSession {
     ) -> Result<(MlsGroup, SyncMlsReport), CliError> {
         let canon = Self::canonical_channel_key(channel_id);
         let channel_id = canon.as_str();
-        let dm_peer_raw = match dm_peer_agent_id {
-            Some(s) => Some(parse_typed_id(IdKind::Agent, s)?),
-            None => None,
-        };
         let uploaded_key_packages = self
             .ensure_key_packages_uploaded(ctx, false)
             .await
@@ -5514,7 +5508,6 @@ impl MlsSession {
                 .finish_joined_channel_catch_up(
                     ctx,
                     channel_id,
-                    dm_peer_raw,
                     catch_up_mode,
                     allow_ext_for_catchup,
                     breaker,
@@ -5582,7 +5575,6 @@ impl MlsSession {
                         self.finish_joined_channel_catch_up(
                             ctx,
                             channel_id,
-                            dm_peer_raw,
                             catch_up_mode,
                             welcome_allow_ext,
                             breaker,
@@ -5642,7 +5634,6 @@ impl MlsSession {
                             self.finish_joined_channel_catch_up(
                                 ctx,
                                 channel_id,
-                                dm_peer_raw,
                                 catch_up_mode,
                                 post_conflict_allow_ext,
                                 breaker,
@@ -5671,7 +5662,6 @@ impl MlsSession {
                                     self.finish_joined_channel_catch_up(
                                         ctx,
                                         channel_id,
-                                        dm_peer_raw,
                                         catch_up_mode,
                                         welcome_allow_ext,
                                         breaker,
@@ -5727,7 +5717,6 @@ impl MlsSession {
         &'a mut self,
         ctx: &'a mut Ctx<'c>,
         channel_id: &'a str,
-        dm_peer_raw: Option<u64>,
         catch_up_mode: CommitCatchUpMode,
         allow_ext_for_catchup: bool,
         breaker: Option<&'a mut crate::mls_doc_rewrap::HookPassBreaker>,
@@ -5738,7 +5727,6 @@ impl MlsSession {
         Box::pin(self.finish_joined_channel_catch_up_inner(
             ctx,
             channel_id,
-            dm_peer_raw,
             catch_up_mode,
             allow_ext_for_catchup,
             breaker,
@@ -5756,7 +5744,6 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        dm_peer_raw: Option<u64>,
         catch_up_mode: CommitCatchUpMode,
         allow_ext_for_catchup: bool,
         breaker: Option<&mut crate::mls_doc_rewrap::HookPassBreaker>,
@@ -5771,7 +5758,6 @@ impl MlsSession {
                     .sync_channel_commits_defer_unread(
                         ctx,
                         channel_id,
-                        dm_peer_raw,
                         DeferUnreadOptions {
                             allow_external_commit: allow_ext_for_catchup,
                             ..DeferUnreadOptions::default()
@@ -5794,7 +5780,6 @@ impl MlsSession {
                     .catch_up_commits(
                         ctx,
                         channel_id,
-                        dm_peer_raw,
                         CatchUpOptions {
                             allow_external_commit: allow_ext_for_catchup,
                             unread,

@@ -75,6 +75,7 @@ mod cmd_webhook;
 mod commands;
 mod ctx;
 mod device_certificate;
+mod dm_places;
 mod docs_cmd;
 mod dry_run;
 pub mod group_announcements;

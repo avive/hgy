@@ -146,7 +146,6 @@ impl MlsSession {
                         .sync_channel_commits_defer_unread(
                             ctx,
                             channel_id,
-                            None,
                             DeferUnreadOptions {
                                 allow_external_commit: false,
                                 ..DeferUnreadOptions::default()

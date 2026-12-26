@@ -93,14 +93,7 @@ impl WatchRun<'_> {
                 ..CatchUpOptions::default()
             };
             session
-                .catch_up_commits_with_epoch_hook(
-                    ctx,
-                    group_id,
-                    None,
-                    Some(epoch),
-                    options,
-                    |_, _| {},
-                )
+                .catch_up_commits_with_epoch_hook(ctx, group_id, Some(epoch), options, |_, _| {})
                 .await
                 .map(|_| ())
         });

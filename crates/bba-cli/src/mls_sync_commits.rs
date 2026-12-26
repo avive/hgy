@@ -1263,7 +1263,7 @@ impl MlsSession {
                         return Err(err);
                     }
                     let _ = self
-                        .catch_up_commits(ctx, channel_id, None, CatchUpOptions::default())
+                        .catch_up_commits(ctx, channel_id, CatchUpOptions::default())
                         .await?;
                     *group = self.load_channel_group(channel_id)?.ok_or_else(|| {
                         CliError::local(ErrorCode::InternalError, "missing group after catch-up")
@@ -2047,7 +2047,6 @@ impl MlsSession {
                 .catch_up_commits(
                     ctx,
                     channel_id,
-                    None,
                     CatchUpOptions {
                         breaker: Some(hook_breaker),
                         ..CatchUpOptions::default()
@@ -2333,7 +2332,6 @@ impl MlsSession {
                         .catch_up_commits(
                             ctx,
                             channel_id,
-                            None,
                             CatchUpOptions {
                                 breaker: Some(hook_breaker),
                                 ..CatchUpOptions::default()

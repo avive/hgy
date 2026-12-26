@@ -409,6 +409,7 @@ pub(crate) async fn cmd_dm_schedule(
     }
 
     let target = resolve_active_dm_target(opts, &dm_id).await?;
+    session.use_dm_target(pass, &target).await?;
     let MlsChatTarget::Dm {
         channel_id,
         peer_agent_id,
@@ -651,12 +652,7 @@ pub(crate) async fn cmd_dm_schedule(
                     && attempt < MAX_MLS_CONFLICT_RETRIES =>
             {
                 if let Err(catch_err) = session
-                    .catch_up_commits(
-                        &mut ctx,
-                        &channel_id,
-                        Some(peer_raw),
-                        CatchUpOptions::default(),
-                    )
+                    .catch_up_commits(&mut ctx, &channel_id, CatchUpOptions::default())
                     .await
                 {
                     // hg stored nothing: the next try seals the message again, for the epoch the

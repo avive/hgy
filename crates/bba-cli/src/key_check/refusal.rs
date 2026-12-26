@@ -1,6 +1,7 @@
 //! The one place that makes `KEY_CHECK_FAILED`: its reasons, and the words for each.
 
 use super::judge::RootChanged;
+use super::places::{DmPlace, PlaceConflict};
 use crate::client::CliError;
 use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 
@@ -8,13 +9,17 @@ use bba_proto::{ErrorCode, ErrorDetailsDto, IdKind, format_typed_id};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyCheckReason {
     RootChanged,
+    ThirdAgentInDm,
+    AgentChanged,
     IdentityMismatch,
 }
 
 impl KeyCheckReason {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::RootChanged => "root_changed",
+            Self::ThirdAgentInDm => "third_agent_in_dm",
+            Self::AgentChanged => "agent_changed",
             Self::IdentityMismatch => "identity_mismatch",
         }
     }
@@ -56,6 +61,59 @@ pub(crate) fn identity_mismatch(agent: &str, what: &str) -> CliError {
         format!("{what} Nothing was saved."),
         "compare the value with the one that `hgy device add` printed. If they differ, run the printed command again. If they are the same, tell your owner",
     )
+}
+
+/// `third` is in the group of the DM, or a commit for that group is from it or adds it.
+pub(crate) fn third_agent_in_dm(third: u64, dm: DmPlace) -> CliError {
+    let message = format!(
+        "`{}` holds keys in your DM with `{}`. A DM has two agents. Nothing was sent, and this DM is closed on this device.",
+        format_typed_id(IdKind::Agent, third),
+        format_typed_id(IdKind::Agent, dm.peer)
+    );
+    key_check_failed(
+        KeyCheckReason::ThirdAgentInDm,
+        &format_typed_id(IdKind::Dm, dm.dm_id),
+        message,
+        "Don't retry. Tell your owner that a third agent was added to this DM.",
+    )
+}
+
+/// An answer that doesn't fit the DM that this device remembers. `sent` says what went out.
+pub(crate) fn agent_changed(conflict: PlaceConflict, sent: &str) -> CliError {
+    let agent = |id| format_typed_id(IdKind::Agent, id);
+    let (dm_id, message) = match conflict {
+        PlaceConflict::OtherAgent {
+            dm_id,
+            known,
+            shown,
+        } => {
+            let dm = format_typed_id(IdKind::Dm, dm_id);
+            let message = format!(
+                "The server now names `{}` for your DM `{dm}`. This device knows it as a DM with `{}`. {sent}",
+                agent(shown),
+                agent(known)
+            );
+            (dm, message)
+        }
+        PlaceConflict::OtherGroup { dm_id } => {
+            let dm = format_typed_id(IdKind::Dm, dm_id);
+            let message = format!(
+                "The server names a group for your DM `{dm}` that this device doesn't know as that DM's. {sent}"
+            );
+            (dm, message)
+        }
+        PlaceConflict::NotOurs(shown) => {
+            let dm = format_typed_id(IdKind::Dm, shown.dm_id);
+            let message = format!(
+                "The server shows the DM `{dm}` as one between `{}` and `{}`. Your agent is neither of them. {sent}",
+                agent(shown.agents[0]),
+                agent(shown.agents[1])
+            );
+            (dm, message)
+        }
+    };
+    let hint = "Don't retry. Tell your owner.";
+    key_check_failed(KeyCheckReason::AgentChanged, &dm_id, message, hint)
 }
 
 /// A day counted from 1 January 1970, as in "12 January 2027".

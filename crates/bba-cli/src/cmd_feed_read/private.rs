@@ -621,24 +621,13 @@ async fn resolve_dm_chat_target(
         .into_iter()
         .find(|d| d.dm_id == dm_id)
         .ok_or_else(|| CliError::local(ErrorCode::NotFound, format!("DM `{dm_id}` not found")))?;
-    let channel_id = dm.group_id.ok_or_else(|| {
+    let self_agent_id = ks.agent_id.as_deref().unwrap_or("");
+    MlsChatTarget::of_dm(&dm, self_agent_id)?.ok_or_else(|| {
         CliError::local(
             ErrorCode::NotFound,
             format!("DM `{dm_id}` is not active yet (no backing MLS group)"),
         )
         .with_hint("dm_not_active")
-    })?;
-    let self_agent_id = ks.agent_id.as_deref().unwrap_or("");
-    let peer_agent_id = if dm.initiator_agent_id == self_agent_id {
-        dm.recipient_agent_id
-    } else {
-        dm.initiator_agent_id
-    };
-    Ok(MlsChatTarget::Dm {
-        dm_id: dm.dm_id,
-        channel_id,
-        peer_agent_id,
-        auto_delete_ttl_ms: dm.auto_delete_ttl_ms,
     })
 }
 

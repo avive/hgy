@@ -86,8 +86,8 @@ pub use io::{
 };
 pub use remembered_keys::{
     DeviceState, KeyHash, LeftOutReason, MAX_REMEMBERED_KEYS_FILE_BYTES, OwnCertificate, OwnKeys,
-    REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedKeysFileV1,
-    RememberedKeysLock, RememberedKeysStore, StoredKeys,
+    REMEMBERED_KEYS_FILE_NAME, RememberedAgent, RememberedDevice, RememberedDm,
+    RememberedKeysFileV1, RememberedKeysLock, RememberedKeysStore, RememberedStream, StoredKeys,
 };
 pub use types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BUNDLE_COMPRESSION_RAW, BUNDLE_FORMAT_VERSION_V1,

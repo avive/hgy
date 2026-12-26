@@ -168,11 +168,11 @@ impl<'a> OutgoingDocs<'a> {
     /// Capture the documents of a group. A DM has none, and asking hg for them is a request whose
     /// failure would stop the rejoin.
     pub(crate) fn to_capture(
-        dm_peer: Option<u64>,
+        is_dm: bool,
         breaker: Option<&'a mut HookPassBreaker>,
         page_cache: Option<&'a mut Option<DocsListPageCache>>,
     ) -> Self {
-        if dm_peer.is_some() {
+        if is_dm {
             return Self::None;
         }
         Self::Capture {
@@ -229,6 +229,10 @@ impl MlsSession {
                 .replace_group_by_external_commit(ctx, channel_id, &marks, ExternalJoin::default())
                 .await?;
             joined.map_err(|err| {
+                // The words, the reason and the hint of a refused key check stay as they are.
+                if err.body.code == ErrorCode::KeyCheckFailed {
+                    return err;
+                }
                 if matches!(reason, ResyncReason::LeafRemoved { .. })
                     && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::NotFound)
                     && self.state.clear_channel_pending_doc_rewraps(channel_id)

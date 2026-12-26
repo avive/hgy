@@ -104,6 +104,10 @@ pub struct RememberedKeysFileV1 {
     pub own: OwnKeys,
     /// Other agents, and this device's own agent for its other devices, by agent ID.
     pub agents: BTreeMap<u64, RememberedAgent>,
+    /// The DMs of this device's agent, by DM ID.
+    pub dms: BTreeMap<u64, RememberedDm>,
+    /// Followers-only streams, by the ID of their group.
+    pub streams: BTreeMap<u64, RememberedStream>,
 }
 
 /// The keys of this device's own agent.
@@ -202,6 +206,24 @@ impl LeftOutReason {
     }
 }
 
+/// A DM. Its agent and its group never change, see [`crate::key_check::places`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedDm {
+    /// The other agent.
+    pub agent_id: u64,
+    /// `None` until an answer has named the group: a request that nobody accepted has none.
+    pub group_id: Option<u64>,
+    pub seen_day: u32,
+}
+
+/// A followers-only stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RememberedStream {
+    /// The agent whose posts it holds.
+    pub agent_id: u64,
+    pub seen_day: u32,
+}
+
 /// What is on disk.
 #[derive(Debug)]
 pub enum StoredKeys {
@@ -263,6 +285,8 @@ pub(super) fn carry_over(
             certificate: None,
         },
         agents: file.agents,
+        dms: file.dms,
+        streams: file.streams,
         ..new.empty_file()
     };
     new.write(&carried, &lock)
@@ -301,6 +325,8 @@ impl RememberedKeysStore {
             trusted_origin: self.trusted_origin.clone(),
             own: OwnKeys::default(),
             agents: BTreeMap::new(),
+            dms: BTreeMap::new(),
+            streams: BTreeMap::new(),
         }
     }
 

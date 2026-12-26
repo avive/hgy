@@ -788,6 +788,7 @@ async fn execute_mls_payload_send_inner(
         if let Some(dm_id) = target.dm_id() {
             session.register_dm_channel_mapping(channel_id, dm_id);
         }
+        session.use_dm_target(pass, target).await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let dm_peer_raw = match target.dm_peer() {
             Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
@@ -1321,7 +1322,7 @@ async fn execute_mls_payload_send_inner(
                     resv.note_attempt_error(&err);
                 }
                 let catch_up_res = session
-                    .catch_up_commits(&mut ctx, channel_id, dm_peer_raw, CatchUpOptions::default())
+                    .catch_up_commits(&mut ctx, channel_id, CatchUpOptions::default())
                     .await;
                 if let Err(catch_err) = catch_up_res {
                     if let Some(ref mut resv) = pre_pay_resv {
@@ -2918,6 +2919,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     if let Some(dm_id) = target.dm_id() {
         session.register_dm_channel_mapping(channel_id, dm_id);
     }
+    session.use_dm_target(pass, target).await?;
     let dm_peer_raw = match target.dm_peer() {
         Some(p) => Some(parse_typed_id(IdKind::Agent, p)?),
         None => None,
@@ -4578,7 +4580,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
             .catch_up_commits_with_epoch_hook(
                 &mut ctx,
                 channel_id,
-                dm_peer_raw,
                 cap,
                 CatchUpOptions {
                     unread: UnreadOnLeave::Read,

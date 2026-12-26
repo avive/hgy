@@ -1089,7 +1089,6 @@ pub(crate) async fn cmd_channel_sync_mls(
                     .catch_up_commits(
                         &mut ctx,
                         &chn,
-                        None,
                         CatchUpOptions {
                             allow_external_commit,
                             pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
@@ -1107,7 +1106,6 @@ pub(crate) async fn cmd_channel_sync_mls(
                     .sync_channel_commits_defer_unread(
                         &mut ctx,
                         &chn,
-                        None,
                         DeferUnreadOptions {
                             allow_external_commit,
                             pending_commit: PendingCommitReconcileMode::ReplayIfUndecided,
@@ -1286,7 +1284,8 @@ pub(crate) async fn cmd_channel_sync_mls(
             }
         }
         for (chn, err) in paused_welcome_channels {
-            if err.body.hint.as_deref() == Some("bundle_missing_key_package_for_welcome")
+            if (err.body.hint.as_deref() == Some("bundle_missing_key_package_for_welcome")
+                || err.body.code == ErrorCode::KeyCheckFailed)
                 && !failed_groups.iter().any(|f| f.group_id == chn)
             {
                 failed_groups.push(SyncChannelFailure {

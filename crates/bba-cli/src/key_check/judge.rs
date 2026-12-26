@@ -553,13 +553,14 @@ fn limit_devices(agent: &mut RememberedAgent) {
 }
 
 /// Forget agents above the limit, the longest unseen first. A forgotten agent is a first contact
-/// again.
+/// again. The agent of a DM or a stream is never forgotten.
 fn limit_agents(memory: &mut RememberedKeysFileV1, own: OwnDevice, just_judged: u64) {
     while memory.agents.len() > MAX_REMEMBERED_AGENTS {
         let longest_unseen = memory
             .agents
             .iter()
             .filter(|(id, _)| **id != own.agent_id && **id != just_judged)
+            .filter(|(id, _)| !super::places::keeps(memory, **id))
             .min_by_key(|(id, agent)| (agent.seen_day, **id))
             .map(|(id, _)| *id);
         let Some(longest_unseen) = longest_unseen else {

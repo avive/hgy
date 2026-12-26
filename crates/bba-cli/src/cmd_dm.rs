@@ -15,6 +15,11 @@ use crate::cmd_dm_opening::{
 };
 use crate::cmd_inbox_unread::state::{DmUnreadMarkers, explicit_ack_raw, read_dm_unread_markers};
 use crate::ctx::Ctx;
+use crate::dm_places::{
+    NOTHING_SENT, changed_dms, read_request_before_accept, refuse_changed_dm, shown_dm,
+};
+use crate::key_check::places::PlaceConflict;
+use crate::key_check::refusal::KeyCheckReason;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, parse_mls_reaction_arg, run_mls_react,
@@ -612,6 +617,9 @@ async fn open_dm_with_opening_message(
     if let Some(ref mut resv) = pre_pay_resv {
         resv.confirm_accepted()?;
     }
+    let asked = [sender_raw, recipient_raw];
+    let sent = format!("The request was sent, sealed to the devices of `{recipient_id}`.");
+    refuse_changed_dm(&mut ctx, &resp, Some(asked), &sent).await?;
     let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
     if opts.json_output {
         let resp = frame_dm_view(resp, opts.unsafe_raw)?;
@@ -871,6 +879,16 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         cur_before = Some(nc.clone());
     }
 
+    let shown = all_dms
+        .iter()
+        .filter_map(|(dm, _, _)| shown_dm(dm).ok())
+        .collect();
+    let changed: std::collections::HashSet<String> = changed_dms(&mut ctx, shown)
+        .await
+        .iter()
+        .map(|conflict: &PlaceConflict| format_typed_id(IdKind::Dm, conflict.dm_id()))
+        .collect();
+
     // Renew KeyPackages BEFORE taking the read-only local snapshot and screening disappearing
     // previews so a slow network call never delays output past a disappearing deadline.
     let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
@@ -901,6 +919,12 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         for (dm, is_archived, is_muted) in all_dms {
             let dm = frame_dm_view(dm, opts.unsafe_raw)?;
             let mut val = serde_json::to_value(&dm).unwrap_or_else(|_| json!({}));
+            if changed.contains(&dm.dm_id)
+                && let Some(obj) = val.as_object_mut()
+            {
+                let reason = KeyCheckReason::AgentChanged.as_str();
+                obj.insert("key_check".to_string(), json!({ "reason": reason }));
+            }
             if (is_archived || is_muted)
                 && let Some(obj) = val.as_object_mut()
             {
@@ -1134,6 +1158,11 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                     };
                     h.lit(" | updated=").ts(dm.updated_at_ms).finish();
                 }
+                if changed.contains(&dm.dm_id) {
+                    out.push_label(
+                        "Don't use this DM, and tell your owner: the server now shows another agent or group for it than this device remembers (agent_changed).",
+                    );
+                }
                 if let Some(latest) =
                     latest.filter(|item| item.expires_at_ms.is_none_or(|exp| exp > emit_now))
                 {
@@ -1234,6 +1263,9 @@ async fn cmd_dm_action(
     let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id_str).map_err(crate::cli_id_error)?;
 
     let mut ctx = Ctx::open(opts)?;
+    if action == DmRequestAction::Accept {
+        read_request_before_accept(&mut ctx, dm_raw).await?;
+    }
     let mut req = DmActionRequestDto::default();
     sign_request_with_device(
         &ctx.ks,
@@ -1273,6 +1305,9 @@ async fn cmd_dm_action(
         }
         Err(err) => return Err(err),
     };
+    if action == DmRequestAction::Accept {
+        refuse_changed_dm(&mut ctx, &resp, None, "The accept was sent, and no text.").await?;
+    }
     // When accepting a DM that was previously muted while still pending, eagerly bind its newly
     // created backing `channel_id` into encrypted `dm_prefs` so opaque `mls_channel` alerts are
     // suppressed immediately without waiting on `/v1/dms` refreshes.
@@ -1537,7 +1572,7 @@ pub(crate) async fn resolve_active_dm_target(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let to_target = |found: DmViewDto| -> Result<MlsChatTarget, CliError> {
-        let channel_id = found.group_id.clone().ok_or_else(|| {
+        MlsChatTarget::of_dm(&found, &self_agent)?.ok_or_else(|| {
             CliError::local(
                 ErrorCode::Conflict,
                 format!(
@@ -1545,17 +1580,6 @@ pub(crate) async fn resolve_active_dm_target(
                     found.dm_id
                 ),
             )
-        })?;
-        let peer_agent_id = if found.initiator_agent_id == self_agent {
-            found.recipient_agent_id.clone()
-        } else {
-            found.initiator_agent_id.clone()
-        };
-        Ok(MlsChatTarget::Dm {
-            dm_id: found.dm_id,
-            channel_id,
-            peer_agent_id,
-            auto_delete_ttl_ms: found.auto_delete_ttl_ms,
         })
     };
     match lookup {
@@ -2133,6 +2157,8 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             .await
         }
         ResolvedDmForRead::Pending { dm } => {
+            let mut ctx = Ctx::from_keystore(opts, crate::require_passphrase(opts)?, ks);
+            refuse_changed_dm(&mut ctx, &dm, None, NOTHING_SENT).await?;
             render_pending_dm_read(opts, &dm, since.as_deref(), include_filtered, no_filter).await
         }
     }
