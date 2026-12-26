@@ -10727,7 +10727,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["social", "stream", "evict-pending"],
-        "Remove the devices of everyone who may no longer read your followers-only stream: former followers, and subscribers whose pass has run out. A subscriber can pay to come back.",
+        "Remove the devices of former followers, and of subscribers whose pass has run out, from your followers-only stream. A subscriber can pay to come back.",
         AccountNeed::Session,
         &[],
         &[],
