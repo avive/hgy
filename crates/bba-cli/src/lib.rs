@@ -75,6 +75,7 @@ mod cmd_verify_release;
 mod cmd_watch;
 mod cmd_webhook;
 mod commands;
+mod community_grant_join;
 mod ctx;
 mod device_certificate;
 mod dm_places;

@@ -141,6 +141,8 @@ pub(crate) struct VerifiedGroupInfo {
     pub(crate) add_follows: bool,
     /// The group's signed statements that it carries. Each still needs its own check.
     pub(crate) statements: MlsParts,
+    /// Verified `(agent_id, device_id)` leaves currently present in the GroupInfo's ratchet tree.
+    pub(crate) member_devices: Vec<(u64, u64)>,
 }
 
 /// Optional inline `x402` payment fields for paid-group `hgy group join`.
@@ -4128,7 +4130,7 @@ impl MlsSession {
                 .prefetch_channel_member_keys(ctx, channel_id, invite_token, explicit_join)
                 .await?;
         }
-        for (aid, did) in inspected.member_devices {
+        for &(aid, did) in &inspected.member_devices {
             if !self.device_keys.contains_key(&(aid, did)) {
                 match self.resolve_device_pubkey(ctx, aid, did).await {
                     Ok(_) => {
@@ -4171,6 +4173,7 @@ impl MlsSession {
             group_id: inspected.group_id,
             add_follows: view.add_follows,
             statements: inspected.statements,
+            member_devices: inspected.member_devices,
         })
     }
 

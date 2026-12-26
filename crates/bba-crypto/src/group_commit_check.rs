@@ -166,7 +166,8 @@ impl Judge<'_> {
         let rule = statements.join_rule.map(|(rule, _)| rule);
         roles.holder_of(agent.agent_id, 0).is_some()
             || rule.is_some_and(|rule| lets_everybody_in(rule) || self.shows_a_link_of(rule, agent))
-            || (roles.community_rule.as_ref()).is_some_and(|rule| self.fits_community_rule(rule))
+            || (roles.community_rule.as_ref())
+                .is_some_and(|rule| self.fits_community_rule(rule, agent))
     }
 
     /// Whether the joining device holds the secret of a link that the join rule names.
@@ -177,12 +178,32 @@ impl Judge<'_> {
     }
 
     /// Whether the community rule lets the joining agent in. For every member of the community, who
-    /// qualifies is the server's word. A rule for staff or for a badge asks for a signed grant, and
-    /// none counts yet.
-    fn fits_community_rule(&self, rule: &CommunityRule) -> bool {
+    /// qualifies is the server's word. A rule for staff or for a badge asks for a signed grant that
+    /// counts under the roles statement in force.
+    fn fits_community_rule(&self, rule: &CommunityRule, agent: &AgentIdentity) -> bool {
         match rule.admits {
             CommunityRuleAdmits::Members => true,
-            CommunityRuleAdmits::Staff | CommunityRuleAdmits::Badge(_) => false,
+            CommunityRuleAdmits::Staff | CommunityRuleAdmits::Badge(_) => {
+                let Some(grant) = self.facts.parts.community_grant() else {
+                    return false;
+                };
+                let Ok(signer) = grant.grant_signer() else {
+                    return false;
+                };
+                let Some(signer_proof) = self.facts.parts.proof_of(signer) else {
+                    return false;
+                };
+                let Some(joiner_proof) = self.facts.parts.proof_of(self.facts.committer.device)
+                else {
+                    return false;
+                };
+                self.group
+                    .statements
+                    .roles
+                    .0
+                    .verify_joiner_grant(grant, signer_proof, joiner_proof)
+                    .is_ok_and(|verified| verified.agent == *agent)
+            }
         }
     }
 

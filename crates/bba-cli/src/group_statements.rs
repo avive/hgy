@@ -73,6 +73,21 @@ impl GroupStatementsInForce {
             .max(self.join_rule.as_ref().map_or(0, |j| j.parsed.number))
     }
 
+    /// View of these verified statements for [`bba_crypto::StatementsInForce::names`] and
+    /// [`bba_crypto::check_group_commit`], when a roles statement is in force.
+    #[must_use]
+    pub fn as_statements_in_force(&self) -> Option<bba_crypto::StatementsInForce<'_>> {
+        let roles = self.roles.as_ref()?;
+        let join_rule = self
+            .effective_join_rule()
+            .and(self.join_rule.as_ref())
+            .map(|jr| (&jr.parsed, &jr.signed));
+        Some(bba_crypto::StatementsInForce {
+            roles: (&roles.parsed, &roles.signed),
+            join_rule,
+        })
+    }
+
     /// Build the [`MlsPart`] list for GroupInfo extension `0xF134` (deduplicating the signer
     /// `DeviceProof` when both statements were signed by the same device).
     ///

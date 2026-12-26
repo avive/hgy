@@ -891,6 +891,7 @@ impl MlsSession {
                 group_id: verified_gid,
                 add_follows,
                 statements,
+                member_devices,
             } = self
                 .fetch_and_verify_group_info(ctx, channel_id, None, invite_token, explicit_join)
                 .await?;
@@ -933,15 +934,42 @@ impl MlsSession {
                 return Err(waits_for_the_admins_add(ctx, channel_id).await);
             }
             let in_force = self.statements_in_force_with(channel_id, &statements)?;
-            let carried =
-                build_member_commit_carried_parts(&ctx.ks, Vec::new(), in_force.group_info_parts());
+            let grant_parts = crate::community_grant_join::resolve_joiner_community_grant_parts(
+                ctx,
+                channel_id,
+                self.self_agent_raw,
+                &member_devices,
+                invite_token,
+                &in_force,
+            )
+            .await?;
             let keys_snapshot = self.device_keys_snapshot();
-            let staged = match self.mls.stage_external_commit_carrying(
-                &gi_bytes,
-                tree_bytes.as_deref(),
-                |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
-                &carried,
-            ) {
+            let staged_res = if let Some(active) = in_force.as_statements_in_force() {
+                self.mls.stage_external_commit_showing(
+                    &gi_bytes,
+                    tree_bytes.as_deref(),
+                    |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
+                    bba_crypto::JoinerShows {
+                        statements: active.names(),
+                        proof: crate::group_statements::local_device_proof(&ctx.ks),
+                        permission: grant_parts,
+                    },
+                    in_force.group_info_parts(),
+                )
+            } else {
+                let carried = build_member_commit_carried_parts(
+                    &ctx.ks,
+                    grant_parts,
+                    in_force.group_info_parts(),
+                );
+                self.mls.stage_external_commit_carrying(
+                    &gi_bytes,
+                    tree_bytes.as_deref(),
+                    |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
+                    &carried,
+                )
+            };
+            let staged = match staged_res {
                 Ok(v) => v,
                 Err(e) => {
                     let msg = e.to_string();

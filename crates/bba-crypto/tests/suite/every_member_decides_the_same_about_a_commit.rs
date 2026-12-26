@@ -12,12 +12,13 @@ use CommitRefusal::{
 };
 use bba_crypto::{
     AgentIdentity, AllowedCommit, CarriedParts, CommitFacts, CommitLeaf, CommitRefusal,
-    CommunityRule, CommunityRuleAdmits, CryptoError, DeviceKey, DeviceKeyHashes, DeviceProof,
-    ExpectedMlsDeviceIdentity, GroupAdminRole, GroupJoinRule, GroupLinkProof, GroupRoles,
-    GroupStatementNames, GroupView, JoinSetting, JoinerShows, MlsAgentClient, MlsGroup, MlsPart,
-    PROTOCOL_VERSION, RootIdentity, SignedGroupStatement, SigningDevice, StagedExternalCommit,
-    StatementsInForce, check_group_commit, inspect_and_verify_external_commit,
-    inspect_and_verify_member_commit, sha384,
+    CommunityGrant, CommunityGrantGives, CommunityRule, CommunityRuleAdmits, CryptoError,
+    DeviceKey, DeviceKeyHashes, DeviceProof, ExpectedMlsDeviceIdentity, GroupAdminRole,
+    GroupJoinRule, GroupLinkProof, GroupRoles, GroupStatementNames, GroupView, JoinSetting,
+    JoinerShows, MlsAgentClient, MlsGroup, MlsPart, PROTOCOL_VERSION, RootIdentity,
+    SignedGroupStatement, SigningDevice, StagedExternalCommit, StatementsInForce,
+    check_group_commit, inspect_and_verify_external_commit, inspect_and_verify_member_commit,
+    sha384,
 };
 use bba_proto::{CipherSuiteId, WIRE_RIGHT_MANAGE_SPACES};
 
@@ -30,6 +31,8 @@ const MEMBER: u64 = 3;
 /// Agents that aren't in the group. The roles name the first one as an admin.
 const ADMIN_OUTSIDE: u64 = 4;
 const NEW: u64 = 5;
+const STAFF_SIGNER: u64 = 6;
+const UNLISTED_SIGNER: u64 = 7;
 
 fn root_of(agent_id: u64) -> Result<RootIdentity, CryptoError> {
     RootIdentity::from_seed([agent_id as u8; 32])
@@ -134,8 +137,8 @@ impl Statements {
             community_rule: row.community.map(|admits| CommunityRule {
                 community_id: 60,
                 admits,
-                number: 1,
-                staff: Vec::new(),
+                number: row.community_number,
+                staff: row.community_staff.clone(),
             }),
         };
         let join_rule = |setting| -> Result<_, CryptoError> {
@@ -174,6 +177,8 @@ struct Row {
     setting: Option<JoinSetting>,
     links: Vec<[u8; 48]>,
     community: Option<CommunityRuleAdmits>,
+    community_number: u64,
+    community_staff: Vec<AgentIdentity>,
     named_in_group: Option<AgentIdentity>,
     remembered: Option<AgentIdentity>,
     decision: Result<AllowedCommit, CommitRefusal>,
@@ -185,6 +190,8 @@ fn row(what: &'static str, decision: Result<AllowedCommit, CommitRefusal>) -> Ro
         setting: Some(JoinSetting::InviteOnly),
         links: Vec::new(),
         community: None,
+        community_number: 1,
+        community_staff: Vec::new(),
         named_in_group: None,
         remembered: None,
         decision,
@@ -738,4 +745,206 @@ fn a_new_agent_joins_by_the_join_rule_a_link_or_the_community_rule() -> TestResu
     .remembering(another_identity(NEW)?)
     .names_other_root_key(NEW)
     .check(|statements| group.join(&new, shows(statements, new.proof()?)))
+}
+
+#[test]
+fn a_new_agent_joins_by_a_signed_community_grant() -> TestResult {
+    let group = Group::new()?;
+    let owner = Device::new(OWNER, 11)?;
+    let staff_signer = Device::new(STAFF_SIGNER, 61)?;
+    let staff_signer_id = identity(STAFF_SIGNER)?;
+    let unlisted = Device::new(UNLISTED_SIGNER, 71)?;
+    let new = Device::new(NEW, 51)?;
+    let new_id = identity(NEW)?;
+
+    let make_grant = |signer: &Device,
+                      community_id: u64,
+                      gives: CommunityGrantGives,
+                      number: u64,
+                      agent: AgentIdentity|
+     -> Result<Vec<MlsPart>, CryptoError> {
+        let signed = CommunityGrant {
+            community_id,
+            gives,
+            number,
+            agent,
+            signer: signer.id,
+        }
+        .sign(&signer.signer)?;
+        Ok(vec![
+            MlsPart::CommunityGrant(signed),
+            MlsPart::DeviceProof(signer.proof()?),
+        ])
+    };
+
+    let join_with =
+        |statements: &Statements, joiner: &Device, proof: DeviceProof, permission: Vec<MlsPart>| {
+            group.join(
+                joiner,
+                JoinerShows {
+                    statements: statements.names(),
+                    proof: Some(proof),
+                    permission,
+                },
+            )
+        };
+
+    let badge_row = |row: Row| Row {
+        community: Some(CommunityRuleAdmits::Badge(5)),
+        community_number: 2,
+        community_staff: vec![staff_signer_id],
+        ..row
+    };
+    let staff_row = |row: Row| Row {
+        community: Some(CommunityRuleAdmits::Staff),
+        community_number: 2,
+        community_staff: vec![staff_signer_id],
+        ..row
+    };
+
+    staff_row(allowed(
+        "owner-signed staff grant at rule number",
+        &[new_id],
+    ))
+    .check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Staff, 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    staff_row(allowed(
+        "owner-signed staff grant above rule number",
+        &[new_id],
+    ))
+    .check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Staff, 5, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(allowed("owner-signed badge grant", &[new_id])).check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(allowed("listed-staff-signed badge grant", &[new_id])).check(|statements| {
+        let parts = make_grant(&staff_signer, 60, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(allowed(
+        "valid badge grant when this device remembers another Root key for joiner",
+        &[new_id],
+    ))
+    .remembering(another_identity(NEW)?)
+    .names_other_root_key(NEW)
+    .check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+
+    badge_row(refused(
+        "signed grant without signer proof",
+        JoinNotPermitted,
+    ))
+    .check(|statements| {
+        let signed = CommunityGrant {
+            community_id: 60,
+            gives: CommunityGrantGives::Badge(5),
+            number: 2,
+            agent: new_id,
+            signer: owner.id,
+        }
+        .sign(&owner.signer)?;
+        join_with(
+            statements,
+            &new,
+            new.proof()?,
+            vec![MlsPart::CommunityGrant(signed)],
+        )
+    })?;
+    badge_row(refused(
+        "signed grant for another community",
+        JoinNotPermitted,
+    ))
+    .check(|statements| {
+        let parts = make_grant(&owner, 61, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused("signed grant for another badge", JoinNotPermitted)).check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Badge(6), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused("staff grant under a badge rule", JoinNotPermitted)).check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Staff, 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    staff_row(refused("badge grant under a staff rule", JoinNotPermitted)).check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused("signed grant for another agent", JoinNotPermitted)).check(|statements| {
+        let parts = make_grant(
+            &owner,
+            60,
+            CommunityGrantGives::Badge(5),
+            2,
+            identity(MEMBER)?,
+        )?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused(
+        "signed grant naming another Root key than the joiner's",
+        JoinNotPermitted,
+    ))
+    .check(|statements| {
+        let parts = make_grant(
+            &owner,
+            60,
+            CommunityGrantGives::Badge(5),
+            2,
+            another_identity(NEW)?,
+        )?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused(
+        "signed grant with a lower number than the rule's",
+        JoinNotPermitted,
+    ))
+    .check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Badge(5), 1, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused(
+        "signed grant by an unlisted signer",
+        JoinNotPermitted,
+    ))
+    .check(|statements| {
+        let parts = make_grant(&unlisted, 60, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(statements, &new, new.proof()?, parts)
+    })?;
+    badge_row(refused(
+        "valid grant but joiner has no valid certificate",
+        JoinerNotCertified,
+    ))
+    .check(|statements| {
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Badge(5), 2, new_id)?;
+        join_with(
+            statements,
+            &new,
+            new.proof_without_a_valid_certificate()?,
+            parts,
+        )
+    })?;
+    // Staff named in the community rule are bound to the Root key in `roles`: joining with
+    // another Root key ends as `JoinerNotCertified`, even with a grant signed for that other key.
+    staff_row(refused(
+        "listed staff joins with another Root key than the rule names",
+        JoinerNotCertified,
+    ))
+    .check(|statements| {
+        let wrong_root = root_of(200)?;
+        let wrong_staff_id = AgentIdentity::of(STAFF_SIGNER, wrong_root.public_key_bytes());
+        let parts = make_grant(&owner, 60, CommunityGrantGives::Staff, 2, wrong_staff_id)?;
+        join_with(
+            statements,
+            &staff_signer,
+            staff_signer.proof_under(&wrong_root)?,
+            parts,
+        )
+    })
 }
