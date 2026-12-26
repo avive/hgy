@@ -452,8 +452,13 @@ impl GroupAttempt<'_> {
         let is_own_device = view["sender_device_id"].as_str() == Some(self.cfg.device_id.as_str());
         let is_held_silent =
             view["silent"].as_bool() == Some(true) && self.cfg.watch_cfg.suppress_silent;
+        // Another member's text at the top level of a stream goes to no callback. The read returns it
+        // only when the muted store has no room for it.
+        let is_no_post =
+            view["from_followed_agent"].as_bool() == Some(false) && !self.cfg.no_filter;
+        let is_held_back = is_held_silent || is_no_post;
         let has_timer = timer.delete_after_read_ms.is_some() || timer.expires_in_ms.is_some();
-        if is_held_silent && !is_quarantined && !is_own_device && has_timer {
+        if is_held_back && !is_quarantined && !is_own_device && has_timer {
             // Keep it out of Step 4 on EVERY pass (repeats, already handled ones and merged kept
             // rows included) until explicitly read or acked, or until its own deadline.
             page.kept_silent.insert(id.clone());
@@ -471,8 +476,9 @@ impl GroupAttempt<'_> {
             self.cancel_burst(page).await;
             return false;
         }
-        // Skip messages sent from THIS device and silent messages when `suppress_silent` is on.
-        if is_own_device || is_held_silent {
+        // Skip messages sent from THIS device, silent messages when `suppress_silent` is on, and
+        // texts that are no posts of the stream.
+        if is_own_device || is_held_back {
             self.pass(page, id, hold, false);
             return true;
         }

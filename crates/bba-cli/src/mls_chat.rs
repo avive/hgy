@@ -3108,9 +3108,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // Only the followed agent posts at the top level of its stream. The group says whose stream it is,
     // so this holds for every command that reads the group.
     let stream_agent = session.stream_agent_of(channel_id);
+    // The texts of other members there are few, so a stream reserves no room for them: that would
+    // cut each page to the few messages of any size that the muted store takes.
     let reserve_muted = is_default_filtered_mls
-        && (stream_agent.is_some()
-            || filter_engine.is_some_and(|e| e.has_active_mls_mutes(lane_label, now_pre)));
+        && filter_engine.is_some_and(|e| e.has_active_mls_mutes(lane_label, now_pre));
     let reserve_req = BudgetReserveRequest::new(
         channel_id,
         requested_limit,
@@ -3192,6 +3193,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
             }
         }
     };
+    let muted_room_msgs = budget_reservation
+        .as_ref()
+        .map_or(0, |reserved| reserved.muted_room_msgs);
 
     let base_path = match target {
         MlsChatTarget::Dm { dm_id, .. } => {
@@ -5355,7 +5359,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 .is_some_and(|(ren, sender)| {
                     is_no_post(stream_agent.as_deref(), sender, &ren.rendered)
                 });
-        if is_no_post && !args.no_filter {
+        // Without room in the muted store it would push out an older one, so it is shown with its
+        // mark.
+        let can_hold_back =
+            !entry.keep_for_muted_recovery || newly_suppressed_mls.len() < muted_room_msgs;
+        if is_no_post && !args.no_filter && can_hold_back {
             mute_reason = Some(NO_POST.to_string());
         }
         let mut matched_discreet_mute: Option<crate::inbox_filter::MatchedMlsMute> = None;

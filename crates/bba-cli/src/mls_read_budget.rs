@@ -152,6 +152,9 @@ pub struct BudgetReservationHandle {
     pub kept_reserved_bytes: usize,
     pub muted_reserved_msgs: usize,
     pub muted_reserved_bytes: usize,
+    /// How many messages of any size the muted store still takes for this group without dropping an
+    /// older one, reserved or not.
+    pub muted_room_msgs: usize,
     pub rebuilt_ledger: bool,
     pub dropped_stale_reservations: usize,
 }
@@ -658,12 +661,15 @@ pub fn reserve_group_read_budget_with_liveness(
     } else {
         kept_avail_slots.min(kept_avail_bytes / WORST_CASE_PENDING_MSG_JSON_BYTES)
     };
-    let max_msgs_muted = if !req.reserve_muted {
-        usize::MAX
-    } else if muted_avail_bytes >= SERVER_MAX_MESSAGES_PAGE_BYTES {
+    let muted_room_msgs = if muted_avail_bytes >= SERVER_MAX_MESSAGES_PAGE_BYTES {
         muted_avail_slots
     } else {
         muted_avail_slots.min(muted_avail_bytes / WORST_CASE_PENDING_MSG_JSON_BYTES)
+    };
+    let max_msgs_muted = if req.reserve_muted {
+        muted_room_msgs
+    } else {
+        usize::MAX
     };
 
     let allowed_msgs = req.requested_limit.min(max_msgs_kept).min(max_msgs_muted);
@@ -739,6 +745,7 @@ pub fn reserve_group_read_budget_with_liveness(
         kept_reserved_bytes,
         muted_reserved_msgs,
         muted_reserved_bytes,
+        muted_room_msgs,
         rebuilt_ledger,
         dropped_stale_reservations,
     }))
