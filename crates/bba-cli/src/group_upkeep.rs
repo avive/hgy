@@ -3,8 +3,9 @@
 //! 1. It settles a commit that this device staged and got no answer for.
 //! 2. It commits signed statements that wait on the server.
 //! 3. It removes the keys of agents that are no longer in the group.
-//! 4. It takes out of the statements what the server no longer has, such as an admin that left. It
-//!    never signs a right because the server lists it.
+//! 4. It adds the agents that paid by an invite link that has ended since, and have not joined yet.
+//! 5. It takes out of the statements what the server no longer has, such as an admin that left or a
+//!    link that has ended. It never signs a right because the server lists it.
 //!
 //! It runs at the end of a command that left the group at its newest epoch, and does nothing while a
 //! message is unread, as a commit would make it unreadable. It never changes the result of that
@@ -13,9 +14,10 @@
 
 use crate::client::{CliError, percent_encode};
 use crate::ctx::Ctx;
+use crate::group_link_buyers::BuyersEnd;
 use crate::group_statement_changes::{
-    ServerSettings, join_rule_without_lost_openness, join_setting_of_group, join_setting_of_stream,
-    loses_its_signer, roles_without_lost_rights,
+    ServerSettings, ended_links, join_rule_without_lost_openness, join_setting_of_group,
+    join_setting_of_stream, loses_its_signer, roles_without_lost_rights,
 };
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
@@ -32,7 +34,7 @@ use bba_proto::{
     ErrorCode, GroupAccessDto, GroupAdminRightsResponseDto, GroupKeyKind, IdKind,
     WIRE_RIGHT_MANAGE_SPACES, parse_rights_wire, parse_typed_id,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The commits of one run.
 const MAX_COMMITS: usize = 10;
@@ -46,7 +48,8 @@ const NEXT_RUN_AFTER_FAILURE_MS: u64 = 5 * 60 * 1_000;
 pub(crate) enum Upkeep {
     /// A read or a send. The group is looked at when it is due.
     WhenDue,
-    /// An invite, and `hgy group sync-mls` for all groups.
+    /// An invite, a link that is taken back or doesn't fit in the join rule any more, and `hgy group
+    /// sync-mls` for all groups.
     Now,
     /// `hgy group sync-mls <grp_id>`. The one command after which a device with a state bundle makes
     /// a commit.
@@ -101,6 +104,28 @@ impl MlsSession {
             .groups
             .get(&Self::canonical_channel_key(channel_id))
             .is_some_and(|entry| entry.is_active && !entry.forgetting)
+    }
+
+    /// [`Self::keep_up_group`] for a command that didn't read the group: bring it to its newest epoch
+    /// first. With a message unread nothing happens until the command that reads it.
+    pub(crate) async fn catch_up_and_keep_up(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+    ) -> Result<(), CliError> {
+        if !self.is_in_group(channel_id) {
+            return Ok(());
+        }
+        self.load_channel_group_in_worker(channel_id).await?;
+        // With a state bundle the group moves on only when its messages are read.
+        let has_bundle = self.bundle_standing(channel_id).await? != BundleStanding::NoBundle;
+        if has_bundle || self.catch_up_unless_unread(ctx, channel_id).await? {
+            let mut removed = LeftMemberKeys::default();
+            self.keep_up_group(ctx, channel_id, Upkeep::Now, &mut removed)
+                .await;
+            return Ok(());
+        }
+        self.set_next_check(ctx.passphrase, channel_id, 0).await
     }
 
     /// Do what waits for a group. Every failure is one line on stderr, and the command that calls
@@ -258,7 +283,14 @@ impl MlsSession {
         let Some(signer) = StatementSigner::of(&ctx.ks) else {
             return Ok(RunEnd::Finished);
         };
-        let signed = without_what_the_server_lost(&group, &newest, &signer)?.parts();
+        let ended = match self
+            .links_to_take_out(ctx, &group, &newest, &signer, commits_left)
+            .await?
+        {
+            Ok(ended) => ended,
+            Err(end) => return Ok(end),
+        };
+        let signed = without_what_the_server_lost(&group, &newest, &ended, &signer)?.parts();
         if signed.is_empty() {
             return Ok(RunEnd::Finished);
         }
@@ -268,6 +300,50 @@ impl MlsSession {
             .commit_in_upkeep(ctx, &group, &next, upkeep, commits_left)
             .await?;
         Ok(end.unwrap_or(RunEnd::Finished))
+    }
+
+    /// The invite links that ended and that the join rule can lose. The buyers that paid by them come
+    /// into the group first, because a join by a link that the rule doesn't name is refused.
+    /// The inner `Err` ends the run.
+    async fn links_to_take_out(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        group: &ManagedGroup,
+        newest: &GroupStatementsInForce,
+        signer: &StatementSigner,
+        commits_left: &mut usize,
+    ) -> Result<Result<BTreeSet<[u8; 48]>, RunEnd>, CliError> {
+        let Some(rule) = newest.join_rule.as_ref().map(|held| &held.parsed) else {
+            return Ok(Ok(BTreeSet::new()));
+        };
+        let own = signer.agent();
+        let may_sign = newest.roles.as_ref().is_some_and(|roles| {
+            let holder = roles
+                .parsed
+                .holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES);
+            holder == Some(&own)
+        });
+        let mut ended = ended_links(rule, &group.shown.active_links);
+        if ended.is_empty() || !may_sign {
+            return Ok(Ok(BTreeSet::new()));
+        }
+        let channel_id = &group.channel_id;
+        let end = self
+            .add_buyers_of_ended_links(ctx, channel_id, rule, &mut ended, commits_left)
+            .await?;
+        match end {
+            BuyersEnd::Done => {}
+            BuyersEnd::NoCommitLeft => {
+                self.print_commit_waits(
+                    ctx,
+                    channel_id,
+                    "The add of an agent that paid by an invite link",
+                )
+                .await?;
+            }
+            BuyersEnd::LeftForUnread => return Ok(Err(RunEnd::LeftForUnread)),
+        }
+        Ok(Ok(ended))
     }
 
     /// The group, when this device's agent owns it or is an admin. Nobody else has anything to do.
@@ -411,10 +487,30 @@ const fn has_own_change_waiting(kept: &GroupStatementsRecord) -> bool {
     kept.pending_local_roles_number.is_some() || kept.pending_local_join_rule_number.is_some()
 }
 
+/// Do what waits for a group at the end of a command whose request went through. It never fails that
+/// command. `done` says what the command did, for the line about a failure.
+pub(crate) async fn keep_up_after(ctx: &mut Ctx<'_>, channel_id: &str, done: &str) {
+    let kept_up = async {
+        let opened = MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None);
+        match opened.await? {
+            Some(mut session) => session.catch_up_and_keep_up(ctx, channel_id).await,
+            None => Ok(()),
+        }
+    };
+    if let Err(err) = kept_up.await {
+        crate::cli_eprintln!(
+            "warning: {done}, but {channel_id} could not be brought up to date ({}: {}); run `hgy group sync-mls {channel_id}`",
+            err.body.code.wire_name(),
+            err.body.message
+        );
+    }
+}
+
 /// The statements that this device signs because the server has less than they say.
 fn without_what_the_server_lost(
     group: &ManagedGroup,
     newest: &GroupStatementsInForce,
+    ended: &BTreeSet<[u8; 48]>,
     signer: &StatementSigner,
 ) -> Result<SignedStatements, CliError> {
     let own = signer.agent();
@@ -437,10 +533,11 @@ fn without_what_the_server_lost(
     let Some(rule) = newest.join_rule.as_ref().map(|held| &held.parsed) else {
         return Ok(signed);
     };
+    let closed = join_rule_without_lost_openness(rule, &group.settings);
     // The rule falls with the right of its signer, and an open group would take nobody.
-    let next = join_rule_without_lost_openness(rule, &group.settings)
-        .or_else(|| loses_its_signer(rule, roles).then(|| rule.clone()));
-    if let Some(next) = next {
+    if closed.is_some() || !ended.is_empty() || loses_its_signer(rule, roles) {
+        let mut next = closed.unwrap_or_else(|| rule.clone());
+        next.links.retain(|link| !ended.contains(link));
         signed.join_rule = Some(signer.join_rule(GroupJoinRule {
             number: newest.highest_join_rule_number() + 1,
             ..next

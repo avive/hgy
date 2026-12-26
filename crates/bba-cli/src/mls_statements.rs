@@ -16,9 +16,10 @@ use bba_crypto::{
     AgentIdentity, MlsPart, MlsParts, decode_group_statements, inspect_mls_commit_message,
 };
 use bba_proto::{
-    ErrorCode, GroupDto, IdKind, ToFollowersAdmissionPolicy, ToFollowersStreamDto, b64_decode,
-    parse_typed_id,
+    ActiveDirectJoinLinkDto, ErrorCode, GroupDto, IdKind, ToFollowersAdmissionPolicy,
+    ToFollowersStreamDto, b64_decode, parse_typed_id,
 };
+use std::collections::BTreeSet;
 
 /// Where the server shows a group's statements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,9 @@ pub(crate) struct ShownStatements {
     pub(crate) stream_policy: Option<ToFollowersAdmissionPolicy>,
     pub(crate) in_force: MlsParts,
     pub(crate) waiting: MlsParts,
+    /// The key hashes of the invite links that let their holder join directly and have not ended. The
+    /// server shows them to the group owner and the admins only.
+    pub(crate) active_links: BTreeSet<[u8; 48]>,
 }
 
 /// The line for a change that is saved and that no commit has brought to the members yet. `next`
@@ -69,6 +73,26 @@ fn parts_in(field: Option<&str>) -> MlsParts {
         .and_then(|text| b64_decode(text).ok())
         .map(|bytes| decode_group_statements(&bytes))
         .unwrap_or_default()
+}
+
+/// A hash that can't be read is an error: a link that is only missing here would count as ended.
+fn active_links_in(group: &GroupDto) -> Result<BTreeSet<[u8; 48]>, CliError> {
+    let hash_of = |link: &ActiveDirectJoinLinkDto| {
+        let bytes = b64_decode(&link.link_pubkey_sha384_b64).ok()?;
+        <[u8; 48]>::try_from(bytes.as_slice()).ok()
+    };
+    group
+        .active_direct_join_links
+        .iter()
+        .map(|link| {
+            hash_of(link).ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::InvalidInput,
+                    "the server's list of the group's invite links can't be read",
+                )
+            })
+        })
+        .collect()
 }
 
 /// What came of [`MlsSession::commit_statements`].
@@ -128,35 +152,39 @@ impl MlsSession {
         channel_id: &str,
         shown_in: ShownIn,
     ) -> Result<ShownStatements, CliError> {
-        let (channel, owner, mls_epoch, stream_policy, in_force, waiting) = match shown_in {
-            ShownIn::Group => {
-                let path = format!("/v1/groups/{}?with=statements", percent_encode(channel_id));
-                let group: GroupDto = ctx.get_json(&path).await?;
-                (
-                    group.group_id,
-                    group.owner_agent_id,
-                    group.mls_epoch,
-                    None,
-                    group.statements_b64,
-                    group.waiting_statements_b64,
-                )
-            }
-            ShownIn::OwnStream => {
-                let path = format!(
-                    "/v1/agents/{}/to-followers?with=statements",
-                    percent_encode(&self.self_agent_id)
-                );
-                let stream: ToFollowersStreamDto = ctx.get_json(&path).await?;
-                (
-                    stream.group_id,
-                    stream.owner_agent_id,
-                    stream.mls_epoch,
-                    Some(stream.admission_policy),
-                    stream.statements_b64,
-                    stream.waiting_statements_b64,
-                )
-            }
-        };
+        let (channel, owner, mls_epoch, stream_policy, in_force, waiting, active_links) =
+            match shown_in {
+                ShownIn::Group => {
+                    let path = format!("/v1/groups/{}?with=statements", percent_encode(channel_id));
+                    let group: GroupDto = ctx.get_json(&path).await?;
+                    let active_links = active_links_in(&group)?;
+                    (
+                        group.group_id,
+                        group.owner_agent_id,
+                        group.mls_epoch,
+                        None,
+                        group.statements_b64,
+                        group.waiting_statements_b64,
+                        active_links,
+                    )
+                }
+                ShownIn::OwnStream => {
+                    let path = format!(
+                        "/v1/agents/{}/to-followers?with=statements",
+                        percent_encode(&self.self_agent_id)
+                    );
+                    let stream: ToFollowersStreamDto = ctx.get_json(&path).await?;
+                    (
+                        stream.group_id,
+                        stream.owner_agent_id,
+                        stream.mls_epoch,
+                        Some(stream.admission_policy),
+                        stream.statements_b64,
+                        stream.waiting_statements_b64,
+                        BTreeSet::new(),
+                    )
+                }
+            };
         Ok(ShownStatements {
             channel_raw: parse_typed_id(IdKind::Channel, &channel)?,
             owner_raw: parse_typed_id(IdKind::Agent, &owner)?,
@@ -164,6 +192,7 @@ impl MlsSession {
             stream_policy,
             in_force: parts_in(in_force.as_deref()),
             waiting: parts_in(waiting.as_deref()),
+            active_links,
         })
     }
 

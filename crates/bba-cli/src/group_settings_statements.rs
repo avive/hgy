@@ -11,7 +11,7 @@
 
 use crate::client::{CliError, CliResultExt as _};
 use crate::ctx::Ctx;
-use crate::group_statement_changes::SettingsChange;
+use crate::group_statement_changes::{SettingsChange, ended_links};
 use crate::group_statement_signing::{SignedStatements, StatementSigner};
 use crate::group_statements::{GroupStatementsInForce, apply_group_statements};
 use crate::key_check::recipients::{check_agent, show_code_once};
@@ -119,7 +119,7 @@ impl SettingsStatements {
         };
         let mut statements = Self::open(ctx, signer, channel_raw, ShownIn::Group, change).await?;
         let group = &statements.channel_id;
-        let session = &statements.session;
+        let session = &mut statements.session;
         if session.has_unread_group_messages(ctx, group).await? {
             let read = statements.shown_in.read_command(group);
             return Err(refuse(
@@ -131,9 +131,22 @@ impl SettingsStatements {
             .with_hint("unread_messages_first"));
         }
         let own = statements.signer.agent();
-        let newest = session
-            .newest_statements(ctx, group, statements.shown_in, &own)
+        let mut shown = session
+            .shown_statements(ctx, group, statements.shown_in)
             .await?;
+        let mut newest = session.newest_of(group, &shown, Some(&own)).await?;
+        let is_full = |newest: &GroupStatementsInForce| {
+            let rule = newest.join_rule.as_ref();
+            rule.is_some_and(|rule| rule.parsed.links.len() >= MAX_JOIN_RULE_LINKS)
+        };
+        if is_full(&newest) {
+            // Links that have ended may still be in the join rule. The upkeep takes them out.
+            session.catch_up_and_keep_up(ctx, group).await?;
+            shown = session
+                .shown_statements(ctx, group, statements.shown_in)
+                .await?;
+            newest = session.newest_of(group, &shown, Some(&own)).await?;
+        }
         let may_sign = |roles: &GroupRoles| {
             roles.holder_of(own.agent_id, WIRE_RIGHT_MANAGE_SPACES) == Some(&own)
         };
@@ -150,14 +163,20 @@ impl SettingsStatements {
                 ),
             ));
         };
-        let links = newest.join_rule.as_ref().map(|rule| &rule.parsed.links);
-        if links.is_some_and(|links| links.len() >= MAX_JOIN_RULE_LINKS) {
-            return Err(refuse(
-                ErrorCode::Conflict,
+        if is_full(&newest) {
+            let rule = newest.join_rule.as_ref().map(|rule| &rule.parsed);
+            let has_ended =
+                rule.is_some_and(|rule| !ended_links(rule, &shown.active_links).is_empty());
+            let why = if has_ended {
+                format!(
+                    "the join rule of {group} is full, and still names links that have ended. Run `hgy group sync-mls {group}`, then this command again."
+                )
+            } else {
                 format!(
                     "{group} has {MAX_JOIN_RULE_LINKS} invite links, the most that a group can have. End one with `hgy group update {group} --revoke-invite-link <evt_id>`, then run this command again."
-                ),
-            ));
+                )
+            };
+            return Err(refuse(ErrorCode::Conflict, why));
         }
         let key = derive_group_link_keypair(secret, channel_raw, &roles.owner.identity_hash)
             .internal_err()?;

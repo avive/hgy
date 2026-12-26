@@ -15,11 +15,10 @@ use crate::cmd_channel::set_channel_arg;
 use crate::cmd_channel_mls::join_channel_mls_group;
 use crate::ctx::Ctx;
 use crate::group_add::AddAfterRequest;
-use crate::group_upkeep::Upkeep;
+use crate::group_upkeep::keep_up_after;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::key_check::names::NamedAgent;
-use crate::mls_left_members::LeftMemberKeys;
-use crate::mls_sync::{BundleStanding, MlsSession};
+use crate::mls_sync::MlsSession;
 use crate::mls_sync_commits::ExternalJoin;
 use crate::sender_statement;
 use crate::{CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json};
@@ -264,7 +263,7 @@ pub(crate) async fn cmd_channel_invite(
                 }
                 added.print_line(&invitee);
             }
-            keep_up_after_invite(&mut ctx, &channel).await;
+            keep_up_after(&mut ctx, &channel, "the invite is out").await;
             Ok(())
         }
         Err(err) if is_ambiguous_write_error(&err) => Err(mark_write_outcome_error(
@@ -276,37 +275,6 @@ pub(crate) async fn cmd_channel_invite(
             ),
         )),
         Err(err) => Err(err),
-    }
-}
-
-/// The invite is out. What else waits for the group is done now, at its newest epoch, and never
-/// fails the invite.
-async fn keep_up_after_invite(ctx: &mut Ctx<'_>, channel_id: &str) {
-    let kept_up = async {
-        let opened = MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None);
-        let Some(mut session) = opened.await? else {
-            return Ok(());
-        };
-        if !session.is_in_group(channel_id) {
-            return Ok(());
-        }
-        session.load_channel_group_in_worker(channel_id).await?;
-        // With a state bundle the group moves on only when its messages are read.
-        let has_bundle = session.bundle_standing(channel_id).await? != BundleStanding::NoBundle;
-        if has_bundle || session.catch_up_unless_unread(ctx, channel_id).await? {
-            let mut removed = LeftMemberKeys::default();
-            session
-                .keep_up_group(ctx, channel_id, Upkeep::Now, &mut removed)
-                .await;
-        }
-        Ok::<(), CliError>(())
-    };
-    if let Err(err) = kept_up.await {
-        crate::cli_eprintln!(
-            "warning: the invite is out, but {channel_id} could not be brought up to date ({}: {}); run `hgy group sync-mls {channel_id}`",
-            err.body.code.wire_name(),
-            err.body.message
-        );
     }
 }
 

@@ -13,7 +13,7 @@ use bba_crypto::{
 use bba_proto::{
     DirectoryJoinMode, ToFollowersAdmissionPolicy, WIRE_ALL_GROUP_RIGHTS, WIRE_RIGHT_MANAGE_SPACES,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A group's settings as the server shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +209,15 @@ pub fn join_rule_without_lost_openness(
         setting: server.join,
         ..rule.clone()
     })
+}
+
+/// The links that `rule` names and the server no longer has: they ran out, were used up or were taken
+/// back. A link and the join rule that names it reach the server in one request, so a link that is
+/// only in the rule has ended.
+#[must_use]
+pub fn ended_links(rule: &GroupJoinRule, active: &BTreeSet<[u8; 48]>) -> BTreeSet<[u8; 48]> {
+    let named = rule.links.iter().copied();
+    named.filter(|link| !active.contains(link)).collect()
 }
 
 /// Whether `rule` stops counting under `roles`, because its signer isn't the group owner and has no

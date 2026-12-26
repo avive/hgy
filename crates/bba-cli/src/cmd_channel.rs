@@ -16,6 +16,7 @@ use crate::group_create_members::{FirstMembers, MAX_FIRST_MEMBERS};
 use crate::group_new_link::NewLink;
 use crate::group_settings_statements::{SettingsStatements, send_setting, send_with_statements};
 use crate::group_statement_changes::{SettingsChange, join_setting_of_group};
+use crate::group_upkeep::keep_up_after;
 use crate::key_check::names::NamedAgent;
 use crate::mls_statements::ShownIn;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
@@ -1266,6 +1267,7 @@ async fn cmd_channel_update(
         card_charter,
         ..Default::default()
     };
+    let takes_link_back = req.revoke_invite_link_id.is_some();
     let path = format!("/v1/groups/{}", percent_encode(&channel));
     let change = SettingsChange {
         admins,
@@ -1413,6 +1415,10 @@ async fn cmd_channel_update(
     }
     if let Some(statements) = statements {
         statements.commit(&mut ctx).await;
+    }
+    if takes_link_back {
+        // The members take joins by the link until the join rule no longer names it.
+        keep_up_after(&mut ctx, &canonical_group_id, "the link is taken back").await;
     }
     Ok(())
 }

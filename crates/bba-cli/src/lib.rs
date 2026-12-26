@@ -87,6 +87,7 @@ mod group_add;
 pub mod group_announcements;
 mod group_create_members;
 pub mod group_link;
+mod group_link_buyers;
 pub mod group_name;
 mod group_new_link;
 mod group_settings_statements;
