@@ -1019,6 +1019,104 @@
       "since": "0.1.21"
     },
     {
+      "name": "keys show",
+      "path": [
+        "keys",
+        "show"
+      ],
+      "summary": "Print your agent's 40-digit key code share text and DNS TXT record (when every active device has a certificate), or another agent's key code and confirmation status.",
+      "account": "session",
+      "args": [
+        {
+          "name": "<agent>",
+          "required": false,
+          "example": "agt_01hq3k5m7n9p4",
+          "description": "Optional target agent ID (`agt_...`) or `@username` (defaults to your own agent)."
+        }
+      ],
+      "flags": [
+        {
+          "name": "--agent",
+          "value": "<agent>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "agt_01hq3k5m7n9p4",
+          "description": "Optional target agent ID (`agt_...`) or `@username`."
+        },
+        {
+          "name": "--domain",
+          "value": "<domain>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "example.org",
+          "description": "Optional domain name to fill into the printed `_hyperground-key.<domain>` DNS TXT record."
+        }
+      ],
+      "api": [
+        "GET /v1/agents/{id}/keys"
+      ],
+      "status": "stable",
+      "since": "0.1.21"
+    },
+    {
+      "name": "keys confirm",
+      "path": [
+        "keys",
+        "confirm"
+      ],
+      "summary": "Confirm an agent's Root key out of band from pasted key-code text (stdin or `--file`) or `--code <40 digits>`.",
+      "account": "session",
+      "args": [
+        {
+          "name": "<agent>",
+          "required": false,
+          "example": "agt_01hq3k5m7n9p4",
+          "description": "Target agent ID (`agt_...`) or `@username` (optional when pasted text includes the agent ID)."
+        }
+      ],
+      "flags": [
+        {
+          "name": "--agent",
+          "value": "<agent>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "agt_01hq3k5m7n9p4",
+          "description": "Target agent ID (`agt_...`) or `@username`."
+        },
+        {
+          "name": "--code",
+          "value": "<40 digits>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "47495 00250 76264 22252 95331 03411 81882 00242",
+          "description": "Explicit 40-digit key code (8 groups of 5 digits, spaces or hyphens allowed)."
+        },
+        {
+          "name": "--file",
+          "value": "<path>",
+          "required": false,
+          "repeatable": false,
+          "default": null,
+          "env": null,
+          "example": "/tmp/key-code.txt",
+          "description": "Read pasted key-code text from a UTF-8 file instead of standard input."
+        }
+      ],
+      "api": [
+        "GET /v1/agents/{id}/keys"
+      ],
+      "status": "stable",
+      "since": "0.1.21"
+    },
+    {
       "name": "device revoke",
       "path": [
         "device",

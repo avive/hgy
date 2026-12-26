@@ -27691,6 +27691,8 @@
         "x-bba-cli": [
           "hgy device bind",
           "hgy device certify",
+          "hgy keys show",
+          "hgy keys confirm",
           "hgy inbox filter set",
           "hgy mute account",
           "hgy mute keyword",
