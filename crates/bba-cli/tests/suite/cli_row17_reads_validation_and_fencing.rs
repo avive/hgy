@@ -597,7 +597,7 @@ async fn group_removals_reasons_cursor_validation_and_revoked_device_fencing() -
     );
 
     // 2. `--reason revoked_device --after <dev_id>` renders device_id, agent_id, revocation=signed,
-    //    and omits any `Remove with:` command (none exists yet).
+    //    and prints the `hgy group sync-mls` remove command.
     let out_rev = run_hgy(
         dir.path(),
         Some(&pass_file),
@@ -636,8 +636,10 @@ async fn group_removals_reasons_cursor_validation_and_revoked_device_fencing() -
         "expected validated dev_ next_cursor:\n{rev_stdout}"
     );
     assert!(
-        !rev_inner.iter().any(|l| l.starts_with("Remove with:")),
-        "revoked_device must not print a remove command yet:\n{rev_stdout}"
+        rev_inner
+            .iter()
+            .any(|l| *l == format!("Remove with: hgy group sync-mls {grp}")),
+        "revoked_device must print the sync-mls remove command:\n{rev_stdout}"
     );
 
     // 2b. `--reason revoked_device --json` summarizes signature presence without printing raw signatures.
