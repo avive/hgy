@@ -16,10 +16,11 @@ use std::fs;
 use std::path::Path;
 
 use bba_crypto::{
-    AccountDeletionReceiptV1SignInput, PqHpkeBox, RootIdentity,
+    AccountDeletionReceiptV1SignInput, DeviceKeyHashes, PqHpkeBox, RootIdentity,
     canonical_account_deletion_receipt_v1_bytes, canonical_device_cert_bytes_v1,
-    canonical_inner_market_payload_bytes, canonical_mls_credential_binding_bytes,
-    canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87, webhook_signing_key_id,
+    canonical_device_public_cert_v1_bytes, canonical_inner_market_payload_bytes,
+    canonical_mls_credential_binding_bytes, canonical_webhook_delivery_v1_bytes, verify_ml_dsa_87,
+    webhook_signing_key_id,
 };
 use bba_proto::{
     CipherSuiteId, IdKind, b64_decode, b64_encode, format_typed_id, parse_deletion_generation,
@@ -225,6 +226,19 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
                     "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
                     "device_hpke_pubkey_b64": hpke_pk,
                     "issued_at_ms": signed_at,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-device-public-cert-v1",
+            key: KeyRole::Root,
+            routes: &["PUT /v1/devices/{device_id}/certificate"],
+            cases: vec![(
+                "certify_device",
+                v1(json!({
+                    "device_signing_pubkey_b64": device_pk,
+                    "device_hpke_suite": "HpkeXwingChaCha20Poly1305",
+                    "device_hpke_pubkey_b64": hpke_pk,
                 })),
             )],
         },
@@ -7033,6 +7047,15 @@ pub fn canonical_bytes(label: &str, fields: &Value) -> Result<Vec<u8>, String> {
             f.parse("device_hpke_suite")?,
             &f.bytes("device_hpke_pubkey_b64")?,
             f.u("issued_at_ms")?,
+        ),
+        "bba-device-public-cert-v1" => canonical_device_public_cert_v1_bytes(
+            f.pv()?,
+            f.suite()?,
+            &DeviceKeyHashes::of_keys(
+                &f.bytes("device_signing_pubkey_b64")?,
+                f.parse("device_hpke_suite")?,
+                &f.bytes("device_hpke_pubkey_b64")?,
+            ),
         ),
         "bba-market-inner-auth-v1" => {
             let kind = f.s("context_kind")?;

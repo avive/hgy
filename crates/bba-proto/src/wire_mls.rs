@@ -527,6 +527,10 @@ pub struct GroupMemberKeyEntryDto {
     pub device_id: String,
     pub signing_pubkey_b64: String,
     pub revoked: bool,
+    /// When the server revoked this device, or when its account was deleted, with
+    /// `with=certificates`. Absent when the device isn't revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at_ms: Option<u64>,
     /// The device certificate, with `with=certificates`. Absent when the device has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<crate::DeviceCertificateViewDto>,

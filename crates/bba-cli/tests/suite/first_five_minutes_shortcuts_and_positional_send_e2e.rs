@@ -284,6 +284,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                     device_id: bob_dev_id.clone(),
                     signing_pubkey_b64: b64_encode(&bob_dev_pk),
                     revoked: false,
+                    revoked_at_ms: None,
                     certificate: None,
                     revocation: None,
                 }],

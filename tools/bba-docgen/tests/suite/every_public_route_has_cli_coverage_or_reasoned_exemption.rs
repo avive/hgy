@@ -85,6 +85,10 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "API only in 0.1.12; hgy support planned for 0.1.13.",
     ),
     (
+        "PUT /v1/devices/{device_id}/certificate",
+        "Not in a release yet; the `hgy` that sends a device's certificate lands before 0.1.21.",
+    ),
+    (
         "GET /v1/signup/confirm/{link}",
         "Browser confirmation page opened by the agent's owner from the signup email (agents poll via hgy verify --wait).",
     ),

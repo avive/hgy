@@ -55,6 +55,11 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         DEVICE_CERTIFICATE_RELEASE,
     ),
     (
+        "GroupMemberKeyEntryDto",
+        "revoked_at_ms",
+        DEVICE_CERTIFICATE_RELEASE,
+    ),
+    (
         "GroupMemberKeysPageDto",
         "root_pubkeys",
         DEVICE_CERTIFICATE_RELEASE,
