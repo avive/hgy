@@ -21,8 +21,8 @@ use super::io::{
     sync_parent_dir, trim_state_for_core_budget,
 };
 use super::remembered_keys::{
-    MAX_REMEMBERED_KEYS_FILE_BYTES, REMEMBERED_KEYS_FILE_NAME, RememberedKeysStore, StoreIdentity,
-    StoredKeys,
+    self, MAX_REMEMBERED_KEYS_FILE_BYTES, REMEMBERED_KEYS_FILE_NAME, RememberedKeysStore,
+    StoreIdentity, StoredKeys,
 };
 use super::types::{
     BUNDLE_CLAIM_SCHEMA_VERSION, BundleClaimStateV1, ChannelGroupIndexEntry,
@@ -188,7 +188,6 @@ fn is_group_store_orphan_tmp_name(name: &str) -> bool {
             || name.starts_with(".bba-gnm-")
             || name.starts_with(".bba-gst-")
             || name.starts_with(".bba-cmp-")
-            || name.starts_with(".bba-rky-")
             || name.starts_with(".bba-bcl-"))
 }
 
@@ -1962,6 +1961,10 @@ impl MlsGroupStore {
 
     /// Reclaim the temporary files that a killed `hgy` left (refusing symlinks) and report
     /// any existing `.foreign-*` files on stderr without ever deleting `.foreign-*` files.
+    ///
+    /// The caller holds `.bba-mls-state.lock`, under which every file here is written except the
+    /// remembered keys, which have a lock of their own. While another command has that lock, a
+    /// temporary file of theirs can belong to its save, so it stays for the next sweep.
     pub fn sweep_orphans_and_report_foreign(&self) -> Result<(), MlsStateError> {
         if !self.verify_existing_device_dir()? {
             return Ok(());
@@ -1973,6 +1976,7 @@ impl MlsGroupStore {
             )
         })?;
         let mut swept_any = false;
+        let mut remembered_keys_lock = None;
         let mut foreign_count = 0usize;
         let mut foreign_bytes = 0u64;
         for entry in entries {
@@ -1987,12 +1991,19 @@ impl MlsGroupStore {
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_group_store_orphan_tmp_name(&name) {
+            let of_remembered_keys = remembered_keys::is_temp_name(&name);
+            if of_remembered_keys || is_group_store_orphan_tmp_name(&name) {
                 if meta.file_type().is_symlink() {
                     return Err(MlsStateError::new(
                         ErrorCode::InvalidInput,
                         format!("refusing symlink orphan temp file {}", path.display()),
                     ));
+                }
+                if of_remembered_keys && remembered_keys_lock.is_none() {
+                    remembered_keys_lock = self.remembered_keys().lock_if_free()?;
+                    if remembered_keys_lock.is_none() {
+                        continue;
+                    }
                 }
                 if meta.file_type().is_file() && std::fs::remove_file(&path).is_ok() {
                     swept_any = true;

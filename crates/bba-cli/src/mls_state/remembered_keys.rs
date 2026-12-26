@@ -56,7 +56,7 @@ const HKDF_SALT_REMEMBERED_KEYS_V1: &[u8] = b"bba-mls-remembered-keys-hkdf-v1";
 const AAD_PREFIX_REMEMBERED_KEYS: &[u8] = b"bba-mls-remembered-keys-v1:";
 const LABEL: &str = "remembered keys";
 /// Prefix of this file's temporary files, between `.bba-` and `-`.
-pub(super) const TMP_PREFIX: &str = "rky";
+const TMP_PREFIX: &str = "rky";
 /// How long a command waits for another one that has the file open for a change.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -617,6 +617,13 @@ pub(super) fn carry_over(
     new.write(&carried, &lock)
 }
 
+/// Whether `name` is a temporary file of the remembered keys.
+pub(super) fn is_temp_name(name: &str) -> bool {
+    name.strip_prefix(".bba-")
+        .and_then(|rest| rest.strip_prefix(TMP_PREFIX))
+        .is_some_and(|rest| rest.starts_with('-') && rest.ends_with(".tmp"))
+}
+
 fn internal(message: String) -> MlsStateError {
     MlsStateError::new(ErrorCode::InternalError, message)
 }
@@ -676,6 +683,23 @@ impl RememberedKeysStore {
 
     /// Wait for the file's lock, for at most [`LOCK_TIMEOUT`].
     pub fn lock(&self) -> Result<RememberedKeysLock, MlsStateError> {
+        self.lock_within(LOCK_TIMEOUT)?.ok_or_else(|| {
+            internal(format!(
+                "another hgy has had {} open for {} seconds; nothing was sent",
+                self.path().display(),
+                LOCK_TIMEOUT.as_secs()
+            ))
+            .with_hint("run the command again")
+            .with_retryable(true)
+        })
+    }
+
+    /// The file's lock, or `None` while another command has it.
+    pub(super) fn lock_if_free(&self) -> Result<Option<RememberedKeysLock>, MlsStateError> {
+        self.lock_within(Duration::ZERO)
+    }
+
+    fn lock_within(&self, max_wait: Duration) -> Result<Option<RememberedKeysLock>, MlsStateError> {
         let path = &self.lock_path;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             ensure_private_parent_dir(parent)?;
@@ -699,18 +723,9 @@ impl RememberedKeysStore {
         let file = opts
             .open(path)
             .map_err(|e| internal(format!("open {LABEL} lock {}: {e}", path.display())))?;
-        let locked = wait_for_lock(&file, LOCK_TIMEOUT)
+        let locked = wait_for_lock(&file, max_wait)
             .map_err(|e| internal(format!("lock {LABEL} {}: {e}", path.display())))?;
-        if locked {
-            return Ok(RememberedKeysLock { _file: file });
-        }
-        Err(internal(format!(
-            "another hgy has had {} open for {} seconds; nothing was sent",
-            self.path().display(),
-            LOCK_TIMEOUT.as_secs()
-        ))
-        .with_hint("run the command again")
-        .with_retryable(true))
+        Ok(locked.then_some(RememberedKeysLock { _file: file }))
     }
 
     /// Read the file. It is replaced by a rename, so a reader needs no lock.
