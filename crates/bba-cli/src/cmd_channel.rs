@@ -1792,7 +1792,7 @@ fn parse_on_off_flag(flag_name: &str, raw: &str) -> Result<bool, CliError> {
     }
 }
 
-fn frame_group_access(
+pub(crate) fn frame_group_access(
     mut dto: GroupAccessDto,
     unsafe_raw: bool,
 ) -> Result<GroupAccessDto, CliError> {
@@ -1886,6 +1886,7 @@ async fn cmd_channel_access(
     let mut key_arg: Option<ParsedGroupKeyArg> = None;
     let mut clear_key = false;
     let mut admins_only_send: Option<bool> = None;
+    let mut sign_listed_checksum: Option<String> = None;
 
     while let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
@@ -1898,6 +1899,11 @@ async fn cmd_channel_access(
                 admins_only_send =
                     Some(parse_on_off_flag("--admins-only-send", &next_str(parser)?)?);
             }
+            Long("sign-listed") => {
+                sign_listed_checksum = Some(
+                    crate::community_grants_access::parse_sign_listed_checksum(&next_str(parser)?)?,
+                );
+            }
             Value(v) => set_channel_arg(&mut channel, v.to_string_lossy().into_owned())?,
             other => return Err(crate::unexpected_arg_err("group access", other)),
         }
@@ -1905,12 +1911,22 @@ async fn cmd_channel_access(
 
     let channel = channel.ok_or_else(|| {
         bad_input(
-            "usage: hgy group access <grp_id> [--key member|staff|badge:<name> | --clear-key] [--admins-only-send on|off]",
+            "usage: hgy group access <grp_id> [--key member|staff|badge:<name> | --clear-key] [--admins-only-send on|off] [--sign-listed <checksum>]",
         )
     })?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     if key_arg.is_some() && clear_key {
         return Err(bad_input("--key and --clear-key are mutually exclusive"));
+    }
+    if sign_listed_checksum.is_some()
+        && !matches!(
+            key_arg,
+            Some(ParsedGroupKeyArg::Staff | ParsedGroupKeyArg::BadgeName(_))
+        )
+    {
+        return Err(bad_input(
+            "--sign-listed requires --key staff or --key badge:<name>",
+        ));
     }
 
     let mut ctx = Ctx::open_async(opts).await?;
@@ -1932,16 +1948,36 @@ async fn cmd_channel_access(
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
+    // Fetch community metadata when setting a staff or badge key (needed for badge ID lookup,
+    // community owner detection, and c/<slug> display in Run 1 / Run 2 output).
+    let mut community_view: Option<CommunityViewDto> = None;
+    let mut resolved_badge_name: Option<String> = None;
+    let key_arg_display = match &key_arg {
+        Some(ParsedGroupKeyArg::Member) => Some("member".to_string()),
+        Some(ParsedGroupKeyArg::Staff) => Some("staff".to_string()),
+        Some(ParsedGroupKeyArg::BadgeName(name)) => Some(format!("badge:{name}")),
+        None => None,
+    };
+
     let key_input = match key_arg {
         None => None,
         Some(ParsedGroupKeyArg::Member) => Some(GroupKeyInputDto {
             kind: GroupKeyKind::Member,
             badge_id: None,
         }),
-        Some(ParsedGroupKeyArg::Staff) => Some(GroupKeyInputDto {
-            kind: GroupKeyKind::Staff,
-            badge_id: None,
-        }),
+        Some(ParsedGroupKeyArg::Staff) => {
+            if let Some(cmy_id) = current.community_id.as_deref() {
+                let cmy_view: CommunityViewDto = ctx
+                    .client()
+                    .get_json(&format!("/v1/communities/{}", percent_encode(cmy_id)), None)
+                    .await?;
+                community_view = Some(cmy_view);
+            }
+            Some(GroupKeyInputDto {
+                kind: GroupKeyKind::Staff,
+                badge_id: None,
+            })
+        }
         Some(ParsedGroupKeyArg::BadgeName(badge_name)) => {
             let cmy_id = current.community_id.as_deref().ok_or_else(|| {
                 bad_input("cannot set a badge key: this group is not attached to a community")
@@ -1964,60 +2000,241 @@ async fn cmd_channel_access(
                         "unknown badge `{badge_name}` in community `{cmy_id}`"
                     ))
                 })?;
+            let badge_id = badge.id;
+            resolved_badge_name = badge.name.clone().or(Some(badge_name));
+            community_view = Some(cmy_view);
             Some(GroupKeyInputDto {
                 kind: GroupKeyKind::Badge,
-                badge_id: Some(badge.id),
+                badge_id: Some(badge_id),
             })
         }
     };
 
-    let community_key = if clear_key {
-        Some(None)
-    } else {
-        // The server refuses a key for a group without a community.
-        let community = current.community_id.as_deref();
-        let community = community
-            .map(|id| parse_typed_id(IdKind::Community, id))
-            .transpose()?;
-        community
-            .zip(key_input.as_ref().and_then(community_rule_admits))
-            .map(Some)
-    };
-    let next_admins_only_send = admins_only_send.unwrap_or(current.admins_only_send);
-    let mut req = PutGroupAccessRequestDto {
-        expected_version: current.version,
-        key: key_input,
-        clear_key,
-        admins_only_send: next_admins_only_send,
-        ..Default::default()
-    };
-    let change = SettingsChange {
-        community_key,
-        ..Default::default()
-    };
-    let (resp, statements) = send_setting(
-        &mut ctx,
-        channel_raw,
-        ShownIn::Group,
-        change,
-        async |ctx, waiting| {
-            req.waiting_statements_b64 = waiting;
-            sign_request_with_device(
-                &ctx.ks,
-                &mut req,
-                &GroupActionContext {
-                    agent_id: agent_raw,
-                    group_id: channel_raw,
-                },
-            )?;
-            ctx.put_json::<_, GroupAccessDto>(&access_path, &req).await
-        },
-    )
-    .await?;
-    print_group_access(&resp, opts)?;
-    if let Some(statements) = statements {
-        statements.commit(&mut ctx).await;
+    let community_raw = current
+        .community_id
+        .as_deref()
+        .map(|id| parse_typed_id(IdKind::Community, id))
+        .transpose()?;
+    let is_community_owner = community_view
+        .as_ref()
+        .is_some_and(|v| v.community.owner_agent_id.as_deref() == Some(agent_id_str.as_str()));
+
+    if sign_listed_checksum.is_some() && !is_community_owner {
+        return Err(CliError::local(
+            ErrorCode::Forbidden,
+            "only the community owner can sign listed community grants",
+        ));
     }
+
+    let next_admins_only_send = admins_only_send.unwrap_or(current.admins_only_send);
+    let desired_admits = key_input.as_ref().and_then(community_rule_admits);
+    let wants_grant_list = is_community_owner
+        && matches!(
+            desired_admits,
+            Some(CommunityRuleAdmits::Staff | CommunityRuleAdmits::Badge(_))
+        );
+
+    // Prepare the desired `CommunityRule` (when setting a key) and check whether `PUT /access`
+    // and a new roles statement can be skipped (e.g. Run 2 `--sign-listed`, or re-running Run 1
+    // when the matching rule is already in `newest_statements`).
+    let mut prepared_rule: Option<bba_crypto::CommunityRule> = None;
+    let mut can_skip_put = false;
+    let mut existing_roles_owner: Option<bba_crypto::AgentIdentity> = None;
+    let mut grant_signer: Option<crate::group_statement_signing::StatementSigner> = None;
+
+    if let (Some(cmy_raw), Some(admits)) = (community_raw, desired_admits) {
+        let signer = crate::community_grants::load_own_grant_signer(&ctx.ks)?;
+        let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+        let newest = session
+            .newest_statements(&mut ctx, &channel, ShownIn::Group, &signer.agent())
+            .await?;
+        let rule = crate::community_grants_access::prepare_community_rule_for_group(
+            &mut ctx,
+            &signer,
+            cmy_raw,
+            admits,
+            channel_raw,
+            &newest,
+            is_community_owner,
+        )
+        .await?;
+
+        let server_key_matches = current.key.as_ref().is_some_and(|k| {
+            !k.retired
+                && key_input
+                    .as_ref()
+                    .is_some_and(|ki| k.kind == ki.kind && k.badge_id == ki.badge_id)
+        });
+        if server_key_matches
+            && next_admins_only_send == current.admins_only_send
+            && let Some(roles) = newest.roles.as_ref()
+            && roles.parsed.owner == signer.agent()
+            && let Some(cur_rule) = roles.parsed.community_rule.as_ref()
+            && cur_rule.community_id == cmy_raw
+            && cur_rule.admits == admits
+            && cur_rule.number >= rule.number
+        {
+            can_skip_put = true;
+            existing_roles_owner = Some(roles.parsed.owner);
+            prepared_rule = Some(cur_rule.clone());
+        } else {
+            prepared_rule = Some(rule);
+        }
+        grant_signer = Some(signer);
+    }
+
+    let (resp, active_rule, roles_owner) = if can_skip_put {
+        let rule = prepared_rule.clone();
+        let owner = existing_roles_owner.or_else(|| grant_signer.as_ref().map(|s| s.agent()));
+        (current, rule, owner)
+    } else {
+        let community_rule_change = if clear_key {
+            Some(None)
+        } else {
+            prepared_rule.clone().map(Some)
+        };
+        let mut req = PutGroupAccessRequestDto {
+            expected_version: current.version,
+            key: key_input,
+            clear_key,
+            admins_only_send: next_admins_only_send,
+            ..Default::default()
+        };
+        let change = SettingsChange {
+            community_rule: community_rule_change,
+            ..Default::default()
+        };
+        let (resp, statements) = send_setting(
+            &mut ctx,
+            channel_raw,
+            ShownIn::Group,
+            change,
+            async |ctx, waiting| {
+                req.waiting_statements_b64 = waiting;
+                let ks_clone = ctx.ks.clone();
+                let mut req_to_sign = req.clone();
+                req = crate::blocking_io::run_blocking("sign group access update", move || {
+                    sign_request_with_device(
+                        &ks_clone,
+                        &mut req_to_sign,
+                        &GroupActionContext {
+                            agent_id: agent_raw,
+                            group_id: channel_raw,
+                        },
+                    )?;
+                    Ok(req_to_sign)
+                })
+                .await?;
+                ctx.put_json::<_, GroupAccessDto>(&access_path, &req).await
+            },
+        )
+        .await?;
+
+        let signed_roles_copy = statements.as_ref().and_then(|s| s.signed_roles().cloned());
+        let signed_rule = signed_roles_copy
+            .as_ref()
+            .and_then(|r| r.community_rule.clone())
+            .or_else(|| prepared_rule.clone());
+        let signed_owner = signed_roles_copy
+            .as_ref()
+            .map(|r| r.owner)
+            .or_else(|| grant_signer.as_ref().map(|s| s.agent()));
+
+        if !opts.json_output || !wants_grant_list {
+            print_group_access(&resp, opts)?;
+        }
+        if let Some(ref rule) = signed_rule
+            && let Some(kind) = crate::community_grants::kind_key_of_admits(rule.admits)
+            && is_community_owner
+        {
+            crate::community_grants::record_signed_grants_memory(
+                &mut ctx,
+                rule.community_id,
+                Some(kind),
+                rule.number,
+                &[],
+                &[],
+            )
+            .await?;
+        }
+        if !opts.json_output
+            && let Some(ref rule) = signed_rule
+        {
+            let cmy_id_str = format_typed_id(IdKind::Community, rule.community_id);
+            let slug = community_view
+                .as_ref()
+                .map(|v| crate::text_fence::plain_slug(&v.community.slug))
+                .or_else(|| {
+                    resp.key
+                        .as_ref()
+                        .map(|k| crate::text_fence::plain_slug(&k.community_slug))
+                })
+                .unwrap_or(cmy_id_str.as_str());
+            match rule.admits {
+                CommunityRuleAdmits::Members => println!(
+                    "Signed rule for {channel}: members of c/{slug} [{cmy_id_str}] (number={}).",
+                    rule.number
+                ),
+                CommunityRuleAdmits::Staff => println!(
+                    "Signed rule for {channel}: staff of c/{slug} [{cmy_id_str}] (number={}).",
+                    rule.number
+                ),
+                CommunityRuleAdmits::Badge(bid) => {
+                    let bname = resolved_badge_name
+                        .as_deref()
+                        .filter(|n| crate::untrusted_fields::is_valid_plain_username(n))
+                        .unwrap_or("badge");
+                    println!(
+                        "Signed rule for {channel}: badge `{bname}` (id={bid}) of c/{slug} [{cmy_id_str}] (number={}).",
+                        rule.number
+                    );
+                }
+            }
+        }
+        if let Some(statements) = statements {
+            statements.commit(&mut ctx).await;
+        }
+        (resp, signed_rule, signed_owner)
+    };
+
+    if wants_grant_list
+        && let (Some(cmy_raw), Some(rule), Some(owner), Some(signer), Some(key_disp)) = (
+            community_raw,
+            active_rule.as_ref(),
+            roles_owner,
+            grant_signer.as_ref(),
+            key_arg_display.as_deref(),
+        )
+    {
+        if can_skip_put && !opts.json_output {
+            print_group_access(&resp, opts)?;
+        }
+        let slug = community_view
+            .as_ref()
+            .map(|v| v.community.slug.as_str())
+            .or_else(|| resp.key.as_ref().map(|k| k.community_slug.as_str()))
+            .unwrap_or("");
+        crate::community_grants_access::run_group_access_sign_listed(
+            &mut ctx,
+            signer,
+            crate::community_grants_access::GroupAccessSignListedArgs {
+                group_id: &channel,
+                community_id: cmy_raw,
+                community_slug: slug,
+                key_arg_display: key_disp,
+                badge_name: resolved_badge_name.as_deref(),
+                active_rule: rule,
+                roles_owner: owner,
+                sign_listed_checksum: sign_listed_checksum.as_deref(),
+                access_dto: &resp,
+                opts,
+            },
+        )
+        .await?;
+    } else if can_skip_put {
+        print_group_access(&resp, opts)?;
+    }
+
     Ok(())
 }
 

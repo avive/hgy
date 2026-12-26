@@ -77,6 +77,7 @@ mod cmd_webhook;
 mod commands;
 mod community_grant_join;
 pub mod community_grants;
+mod community_grants_access;
 mod ctx;
 mod device_certificate;
 mod dm_places;

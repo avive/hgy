@@ -289,7 +289,14 @@ pub(crate) async fn sync_community_numbers(
                     .get(&community_id)
                     .cloned()
                     .unwrap_or_default(),
-                StoredKeys::Missing | StoredKeys::Unusable => RememberedCommunityGrants::default(),
+                StoredKeys::Missing => RememberedCommunityGrants::default(),
+                StoredKeys::Unusable => {
+                    return Err(CliError::local(
+                        ErrorCode::Conflict,
+                        "remembered-keys.enc is unreadable; refusing to guess community grant numbers",
+                    )
+                    .with_hint("remembered_keys_unreadable"));
+                }
             };
             let mut active_badges = BTreeSet::new();
             let mut dirty = false;
@@ -364,14 +371,16 @@ pub(crate) async fn sync_community_numbers(
                 run_blocking("verify attached group statements", move || {
                     for (grp_raw, statements_b64, waiting_statements_b64) in fetched_groups {
                         let mut newest = GroupStatementsInForce::default();
-                        for field in [statements_b64.as_deref(), waiting_statements_b64.as_deref()]
-                        {
+                        for field in [statements_b64.as_deref(), waiting_statements_b64.as_deref()] {
                             let Some(text) = field else {
                                 continue;
                             };
-                            let Ok(bytes) = b64_decode(text) else {
-                                continue;
-                            };
+                            let bytes = b64_decode(text).map_err(|_| {
+                                CliError::local(
+                                    ErrorCode::InvalidInput,
+                                    "server returned unreadable Base64 in group statements during grant-number discovery",
+                                )
+                            })?;
                             let parts = decode_group_statements(&bytes);
                             newest = apply_group_statements(
                                 grp_raw,
@@ -431,10 +440,10 @@ fn merge_state_into_memory(
     let mut changed = entry.observe_higher_number(None, incoming.highest_number, active_badges);
     for (&kind, ks) in &incoming.kinds {
         changed |= entry.observe_higher_number(Some(kind), ks.rule_number, active_badges);
-        if let Some(local_ks) = entry.kinds.get_mut(&kind)
-            && ks.last_raise_at_ms > local_ks.last_raise_at_ms
+        if let Some(cur) = entry.kinds.get_mut(&kind)
+            && ks.last_raise_at_ms > cur.last_raise_at_ms
         {
-            local_ks.last_raise_at_ms = ks.last_raise_at_ms;
+            cur.last_raise_at_ms = ks.last_raise_at_ms;
             changed = true;
         }
     }
@@ -442,7 +451,7 @@ fn merge_state_into_memory(
 }
 
 /// Check target's Root key (enforcing `root_changed` and any active `root_conflict_from_shared`),
-/// then sign a single direct `CommunityGrant` for `target`.
+/// then sign a single direct `CommunityGrant` for `target` on a blocking worker.
 pub(crate) async fn prepare_direct_grant(
     ctx: &mut Ctx<'_>,
     signer: &StatementSigner,
@@ -488,6 +497,39 @@ pub(crate) async fn prepare_direct_grant(
     })
     .await?;
     Ok((signed, checked))
+}
+
+/// Sign one batch (`<= 256`) of [`CommunityGrant`] statements inside a blocking worker so batch
+/// ML-DSA-87 signing never blocks the async runtime.
+pub(crate) async fn sign_grants_batch_blocking(
+    ks: &LocalKeystoreState,
+    signer: &StatementSigner,
+    community_id: u64,
+    gives: CommunityGrantGives,
+    grant_number: u64,
+    targets: Vec<(u64, KeyHash)>,
+) -> Result<Vec<(u64, SignedGroupStatement)>, CliError> {
+    let device_signer = ks.device_signer().internal_err()?;
+    let signing_device = signer.signing_device();
+    run_blocking("sign community grants batch", move || {
+        let mut out = Vec::with_capacity(targets.len());
+        for (agent_id, identity_hash) in targets {
+            let grant = CommunityGrant {
+                community_id,
+                gives,
+                number: grant_number,
+                agent: AgentIdentity {
+                    agent_id,
+                    identity_hash: identity_hash.0,
+                },
+                signer: signing_device,
+            };
+            let signed = grant.sign(&device_signer).internal_err()?;
+            out.push((agent_id, signed));
+        }
+        Ok(out)
+    })
+    .await
 }
 
 /// Persist updated `highest_number` (and optionally `kind.rule_number`), remembered `@names`,
@@ -590,10 +632,8 @@ pub(crate) async fn fetch_grant_holders_page(
 }
 
 /// Combined pages fetched from `GET /v1/communities/{id}/grants/holders`.
-#[allow(dead_code, reason = "used by group access --key / --sign-listed")]
 #[derive(Debug, Clone)]
 pub(crate) struct FetchedGrantHolders {
-    pub(crate) attached_group_ids: Vec<String>,
     pub(crate) items: Vec<CommunityGrantHolderDto>,
     pub(crate) signer_proofs: BTreeMap<(u64, u64), DeviceProof>,
 }
@@ -605,7 +645,6 @@ pub(crate) struct FetchedGrantHolders {
 /// — verifying strictly rising `next_cursor` and item `agent_id` order, and fails closed if
 /// `has_more` remains `true` after [`MAX_GRANT_HOLDER_PAGES`] pages (never operating on a partial
 /// list).
-#[allow(dead_code, reason = "used by group access --key / --sign-listed")]
 pub(crate) async fn fetch_all_grant_holders(
     ctx: &mut Ctx<'_>,
     community_id: u64,
@@ -614,11 +653,10 @@ pub(crate) async fn fetch_all_grant_holders(
     let mut after: Option<String> = None;
     let mut prev_cursor_raw: Option<u64> = None;
     let mut prev_item_raw: Option<u64> = None;
-    let mut attached_group_ids: Vec<String> = Vec::new();
     let mut items: Vec<CommunityGrantHolderDto> = Vec::new();
-    let mut signer_proofs: BTreeMap<(u64, u64), DeviceProof> = BTreeMap::new();
+    let mut raw_signer_proofs: Vec<CommunityGrantSignerProofDto> = Vec::new();
 
-    for page_idx in 0..MAX_GRANT_HOLDER_PAGES {
+    for _page_idx in 0..MAX_GRANT_HOLDER_PAGES {
         let page = fetch_grant_holders_page(
             ctx,
             community_id,
@@ -627,12 +665,7 @@ pub(crate) async fn fetch_all_grant_holders(
             GRANT_HOLDERS_PAGE_LIMIT,
         )
         .await?;
-        if page_idx == 0 {
-            attached_group_ids = page.attached_group_ids;
-        }
-        for (key, proof) in decode_signer_proofs_map(&page.signer_proofs) {
-            signer_proofs.entry(key).or_insert(proof);
-        }
+        raw_signer_proofs.extend(page.signer_proofs);
         for item in page.items {
             let item_raw = parse_typed_id(IdKind::Agent, &item.agent_id).map_err(|_| {
                 CliError::local(
@@ -650,8 +683,11 @@ pub(crate) async fn fetch_all_grant_holders(
             items.push(item);
         }
         if !page.has_more {
+            let signer_proofs = run_blocking("decode grant signer proofs", move || {
+                Ok(decode_signer_proofs_map(&raw_signer_proofs))
+            })
+            .await?;
             return Ok(FetchedGrantHolders {
-                attached_group_ids,
                 items,
                 signer_proofs,
             });
@@ -690,7 +726,6 @@ pub(crate) async fn fetch_all_grant_holders(
 }
 
 /// Outcome of uploading one batch of signed grants to `POST /v1/communities/{id}/grants`.
-#[allow(dead_code, reason = "used by community grant batch signing")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BatchUploadOutcome {
     pub(crate) stored: usize,
@@ -701,7 +736,6 @@ pub(crate) struct BatchUploadOutcome {
 ///
 /// On `409 CONFLICT` with typed `details.reason == "target_not_eligible"`, drops all ineligible
 /// agent IDs reported in typed `details.agent_ids` and retries the remaining items once.
-#[allow(dead_code, reason = "used by community grant batch signing")]
 pub(crate) async fn upload_grants_batch(
     ctx: &mut Ctx<'_>,
     signer: &StatementSigner,
@@ -713,9 +747,14 @@ pub(crate) async fn upload_grants_batch(
     }
     let cmy_str = format_typed_id(IdKind::Community, community_id);
     let path = format!("/v1/communities/{}/grants", percent_encode(&cmy_str));
-    let signer_proof_b64 = encode_device_proof_part_b64(signer.proof())?;
+    let proof_clone = signer.proof().clone();
+    let signer_proof_b64 = run_blocking("encode signer proof", move || {
+        encode_device_proof_part_b64(&proof_clone)
+    })
+    .await?;
     let mut current: Vec<(u64, SignedGroupStatement)> = batch.to_vec();
     let mut skipped_departed: Vec<u64> = Vec::new();
+    let signer_agent_id = signer.agent().agent_id;
 
     for attempt in 0..2 {
         if current.is_empty() {
@@ -724,26 +763,33 @@ pub(crate) async fn upload_grants_batch(
                 skipped_departed,
             });
         }
-        let mut grants = Vec::with_capacity(current.len());
-        for (agent_id, stmt) in &current {
-            grants.push(CommunityGrantBatchItemDto {
-                target_agent_id: format_typed_id(IdKind::Agent, *agent_id),
-                signed_grant_b64: encode_single_grant_b64(stmt, None)?,
-            });
-        }
-        let mut req = PutCommunityGrantsBatchRequestDto {
-            signer_proof_b64: signer_proof_b64.clone(),
-            grants,
-            ..Default::default()
-        };
-        crate::sign_request_with_device(
-            &ctx.ks,
-            &mut req,
-            &CommunityContext {
-                agent_id: signer.agent().agent_id,
-                community_id,
-            },
-        )?;
+        let batch_to_encode = current.clone();
+        let proof_b64_clone = signer_proof_b64.clone();
+        let ks_clone = ctx.ks.clone();
+        let req = run_blocking("encode and sign community grants batch", move || {
+            let mut grants = Vec::with_capacity(batch_to_encode.len());
+            for (agent_id, stmt) in &batch_to_encode {
+                grants.push(CommunityGrantBatchItemDto {
+                    target_agent_id: format_typed_id(IdKind::Agent, *agent_id),
+                    signed_grant_b64: encode_single_grant_b64(stmt, None)?,
+                });
+            }
+            let mut req = PutCommunityGrantsBatchRequestDto {
+                signer_proof_b64: proof_b64_clone,
+                grants,
+                ..Default::default()
+            };
+            crate::sign_request_with_device(
+                &ks_clone,
+                &mut req,
+                &CommunityContext {
+                    agent_id: signer_agent_id,
+                    community_id,
+                },
+            )?;
+            Ok(req)
+        })
+        .await?;
         match ctx
             .post_json::<_, PutCommunityGrantsBatchResponseDto>(&path, &req)
             .await

@@ -95,6 +95,11 @@ pub(crate) struct SettingsStatements {
 }
 
 impl SettingsStatements {
+    /// The roles statement that this command signed, if any.
+    pub(crate) fn signed_roles(&self) -> Option<&GroupRoles> {
+        self.signed.roles.as_ref().map(|roles| &roles.parsed)
+    }
+
     /// `None` when nothing in the change is in a statement, or when this device has no certificate:
     /// then its signature counts for nobody, and the setting goes without one.
     pub(crate) async fn of_change(

@@ -451,6 +451,23 @@ pub(crate) async fn cmd_community_update(
         .map(|entry| format_typed_id(IdKind::Agent, entry.agent_id))
         .collect();
 
+    // Capture retired badge IDs before `PATCH` so the community owner can clear any attached
+    // group's signed `community_rule` naming those badges after the server retires them.
+    let retired_badge_ids: Vec<u16> = if is_owner && !clean_remove_badges.is_empty() {
+        view.community
+            .badges
+            .iter()
+            .filter(|b| {
+                b.name
+                    .as_deref()
+                    .is_some_and(|n| clean_remove_badges.iter().any(|r| r == n))
+            })
+            .map(|b| b.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // Merge incremental `--badge` / `--remove-badge` edits against the community's current badge
     // roster to produce the full replacement list required by `PATCH /v1/communities/{id}`.
     let desired_badges = if !clean_add_badges.is_empty() || !clean_remove_badges.is_empty() {
@@ -545,6 +562,17 @@ pub(crate) async fn cmd_community_update(
         for (target, mask) in &staff_notice_targets {
             emit_staff_offer_unsigned_notice(false, &updated_slug, target, *mask);
         }
+    }
+    if !retired_badge_ids.is_empty()
+        && let Ok(signer) = load_own_grant_signer(&ctx.ks)
+    {
+        crate::community_grants_access::clear_retired_badge_group_rules(
+            &mut ctx,
+            &signer,
+            community_id,
+            &retired_badge_ids,
+        )
+        .await;
     }
     Ok(())
 }

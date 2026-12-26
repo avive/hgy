@@ -35,6 +35,9 @@ pub struct SettingsChange {
     pub join: Option<JoinSetting>,
     /// The community key, or `Some(None)` to take it away.
     pub community_key: Option<Option<(u64, CommunityRuleAdmits)>>,
+    /// An explicit community rule (with remembered number and copied staff list), or `Some(None)`
+    /// to clear it. Takes precedence over [`Self::community_key`] when set.
+    pub community_rule: Option<Option<CommunityRule>>,
     /// The hash of the public key of a new invite link, for the join rule.
     pub new_link: Option<[u8; 48]>,
 }
@@ -79,7 +82,11 @@ impl SettingsChange {
             next.admins.push(GroupAdminRole { rights, ..role });
         }
         next.admins.sort_by_key(|admin| admin.agent.agent_id);
-        if let Some(key) = self.community_key {
+        if let Some(rule_opt) = &self.community_rule {
+            next.community_rule = rule_opt
+                .as_ref()
+                .map(|desired| merge_community_rule(roles, desired));
+        } else if let Some(key) = self.community_key {
             next.community_rule =
                 key.map(|(community, admits)| community_rule_for(roles, community, admits));
         }
@@ -125,6 +132,32 @@ fn role_of(roles: &GroupRoles, admin: u64) -> Option<&GroupAdminRole> {
         .admins
         .iter()
         .find(|role| role.agent.agent_id == admin)
+}
+
+/// Merge an explicit `desired` [`CommunityRule`] against `roles.community_rule` so a retry after
+/// a concurrent update never drops a higher same-kind number or an existing same-kind `staff` list.
+fn merge_community_rule(roles: &GroupRoles, desired: &CommunityRule) -> CommunityRule {
+    if let Some(existing) = roles
+        .community_rule
+        .as_ref()
+        .filter(|rule| rule.community_id == desired.community_id && rule.admits == desired.admits)
+    {
+        CommunityRule {
+            community_id: desired.community_id,
+            admits: desired.admits,
+            number: desired.number.max(existing.number).max(1),
+            staff: if desired.staff.is_empty() {
+                existing.staff.clone()
+            } else {
+                desired.staff.clone()
+            },
+        }
+    } else {
+        CommunityRule {
+            number: desired.number.max(1),
+            ..desired.clone()
+        }
+    }
 }
 
 /// The rule of a group for a community key. The rule in force for the same key keeps its number and

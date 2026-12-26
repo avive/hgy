@@ -127,7 +127,6 @@ pub(crate) fn remember_name(
 }
 
 /// Check whether `name` (with or without leading `@`) is already remembered for a different agent.
-#[allow(dead_code, reason = "used by batch community grant list verification")]
 pub(crate) fn check_name_not_moved(
     memory: &RememberedKeysFileV1,
     name: &str,
