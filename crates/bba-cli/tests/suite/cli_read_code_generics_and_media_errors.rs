@@ -12,6 +12,7 @@
 //!    (`PURE_TEXT_VIOLATION`), naming the matched HTML tag (`<object>`), and suggesting
 //!    `List of Object` instead of `List<Object>`.
 
+use crate::common::certified_keystore::certified_keystore;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::HgyRun;
@@ -210,7 +211,7 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
     let dm_id = format_typed_id(IdKind::Dm, dm_raw);
     let dm_chn_id = format_typed_id(IdKind::Channel, dm_chn_raw);
 
-    let alice_ks = LocalKeystoreState::generate("alice-cg-dev").map_err(std::io::Error::other)?;
+    let alice_ks = certified_keystore(&alice_id, &alice_dev_id)?;
     let alice_root_pk = alice_ks
         .root_identity()
         .map_err(std::io::Error::other)?
@@ -574,6 +575,11 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
     loaded
         .persist_groups_with_client_locked(&bob_mls, &gmap, pass, ts, &lock)
         .map_err(std::io::Error::other)?;
+    crate::common::signed_group::keep_first_statements(
+        &loaded.group_store,
+        &alice_ks,
+        [&grp_chn_id],
+    );
     drop(lock);
 
     let hgy = HgyRun::new(&home)

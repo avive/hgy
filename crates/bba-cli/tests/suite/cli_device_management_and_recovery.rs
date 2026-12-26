@@ -11,6 +11,10 @@
 
 use crate::common::files::{temp_dir, write_mode};
 use crate::common::run::HgyRun;
+#[cfg(feature = "test-doubles")]
+use crate::common::shown_keys::certificate_by;
+#[cfg(feature = "test-doubles")]
+use crate::common::signed_group::first_statements;
 use crate::common::signed_rows::login_is_signed;
 #[cfg(feature = "test-doubles")]
 use crate::common::signed_rows::stored_group_info;
@@ -22,8 +26,8 @@ use bba_cli::hooks_config::FloorPaths;
 use bba_cli::keystore::{LocalKeystoreState, load_keystore, save_keystore};
 #[cfg(feature = "test-doubles")]
 use bba_crypto::{
-    ExpectedMlsDeviceIdentity, ExternalCommitContext, HpkePrivateKey, MlsAgentClient, PqHpkeBox,
-    RootIdentity, signed_parts,
+    CarriedParts, ExpectedMlsDeviceIdentity, ExternalCommitContext, HpkePrivateKey, JoinSetting,
+    MlsAgentClient, PqHpkeBox, RootIdentity, signed_parts,
 };
 use bba_crypto::{
     ML_DSA_87_PUBLIC_KEY_BYTES, PROTOCOL_VERSION, canonical_device_recover_replace_v2_bytes,
@@ -947,7 +951,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
     let (
         bob_agent_raw,
         bob_dev_raw,
-        bob_signer,
+        bob_ks,
         rejoin_chn_raw,
         inactive_chn_raw,
         lapsed_paid_chn_raw,
@@ -961,20 +965,25 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
     ) = {
         let bob_agent_raw = 700_099u64;
         let bob_dev_raw = 800_099u64;
-        let bob_signer = RootIdentity::generate()?;
-        let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
+        let bob_ks = crate::common::certified_keystore::certified_keystore(
+            &format_typed_id(IdKind::Agent, bob_agent_raw),
+            &format_typed_id(IdKind::Device, bob_dev_raw),
+        )?;
+        let bob_root = bob_ks.root_identity()?;
+        let bob_sig_pk = bob_ks.device_signer()?.public_key_bytes().to_vec();
+        let bob_hpke = (bob_ks.device.hpke_suite, &bob_ks.device.hpke_public_key[..]);
         let mut extra = HashMap::new();
         extra.insert(
             bob_agent_raw,
             AgentDeviceKeysDto {
                 agent_id: format_typed_id(IdKind::Agent, bob_agent_raw),
-                root_pubkey_b64: b64_encode(&bob_sig_pk),
+                root_pubkey_b64: b64_encode(bob_root.public_key_bytes()),
                 active_devices: vec![PublicDeviceKeyDto {
                     device_id: format_typed_id(IdKind::Device, bob_dev_raw),
                     signing_pubkey_b64: b64_encode(&bob_sig_pk),
-                    hpke_suite: CipherSuiteId::HpkeXwingChaCha20Poly1305,
-                    hpke_pubkey_b64: b64_encode(&[0x55u8; 32]),
-                    certificate: None,
+                    hpke_suite: bob_hpke.0,
+                    hpke_pubkey_b64: b64_encode(bob_hpke.1),
+                    certificate: Some(certificate_by(&bob_root, &bob_sig_pk, bob_hpke)),
                 }],
                 revoked_devices: Vec::new(),
             },
@@ -1050,7 +1059,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
         (
             bob_agent_raw,
             bob_dev_raw,
-            bob_signer,
+            bob_ks,
             930_777u64,
             930_778u64,
             lapsed_paid_chn_raw,
@@ -1831,6 +1840,7 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
             let old_dev_id = ks_before_ow.device_id.clone().expect("old device id");
             let old_dev_raw = parse_typed_id(IdKind::Device, &old_dev_id)?;
             let old_sig_pk = old_signer.public_key_bytes().to_vec();
+            let bob_signer = bob_ks.device_signer()?;
             let bob_sig_pk = bob_signer.public_key_bytes().to_vec();
             let mut bob_mls = MlsAgentClient::new_bound(bob_agent_raw, bob_dev_raw, &bob_signer)?;
             let mut bob_grp = bob_mls.create_group_for_ds()?;
@@ -1858,7 +1868,13 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                 )],
             )?;
             bob_mls.merge_pending_commit(&mut bob_grp)?;
-            let (gi_rejoin1, tree_rejoin1) = bob_mls.export_group_info_and_tree_bytes(&bob_grp)?;
+            let rejoin_chn_str = format_typed_id(IdKind::Channel, rejoin_chn_raw);
+            let carried = CarriedParts {
+                group_info: first_statements(&bob_ks, &rejoin_chn_str, JoinSetting::InviteOnly),
+                ..Default::default()
+            };
+            let (gi_rejoin1, tree_rejoin1) =
+                bob_mls.export_group_info_and_tree_carrying(&bob_grp, &carried)?;
             let rejoin_gid = bob_grp.group_id().as_slice().to_vec();
             let _old_joined = old_loaded.client.join_from_welcome_bytes_for_group_at(
                 &add_old.welcome_bytes,
@@ -1875,7 +1891,6 @@ async fn device_lifecycle_list_add_bind_revoke_recover_and_guardrails()
                     }
                 },
             )?;
-            let rejoin_chn_str = format_typed_id(IdKind::Channel, rejoin_chn_raw);
             let inactive_chn_str = format_typed_id(IdKind::Channel, inactive_chn_raw);
             let lapsed_paid_chn_str = format_typed_id(IdKind::Channel, lapsed_paid_chn_raw);
             let leaf_404_chn_str = format_typed_id(IdKind::Channel, leaf_404_chn_raw);

@@ -11,14 +11,19 @@
 //!    `<agt_id>` — sending encrypted MLS thread messages into active DMs and opening new DMs via
 //!    PQ-HPKE (`open_dm_request`) without misinterpreting `@...` message text as a target.
 
+use crate::common::certified_keystore::certified_keystore;
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::{HttpRequest, read_http_request};
 use crate::common::run::{HgyRun, hgy_bin};
 use crate::common::shown_keys::certificate_by;
+use crate::common::signed_group::{first_statements, keep_first_statements};
 use crate::common::signed_rows::stored_group_info;
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
-use bba_crypto::{ExpectedMlsDeviceIdentity, MlsAgentClient, WelcomeJoinOutcome, open_dm_request};
+use bba_crypto::{
+    CarriedParts, ExpectedMlsDeviceIdentity, JoinSetting, MlsAgentClient, WelcomeJoinOutcome,
+    open_dm_request,
+};
 use bba_proto::{
     AgentDeviceKeysDto, AgentRootKeyDto, ApiErrorBody, CreateDmRequestDto, DecodedMlsAppPayload,
     DmListResponseDto, DmStatus, DmViewDto, ErrorCode, ExternalCommitRequestDto, GroupDto,
@@ -184,7 +189,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
     let alice_signer = alice_ks.device_signer().map_err(std::io::Error::other)?;
     let alice_dev_pk = alice_signer.public_key_bytes().to_vec();
 
-    let bob_ks = LocalKeystoreState::generate("bob-f5-dev").map_err(std::io::Error::other)?;
+    let bob_ks = certified_keystore(&bob_id, &bob_dev_id)?;
     let bob_root = bob_ks.root_identity().map_err(std::io::Error::other)?;
     let bob_root_pk = bob_root.public_key_bytes().to_vec();
     let bob_signer = bob_ks.device_signer().map_err(std::io::Error::other)?;
@@ -251,10 +256,15 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
     let mut make_epoch0_gi =
         |chn_raw: u64| -> TestResult<(GroupInfoViewDto, GroupMemberKeysPageDto)> {
             let g0 = bob_mls.create_group_for_ds()?;
-            let (gi_bytes, tree_bytes) = bob_mls.export_group_info_and_tree_bytes(&g0)?;
+            let chn_id = format_typed_id(IdKind::Channel, chn_raw);
+            let carried = CarriedParts {
+                group_info: first_statements(&bob_ks, &chn_id, JoinSetting::Open),
+                ..Default::default()
+            };
+            let (gi_bytes, tree_bytes) =
+                bob_mls.export_group_info_and_tree_carrying(&g0, &carried)?;
             let ts = now_unix_ms();
             let nonce = [0x42u8; 16];
-            let chn_id = format_typed_id(IdKind::Channel, chn_raw);
             let gi = stored_group_info(
                 &bob_signer,
                 chn_raw,
@@ -710,6 +720,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
     loaded
         .persist_groups_with_client_locked(&alice_mls, &gmap, pass, now_ms, &lock)
         .map_err(std::io::Error::other)?;
+    keep_first_statements(&loaded.group_store, &bob_ks, [&grp_chat_id]);
     drop(lock);
 
     // 3. `hgy profile show me` (plain + `--json`) reads `/v1/agents/<self_agt_id>`.

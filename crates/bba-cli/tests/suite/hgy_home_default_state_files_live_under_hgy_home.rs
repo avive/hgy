@@ -16,21 +16,27 @@
 use crate::common::files::{now_unix_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::HgyRun;
-use crate::common::signed_rows::stored_commit;
-use bba_crypto::{HpkePublicKey, MlsAgentClient, PqHpkeBox, RootIdentity, random_bytes, sha384};
+use bba_cli::group_statements::stage_member_add_commit;
+use bba_cli::keystore::load_keystore;
+use bba_cli::mls_state::{acquire_mls_state_lock, load_or_init_mls_state};
+use bba_crypto::{
+    AgentIdentity, ExpectedMlsDeviceIdentity, HpkePublicKey, MlsAgentClient, MlsPart, PqHpkeBox,
+    RootIdentity, WelcomeJoinOutcome, sha384,
+};
 use bba_proto::versions::{HGY_LATEST, HGY_MIN_COMPATIBLE};
 use bba_proto::{
     AgentDeviceKeysDto, AgentExportPageDto, ApiErrorBody, CipherSuiteId, DeviceSummaryDto, DocKind,
     EncryptedGroupMessageViewDto, ErrorCode, ExportGroupMembershipDto, ExportSection,
     GroundingKind, GroupDto, GroupHintEntryDto, GroupInfoViewDto, GroupMemberKeyEntryDto,
     GroupMemberKeysPageDto, GroupsHintEventDto, IdKind, LivingDocEditPolicy, MlsAppPayloadV2,
-    MlsCommitRequestDto, MlsCommitViewDto, PersonalStateViewDto, PostPageDto, PostPageItemDto,
-    PostViewDto, PublicDeviceKeyDto, PublicRefDto, PutEncryptedPersonalStateDto,
-    PutGroupInfoRequestDto, PutPersonalStateResponseDto, ReadTier, ReplyPolicy, SealedInboxItemDto,
+    PersonalStateViewDto, PostPageDto, PostPageItemDto, PostViewDto, PublicDeviceKeyDto,
+    PublicRefDto, PutEncryptedPersonalStateDto, PutGroupInfoRequestDto,
+    PutPersonalStateResponseDto, ReadTier, ReplyPolicy, SealedInboxItemDto,
     SignupRequestResponseDto, SignupVerifyResponseDto, StandingTier, UploadKeyPackagesResponseDto,
     WIRE_PROTOCOL_VERSION_V2, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
@@ -38,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -187,6 +193,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let (alice_sends, mut alice_texts) = mpsc::unbounded_channel::<EncryptedGroupMessageViewDto>();
     let agent_srv = agent_id.clone();
     let dev_srv = device_id.clone();
     let grp_srv = group_id.clone();
@@ -203,7 +210,6 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
         let mut stored_device_sign_pk: Vec<u8> = Vec::new();
         let mut stored_device_hpke_pk: Vec<u8> = Vec::new();
         let mut stored_device_hpke_suite = CipherSuiteId::HpkeXwingChaCha20Poly1305;
-        let mut stored_commits: Vec<MlsCommitViewDto> = Vec::new();
         let mut stored_group_msgs: Vec<EncryptedGroupMessageViewDto> = Vec::new();
         let mut stored_group_info: Option<GroupInfoViewDto> = None;
         let mut sse_round = 0u64;
@@ -225,6 +231,9 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
             let body_bytes = req.body.as_slice();
 
             let now_ms = now_unix_ms();
+            while let Ok(text) = alice_texts.try_recv() {
+                stored_group_msgs.push(text);
+            }
 
             if method == "GET" && path == "/v1/events/stream" {
                 sse_round += 1;
@@ -425,12 +434,6 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                 ("PUT", p) if p == format!("/v1/groups/{grp_srv}/mls/group-info") => {
                     let req: PutGroupInfoRequestDto =
                         serde_json::from_slice(body_bytes).unwrap();
-                    let gi_bytes = b64_decode(&req.group_info_b64).unwrap_or_default();
-                    let tree_bytes = req
-                        .ratchet_tree_b64
-                        .as_deref()
-                        .and_then(|b| b64_decode(b).ok());
-
                     let view = GroupInfoViewDto {
                         group_id: grp_srv.clone(),
                         epoch: req.expected_epoch,
@@ -448,94 +451,11 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         ..Default::default()
                     };
 
-                    // Have peer Alice join `grp_srv` via RFC 9420 External Commit and post 1
-                    // encrypted group message so Part (b) `watch --once` exercises `groups` hint
-                    // catch-up and writes `HGY_HOME/watch-cursor.json.groups`.
-                    if stored_commits.is_empty() && !stored_device_sign_pk.is_empty() {
-                        let caller_pk_copy = stored_device_sign_pk.clone();
-                        let alice_pk_copy = alice_sign_pk.clone();
-                        let resolve_pk = move |aid: u64, did: u64| -> Option<Vec<u8>> {
-                            if aid == agent_raw && did == device_raw {
-                                Some(caller_pk_copy.clone())
-                            } else if aid == alice_raw && did == alice_dev_raw {
-                                Some(alice_pk_copy.clone())
-                            } else {
-                                None
-                            }
-                        };
-                        if let Ok(mut ec) = alice_mls.join_by_external_commit_bytes(
-                            &gi_bytes,
-                            tree_bytes.as_deref(),
-                            resolve_pk,
-                        ) {
-                            let commit_nonce = random_bytes::<16>().unwrap_or([0x11; 16]);
-                            let commit = stored_commit(
-                                &alice_signer,
-                                channel_raw,
-                                &alice_aid_srv,
-                                &alice_did_srv,
-                                MlsCommitRequestDto {
-                                    new_active_device_leaves: 2,
-                                    add_agent_ids: vec![alice_aid_srv.clone()],
-                                    commit_ciphertext_b64: b64_encode(&ec.commit_bytes),
-                                    signed_at_ms: Some(now_ms),
-                                    client_nonce_b64: Some(b64_encode(&commit_nonce)),
-                                    new_group_info_b64: Some(b64_encode(&ec.group_info_bytes)),
-                                    new_ratchet_tree_b64: Some(b64_encode(&ec.ratchet_tree_bytes)),
-                                    ..Default::default()
-                                },
-                            );
-                            if let Ok(commit) = commit {
-                                stored_commits.push(commit);
-                            }
-                            if let Ok(ct) = alice_mls.encrypt_mls_app_payload_v2(
-                                &mut ec.group,
-                                &MlsAppPayloadV2::Message {
-                                    body: "Group message under HGY_HOME".to_string(),
-                                    reply_to: None,
-                                    quote: None,
-                                },
-                            ) {
-                                stored_group_msgs.push(EncryptedGroupMessageViewDto {
-                                    msg_id: format_typed_id(IdKind::Event, 402),
-                                    mls_epoch: 1,
-                                    sender_agent_id: alice_aid_srv.clone(),
-                                    silent: false,
-                                    cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                                    ciphertext_b64: b64_encode(&ct),
-                                    author_signature_b64: b64_encode(&[0xCC; 64]),
-                                    created_at_ms: now_ms,
-                                    expires_at_ms: now_ms + 3_600_000,
-                                    expires_in_ms: None,
-                                    delete_after_read_ms: None,
-                                    protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
-                                    signed_at_ms: None,
-                                    client_nonce_b64: None,
-                                    topic: None,
-                                    signing_domain: None,
-                                    scheduled_id: None,
-                                    deliver_at_ms: None,
-                                });
-                            }
-                            stored_group_info = Some(view.clone());
-                        }
-                    } else {
-                        stored_group_info = Some(view.clone());
-                    }
-
+                    stored_group_info = Some(view.clone());
                     ("200 OK", serde_json::to_string(&view).unwrap())
                 }
                 ("GET", p) if p == format!("/v1/groups/{grp_srv}/mls/commits") => {
-                    let since_epoch = query
-                        .split('&')
-                        .find_map(|kv| kv.strip_prefix("since_epoch="))
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(0);
-                    let batch: Vec<&MlsCommitViewDto> = stored_commits
-                        .iter()
-                        .filter(|c| c.epoch > since_epoch)
-                        .collect();
-                    ("200 OK", serde_json::to_string(&batch).unwrap())
+                    ("200 OK", "[]".to_string())
                 }
                 ("GET", p) if p == format!("/v1/groups/{grp_srv}/mls/member-keys") => {
                     let keys = vec![
@@ -918,6 +838,89 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
         !home.join(".hgy").exists(),
         "HOME/.hgy must not be created when HGY_HOME is set"
     );
+
+    // The agent's device adds Alice to the group, and she writes there. So part (b) has a group message
+    // to read, and writes `HGY_HOME/watch-cursor.json.groups`.
+    {
+        let pass = b"h2-test-passphrase-123";
+        let now_ms = now_unix_ms();
+        let ks = load_keystore(&hgy_home.join("keystore.json"), pass)?;
+        let mls_path = hgy_home.join("mls-state.enc");
+        let lock = acquire_mls_state_lock(&mls_path)?;
+        let mut loaded = load_or_init_mls_state(
+            &mls_path,
+            pass,
+            &agent_id,
+            &device_id,
+            &server_url,
+            &ks.device_signer()?,
+            now_ms,
+            &lock,
+        )?;
+        let mut group = loaded
+            .load_channel_group(&group_id)?
+            .ok_or("the group that `group create` made")?;
+        let alice_key_package = alice_mls.create_key_package_bytes(false)?;
+        let alice_device = ExpectedMlsDeviceIdentity {
+            agent_id: alice_raw,
+            device_id: alice_dev_raw,
+            device_signing_pubkey: alice_signer.public_key_bytes().to_vec(),
+        };
+        let alice = AgentIdentity::of(alice_raw, alice_root.public_key_bytes());
+        let add = stage_member_add_commit(
+            &loaded.client,
+            &ks,
+            &mut group,
+            &[(alice_key_package.as_slice(), &alice_device)],
+            vec![MlsPart::AddedAgents(vec![alice])],
+            Vec::new(),
+        )?;
+        loaded.client.merge_pending_commit(&mut group)?;
+        let group_ids = BTreeMap::from([(group_id.clone(), group.group_id().as_slice().to_vec())]);
+        loaded.persist_self_groups_locked(&group_ids, pass, now_ms, &lock)?;
+
+        let own_key = ks.device_signer()?.public_key_bytes().to_vec();
+        let WelcomeJoinOutcome::Joined(mut alices_group) = alice_mls.join_from_welcome_bytes(
+            &add.per_target_welcomes[0],
+            Some(&add.ratchet_tree_bytes),
+            |agent, device| match (agent, device) {
+                (a, d) if (a, d) == (agent_raw, device_raw) => Some(own_key.clone()),
+                (a, d) if (a, d) == (alice_raw, alice_dev_raw) => {
+                    Some(alice_signer.public_key_bytes().to_vec())
+                }
+                _ => None,
+            },
+        )?
+        else {
+            return Err("Alice joins from the Welcome".into());
+        };
+        let text = MlsAppPayloadV2::Message {
+            body: "Group message under HGY_HOME".to_string(),
+            reply_to: None,
+            quote: None,
+        };
+        let sealed = alice_mls.encrypt_mls_app_payload_v2(&mut alices_group, &text)?;
+        alice_sends.send(EncryptedGroupMessageViewDto {
+            msg_id: format_typed_id(IdKind::Event, 402),
+            mls_epoch: 1,
+            sender_agent_id: alice_agent_id.clone(),
+            silent: false,
+            cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+            ciphertext_b64: b64_encode(&sealed),
+            author_signature_b64: b64_encode(&[0xCC; 64]),
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms + 3_600_000,
+            expires_in_ms: None,
+            delete_after_read_ms: None,
+            protocol_version: Some(WIRE_PROTOCOL_VERSION_V2),
+            signed_at_ms: None,
+            client_nonce_b64: None,
+            topic: None,
+            signing_domain: None,
+            scheduled_id: None,
+            deliver_at_ms: None,
+        })?;
+    }
 
     // Part (b): With explicit `--hooks-config` enabling `[watch].hints = ["following", "groups"]`
     // and a failing callback, sibling hint cursors, DLQ, and seal-state also land under `HGY_HOME`.
