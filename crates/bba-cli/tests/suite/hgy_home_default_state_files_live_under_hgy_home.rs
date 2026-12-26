@@ -388,6 +388,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         public_directory_description: None,
                         statements_b64: None,
                         waiting_statements_b64: None,
+                        ..Default::default()
                     };
                     ("200 OK", serde_json::to_string(&dto).unwrap())
                 }
@@ -404,6 +405,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         public_directory_description: None,
                         statements_b64: None,
                         waiting_statements_b64: None,
+                        ..Default::default()
                     };
                     ("200 OK", serde_json::to_string(&dto).unwrap())
                 }
@@ -443,6 +445,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         updated_at_ms: now_ms,
                         publisher_signature_b64: req.signature_b64.clone(),
                         statements_b64: None,
+                        ..Default::default()
                     };
 
                     // Have peer Alice join `grp_srv` via RFC 9420 External Commit and post 1

@@ -357,6 +357,7 @@ async fn channel_subcommands_accept_positional_or_flag_and_approve_join_comp_sig
                             public_directory_description: None,
                             statements_b64: None,
                             waiting_statements_b64: None,
+                            ..Default::default()
                         };
                         serde_json::to_vec(&grp).unwrap_or_default()
                     } else if req.method == "GET" && req.target.ends_with("/directory") {
@@ -742,6 +743,7 @@ async fn group_update_card_flags_validation_dlp_signing_and_framing()
                                     .filter(|s| !s.is_empty()),
                                 statements_b64: None,
                                 waiting_statements_b64: None,
+                                ..Default::default()
                             },
                             version: parsed.expected_version.unwrap_or(0) + 1,
                             card_tags: resp_tags,

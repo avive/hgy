@@ -746,6 +746,7 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
                                 public_directory_description: desc,
                                 statements_b64: None,
                                 waiting_statements_b64: None,
+                                ..Default::default()
                             },
                             version: 2,
                             card_tags: Vec::new(),

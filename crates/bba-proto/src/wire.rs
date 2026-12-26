@@ -1076,7 +1076,7 @@ impl Default for CreateGroupDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupDto {
     pub group_id: String,
@@ -1097,6 +1097,20 @@ pub struct GroupDto {
     /// Only for the group owner and the admins whose rights are not suspended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_statements_b64: Option<String>,
+    /// Members that an admin approved with `add_follows` and that nobody has added to the group's
+    /// encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the
+    /// admins whose rights are not suspended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_without_leaf: Vec<ApprovedWithoutLeafDto>,
+}
+
+/// One approved member that can't read yet: the admin that approved it has not added its devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ApprovedWithoutLeafDto {
+    pub agent_id: String,
+    /// The group owner or admin whose approval said that the add follows.
+    pub approved_by_agent_id: String,
 }
 
 /// Upper size cap (4 MiB) on a serialized RFC 9420 MLS group Commit message (member Commit or

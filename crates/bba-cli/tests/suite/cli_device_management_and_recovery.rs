@@ -741,6 +741,7 @@ fn handle_mock_request(
                     public_directory_description: None,
                     statements_b64: None,
                     waiting_statements_b64: None,
+                    ..Default::default()
                 },
             )
         }

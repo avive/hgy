@@ -404,6 +404,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                             public_directory_description: None,
                                             statements_b64: None,
                                             waiting_statements_b64: None,
+                                            ..Default::default()
                                         },
                                     )
                                 } else {
@@ -446,6 +447,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                     updated_at_ms: req.signed_at_ms,
                                     publisher_signature_b64: req.signature_b64,
                                     statements_b64: None,
+                                    ..Default::default()
                                 };
                                 ch.group_info = Some(gi.clone());
                                 json_r(StatusCode::OK, &gi)
@@ -504,6 +506,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                     updated_at_ms: req.signed_at_ms,
                                     publisher_signature_b64: req.new_group_info_signature_b64,
                                     statements_b64: None,
+                                    ..Default::default()
                                 });
                                 json_r(
                                     StatusCode::OK,
@@ -526,6 +529,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                         public_directory_description: None,
                                         statements_b64: None,
                                         waiting_statements_b64: None,
+                                        ..Default::default()
                                     },
                                 )
                             }

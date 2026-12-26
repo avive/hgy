@@ -681,6 +681,7 @@ fn handle_mock(
                     updated_at_ms: req.signed_at_ms,
                     publisher_signature_b64: req.new_group_info_signature_b64,
                     statements_b64: None,
+                    ..Default::default()
                 },
             );
             json_resp(
@@ -698,6 +699,7 @@ fn handle_mock(
                     public_directory_description: None,
                     statements_b64: None,
                     waiting_statements_b64: None,
+                    ..Default::default()
                 },
             )
         }

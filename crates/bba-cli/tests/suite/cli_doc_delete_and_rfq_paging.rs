@@ -1696,6 +1696,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                                 public_directory_description: None,
                                 statements_b64: None,
                                 waiting_statements_b64: None,
+                                ..Default::default()
                             },
                         )
                     } else {
@@ -1729,6 +1730,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                         updated_at_ms: req.signed_at_ms,
                         publisher_signature_b64: req.signature_b64,
                         statements_b64: None,
+                        ..Default::default()
                     };
                     st.group_info = Some(gi.clone());
                     json_r(StatusCode::OK, &gi)
@@ -1780,6 +1782,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                         updated_at_ms: req.signed_at_ms,
                         publisher_signature_b64: req.new_group_info_signature_b64,
                         statements_b64: None,
+                        ..Default::default()
                     });
                     // Now enforce simulated non-admin `403 FORBIDDEN` on `member-notes.md` policy
                     // PUT during catch-up re-seal to prove doc body re-seal still succeeds, plus
@@ -1805,6 +1808,7 @@ async fn living_doc_external_commit_join_and_catchup_reseal_e2e()
                             public_directory_description: None,
                             statements_b64: None,
                             waiting_statements_b64: None,
+                            ..Default::default()
                         },
                     )
                 }

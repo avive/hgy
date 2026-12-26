@@ -263,6 +263,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
                     public_directory_description: None,
                     statements_b64: None,
                     waiting_statements_b64: None,
+                    ..Default::default()
                 };
                 ("200 OK", serde_json::to_string(&dto).unwrap())
             } else if method == "GET" && path == "/v1/devices" {
@@ -293,6 +294,7 @@ async fn hgy_home_explicit_flags_and_variables_win_e2e() -> TestResult {
                     updated_at_ms: now_ms,
                     publisher_signature_b64: req_val["signature_b64"].as_str().unwrap_or("").to_string(),
                     statements_b64: None,
+                    ..Default::default()
                 };
                 ("200 OK", serde_json::to_string(&view).unwrap())
             } else if method == "PUT" && path.contains("/docs/") {

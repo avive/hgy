@@ -187,6 +187,7 @@ async fn group_send_notify_warns_on_stderr_for_non_members_and_self() -> TestRes
                     public_directory_description: None,
                     statements_b64: None,
                     waiting_statements_b64: None,
+                    ..Default::default()
                 };
                 ("200 OK", serde_json::to_vec(&dto).unwrap_or_default())
             } else if method == "GET" && target.starts_with("/v1/mls/welcomes")

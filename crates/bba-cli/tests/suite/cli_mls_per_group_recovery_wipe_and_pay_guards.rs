@@ -2001,6 +2001,7 @@ async fn stale_core_restore_reconciles_newer_staged_commit_accepted_undecided_an
                             public_directory_description: None,
                             statements_b64: None,
                             waiting_statements_b64: None,
+                            ..Default::default()
                         };
                         (
                             "HTTP/1.1 200 OK",

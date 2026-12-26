@@ -641,6 +641,7 @@ fn handle_mock_http_inner(
                                 public_directory_description: None,
                                 statements_b64: None,
                                 waiting_statements_b64: None,
+                                ..Default::default()
                             },
                         )
                     } else {
@@ -708,6 +709,7 @@ fn handle_mock_http_inner(
                         updated_at_ms: req.signed_at_ms,
                         publisher_signature_b64: req.signature_b64,
                         statements_b64: None,
+                        ..Default::default()
                     };
                     ch.epoch = req.expected_epoch;
                     ch.group_infos_by_epoch
@@ -865,6 +867,7 @@ fn handle_mock_http_inner(
                         updated_at_ms: req.signed_at_ms.unwrap_or(1_770_000_000_000),
                         publisher_signature_b64: gi_sig,
                         statements_b64: None,
+                        ..Default::default()
                     };
                     ch.group_infos_by_epoch.insert(new_epoch, new_gi.clone());
                     ch.group_info = Some(new_gi);
@@ -887,6 +890,7 @@ fn handle_mock_http_inner(
                             public_directory_description: None,
                             statements_b64: None,
                             waiting_statements_b64: None,
+                            ..Default::default()
                         },
                     )
                 }
@@ -1009,6 +1013,7 @@ fn handle_mock_http_inner(
                         updated_at_ms: req.signed_at_ms,
                         publisher_signature_b64: req.new_group_info_signature_b64,
                         statements_b64: None,
+                        ..Default::default()
                     };
                     ch.group_infos_by_epoch.insert(new_epoch, new_gi.clone());
                     ch.group_info = Some(new_gi);
@@ -1031,6 +1036,7 @@ fn handle_mock_http_inner(
                             public_directory_description: None,
                             statements_b64: None,
                             waiting_statements_b64: None,
+                            ..Default::default()
                         },
                     )
                 }

@@ -442,6 +442,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         public_directory_description: None,
                         statements_b64: None,
                         waiting_statements_b64: None,
+                        ..Default::default()
                     })
                     .unwrap_or_default(),
                 )
@@ -484,6 +485,7 @@ async fn shortcuts_and_positional_send_e2e_work_and_verify_crypto() -> TestResul
                         public_directory_description: None,
                         statements_b64: None,
                         waiting_statements_b64: None,
+                        ..Default::default()
                     })
                     .unwrap_or_default(),
                 )

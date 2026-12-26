@@ -910,6 +910,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
             public_directory_description: None,
             statements_b64: None,
             waiting_statements_b64: None,
+            ..Default::default()
         },
         version: 2,
         card_tags: Vec::new(),
@@ -1759,6 +1760,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
                 public_directory_description: None,
                 statements_b64: None,
                 waiting_statements_b64: None,
+                ..Default::default()
             },
             version: 2,
             card_tags: Vec::new(),

@@ -468,7 +468,7 @@ impl Default for PutGroupInfoRequestDto {
 /// Carries every signed input (`signature_suite`, `signed_at_ms`, `client_nonce_b64`, and optional
 /// `ratchet_tree_b64`) so joiners can verify `publisher_signature_b64` under `bba-mls-group-info-v2`
 /// solely from this response and the publisher's public device key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupInfoViewDto {
     pub group_id: String,
@@ -489,6 +489,11 @@ pub struct GroupInfoViewDto {
     /// one `bba-group-statements-v1` list. Absent when the group has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statements_b64: Option<String>,
+    /// `true` when the caller's join request was approved by an admin whose client adds the caller's
+    /// devices itself, and none of them is in the group yet (since `0.1.21`). Wait for the Welcome
+    /// instead of joining by External Commit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub add_follows: bool,
 }
 
 /// `GET /v1/groups/{id}/mls/group-info`: optional historical `epoch` selector so offline
@@ -1305,6 +1310,11 @@ pub struct ResolveGroupJoinRequestDto {
     /// signed under `bba-channel-join-resolve-comp-v2`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub comp: bool,
+    /// The approving client adds the applicant's devices to the group itself, right after the
+    /// approval (`approve` only, since `0.1.21`). hg tells the applicant, which then waits for its
+    /// Welcome instead of joining by itself. Not signed: a false value only makes the applicant wait.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub add_follows: bool,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
@@ -1316,6 +1326,7 @@ impl Default for ResolveGroupJoinRequestDto {
             protocol_version: WIRE_PROTOCOL_VERSION_V2,
             signature_suite: default_sig_suite(),
             comp: false,
+            add_follows: false,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),

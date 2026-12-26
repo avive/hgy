@@ -216,6 +216,7 @@ fn handle_mock_request(
                 public_directory_description: None,
                 statements_b64: None,
                 waiting_statements_b64: None,
+                ..Default::default()
             };
             (
                 StatusCode::CREATED,
@@ -238,6 +239,7 @@ fn handle_mock_request(
                 public_directory_description: None,
                 statements_b64: None,
                 waiting_statements_b64: None,
+                ..Default::default()
             };
             (
                 StatusCode::OK,
@@ -324,6 +326,7 @@ fn handle_mock_request(
                 updated_at_ms: now,
                 publisher_signature_b64: req.signature_b64,
                 statements_b64: None,
+                ..Default::default()
             };
             st.group_infos.insert(gid, view.clone());
             (
@@ -475,6 +478,7 @@ fn handle_mock_request(
                 public_directory_description: None,
                 statements_b64: None,
                 waiting_statements_b64: None,
+                ..Default::default()
             };
             (
                 StatusCode::OK,

@@ -182,6 +182,7 @@ pub fn stored_group_info(
         updated_at_ms: body.signed_at_ms,
         publisher_signature_b64: body.signature_b64,
         statements_b64: None,
+        ..Default::default()
     })
 }
 
