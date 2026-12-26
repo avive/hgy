@@ -505,6 +505,14 @@ pub(crate) async fn cmd_community_update(
     )
     .await?;
 
+    // An agent that declined isn't asked again before its offer ends, and hg keeps no grant for it.
+    signed_targets.retain(|(named, _, _)| {
+        !updated
+            .staff_offers
+            .iter()
+            .flatten()
+            .any(|offer| offer.agent_id == named.agent_id && offer.state == "declined")
+    });
     if !signed_targets.is_empty() {
         let max_num = signed_targets.iter().map(|(_, _, n)| *n).max().unwrap_or(1);
         let names_to_remember: Vec<(String, u64)> = signed_targets
