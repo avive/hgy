@@ -184,6 +184,21 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         "statements_b64",
         GROUP_STATEMENTS_RELEASE,
     ),
+    (
+        "CreateInviteLinkSpecDto",
+        "link_pubkey_sha384_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "ErrorDetailsDto",
+        "link_has_secret",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "GroupDto",
+        "active_direct_join_links",
+        GROUP_STATEMENTS_RELEASE,
+    ),
     ("GroupDto", "statements_b64", GROUP_STATEMENTS_RELEASE),
     (
         "GroupDto",
@@ -196,8 +211,18 @@ pub const PLANNED_SCHEMA_FIELDS: &[(&str, &str, &str)] = &[
         GROUP_STATEMENTS_RELEASE,
     ),
     (
+        "GroupInviteLinkViewDto",
+        "link_pubkey_sha384_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
         "GroupJoinRequestViewDto",
         "statements_b64",
+        GROUP_STATEMENTS_RELEASE,
+    ),
+    (
+        "PayAccessRequestDto",
+        "link_proof_b64",
         GROUP_STATEMENTS_RELEASE,
     ),
     (

@@ -7,8 +7,8 @@
 
 use super::{
     Envelope, EnvelopeVersions, SignedRequest, SigningAgent, SigningInputError,
-    SigningInputProblem, decode_client_nonce, known_code, missing, required_stamp, typed_id,
-    typed_ids,
+    SigningInputProblem, base64_array, decode_client_nonce, known_code, missing, required_stamp,
+    typed_id, typed_ids,
 };
 use crate::{
     CreateInviteLinkSignInput, GroupAccessV2SignInput, GroupAdminRightsV2SignInput,
@@ -87,6 +87,12 @@ impl SignedRequest for UpdateGroupRequestDto {
             .as_deref()
             .map(|id| typed_id("revoke_invite_link_id", IdKind::Event, id))
             .transpose()?;
+        let link_pubkey_sha384 = self
+            .create_invite_link
+            .as_ref()
+            .and_then(|link| link.link_pubkey_sha384_b64.as_deref())
+            .map(|hash| base64_array("link_pubkey_sha384_b64", hash))
+            .transpose()?;
         let nonce = decode_client_nonce(&self.client_nonce_b64)?;
         Ok(canonical_group_update_v3_bytes(&GroupUpdateV3SignInput {
             suite: self.signature_suite,
@@ -107,6 +113,7 @@ impl SignedRequest for UpdateGroupRequestDto {
                     mode: link.mode,
                     max_uses: link.max_uses,
                     expires_at_ms: link.expires_at_ms,
+                    link_pubkey_sha384: link_pubkey_sha384.as_ref(),
                 }
             }),
             revoke_invite_link_id,

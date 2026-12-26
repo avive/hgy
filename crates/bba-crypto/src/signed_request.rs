@@ -465,6 +465,19 @@ fn base64_bytes(field: &'static str, text: &str) -> Result<Vec<u8>, SigningInput
     })
 }
 
+/// Base64 of a value with one length: a cipher's nonce, a digest.
+fn base64_array<const N: usize>(
+    field: &'static str,
+    text: &str,
+) -> Result<[u8; N], SigningInputError> {
+    base64_bytes(field, text)?
+        .try_into()
+        .map_err(|_| SigningInputError {
+            field,
+            problem: SigningInputProblem::WrongLength,
+        })
+}
+
 /// The device seals of a body, decoded: a layout signs the bytes, not their base64.
 struct DecodedSeals(Vec<DecodedSeal>);
 

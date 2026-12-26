@@ -440,6 +440,11 @@ pub struct ErrorDetailsDto {
     /// `bba-group-statements-v1` list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statements_b64: Option<String>,
+    /// Whether the invite link of the request's token has a secret, on `402 PAYMENT_REQUIRED` with
+    /// `with=statements` (since `0.1.21`). Absent when the token is of no `direct_join` link that the
+    /// caller could use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_has_secret: Option<bool>,
     /// Typed `agt_…` identifiers of targets that are no longer eligible in an atomic batch write
     /// (such as `POST /v1/communities/{id}/grants` `409 CONFLICT`, since `0.1.21`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

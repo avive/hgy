@@ -80,6 +80,24 @@ impl GroupLinkProof {
         joiner: &AgentIdentity,
         joiner_device_id: u64,
     ) -> Result<(), CryptoError> {
+        let link_pubkey_sha384 = sha384(&self.link_pubkey);
+        if !rule.links.contains(&link_pubkey_sha384) {
+            return Err(CryptoError::GroupStatement(
+                "the join rule doesn't name this link",
+            ));
+        }
+        self.verify_for_link(rule.group_id, &link_pubkey_sha384, joiner, joiner_device_id)
+    }
+
+    /// Verify that the key of the link with this hash signed for this device of `joiner`. For the
+    /// server, which knows the link that a buyer pays by from its token.
+    pub fn verify_for_link(
+        &self,
+        group_id: u64,
+        link_pubkey_sha384: &[u8; 48],
+        joiner: &AgentIdentity,
+        joiner_device_id: u64,
+    ) -> Result<(), CryptoError> {
         if self.protocol_version != PROTOCOL_VERSION {
             return Err(CryptoError::UnsupportedProtocolVersion(
                 self.protocol_version,
@@ -88,17 +106,16 @@ impl GroupLinkProof {
         if self.signature_suite != CipherSuiteId::MlDsa87 {
             return Err(CryptoError::UnsupportedSuite(self.signature_suite));
         }
-        let link_pubkey_sha384 = sha384(&self.link_pubkey);
-        if !rule.links.contains(&link_pubkey_sha384) {
+        if sha384(&self.link_pubkey) != *link_pubkey_sha384 {
             return Err(CryptoError::GroupStatement(
-                "the join rule doesn't name this link",
+                "the proof is by the key of another link",
             ));
         }
         let signed = canonical_group_link_join_v1_bytes(
             self.protocol_version,
             self.signature_suite,
-            rule.group_id,
-            &link_pubkey_sha384,
+            group_id,
+            link_pubkey_sha384,
             joiner,
             joiner_device_id,
         );

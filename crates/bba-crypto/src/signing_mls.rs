@@ -275,12 +275,14 @@ pub fn canonical_mls_external_commit_v2_bytes(input: &ExternalCommitV2SignInput<
 }
 
 /// Borrowed invite-link creation spec for `canonical_channel_update_v2_bytes`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CreateInviteLinkSignInput<'a> {
     pub label: &'a str,
     pub mode: GroupInviteLinkMode,
     pub max_uses: Option<u32>,
     pub expires_at_ms: Option<u64>,
+    /// The hash of the link's public key. Only `bba-group-update-v3` covers it.
+    pub link_pubkey_sha384: Option<&'a [u8; 48]>,
 }
 
 /// Borrowed field bundle for `PATCH /v1/groups/{id}` signing (`bba-channel-update-v2`).
@@ -414,6 +416,11 @@ pub fn canonical_group_update_v3_bytes(input: &GroupUpdateV3SignInput<'_>) -> Ve
             push_lp(&mut out, link.mode.as_str().as_bytes());
             push_opt_u32(&mut out, link.max_uses);
             push_opt_u64(&mut out, link.expires_at_ms);
+            // Nothing at all without a hash, so that an `hgy` which doesn't know the field signs the
+            // same bytes as before.
+            if let Some(link_pubkey_sha384) = link.link_pubkey_sha384 {
+                push_lp(&mut out, link_pubkey_sha384);
+            }
         }
         None => push_u8(&mut out, 0),
     }

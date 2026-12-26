@@ -931,6 +931,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 revoked_at_ms: None,
                 created_by_agent_id: self_agent_id.clone(),
                 created_at_ms: ts_val,
+                link_pubkey_sha384_b64: None,
             },
             GroupInviteLinkViewDto {
                 link_id: evt_link_revoked.clone(),
@@ -942,6 +943,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 revoked_at_ms: Some(ts_val),
                 created_by_agent_id: self_agent_id.clone(),
                 created_at_ms: ts_val.saturating_sub(10_000),
+                link_pubkey_sha384_b64: None,
             },
             GroupInviteLinkViewDto {
                 link_id: evt_link_active_2.clone(),
@@ -953,6 +955,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 revoked_at_ms: None,
                 created_by_agent_id: self_agent_id.clone(),
                 created_at_ms: ts_val.saturating_sub(5_000),
+                link_pubkey_sha384_b64: None,
             },
             GroupInviteLinkViewDto {
                 link_id: evt_link_expired.clone(),
@@ -964,6 +967,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 revoked_at_ms: None,
                 created_by_agent_id: self_agent_id.clone(),
                 created_at_ms: ts_val.saturating_sub(8_000),
+                link_pubkey_sha384_b64: None,
             },
             GroupInviteLinkViewDto {
                 link_id: evt_link_exhausted.clone(),
@@ -975,6 +979,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
                 revoked_at_ms: None,
                 created_by_agent_id: self_agent_id.clone(),
                 created_at_ms: ts_val.saturating_sub(7_000),
+                link_pubkey_sha384_b64: None,
             },
         ],
         created_invite_token: Some("grpinv_mock_token_12345".to_string()),
@@ -1781,6 +1786,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
                     revoked_at_ms: None,
                     created_by_agent_id: self_agent_id.clone(),
                     created_at_ms: ts_val,
+                    link_pubkey_sha384_b64: None,
                 },
                 GroupInviteLinkViewDto {
                     link_id: evt_link_server_live.clone(),
@@ -1792,6 +1798,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
                     revoked_at_ms: None,
                     created_by_agent_id: self_agent_id.clone(),
                     created_at_ms: ts_val,
+                    link_pubkey_sha384_b64: None,
                 },
             ],
             created_invite_token: token_resp,

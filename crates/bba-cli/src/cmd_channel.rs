@@ -1175,6 +1175,7 @@ async fn cmd_channel_update(
                 mode: create_invite_mode.unwrap_or(GroupInviteLinkMode::DirectJoin),
                 max_uses: create_invite_max_uses,
                 expires_at_ms: create_invite_expires_ms,
+                link_pubkey_sha384_b64: None,
             })
         }
         None => None,

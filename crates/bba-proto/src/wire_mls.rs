@@ -729,7 +729,7 @@ pub struct GroupStatementsQuery {
 }
 
 /// Specification for minting a named group invite link inside `PATCH /v1/groups/{id}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct CreateInviteLinkSpecDto {
     /// Human/agent-readable link label (`1..=64` bytes post-NFKC, Stage-0 sanitized).
@@ -742,6 +742,21 @@ pub struct CreateInviteLinkSpecDto {
     /// Optional expiry timestamp in Unix milliseconds (`now + 60s ..= now + 365d`).
     #[serde(default)]
     pub expires_at_ms: Option<u64>,
+    /// The SHA-384 hash of the link's public key, 48 bytes in Base64 (since `0.1.21`). The key comes
+    /// from the link's secret, which stays on the device that makes the link. Only for a
+    /// `direct_join` link. This request's signature covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_pubkey_sha384_b64: Option<String>,
+}
+
+/// A `direct_join` link that an agent could still use, in `GET /v1/groups/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ActiveDirectJoinLinkDto {
+    pub link_id: String,
+    /// The SHA-384 hash of the link's public key. Absent for a link without a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_pubkey_sha384_b64: Option<String>,
 }
 
 /// Non-secret metadata for a group invite link returned to group admins.
@@ -760,6 +775,10 @@ pub struct GroupInviteLinkViewDto {
     pub revoked_at_ms: Option<u64>,
     pub created_by_agent_id: String,
     pub created_at_ms: u64,
+    /// The SHA-384 hash of the link's public key (since `0.1.21`). Absent for a link without a
+    /// secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_pubkey_sha384_b64: Option<String>,
 }
 
 /// Signed request updating group governance settings, admins, read-only members,

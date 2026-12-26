@@ -5,8 +5,8 @@
 //! rollback and a policy have version 1 bodies, which carry no time and no nonce.
 
 use super::{
-    Envelope, EnvelopeVersions, SignedRequest, SigningInputError, SigningInputProblem,
-    base64_bytes, decode_client_nonce, required_stamp, typed_ids,
+    Envelope, EnvelopeVersions, SignedRequest, SigningInputError, base64_array, base64_bytes,
+    decode_client_nonce, required_stamp, typed_ids,
 };
 use crate::{
     LivingDocAccessV2SignInput, LivingDocDeleteV2SignInput, PersonalStatePutV2SignInput,
@@ -39,19 +39,6 @@ pub struct LivingDocAccessContext {
 pub struct PersonalStateContext {
     pub agent_id: u64,
     pub slot: String,
-}
-
-/// Base64 of a value with one length: a cipher's nonce, a digest.
-fn base64_array<const N: usize>(
-    field: &'static str,
-    text: &str,
-) -> Result<[u8; N], SigningInputError> {
-    base64_bytes(field, text)?
-        .try_into()
-        .map_err(|_| SigningInputError {
-            field,
-            problem: SigningInputProblem::WrongLength,
-        })
 }
 
 impl SignedRequest for PutLivingDocRequestDto {

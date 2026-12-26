@@ -1102,6 +1102,10 @@ pub struct GroupDto {
     /// admins whose rights are not suspended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_without_leaf: Vec<ApprovedWithoutLeafDto>,
+    /// The `direct_join` links that an agent could still use (since `0.1.21`). Only on
+    /// `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_direct_join_links: Vec<crate::ActiveDirectJoinLinkDto>,
 }
 
 /// One approved member that can't read yet: the admin that approved it has not added its devices.

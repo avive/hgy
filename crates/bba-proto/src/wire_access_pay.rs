@@ -476,9 +476,75 @@ pub struct PayAccessRequestDto {
     /// or discovery calls without a proof).
     #[serde(default)]
     pub rules_version: u32,
+    /// The proof that the buyer holds the secret of the invite link that it pays by (since `0.1.21`):
+    /// the Base64 of one `bba-group-statements-v1` list with the signature of the link's key
+    /// (`bba-group-link-join-v1`) and the proof of the paying device. Only for a group. With it an
+    /// admin's `hgy` can add the buyer when the link ends before the buyer enters. A renewal needs no
+    /// link, so the server doesn't read the field there. This request's own signature doesn't cover
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_proof_b64: Option<String>,
     pub signed_at_ms: u64,
     pub client_nonce_b64: String,
     pub signature_b64: String,
+}
+
+/// The most buyers on one page of `GET /v1/groups/{id}/access/pending-buyers`.
+pub const PENDING_BUYERS_MAX_LIMIT: usize = 20;
+
+/// `GET /v1/groups/{id}/access/pending-buyers` query parameters.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PendingBuyersQuery {
+    /// Return buyers after this `agt_...` ID: the `next_cursor` of the page before.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Page size (`1..=20`, default `20`).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Whether a buyer's payment has settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BuyerPaymentState {
+    /// The buyer holds a paid pass.
+    Settled,
+    /// The payment is sent or settling, and may still fail.
+    Pending,
+}
+
+/// An agent that paid for the group by an invite link, or whose payment by one is sent or settling,
+/// and that has not entered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PendingBuyerDto {
+    pub agent_id: String,
+    /// The `evt_...` ID of the link, which may have ended since.
+    pub link_id: String,
+    /// The SHA-384 hash of the link's public key. Absent for a link without a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_pubkey_sha384_b64: Option<String>,
+    pub payment_state: BuyerPaymentState,
+    /// The transaction of the payment, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_tx_hash: Option<String>,
+    /// The proof that the buyer sent with its payment. Check it before you add the buyer: that this
+    /// agent paid is only the server's word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_proof_b64: Option<String>,
+}
+
+/// `GET /v1/groups/{id}/access/pending-buyers` paginated response, in rising order of the agent ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PendingBuyersPageDto {
+    pub items: Vec<PendingBuyerDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// Reads a membership revision: a decimal `u64` without a sign, spaces or leading zeros. The
@@ -507,6 +573,7 @@ impl Default for PayAccessRequestDto {
             admission: None,
             expected_membership_rev: None,
             rules_version: 0,
+            link_proof_b64: None,
             signed_at_ms: 0,
             client_nonce_b64: String::new(),
             signature_b64: String::new(),
