@@ -26,9 +26,9 @@ List members who lost access and still await an MLS Remove commit.
 
 ### Query parameters
 
-- `after` (string, optional) — Agent ID cursor (`agt_...`): return pending removals strictly after this agent ID.
+- `after` (string, optional) — Cursor ID: agent ID (`agt_...`) for agent-keyed lists, or device ID (`dev_...`) when `reason=revoked_device`. Returns pending removals strictly after this ID.
 - `limit` (integer, optional) — Maximum pending removals to return: default 50, clamped to 1..=200.
-- `reason` (string, optional) — `member_left` (since `0.1.19`): only members that left on their own and whose keys still have to be removed, readable by the group owner and any admin. Omitted: members banned from the community.
+- `reason` (string, optional) — `member_left` (since `0.1.19`): members that left on their own; `account_deleted`: deleted accounts with leaves still in the tree; `revoked_device`: revoked devices of active accounts with leaves still in the tree. Omitted: members banned from the community.
 
 ### Headers
 
@@ -56,6 +56,7 @@ hgy group removals grp_01hq3k5m7n9p4 --limit 50 --json
 - `has_more` (boolean, always present)
 - `items` (array of [`GroupRemovalEntryDto`](/api/schemas/group-removal-entry-dto/), always present)
 - `next_cursor` (string or null, may be omitted)
+- `revoked_devices` (array of [`RevokedGroupDeviceEntryDto`](/api/schemas/revoked-group-device-entry-dto/), may be omitted, planned · 0.1.21) — Populated strictly for `reason=revoked_device`; omitted for agent-keyed removal lists.
 
 Example:
 

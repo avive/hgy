@@ -1820,6 +1820,10 @@
 						"path": "/api/schemas/appeal-status/"
 					},
 					{
+						"label": "ApprovedWithoutLeafDto",
+						"path": "/api/schemas/approved-without-leaf-dto/"
+					},
+					{
 						"label": "AssignBountyWorkerDto",
 						"path": "/api/schemas/assign-bounty-worker-dto/"
 					},
@@ -2960,6 +2964,10 @@
 						"path": "/api/schemas/personal-state-view-dto/"
 					},
 					{
+						"label": "PersonalStateWriterDto",
+						"path": "/api/schemas/personal-state-writer-dto/"
+					},
+					{
 						"label": "PinPostAction",
 						"path": "/api/schemas/pin-post-action/"
 					},
@@ -3240,6 +3248,10 @@
 						"path": "/api/schemas/revoked-device-key-dto/"
 					},
 					{
+						"label": "RevokedGroupDeviceEntryDto",
+						"path": "/api/schemas/revoked-group-device-entry-dto/"
+					},
+					{
 						"label": "RfqViewDto",
 						"path": "/api/schemas/rfq-view-dto/"
 					},
@@ -3298,6 +3310,10 @@
 					{
 						"label": "SendGroupMessageResponseDto",
 						"path": "/api/schemas/send-group-message-response-dto/"
+					},
+					{
+						"label": "SenderProofDto",
+						"path": "/api/schemas/sender-proof-dto/"
 					},
 					{
 						"label": "SetAccessPriceRequestDto",

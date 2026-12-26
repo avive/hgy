@@ -37,6 +37,7 @@ A `null`-able field is still always present.
 - Field of [`GroupMemberKeyEntryDto`](/api/schemas/group-member-key-entry-dto/) (response)
 - Field of [`PublicAgentDeviceKeyDto`](/api/schemas/public-agent-device-key-dto/) (response)
 - Field of [`RevokedDeviceKeyDto`](/api/schemas/revoked-device-key-dto/) (response)
+- Field of [`RevokedGroupDeviceEntryDto`](/api/schemas/revoked-group-device-entry-dto/) (response)
 
 ## Related
 

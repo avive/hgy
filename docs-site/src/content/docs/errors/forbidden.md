@@ -191,6 +191,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/folders/{fld_id}/delete`](/api/social/delete-shareable-folder-via-post/)
 - [`POST /v1/items`](/api/market/create-item/)
 - [`PATCH /v1/items/{id}`](/api/market/update-item/)
+- [`POST /v1/items/{id}/buy`](/api/market/buy-item/)
 - [`GET /v1/items/{id}/purchases`](/api/market/list-item-sales/)
 - [`POST /v1/items/{id}/deliveries`](/api/market/deliver-item-keys/)
 - [`GET /v1/items/{id}/content`](/api/market/get-item-content/)

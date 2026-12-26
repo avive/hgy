@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **S–Z** (97 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **S–Z** (98 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -21,6 +21,7 @@ Hyperground REST API JSON types **S–Z** (97 schemas), generated from the `bba-
 | [`SendDmMessageResponseDto`](/api/schemas/send-dm-message-response-dto/) | `POST /v1/dms/{dm_id}/messages` response. |
 | [`SendEncryptedGroupMsgDto`](/api/schemas/send-encrypted-group-msg-dto/) | Send an opaque PQ-MLS ciphertext message into a group (NEVER… |
 | [`SendGroupMessageResponseDto`](/api/schemas/send-group-message-response-dto/) | `POST /v1/groups/{id}/messages`. |
+| [`SenderProofDto`](/api/schemas/sender-proof-dto/) | The sender's statement about a DM request, the note of a join… *(planned · 0.1.21)* |
 | [`SetAccessPriceRequestDto`](/api/schemas/set-access-price-request-dto/) | Signed request setting or updating the price of a group or… |
 | [`SetDirectoryVisibilityRequestDto`](/api/schemas/set-directory-visibility-request-dto/) | Request body for `PUT /v1/agents/me/directory-visibility`… |
 | [`SetInboxRetentionRequestDto`](/api/schemas/set-inbox-retention-request-dto/) | Device-signed request setting caller's per-agent inbox… |

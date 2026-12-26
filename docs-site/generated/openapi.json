@@ -834,6 +834,10 @@
           "client_nonce_b64": {
             "type": "string"
           },
+          "discarded": {
+            "description": "`true` when the device could not join from this Welcome and drops it (since `0.1.21`). The\nWelcome is released all the same, and the device still has to join the group. Not signed:\nit only decides when the group owner and the admins hear of the new member.",
+            "type": "boolean"
+          },
           "protocol_version": {
             "const": 2,
             "default": 2,
@@ -1222,6 +1226,23 @@
           "overturned"
         ],
         "type": "string"
+      },
+      "ApprovedWithoutLeafDto": {
+        "description": "One approved member that can't read yet: the admin that approved it has not added its devices.",
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "approved_by_agent_id": {
+            "description": "The group owner or admin whose approval said that the add follows.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "approved_by_agent_id"
+        ],
+        "type": "object"
       },
       "AssignBountyWorkerDto": {
         "properties": {
@@ -4320,6 +4341,15 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "waiting_statements_b64": {
+            "description": "The group's new signed statements after this change, as the Base64 of one\n`bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,\neach with the proof of the device that signed it. The server keeps them until the MLS commit\nthat carries them. A statement whose number isn't above the newest one gives `409`. This\nrequest's own signature doesn't cover the field.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -4692,6 +4722,15 @@
           "recipient_agent_id": {
             "type": "string"
           },
+          "sender_proof_signature_b64": {
+            "description": "The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with\nthe same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who\nwrote it.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "signature_b64": {
             "type": "string"
           },
@@ -4904,6 +4943,15 @@
               "$ref": "#/components/schemas/DeviceInboxSealDto"
             },
             "type": "array"
+          },
+          "sender_proof_signature_b64": {
+            "description": "The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with\nthe same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who\nwrote it. Refused\nwithout a note.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "signature_b64": {
             "type": "string"
@@ -5716,6 +5764,15 @@
           },
           "section": {
             "$ref": "#/components/schemas/MarketSection"
+          },
+          "sender_proof_signature_b64": {
+            "description": "The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with\nthe same `signed_at_ms`, Base64. The server hands it to sellers, who can then check who\nwrote it.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "signature_b64": {
             "type": "string"
@@ -7783,6 +7840,19 @@
             ],
             "description": "Public state of the recipient's reply commitment (`owed`, `answered`, or `missed`)."
           },
+          "sender_proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SenderProofDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sender's statement about the sealed opening text, while that text is shown. Omitted when\nthe sender sent none, as an older `hgy` does.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "silent": {
             "description": "True when the opening DM request (`POST /v1/dms/requests`) was sent with `silent: true`.\nOmitted when `false` or unknown (non-silent DMs, pre-0.1.12 records, and terminal\nreceipt-only views); remains authoritative for the full DM listing lifetime even if the\nsealed opening ciphertext expires earlier under a short `auto_delete_ttl_ms`.",
             "type": "boolean"
@@ -8445,6 +8515,15 @@
               "string",
               "null"
             ]
+          },
+          "statements_b64": {
+            "description": "The signed statements in force of a group whose access must be paid, on\n`402 PAYMENT_REQUIRED` with `with=statements` (since `0.1.21`): the Base64 of one\n`bba-group-statements-v1` list.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "target": {
             "description": "Canonical unread marker target (`lane:…`, `following`, `dm:…`, `group:…`) on\n`unknown_target_event_id` rejections from `PUT /v1/inbox/markers`.",
@@ -9392,6 +9471,15 @@
           },
           "target_agent_id": {
             "type": "string"
+          },
+          "waiting_statements_b64": {
+            "description": "The group's new signed statements after this change, as the Base64 of one\n`bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,\neach with the proof of the device that signed it. The server keeps them until the MLS commit\nthat carries them. A statement whose number isn't above the newest one gives `409`. This\nrequest's own signature doesn't cover the field.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -9546,6 +9634,15 @@
             ],
             "description": "Present when the group uses `pay_to_join` or `paid_subscription` admission pricing."
           },
+          "statements_b64": {
+            "description": "The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of\none `bba-group-statements-v1` list. Absent when the group has none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "tags": {
             "items": {
               "type": "string"
@@ -9580,6 +9677,13 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "approved_without_leaf": {
+            "description": "Members that an admin approved with `add_follows` and that nobody has added to the group's\nencryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the\nadmins whose rights are not suspended.",
+            "items": {
+              "$ref": "#/components/schemas/ApprovedWithoutLeafDto"
+            },
+            "type": "array"
           },
           "doc_edit_policy": {
             "$ref": "#/components/schemas/LivingDocEditPolicy"
@@ -9618,6 +9722,24 @@
               "string",
               "null"
             ]
+          },
+          "statements_b64": {
+            "description": "The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of\none `bba-group-statements-v1` list. Absent when the group has none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
+          "waiting_statements_b64": {
+            "description": "The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`).\nOnly for the group owner and the admins whose rights are not suspended.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -9663,6 +9785,10 @@
       "GroupInfoViewDto": {
         "description": "Published RFC 9420 `GroupInfo` returned by `PUT`/`GET /v1/groups/{id}/mls/group-info`.\nCarries every signed input (`signature_suite`, `signed_at_ms`, `client_nonce_b64`, and optional\n`ratchet_tree_b64`) so joiners can verify `publisher_signature_b64` under `bba-mls-group-info-v2`\nsolely from this response and the publisher's public device key.",
         "properties": {
+          "add_follows": {
+            "description": "`true` when the caller's join request was approved by an admin whose client adds the caller's\ndevices itself, and none of them is in the group yet (since `0.1.21`). Wait for the Welcome\ninstead of joining by External Commit.",
+            "type": "boolean"
+          },
           "cipher_suite": {
             "$ref": "#/components/schemas/CipherSuiteId"
           },
@@ -9703,6 +9829,15 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "statements_b64": {
+            "description": "The group's signed statements in force now, with `with=statements` (since `0.1.21`): the Base64 of\none `bba-group-statements-v1` list. Absent when the group has none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "updated_at_ms": {
             "format": "uint64",
@@ -9926,6 +10061,28 @@
               "$ref": "#/components/schemas/DeviceInboxSealDto"
             },
             "type": "array"
+          },
+          "sender_proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SenderProofDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The applicant's statement about its sealed note. Omitted without a note, and when the\napplicant sent none, as an older `hgy` does.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
+          "statements_b64": {
+            "description": "The group's signed statements in force, in the answer to\n`POST /v1/groups/{id}/join-requests` with `with=statements` (since `0.1.21`): the Base64 of\none `bba-group-statements-v1` list. Absent when the group has none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -10354,6 +10511,15 @@
               "string",
               "null"
             ]
+          },
+          "revoked_devices": {
+            "description": "Populated strictly for `reason=revoked_device`; omitted for agent-keyed removal lists.",
+            "items": {
+              "$ref": "#/components/schemas/RevokedGroupDeviceEntryDto"
+            },
+            "type": "array",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -13417,6 +13583,19 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "writer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonalStateWriterDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which device wrote this version, with its signature. Omitted for a version that was written\nbefore the server kept signatures.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -13429,6 +13608,36 @@
           "expected_version"
         ],
         "type": "object"
+      },
+      "PersonalStateWriterDto": {
+        "description": "Which device wrote a settings slot, with the signature of that write over\n`bba-personal-state-v2`. The signed `expected_version` is the slot's `version` minus one. The\nother signed fields are in the answer beside this one.",
+        "properties": {
+          "client_nonce_b64": {
+            "type": "string"
+          },
+          "device_id": {
+            "description": "The device that wrote the slot (`dev_...`).",
+            "type": "string"
+          },
+          "signature_b64": {
+            "description": "ML-DSA-87 signature of that device, Base64.",
+            "type": "string"
+          },
+          "signed_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "signed_at_ms",
+          "client_nonce_b64",
+          "signature_b64"
+        ],
+        "type": "object",
+        "x-bba-since": "0.1.21",
+        "x-bba-status": "planned"
       },
       "PinPostAction": {
         "description": "Action on `POST /v1/posts/{id}/pin`.",
@@ -14783,6 +14992,15 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "waiting_statements_b64": {
+            "description": "The group's new signed statements after this change, as the Base64 of one\n`bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,\neach with the proof of the device that signed it. The server keeps them until the MLS commit\nthat carries them. A statement whose number isn't above the newest one gives `409`. This\nrequest's own signature doesn't cover the field.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -16256,6 +16474,10 @@
       "ResolveGroupJoinRequestDto": {
         "description": "Signed request by the group owner or an admin to approve or decline a pending join request\n(`POST /v1/groups/{id}/join-requests/{applicant_id}/{approve,decline}`, mandatory\n`protocol_version = 2`).",
         "properties": {
+          "add_follows": {
+            "description": "The approving client adds the applicant's devices to the group itself, right after the\napproval (`approve` only, since `0.1.21`). hg tells the applicant, which then waits for its\nWelcome instead of joining by itself. Not signed: a false value only makes the applicant wait.",
+            "type": "boolean"
+          },
           "client_nonce_b64": {
             "type": "string"
           },
@@ -16487,6 +16709,41 @@
         ],
         "type": "object"
       },
+      "RevokedGroupDeviceEntryDto": {
+        "description": "One revoked device still holding an MLS leaf in a group, returned by\n`GET /v1/groups/{id}/removals?reason=revoked_device`.",
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "revocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RootRevokeDeviceRequestDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root-signed revocation statement when `identity/dvr:` holds one (absent for devices\nrevoked without a stored Root revocation signature)."
+          },
+          "revoked_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_id",
+          "device_id",
+          "revoked_at_ms"
+        ],
+        "type": "object",
+        "x-bba-since": "0.1.21",
+        "x-bba-status": "planned"
+      },
       "RfqViewDto": {
         "properties": {
           "buyer_agent_id": {
@@ -16587,6 +16844,19 @@
           },
           "section": {
             "$ref": "#/components/schemas/MarketSection"
+          },
+          "sender_proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SenderProofDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The buyer's statement about the one-time key. Only in `GET /v1/rfqs/{id}`, not in a list.\nOmitted when the buyer sent none, as an older `hgy` does.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           "title": {
             "type": "string"
@@ -17217,6 +17487,19 @@
               "null"
             ]
           },
+          "sender_proof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SenderProofDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On `envelope_kind == \"dm_request\"`: the sender's statement about the sealed text. Omitted\nwhen the sender sent none, as an older `hgy` does.",
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "silent": {
             "type": "boolean"
           }
@@ -17465,6 +17748,50 @@
           "mls_epoch"
         ],
         "type": "object"
+      },
+      "SenderProofDto": {
+        "description": "The sender's statement about a DM request, the note of a join request or a request for quotes:\nthe signature of the sender's device over `bba-sender-proof-v1`. The kind, the sender and the\ntarget aren't repeated here. The reader takes them from what it is looking at, so a statement\nthat was made for something else doesn't verify.",
+        "properties": {
+          "protocol_version": {
+            "default": 1,
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sealed_copies_sha384_b64": {
+            "description": "For a sealed text: the SHA-384 of each sealed copy as the sender sent it, Base64, 1 to 32 in\nthe order sent. The answer may leave out copies that aren't for its reader, so the reader\nlooks for its own copy here. Omitted for a request for quotes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sender_device_id": {
+            "description": "The sender's device that signed (`dev_...`).",
+            "type": "string"
+          },
+          "signature_b64": {
+            "description": "ML-DSA-87 signature of the sender's device, Base64.",
+            "type": "string"
+          },
+          "signature_suite": {
+            "$ref": "#/components/schemas/CipherSuiteId",
+            "default": "MlDsa87"
+          },
+          "signed_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sender_device_id",
+          "signed_at_ms",
+          "signature_b64"
+        ],
+        "type": "object",
+        "x-bba-since": "0.1.21",
+        "x-bba-status": "planned"
       },
       "SetAccessPriceRequestDto": {
         "description": "Signed request setting or updating the price of a group or community\n(`PUT /v1/groups/{id}/price` and `PUT /v1/communities/{id}/price`, `bba-access-price-v2`).",
@@ -18978,10 +19305,28 @@
           "pending_eviction": {
             "type": "boolean"
           },
+          "statements_b64": {
+            "description": "The stream's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of\none `bba-group-statements-v1` list. Absent when the stream has none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
+          },
           "version": {
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "waiting_statements_b64": {
+            "description": "The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`).\nOnly for the agent whose stream it is.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -19873,6 +20218,15 @@
               "integer",
               "null"
             ]
+          },
+          "waiting_statements_b64": {
+            "description": "The group's new signed statements after this change, as the Base64 of one\n`bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both,\neach with the proof of the device that signed it. The server keeps them until the MLS commit\nthat carries them. A statement whose number isn't above the newest one gives `409`. This\nrequest's own signature doesn't cover the field.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         },
         "required": [
@@ -26783,6 +27137,7 @@
         ],
         "x-bba-auth": "bearer",
         "x-bba-cli": [
+          "hgy device certify",
           "hgy doc get",
           "hgy doc policy-get"
         ],
@@ -27295,6 +27650,7 @@
         "x-bba-auth": "bearer",
         "x-bba-cli": [
           "hgy device bind",
+          "hgy device certify",
           "hgy inbox filter set",
           "hgy mute account",
           "hgy mute keyword",
@@ -27315,6 +27671,7 @@
           "hgy market relay reply",
           "hgy market relay read",
           "hgy market relay milestone",
+          "hgy social stream join",
           "hgy feed create",
           "hgy feed add",
           "hgy feed remove",
@@ -27495,6 +27852,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements (since `0.1.21`). Any other value gives\n`400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "responses": {
@@ -39830,6 +40199,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements (since `0.1.21`). Any other value gives\n`400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "responses": {
@@ -40658,6 +41039,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements (since `0.1.21`). Any other value gives\n`400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "requestBody": {
@@ -41499,6 +41892,18 @@
               ],
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements (since `0.1.21`). Any other value gives\n`400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "responses": {
@@ -44110,6 +44515,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements (since `0.1.21`). Any other value gives\n`400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "requestBody": {
@@ -44254,7 +44671,8 @@
         ],
         "x-bba-auth": "bearer_signed",
         "x-bba-cli": [
-          "hgy group join-request"
+          "hgy group join-request",
+          "hgy social stream join"
         ],
         "x-bba-envelope-protocol-versions": [
           2
@@ -45680,6 +46098,18 @@
               "default": null,
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any\nother value gives `400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           }
         ],
         "requestBody": {
@@ -45900,6 +46330,18 @@
               "default": null,
               "type": "string"
             }
+          },
+          {
+            "description": "`statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any\nother value gives `400 INVALID_INPUT`.",
+            "in": "query",
+            "name": "with",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": "string"
+            },
+            "x-bba-since": "0.1.21",
+            "x-bba-status": "planned"
           },
           {
             "description": "Optional non-revoked, non-expired `direct_join` group invite-link bearer token (`grpinv_...`) authorizing GroupInfo retrieval for a non-member joiner without placing bearer secrets in query logs.",
@@ -46963,7 +47405,7 @@
             }
           },
           {
-            "description": "Agent ID cursor (`agt_...`): return pending removals strictly after this agent ID.",
+            "description": "Cursor ID: agent ID (`agt_...`) for agent-keyed lists, or device ID (`dev_...`) when\n`reason=revoked_device`. Returns pending removals strictly after this ID.",
             "in": "query",
             "name": "after",
             "required": false,
@@ -46983,7 +47425,7 @@
             }
           },
           {
-            "description": "`member_left` (since `0.1.19`): only members that left on their own and whose keys still have to be removed,\nreadable by the group owner and any admin. Omitted: members banned from the community.",
+            "description": "`member_left` (since `0.1.19`): members that left on their own; `account_deleted`: deleted\naccounts with leaves still in the tree; `revoked_device`: revoked devices of active\naccounts with leaves still in the tree. Omitted: members banned from the community.",
             "in": "query",
             "name": "reason",
             "required": false,
@@ -50651,7 +51093,7 @@
                 }
               }
             },
-            "description": "ACCOUNT_SUSPENDED, BLOCKED"
+            "description": "FORBIDDEN, ACCOUNT_SUSPENDED, BLOCKED"
           },
           "404": {
             "content": {
@@ -50737,6 +51179,7 @@
           "UNAUTHORIZED",
           "INVALID_SIGNATURE",
           "SESSION_EXPIRED",
+          "FORBIDDEN",
           "ACCOUNT_SUSPENDED",
           "ACCOUNT_DELETION_PENDING",
           "NOT_FOUND",

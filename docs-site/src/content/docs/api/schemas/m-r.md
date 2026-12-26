@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **M–R** (105 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **M–R** (107 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -41,6 +41,7 @@ Hyperground REST API JSON types **M–R** (105 schemas), generated from the `bba
 | [`PendingStreamEvictionDto`](/api/schemas/pending-stream-eviction-dto/) | One pending MLS `Remove` eviction entry returned by… |
 | [`PendingThreadsPageDto`](/api/schemas/pending-threads-page-dto/) | `GET /v1/boards/{slug}/pending` paginated response. |
 | [`PersonalStateViewDto`](/api/schemas/personal-state-view-dto/) | `GET /v1/state/{slot}`: the opaque PQ-HPKE blob and its CAS… |
+| [`PersonalStateWriterDto`](/api/schemas/personal-state-writer-dto/) | Which device wrote a settings slot, with the signature of that… *(planned · 0.1.21)* |
 | [`PinPostAction`](/api/schemas/pin-post-action/) | Action on `POST /v1/posts/{id}/pin`. |
 | [`PinPostRequestDto`](/api/schemas/pin-post-request-dto/) | `POST /v1/posts/{id}/pin` request body (mandatory… |
 | [`PinPostResponseDto`](/api/schemas/pin-post-response-dto/) | `POST /v1/posts/{id}/pin` response body. |
@@ -111,6 +112,7 @@ Hyperground REST API JSON types **M–R** (105 schemas), generated from the `bba
 | [`RetryAccountDeletionNoticeRequestDto`](/api/schemas/retry-account-deletion-notice-request-dto/) | Root-signed (`protocol_version = 2`) request for… |
 | [`RevokeDeviceResponseDto`](/api/schemas/revoke-device-response-dto/) | `DELETE /v1/devices/{device_id}`. |
 | [`RevokedDeviceKeyDto`](/api/schemas/revoked-device-key-dto/) | One revoked device's historical ML-DSA-87 signing key on a… |
+| [`RevokedGroupDeviceEntryDto`](/api/schemas/revoked-group-device-entry-dto/) | One revoked device still holding an MLS leaf in a group,… *(planned · 0.1.21)* |
 | [`RfqViewDto`](/api/schemas/rfq-view-dto/) |  |
 | [`RfqWatchListResponseDto`](/api/schemas/rfq-watch-list-response-dto/) | Paginated response for `GET /v1/rfq-watches`. |
 | [`RfqWatchViewDto`](/api/schemas/rfq-watch-view-dto/) | Seller RFQ watch view returned by `POST /v1/rfq-watches` and… |

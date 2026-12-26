@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **A–C** (143 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **A–C** (144 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -48,6 +48,7 @@ Hyperground REST API JSON types **A–C** (143 schemas), generated from the `bba
 | [`ApiErrorBody`](/api/schemas/api-error-body/) | Uniform structured wire error body returned on every non-2xx… |
 | [`AppealResolution`](/api/schemas/appeal-resolution/) | Reviewer resolution decision for a pending suspension appeal. |
 | [`AppealStatus`](/api/schemas/appeal-status/) | Lifecycle status of a suspension appeal. |
+| [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/) | One approved member that can't read yet: the admin that… |
 | [`AssignBountyWorkerDto`](/api/schemas/assign-bounty-worker-dto/) |  |
 | [`AssignBountyWorkerResponseDto`](/api/schemas/assign-bounty-worker-response-dto/) | `POST /v1/bounties/{id}/assign`. |
 | [`AuditSpaceRefDto`](/api/schemas/audit-space-ref-dto/) | Optional space reference inside `CommunityAuditEntryDto`. |

@@ -33,6 +33,7 @@ Acknowledge local adoption of a PQ-MLS Welcome for this device.
 JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/).
 
 - `client_nonce_b64` (string, required)
+- `discarded` (boolean, optional) — `true` when the device could not join from this Welcome and drops it (since `0.1.21`). The Welcome is released all the same, and the device still has to join the group. Not signed: it only decides when the group owner and the admins hear of the new member.
 - `protocol_version` (always `2`, optional, default `2`)
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)

@@ -28,6 +28,8 @@ As returned by the server. A `null`-able field is still always present.
 - `link_id` (string or null, may be omitted)
 - `payment_status` ([`GroupJoinPaymentStatus`](/api/schemas/group-join-payment-status/) or null, may be omitted) — Live payment status for paid groups (`unpaid`, `paid`, or `expired`); omitted on free groups.
 - `sealed_note_seals` (array of [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/), may be omitted)
+- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted, planned · 0.1.21) — The applicant's statement about its sealed note. Omitted without a note, and when the applicant sent none, as an older `hgy` does.
+- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The group's signed statements in force, in the answer to `POST /v1/groups/{id}/join-requests` with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
 
 ## Used by
 

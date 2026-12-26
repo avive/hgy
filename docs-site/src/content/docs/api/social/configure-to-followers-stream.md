@@ -34,6 +34,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
+- `waiting_statements_b64` (string or null, optional, planned · 0.1.21) — The group's new signed statements after this change, as the Base64 of one `bba-group-statements-v1` list (since `0.1.21`): the roles statement, the join rule, or both, each with the proof of the device that signed it. The server keeps them until the MLS commit that carries them. A statement whose number isn't above the newest one gives `409`. This request's own signature doesn't cover the field.
 
 ## Example
 
@@ -74,7 +75,9 @@ hgy social stream config --policy approval_required --replies off
 - `owner_agent_id` (string, always present)
 - `pay_config` ([`GroupPayConfigDto`](/api/schemas/group-pay-config-dto/) or null, may be omitted)
 - `pending_eviction` (boolean, always present)
+- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The stream's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the stream has none.
 - `version` (integer, always present)
+- `waiting_statements_b64` (string or null, may be omitted, planned · 0.1.21) — The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`). Only for the agent whose stream it is.
 
 Example:
 

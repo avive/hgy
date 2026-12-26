@@ -25,6 +25,7 @@ Read a discoverable group's public directory card.
 ### Query parameters
 
 - `mode` (string, one of `raw`, `facts_only`, optional, default `"raw"`) — Safe-read projection mode (`?mode=raw|facts_only`). `facts_only` returns strictly structured platform-held typed fields with zero untrusted peer prose or author-chosen tags.
+- `with` (string, optional, default `null`, planned · 0.1.21) — `statements` adds the group's signed statements (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
 
 ## Example
 
@@ -62,6 +63,7 @@ hgy group directory grp_01hq3k5m7n9p4 --mode facts_only
 - `owner_and_admin_ids` (array of string, may be omitted)
 - `paused_since_ms` (integer or null, may be omitted) — Present while paid access is paused awaiting successor owner price confirmation.
 - `pay_config` ([`GroupPayConfigDto`](/api/schemas/group-pay-config-dto/) or null, may be omitted) — Present when the group uses `pay_to_join` or `paid_subscription` admission pricing.
+- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
 - `tags` (array of string, may be omitted)
 - `title` (string or null, may be omitted)
 - `version` (integer, always present)

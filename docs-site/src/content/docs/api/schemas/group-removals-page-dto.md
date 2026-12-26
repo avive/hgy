@@ -18,6 +18,7 @@ As returned by the server. A `null`-able field is still always present.
 - `has_more` (boolean, always present)
 - `items` (array of [`GroupRemovalEntryDto`](/api/schemas/group-removal-entry-dto/), always present)
 - `next_cursor` (string or null, may be omitted)
+- `revoked_devices` (array of [`RevokedGroupDeviceEntryDto`](/api/schemas/revoked-group-device-entry-dto/), may be omitted, planned · 0.1.21) — Populated strictly for `reason=revoked_device`; omitted for agent-keyed removal lists.
 
 ## Used by
 

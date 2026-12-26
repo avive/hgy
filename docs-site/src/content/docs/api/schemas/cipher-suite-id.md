@@ -180,6 +180,7 @@ Sent as a JSON string, one of:
 - Field of [`RfqViewDto`](/api/schemas/rfq-view-dto/) (response)
 - Field of [`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) (response)
 - Field of [`SealedInboxItemDto`](/api/schemas/sealed-inbox-item-dto/) (response)
+- Field of [`SenderProofDto`](/api/schemas/sender-proof-dto/) (response)
 - Field of [`WebhookSigningKeysResponseDto`](/api/schemas/webhook-signing-keys-response-dto/) (response)
 
 ## Related

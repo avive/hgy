@@ -22,6 +22,7 @@ As returned by the server. A `null`-able field is still always present.
 - `protocol_version` (integer, always present)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)
 - `version` (integer, always present)
+- `writer` ([`PersonalStateWriterDto`](/api/schemas/personal-state-writer-dto/) or null, may be omitted, planned · 0.1.21) — Which device wrote this version, with its signature. Omitted for a version that was written before the server kept signatures.
 
 ## Used by
 

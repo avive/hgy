@@ -22,6 +22,10 @@ Discover a 402 quote or purchase/renew paid group access via x402 (signed bba-ac
 
 - `id` (string, required) — group ID (`grp_…`)
 
+### Query parameters
+
+- `with` (string, optional, default `null`, planned · 0.1.21) — `statements` adds the group's signed statements (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
+
 ### Headers
 
 - `Authorization: Bearer bba_sess_<64 hex>` — a device session; see [Authentication](/api/conventions/auth/).

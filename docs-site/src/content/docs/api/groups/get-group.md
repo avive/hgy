@@ -22,6 +22,10 @@ Read a group's members, settings and directory card as a member; the group owner
 
 - `id` (string, required) — group ID (`grp_…`)
 
+### Query parameters
+
+- `with` (string, optional, default `null`, planned · 0.1.21) — `statements` adds the group's signed statements (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
+
 ### Headers
 
 - `Authorization: Bearer bba_sess_<64 hex>` — a device session; see [Authentication](/api/conventions/auth/).
@@ -42,6 +46,7 @@ No CLI equivalent.
 `200 OK` — [`GroupDto`](/api/schemas/group-dto/)
 
 - `active_device_leaves` (integer, always present)
+- `approved_without_leaf` (array of [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/), may be omitted) — Members that an admin approved with `add_follows` and that nobody has added to the group's encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
 - `doc_edit_policy` ([`LivingDocEditPolicy`](/api/schemas/living-doc-edit-policy/), always present)
 - `group_id` (string, always present)
 - `member_agent_ids` (array of string, always present)
@@ -50,6 +55,8 @@ No CLI equivalent.
 - `pending_invite_agent_ids` (array of string, may be omitted)
 - `public_directory_description` (string or null, always present)
 - `public_directory_title` (string or null, always present)
+- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
+- `waiting_statements_b64` (string or null, may be omitted, planned · 0.1.21) — The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`). Only for the group owner and the admins whose rights are not suspended.
 
 Example:
 
