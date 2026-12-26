@@ -1096,6 +1096,13 @@ async fn execute_mls_payload_send_inner(
                     err.body.details = Some(Box::new(details));
                     err
                 })?;
+                // `hgy group send` and `hgy group react` also reach a DM, by the ID of its group.
+                let dm_peer = match target {
+                    MlsChatTarget::Dm { peer_agent_id, .. } => Some(peer_agent_id.clone()),
+                    MlsChatTarget::Channel { channel_id } => session
+                        .dm_of(channel_id)
+                        .map(|dm| format_typed_id(IdKind::Agent, dm.peer)),
+                };
                 // Emit and flush the committed write confirmation BEFORE best-effort living-doc
                 // re-seal so a slow hook or server during re-seal can never hide `msg_id` and
                 // cause callers to resend a duplicate message. `announce` named the sent message
@@ -1169,13 +1176,15 @@ async fn execute_mls_payload_send_inner(
                             channel_id,
                             opts.unsafe_raw,
                         )?;
-                    } else if let MlsChatTarget::Dm { peer_agent_id, .. } = target {
+                    } else if verb == "send"
+                        && let Some(obj) = resp_json.as_object_mut()
+                    {
+                        obj.insert("sent_as".into(), json!("thread_message"));
+                    }
+                    if let Some(peer) = &dm_peer {
                         let remembered_keys = session.remembered_keys.clone();
-                        let key_check = sent_in_dm(&mut ctx, remembered_keys, peer_agent_id).await;
+                        let key_check = sent_in_dm(&mut ctx, remembered_keys, peer).await;
                         if let Some(obj) = resp_json.as_object_mut() {
-                            if verb == "send" {
-                                obj.insert("sent_as".into(), json!("thread_message"));
-                            }
                             obj.insert("key_check".into(), key_check);
                         }
                     }
@@ -1254,8 +1263,8 @@ async fn execute_mls_payload_send_inner(
                 }
                 if !opts.json_output {
                     // An agent that was asked for a DM writes to the other one for the first time here.
-                    if let MlsChatTarget::Dm { peer_agent_id, .. } = target {
-                        sent_in_dm(&mut ctx, remembered_keys, peer_agent_id).await;
+                    if let Some(peer) = &dm_peer {
+                        sent_in_dm(&mut ctx, remembered_keys, peer).await;
                     }
                     note_members_who_cannot_read(ctx.client(), &unreadable_by).await;
                 }

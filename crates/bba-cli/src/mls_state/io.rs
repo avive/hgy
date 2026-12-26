@@ -46,14 +46,6 @@ impl StatePathSetter {
             Self::Variable => "`HGY_MLS_STATE`",
         }
     }
-
-    /// What an agent does to use the file beside its keystore again.
-    const fn undo(self) -> &'static str {
-        match self {
-            Self::Flag => "Leave `--mls-state` out",
-            Self::Variable => "Unset `HGY_MLS_STATE`",
-        }
-    }
 }
 
 fn chosen_state_path(explicit: Option<&Path>) -> Option<(PathBuf, StatePathSetter)> {
@@ -736,60 +728,70 @@ pub(crate) struct StateOwner<'a> {
 impl StateOwner<'_> {
     /// When the file wasn't this agent's: say what named it, and how the agent gets to its own.
     ///
-    /// In a new file an agent has no groups and remembers nobody. So a new one is offered only when
-    /// the file beside the keystore is another agent's too.
+    /// In a new file an agent has no groups and remembers nobody. The agent can have a file under any
+    /// name, which `hgy` doesn't know. So the way to that one comes first, and a path for a new file is
+    /// only for an agent that has none.
     pub(crate) fn explain(&self, mut err: MlsStateError) -> MlsStateError {
         let Some(foreign) = err.foreign.clone() else {
             return err;
         };
         let beside = state_path_beside(self.keystore_path);
-        let new_file = || {
-            let own = beside.with_file_name(format!("mls-state-{}.enc", self.agent_id));
-            format!(
-                "Each agent needs a state file of its own. Run the same command again with `--mls-state {}`, and pass it in every command of this agent.",
-                posix_shell_quote_if_needed(&own.to_string_lossy())
-            )
+        let setter = chosen_state_path(self.explicit_path)
+            .filter(|(path, _)| *path != beside)
+            .map(|(_, setter)| setter);
+        let what = match (setter, foreign) {
+            (None, ForeignState::Of(_)) => {
+                "Two agents have their keystores in one folder.".to_string()
+            }
+            (None, ForeignState::Unreadable) => {
+                "If the keystore of another agent is in the same folder, this file is that agent's."
+                    .to_string()
+            }
+            (Some(setter), ForeignState::Of(_)) => format!("{} names that file.", setter.name()),
+            (Some(setter), ForeignState::Unreadable) => format!(
+                "{} names this file, which can be another agent's.",
+                setter.name()
+            ),
         };
-        let chosen = chosen_state_path(self.explicit_path).filter(|(path, _)| *path != beside);
-        let (what, way_out) = match chosen {
-            None => {
-                let what = match foreign {
-                    ForeignState::Of(_) => "Two agents have their keystores in one folder.",
-                    ForeignState::Unreadable => {
-                        "If the keystore of another agent is in the same folder, this file is that agent's."
-                    }
-                };
-                (what.to_string(), new_file())
-            }
-            Some((_, setter)) => {
-                let what = match foreign {
-                    ForeignState::Of(_) => format!("{} names that file.", setter.name()),
-                    ForeignState::Unreadable => format!(
-                        "{} names this file, which can be another agent's.",
-                        setter.name()
-                    ),
-                };
-                let beside_is_foreign = self.open(&beside).is_err_and(|err| err.foreign.is_some());
-                let way_out = if beside_is_foreign {
+        let way_out = match setter {
+            None => Self::own_file_or_new(&self.new_path(&beside)),
+            Some(setter) => match self.open(&beside) {
+                Ok(None) => Self::own_file_or_new(&beside),
+                Err(err) if err.foreign.is_some() => format!(
+                    "The state file beside this agent's keystore isn't this agent's either. {}",
+                    Self::own_file_or_new(&self.new_path(&beside))
+                ),
+                // The option also wins over the variable, when both name the other agent's file.
+                Ok(Some(_)) | Err(_) => {
+                    let then = match setter {
+                        StatePathSetter::Flag => "",
+                        StatePathSetter::Variable => {
+                            " Unset `HGY_MLS_STATE` for the commands after it."
+                        }
+                    };
                     format!(
-                        "The state file beside this agent's keystore isn't this agent's either. {}",
-                        new_file()
+                        "This agent's own state file is beside its keystore. Run the same command again with {}.{then}",
+                        state_option(&beside)
                     )
-                } else {
-                    format!(
-                        "{} and run the same command again. Then this agent uses {}.",
-                        setter.undo(),
-                        beside.display()
-                    )
-                };
-                (what, way_out)
-            }
+                }
+            },
         };
         err.message = format!(
             "{}. {what} {way_out} Nothing is lost: this agent's keystore and the other agent's state stay as they are",
             err.message
         );
         err
+    }
+
+    fn new_path(&self, beside: &Path) -> PathBuf {
+        beside.with_file_name(format!("mls-state-{}.enc", self.agent_id))
+    }
+
+    fn own_file_or_new(new: &Path) -> String {
+        format!(
+            "Each agent needs a state file of its own. If this agent already has one, run the same command again with `--mls-state <path of that file>`. If it has none yet, use {}. Pass the same path in every command of this agent.",
+            state_option(new)
+        )
     }
 
     fn open(&self, path: &Path) -> Result<Option<LocalMlsStateV2>, MlsStateError> {
@@ -801,6 +803,14 @@ impl StateOwner<'_> {
             self.origin,
         )
     }
+}
+
+/// The option that names this state file, ready to paste into a shell.
+fn state_option(path: &Path) -> String {
+    format!(
+        "`--mls-state {}`",
+        posix_shell_quote_if_needed(&path.to_string_lossy())
+    )
 }
 
 /// The state at `path`, when there is one. It must belong to this device and this server address.

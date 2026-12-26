@@ -33,8 +33,8 @@ use super::group_store::{
     classify_recognized_group_store_file, device_groups_dir,
 };
 use super::io::{
-    acquire_mls_state_lock, decode_mls_state_sealed_bytes_for_bundle, load_or_init_mls_state,
-    resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
+    StateOwner, acquire_mls_state_lock, decode_mls_state_sealed_bytes_for_bundle,
+    load_or_init_mls_state, resolve_mls_state_path, save_mls_state_locked, sync_parent_dir,
 };
 use super::remembered_keys::{REMEMBERED_KEYS_FILE_NAME, StoredKeys};
 use super::types::{
@@ -272,7 +272,18 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         &device_signer,
         now_ms,
         &mls_lock,
-    )?;
+    )
+    .map_err(|err| {
+        StateOwner {
+            explicit_path: opts.mls_state_path.as_deref(),
+            keystore_path: &opts.keystore_path,
+            passphrase: pass,
+            agent_id: &enrolled.agent_id,
+            device_id: &enrolled.device_id,
+            origin: &enrolled.trusted_origin,
+        }
+        .explain(err)
+    })?;
 
     let existing_claim = loaded.group_store.read_bundle_claim()?;
     let base_claim = match (existing_claim, first) {
