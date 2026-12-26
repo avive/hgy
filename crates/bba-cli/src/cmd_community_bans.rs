@@ -741,17 +741,12 @@ pub(crate) async fn cmd_group_removals(
                         .lit(" --agent <agt_id>")
                         .finish();
                 }
-                GroupRemovalReason::MemberLeft => {
+                GroupRemovalReason::MemberLeft
+                | GroupRemovalReason::InviteEnded
+                | GroupRemovalReason::AccountDeleted => {
                     out.header()
                         .lit("Remove with: hgy group sync-mls ")
                         .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
-                        .finish();
-                }
-                GroupRemovalReason::InviteEnded | GroupRemovalReason::AccountDeleted => {
-                    out.header()
-                        .lit("Remove with: hgy group remove-member ")
-                        .id(IdKind::Channel, PeerFieldLabel::GroupId, &group_id_str)
-                        .lit(" --agent <agt_id> --expired-only")
                         .finish();
                 }
                 GroupRemovalReason::RevokedDevice => {}

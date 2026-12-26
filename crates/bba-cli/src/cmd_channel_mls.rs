@@ -1361,12 +1361,15 @@ pub(crate) async fn cmd_channel_sync_mls(
                 report.skipped_capture_docs.len()
             );
         }
-        if report.left_members.removed_left_members > 0 {
-            let _ = write!(
-                &mut summary,
-                ", removed_left_members={}",
-                report.left_members.removed_left_members
-            );
+        let removed = &report.left_members;
+        for (name, agents) in [
+            ("removed_left_members", removed.removed_left_members),
+            ("removed_ended_invites", removed.removed_ended_invites),
+            ("removed_deleted_accounts", removed.removed_deleted_accounts),
+        ] {
+            if agents > 0 {
+                let _ = write!(&mut summary, ", {name}={agents}");
+            }
         }
         summary.push(')');
         println!("{summary}");
