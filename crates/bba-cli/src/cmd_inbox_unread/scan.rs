@@ -268,6 +268,23 @@ pub(crate) struct UnreadScanRuntime {
 }
 
 impl UnreadReport {
+    /// Make every read that this report suggests show what the report counted, for a scan with
+    /// `--include-filtered` or `--no-filter` (`flag`). Such a scan counts muted and filtered items,
+    /// and a plain read hides them. An agent that follows the plain read and then acknowledges the
+    /// report would mark items handled that it never saw.
+    fn suggest_unfiltered_reads(&mut self, flag: &str) {
+        let reads = (self.dms.iter_mut().map(|dm| &mut dm.next_command))
+            .chain(self.groups.iter_mut().map(|group| &mut group.next_command))
+            .chain(self.lanes.iter_mut().map(|lane| &mut lane.next_command));
+        for command in reads {
+            command.push(' ');
+            command.push_str(flag);
+        }
+        if let Some(following) = self.following.as_mut() {
+            following.next_command.push_str(" --show-muted");
+        }
+    }
+
     /// Recompute `needs_reply_items`, `has_new`, `needs_reply_count`, `total_unread`, and sort
     /// every bucket with `needs_reply: true` first.
     pub(crate) fn finalize(&mut self) {
@@ -2973,6 +2990,11 @@ pub(crate) async fn run_unread_scan(
         }
     }
 
+    if no_filter {
+        report.suggest_unfiltered_reads("--no-filter");
+    } else if include_filtered {
+        report.suggest_unfiltered_reads("--include-filtered");
+    }
     report.finalize();
 
     let initial_sse_cursor = if any_truncated_lane_without_cutoff {
