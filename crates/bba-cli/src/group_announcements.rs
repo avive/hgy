@@ -597,7 +597,7 @@ pub(crate) async fn cmd_group_announce(
         let (_, msg_id) = crate::parse_cli_id_arg(IdKind::Event, &raw_evt)?;
         // Only an announcement this device recorded in this group: the server can't see the body,
         // so the alert is sent only for a message this device knows to be one.
-        let fields = recorded_announcement(opts, &group_id, &msg_id)?;
+        let fields = recorded_announcement(opts, &group_id, &msg_id).await?;
         // The owner's announcement policy rules the retry as it ruled the send.
         let mut fields = fields.unwrap_or_else(|| json!({"announcement": true}));
         if let Some(obj) = fields.as_object_mut() {
@@ -632,7 +632,7 @@ pub(crate) async fn cmd_group_announce(
     // The right, checked before anything is sent; the cap is checked by the send itself, under
     // the MLS state lock (see [`AnnounceSendCap`]).
     let mut cap = {
-        let mut ctx = Ctx::open(opts)?;
+        let mut ctx = Ctx::open_async(opts).await?;
         let self_agent = ctx.ks.agent_id.clone().ok_or_else(|| {
             CliError::local(
                 ErrorCode::Unauthorized,
@@ -741,14 +741,13 @@ pub fn alert_not_confirmed(
 /// from the MLS state, so it survives a failed save after the send. The server refuses a message
 /// the caller didn't send. Returns the payload when this device still caches it, for the
 /// `[pre_send]` fields.
-fn recorded_announcement(
+async fn recorded_announcement(
     opts: &crate::GlobalOpts,
     group_id: &str,
     msg_id: &str,
 ) -> Result<Option<Value>, CliError> {
-    let pass = crate::require_passphrase(opts)?;
-    let ks =
-        crate::keystore::load_keystore(&opts.keystore_path, pass).map_err(crate::keystore_err)?;
+    let pass = crate::require_passphrase_async(opts).await?;
+    let ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, pass).await?;
     let refuse = || {
         CliError::local(
             ErrorCode::InvalidInput,
@@ -758,16 +757,21 @@ fn recorded_announcement(
         )
         .with_hint("not_an_announcement_sent_here")
     };
-    let Some(session) = crate::mls_sync::MlsSession::open_if_exists(opts, &ks, pass)? else {
+    let Some(mut session) =
+        crate::mls_sync::MlsSession::open_if_exists_async(opts, &ks, pass, None).await?
+    else {
         return Err(refuse());
     };
-    let recorded = session
-        .group_store
-        .read_group_announcement_verdicts(group_id)
-        .map_err(|e| CliError::local(e.code, e.message))?
-        .verdicts
-        .get(msg_id)
-        .is_some_and(|v| v.marked);
+    let store = session.group_store.for_worker();
+    let gid = group_id.to_string();
+    let (verdicts_res, ()) = session
+        .run_locked_disk_op((), "read group announcement verdicts", move |(), _lock| {
+            store
+                .read_group_announcement_verdicts(&gid)
+                .map_err(|e| CliError::local(e.code, e.message))
+        })
+        .await?;
+    let recorded = verdicts_res?.verdicts.get(msg_id).is_some_and(|v| v.marked);
     if !recorded {
         return Err(refuse());
     }
@@ -957,7 +961,7 @@ async fn notify_members(
     ),
     CliError,
 > {
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -1050,7 +1054,7 @@ pub(crate) async fn run_group_read_announcements(
     include_filtered: bool,
     no_filter: bool,
 ) -> Result<(), CliError> {
-    let pass = crate::require_passphrase(opts)?;
+    let pass = crate::require_passphrase_async(opts).await?;
     let (items, filtered) =
         local_announcement_items(opts, channel_id, include_filtered, no_filter).await?;
     if filtered > 0 {
@@ -1080,11 +1084,21 @@ async fn local_announcement_items(
     include_filtered: bool,
     no_filter: bool,
 ) -> Result<(Vec<LocalAnnouncementItem>, usize), CliError> {
-    let mut ctx = Ctx::open(opts)?;
-    let mut session = crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let mut ctx = Ctx::open_async(opts).await?;
+    let mut session =
+        crate::mls_sync::MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     // The writer of the mutes is checked while this session is open.
-    session.ensure_remembered_keys_file(ctx.passphrase)?;
-    let ids = marked_announcement_ids(&session.group_store, channel_id)?;
+    session
+        .ensure_remembered_keys_file_async(ctx.passphrase)
+        .await?;
+    let store = session.group_store.for_worker();
+    let chn = channel_id.to_string();
+    let (ids_res, ()) = session
+        .run_locked_disk_op((), "read group announcement verdicts", move |(), _lock| {
+            marked_announcement_ids(&store, &chn)
+        })
+        .await?;
+    let ids = ids_res?;
     let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts);
     let filter_engine = if no_filter || ids.is_empty() {
         None

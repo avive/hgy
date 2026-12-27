@@ -53,7 +53,7 @@ pub(crate) async fn cmd_channel_invites(
         None => "/v1/groups/invites".to_string(),
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut resp: PendingGroupInvitesResponseDto = ctx.get_json(&path).await?;
     let mut checks = InviteChecks::default();
 
@@ -218,11 +218,11 @@ pub(crate) async fn cmd_channel_invite(
             }),
         )
         .await?;
-        let ctx = Ctx::open(opts)?;
+        let ctx = Ctx::open_async(opts).await?;
         let raw_id = crate::parse_cli_typed_id(IdKind::Agent, &raw_target)?;
         (NamedAgent::by_id(raw_id), ctx)
     } else {
-        let mut ctx = Ctx::open(opts)?;
+        let mut ctx = Ctx::open_async(opts).await?;
         let invitee = NamedAgent::resolve(&mut ctx, &raw_target).await?;
         enforce_pre_send_hook(
             opts,
@@ -332,7 +332,7 @@ pub(crate) async fn cmd_channel_accept_invite(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let _ = ctx.ensure_session_token().await?;
 
     // Before the request: in a group that this device stopped following, the invite stays open. So does
@@ -340,7 +340,7 @@ pub(crate) async fn cmd_channel_accept_invite(
     let mut session = MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None).await;
     if let Ok(Some(session)) = &mut session {
         session.require_not_stopped(&channel).await?;
-        session.lend_remembered_keys(&mut ctx)?;
+        session.lend_remembered_keys_async(&mut ctx).await?;
     }
     let invite = check_open_invite(&mut ctx, &channel, InviteUse::Join).await?;
 
@@ -546,7 +546,7 @@ pub(crate) async fn cmd_channel_decline_invite(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = DeclineGroupInviteDto::default();
     sign_request_with_device(
         &ctx.ks,

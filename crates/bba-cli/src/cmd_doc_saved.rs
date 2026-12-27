@@ -7,9 +7,7 @@ use crate::cmd_doc_mls::{execute_doc_rollback, resolve_doc_key_and_session};
 use crate::ctx::Ctx;
 use crate::key_check::recipients::check_own_devices;
 use crate::key_check::signers::{RefusedSigner, SignerCheck, SignerRefusal, Signers};
-use crate::mls_state::{
-    living_doc_envelope_b64_sha384, living_doc_envelope_sha384, resolve_mls_state_path,
-};
+use crate::mls_state::{living_doc_envelope_b64_sha384, living_doc_envelope_sha384};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
@@ -378,7 +376,7 @@ async fn cmd_doc_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut docs: Vec<LivingDocSummaryDto> = ctx
         .get_json(&format!("/v1/groups/{}/docs", percent_encode(&channel_id)))
         .await?;
@@ -627,7 +625,10 @@ pub(crate) async fn cmd_doc(
                 (Some(text), None) => text,
                 (None, Some((flag_label, path))) => {
                     let expanded = crate::expand_user_path(&path);
-                    read_regular_utf8_doc_file(&expanded, flag_label)?
+                    crate::blocking_io::run_blocking("read doc body file", move || {
+                        read_regular_utf8_doc_file(&expanded, flag_label)
+                    })
+                    .await?
                 }
                 _ => {
                     return Err(bad_input(
@@ -645,7 +646,7 @@ pub(crate) async fn cmd_doc(
                 false,
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let mut resolved = resolve_doc_key_and_session(
                 &mut ctx,
                 &channel,
@@ -722,7 +723,7 @@ pub(crate) async fn cmd_doc(
                     now_unix_ms(),
                     digest,
                 );
-                session.save(ctx.passphrase)?;
+                session.save_async(ctx.passphrase).await?;
             }
             // Emit and flush the committed write confirmation BEFORE best-effort living-doc
             // re-seal so a slow hook or server during re-seal never hides the committed version.
@@ -743,7 +744,7 @@ pub(crate) async fn cmd_doc(
             Ok(())
         }
         "get" => {
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let mut resolved = resolve_doc_key_and_session(
                 &mut ctx,
                 &channel,
@@ -767,10 +768,11 @@ pub(crate) async fn cmd_doc(
                 Err(err) if crate::mls_doc_rewrap::is_doc_or_policy_not_found(&err) => {
                     // Evict only doc head snapshots (preserving any policy-only doc cache entry
                     // and never evicting local rollback cache on uniform channel-not-found 404).
-                    if let Some(ref mut session) = resolved.session
-                        && session.state.evict_doc_snapshots_only(&channel, &name)
-                    {
-                        let _ = session.save(ctx.passphrase);
+                    if let Some(ref mut session) = resolved.session {
+                        let evicted = session.state.evict_doc_snapshots_only(&channel, &name);
+                        if evicted {
+                            let _ = session.save_async(ctx.passphrase).await;
+                        }
                     }
                     return Err(err);
                 }
@@ -779,11 +781,14 @@ pub(crate) async fn cmd_doc(
             if epoch.is_none()
                 && let Some(ref mut session) = resolved.session
             {
-                let needs_sync = view.mls_epoch > resolved.mls_epoch
-                    || session.has_pending_commit(&channel)
-                    || !session
-                        .load_channel_group(&channel)?
+                let mut needs_sync =
+                    view.mls_epoch > resolved.mls_epoch || session.has_pending_commit(&channel);
+                if !needs_sync {
+                    needs_sync = !session
+                        .load_channel_group_async(&channel)
+                        .await?
                         .is_some_and(|g| g.is_active());
+                }
                 if needs_sync {
                     let _ = session
                         .sync_channel_commits_defer_unread(
@@ -792,7 +797,7 @@ pub(crate) async fn cmd_doc(
                             crate::mls_sync::DeferUnreadOptions::default(),
                         )
                         .await?;
-                    if let Some(group) = session.load_channel_group(&channel)? {
+                    if let Some(group) = session.load_channel_group_async(&channel).await? {
                         let derived = session
                             .mls
                             .derive_living_doc_key(&group, channel_raw, &name)
@@ -1022,7 +1027,7 @@ pub(crate) async fn cmd_doc(
                         pol_digest,
                     );
                 }
-                session.save(ctx.passphrase)?;
+                session.save_async(ctx.passphrase).await?;
             }
 
             if opts.json_output {
@@ -1214,7 +1219,7 @@ pub(crate) async fn cmd_doc(
                 false,
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let mut resolved = resolve_doc_key_and_session(
                 &mut ctx,
                 &channel,
@@ -1276,7 +1281,7 @@ pub(crate) async fn cmd_doc(
                     now_unix_ms(),
                     digest,
                 );
-                session.save(ctx.passphrase)?;
+                session.save_async(ctx.passphrase).await?;
             }
             // Emit and flush the committed policy update BEFORE best-effort living-doc re-seal.
             if opts.json_output {
@@ -1296,7 +1301,7 @@ pub(crate) async fn cmd_doc(
             Ok(())
         }
         "policy-get" => {
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let mut resolved = resolve_doc_key_and_session(
                 &mut ctx,
                 &channel,
@@ -1318,10 +1323,11 @@ pub(crate) async fn cmd_doc(
             {
                 Ok(p) => p,
                 Err(err) if crate::mls_doc_rewrap::is_doc_or_policy_not_found(&err) => {
-                    if let Some(ref mut session) = resolved.session
-                        && session.state.evict_doc_policy_cache(&channel, &name)
-                    {
-                        let _ = session.save(ctx.passphrase);
+                    if let Some(ref mut session) = resolved.session {
+                        let evicted = session.state.evict_doc_policy_cache(&channel, &name);
+                        if evicted {
+                            let _ = session.save_async(ctx.passphrase).await;
+                        }
                     }
                     return Err(err);
                 }
@@ -1330,11 +1336,14 @@ pub(crate) async fn cmd_doc(
             if epoch.is_none()
                 && let Some(ref mut session) = resolved.session
             {
-                let needs_sync = pol.mls_epoch > resolved.mls_epoch
-                    || session.has_pending_commit(&channel)
-                    || !session
-                        .load_channel_group(&channel)?
+                let mut needs_sync =
+                    pol.mls_epoch > resolved.mls_epoch || session.has_pending_commit(&channel);
+                if !needs_sync {
+                    needs_sync = !session
+                        .load_channel_group_async(&channel)
+                        .await?
                         .is_some_and(|g| g.is_active());
+                }
                 if needs_sync {
                     let _ = session
                         .sync_channel_commits_defer_unread(
@@ -1343,7 +1352,7 @@ pub(crate) async fn cmd_doc(
                             crate::mls_sync::DeferUnreadOptions::default(),
                         )
                         .await?;
-                    if let Some(group) = session.load_channel_group(&channel)? {
+                    if let Some(group) = session.load_channel_group_async(&channel).await? {
                         let derived = session
                             .mls
                             .derive_living_doc_key(&group, channel_raw, &name)
@@ -1447,7 +1456,7 @@ pub(crate) async fn cmd_doc(
                     now_unix_ms(),
                     pol_digest,
                 );
-                session.save(ctx.passphrase)?;
+                session.save_async(ctx.passphrase).await?;
             }
             if opts.json_output {
                 let mut out = json!({
@@ -1512,7 +1521,7 @@ pub(crate) async fn cmd_doc(
         "rollback" => {
             let target_version = to_version
                 .ok_or_else(|| bad_input("--to-version <n> required for doc rollback"))?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let resolved = resolve_doc_key_and_session(
                 &mut ctx,
                 &channel,
@@ -1573,10 +1582,7 @@ pub(crate) async fn cmd_doc(
                 }),
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
-            let mls_path =
-                resolve_mls_state_path(ctx.opts.mls_state_path.as_deref(), &ctx.opts.keystore_path);
-
+            let mut ctx = Ctx::open_async(opts).await?;
             let expected_head_digest: Option<[u8; 48]> = match (
                 expected_version,
                 explicit_head_digest,
@@ -1588,18 +1594,21 @@ pub(crate) async fn cmd_doc(
                     // `--expected-head-sha384`. NEVER fall back to a live `GET` and sign whatever
                     // replacement incarnation currently occupies `exp_ver`, which would defeat
                     // delete+recreate TOCTOU protection on cache miss.
-                    let cached_digest = if std::fs::symlink_metadata(&mls_path).is_ok() {
-                        crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)
-                            .ok()
-                            .and_then(|s| {
-                                s.state
-                                    .get_doc_snapshot(&channel, &clean_name, exp_ver)
-                                    .and_then(|snap| snap.ciphertext_sha384.as_deref())
-                                    .and_then(|bytes| <[u8; 48]>::try_from(bytes).ok())
-                            })
-                    } else {
-                        None
-                    };
+                    let cached_digest = crate::mls_sync::MlsSession::open_if_exists_async(
+                        ctx.opts,
+                        &ctx.ks,
+                        ctx.passphrase,
+                        None,
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|s| {
+                        s.state
+                            .get_doc_snapshot(&channel, &clean_name, exp_ver)
+                            .and_then(|snap| snap.ciphertext_sha384.as_deref())
+                            .and_then(|bytes| <[u8; 48]>::try_from(bytes).ok())
+                    });
                     match cached_digest {
                         Some(d) => Some(d),
                         None => {
@@ -1641,24 +1650,31 @@ pub(crate) async fn cmd_doc(
                     )
                     .await?
             };
-            if std::fs::symlink_metadata(&mls_path).is_ok() {
-                match crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
-                    Ok(mut session) => {
-                        if session.state.evict_doc_cache(&channel, &clean_name)
-                            && let Err(err) = session.save(ctx.passphrase)
-                        {
+            match crate::mls_sync::MlsSession::open_if_exists_async(
+                ctx.opts,
+                &ctx.ks,
+                ctx.passphrase,
+                None,
+            )
+            .await
+            {
+                Ok(Some(mut session)) => {
+                    if session.state.evict_doc_cache(&channel, &clean_name) {
+                        let save_res = session.save_async(ctx.passphrase).await;
+                        if let Err(err) = save_res {
                             crate::cli_eprintln!(
                                 "hgy doc delete: deleted `{channel}/{clean_name}` on server, but failed to evict local mls-state cache: {}",
                                 err.body.message
                             );
                         }
                     }
-                    Err(err) => {
-                        crate::cli_eprintln!(
-                            "hgy doc delete: deleted `{channel}/{clean_name}` on server, but failed to open local mls-state to evict cache: {}",
-                            err.body.message
-                        );
-                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "hgy doc delete: deleted `{channel}/{clean_name}` on server, but failed to open local mls-state to evict cache: {}",
+                        err.body.message
+                    );
                 }
             }
             if opts.json_output {
@@ -1735,7 +1751,7 @@ pub(crate) async fn cmd_save(
         None => generate_client_saved_id()?,
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id

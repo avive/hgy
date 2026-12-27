@@ -214,7 +214,9 @@ impl SettingsStatements {
     ) -> Result<Self, CliError> {
         let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         // The check of a new admin's keys opens that file while this session holds the state's lock.
-        session.ensure_remembered_keys_file(ctx.passphrase)?;
+        session
+            .ensure_remembered_keys_file_async(ctx.passphrase)
+            .await?;
         Ok(Self {
             session,
             signer,
