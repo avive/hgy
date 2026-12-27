@@ -3,13 +3,13 @@ title: "IdentityPostResult"
 description: "Wire type IdentityPostResult: What one check of a posted code found."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.15"
 source: generated
 ---
 
 `IdentityPostResult` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. What one check of a posted code found.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.15 or later
 
 ## Values
 

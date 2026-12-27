@@ -3,13 +3,13 @@ title: "PutInboxMarkersRequestDto"
 description: "Wire type PutInboxMarkersRequestDto: Device-signed v2 request (`bba-inbox-markers-v2`) for `PUT /v1/inbox/markers`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `PutInboxMarkersRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Device-signed v2 request (`bba-inbox-markers-v2`) for `PUT /v1/inbox/markers`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

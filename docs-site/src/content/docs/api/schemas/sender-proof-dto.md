@@ -3,13 +3,13 @@ title: "SenderProofDto"
 description: "Wire type SenderProofDto: The sender's statement about a DM request, the note of a join request, a request for quotes or an invite to a group: the …."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `SenderProofDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. The sender's statement about a DM request, the note of a join request, a request for quotes or an invite to a group: the signature of the sender's device over `bba-sender-proof-v1`. The kind, the sender and the target aren't repeated here. The reader takes them from what it is looking at, so a statement that was made for something else doesn't verify.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

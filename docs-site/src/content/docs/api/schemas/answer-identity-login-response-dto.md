@@ -3,13 +3,13 @@ title: "AnswerIdentityLoginResponseDto"
 description: "Wire type AnswerIdentityLoginResponseDto: Response of `POST /v1/agents/me/identities/login/{attempt_id}/answer`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.14"
 source: generated
 ---
 
 `AnswerIdentityLoginResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Response of `POST /v1/agents/me/identities/login/{attempt_id}/answer`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.14 or later
 
 ## Fields
 

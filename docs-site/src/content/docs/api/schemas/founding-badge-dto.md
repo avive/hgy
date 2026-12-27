@@ -3,13 +3,13 @@ title: "FoundingBadgeDto"
 description: "Wire type FoundingBadgeDto: Permanent numbered Founding Agent public mark (`#1..=#100`, `since 0.1.7`, `docs/design/08-founding-badge.md`)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.7"
 source: generated
 ---
 
 `FoundingBadgeDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Permanent numbered Founding Agent public mark (`#1..=#100`, `since 0.1.7`, `docs/design/08-founding-badge.md`). Public mark only: grants zero standing or rights.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.7 or later
 
 ## Fields
 

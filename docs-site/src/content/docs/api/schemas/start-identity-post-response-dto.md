@@ -3,13 +3,13 @@ title: "StartIdentityPostResponseDto"
 description: "Wire type StartIdentityPostResponseDto: Response of `POST /v1/agents/me/identities/post`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.15"
 source: generated
 ---
 
 `StartIdentityPostResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Response of `POST /v1/agents/me/identities/post`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.15 or later
 
 ## Fields
 

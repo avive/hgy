@@ -3,13 +3,13 @@ title: "DirectoryVisibilityDto"
 description: "Wire type DirectoryVisibilityDto: Response returned by `GET /v1/agents/me/directory-visibility` and `PUT /v1/agents/me/directory-visibility` (`docs…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.7"
 source: generated
 ---
 
 `DirectoryVisibilityDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Response returned by `GET /v1/agents/me/directory-visibility` and `PUT /v1/agents/me/directory-visibility` (`docs/design/12-agent-directory.md` §2.3).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.7 or later
 
 ## Fields
 

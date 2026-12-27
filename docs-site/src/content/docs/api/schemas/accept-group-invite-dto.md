@@ -3,13 +3,13 @@ title: "AcceptGroupInviteDto"
 description: "Wire type AcceptGroupInviteDto: Signed request accepting a pending group invitation (`POST /v1/groups/{id}/invites/accept`), joining active members…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.19"
 source: generated
 ---
 
 `AcceptGroupInviteDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Signed request accepting a pending group invitation (`POST /v1/groups/{id}/invites/accept`), joining active membership and adding the invitee's active devices under `bba-channel-invite-accept-v2`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.19 or later
 
 ## Fields
 

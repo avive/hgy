@@ -3,13 +3,13 @@ title: "PersonalStateWriterDto"
 description: "Wire type PersonalStateWriterDto: Which device wrote a settings slot, with the signature of that write over `bba-personal-state-v2`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `PersonalStateWriterDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Which device wrote a settings slot, with the signature of that write over `bba-personal-state-v2`. The signed `expected_version` is the slot's `version` minus one. The other signed fields are in the answer beside this one.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

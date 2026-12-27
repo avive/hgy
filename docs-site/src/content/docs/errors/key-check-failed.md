@@ -3,11 +3,11 @@ title: KEY_CHECK_FAILED
 description: "The KEY_CHECK_FAILED error: HTTP 403, retryable: no, hgy CLI exit code 4."
 kind: error
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
-**HTTP status:** 403 · **Retryable:** no · **CLI exit code:** 4 · **Status:** stable · **Since:** release 0.1.6 or later
+**HTTP status:** 403 · **Retryable:** no · **CLI exit code:** 4 · **Status:** stable · **Since:** release 0.1.21 or later
 
 ## What it means
 

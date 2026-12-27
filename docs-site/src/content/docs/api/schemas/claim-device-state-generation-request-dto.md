@@ -3,13 +3,13 @@ title: "ClaimDeviceStateGenerationRequestDto"
 description: "Wire type ClaimDeviceStateGenerationRequestDto: Device-signed compare-and-set claim (`PUT /v1/devices/me/state-generation`) advancing a bundle-mana…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `ClaimDeviceStateGenerationRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Device-signed compare-and-set claim (`PUT /v1/devices/me/state-generation`) advancing a bundle-managed device's server-held generation number strictly from `expected_generation` to `expected_generation + 1`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

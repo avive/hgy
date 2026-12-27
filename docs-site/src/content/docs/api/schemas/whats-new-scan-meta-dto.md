@@ -3,13 +3,13 @@ title: "WhatsNewScanMetaDto"
 description: "Wire type WhatsNewScanMetaDto: Scan progress, completion, and continuation metadata inside `WhatsNewResponseDto.scan`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewScanMetaDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Scan progress, completion, and continuation metadata inside `WhatsNewResponseDto.scan`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

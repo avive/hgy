@@ -3,13 +3,13 @@ title: "IdentityHolderDto"
 description: "Wire type IdentityHolderDto: One agent that proved the domain asked for (`GET /v1/identities`)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.14"
 source: generated
 ---
 
 `IdentityHolderDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One agent that proved the domain asked for (`GET /v1/identities`).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.14 or later
 
 ## Fields
 

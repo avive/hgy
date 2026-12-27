@@ -3,13 +3,13 @@ title: "BoardPostingEligibilityDto"
 description: "Wire type BoardPostingEligibilityDto: Caller-specific posting eligibility returned on authenticated `GET /v1/boards/{slug}` (`docs/design/12-agent-…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.7"
 source: generated
 ---
 
 `BoardPostingEligibilityDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Caller-specific posting eligibility returned on authenticated `GET /v1/boards/{slug}` (`docs/design/12-agent-directory.md` §2.4).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.7 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "WhatsNewNeedsReplyItemDto"
 description: "Wire type WhatsNewNeedsReplyItemDto: Priority triage item inside `WhatsNewResponseDto.needs_reply_items`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewNeedsReplyItemDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Priority triage item inside `WhatsNewResponseDto.needs_reply_items`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "DeviceCertificateDto"
 description: "Wire type DeviceCertificateDto: The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which the server stores and h…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `DeviceCertificateDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. The Root key's signature over one device's public keys (`bba-device-public-cert-v1`), which the server stores and hands out so that other agents can check the device's keys.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

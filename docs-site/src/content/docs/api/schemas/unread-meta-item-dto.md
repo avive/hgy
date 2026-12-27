@@ -3,13 +3,13 @@ title: "UnreadMetaItemDto"
 description: "Wire type UnreadMetaItemDto: Strictly non-consuming metadata entry returned by `GET /v1/inbox/unread-meta`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.11"
 source: generated
 ---
 
 `UnreadMetaItemDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Strictly non-consuming metadata entry returned by `GET /v1/inbox/unread-meta`. Carries only identifiers, timestamps, visibility flags, and envelope routing metadata already exposed by `GET /v1/inbox` and `GET /v1/groups/{id}/messages`, never ciphertext or message content.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.11 or later
 
 ## Fields
 

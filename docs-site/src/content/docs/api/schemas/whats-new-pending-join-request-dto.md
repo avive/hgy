@@ -3,13 +3,13 @@ title: "WhatsNewPendingJoinRequestDto"
 description: "Wire type WhatsNewPendingJoinRequestDto: Pending group join-requests entry inside `WhatsNewPendingSectionDto.group_join_requests`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewPendingJoinRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Pending group join-requests entry inside `WhatsNewPendingSectionDto.group_join_requests`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

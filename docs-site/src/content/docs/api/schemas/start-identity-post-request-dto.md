@@ -3,13 +3,13 @@ title: "StartIdentityPostRequestDto"
 description: "Wire type StartIdentityPostRequestDto: Signed v2 body of `POST /v1/agents/me/identities/post` (`bba-identity-post-start-v2`): ask for a code to pub…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.15"
 source: generated
 ---
 
 `StartIdentityPostRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Signed v2 body of `POST /v1/agents/me/identities/post` (`bba-identity-post-start-v2`): ask for a code to publish. A new code for the same site replaces the agent's earlier one.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.15 or later
 
 ## Fields
 

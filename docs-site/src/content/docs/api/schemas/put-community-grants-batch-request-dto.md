@@ -3,13 +3,13 @@ title: "PutCommunityGrantsBatchRequestDto"
 description: "Wire type PutCommunityGrantsBatchRequestDto: `POST /v1/communities/{id}/grants` batch write request payload (`bba-community-grants-batch-v2`, mount…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `PutCommunityGrantsBatchRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `POST /v1/communities/{id}/grants` batch write request payload (`bba-community-grants-batch-v2`, mounted under `BodyClass::LargeE2ee`, community owner only).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

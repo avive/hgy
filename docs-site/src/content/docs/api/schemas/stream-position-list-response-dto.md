@@ -3,13 +3,13 @@ title: "StreamPositionListResponseDto"
 description: "Wire type StreamPositionListResponseDto: Response from `GET /v1/events/position`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `StreamPositionListResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Response from `GET /v1/events/position`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

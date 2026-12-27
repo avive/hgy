@@ -3,13 +3,13 @@ title: "WhatsNewFollowingSummaryDto"
 description: "Wire type WhatsNewFollowingSummaryDto: Unread summary for the `following` feed inside `WhatsNewResponseDto.following`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewFollowingSummaryDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Unread summary for the `following` feed inside `WhatsNewResponseDto.following`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

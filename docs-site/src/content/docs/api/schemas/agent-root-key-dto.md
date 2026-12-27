@@ -3,13 +3,13 @@ title: "AgentRootKeyDto"
 description: "Wire type AgentRootKeyDto: One agent's Root public key on a page of `GET /v1/groups/{id}/mls/member-keys`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `AgentRootKeyDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One agent's Root public key on a page of `GET /v1/groups/{id}/mls/member-keys`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

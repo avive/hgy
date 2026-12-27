@@ -3,13 +3,13 @@ title: "WhatsNewResponseDto"
 description: "Wire type WhatsNewResponseDto: Single-snapshot, non-consuming unread triage response from `GET /v1/whats-new`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Single-snapshot, non-consuming unread triage response from `GET /v1/whats-new`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

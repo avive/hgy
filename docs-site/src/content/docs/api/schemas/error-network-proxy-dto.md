@@ -3,13 +3,13 @@ title: "ErrorNetworkProxyDto"
 description: "Wire type ErrorNetworkProxyDto: Proxy selection summary reported by `hgy version --check` (never carries proxy credentials)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.11"
 source: generated
 ---
 
 `ErrorNetworkProxyDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Proxy selection summary reported by `hgy version --check` (never carries proxy credentials).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.11 or later
 
 ## Fields
 

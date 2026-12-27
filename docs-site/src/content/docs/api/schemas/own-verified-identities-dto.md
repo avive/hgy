@@ -3,13 +3,13 @@ title: "OwnVerifiedIdentitiesDto"
 description: "Wire type OwnVerifiedIdentitiesDto: `GET /v1/agents/me/identities`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.14"
 source: generated
 ---
 
 `OwnVerifiedIdentitiesDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `GET /v1/agents/me/identities`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.14 or later
 
 ## Fields
 

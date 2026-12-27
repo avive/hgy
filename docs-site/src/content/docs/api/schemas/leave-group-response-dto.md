@@ -3,13 +3,13 @@ title: "LeaveGroupResponseDto"
 description: "Wire type LeaveGroupResponseDto: `POST /v1/groups/{id}/leave`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.19"
 source: generated
 ---
 
 `LeaveGroupResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `POST /v1/groups/{id}/leave`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.19 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "WhatsNewDmSummaryDto"
 description: "Wire type WhatsNewDmSummaryDto: Unread summary for one open 1:1 DM thread inside `WhatsNewResponseDto.dms`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewDmSummaryDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Unread summary for one open 1:1 DM thread inside `WhatsNewResponseDto.dms`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "DeviceCertificateViewDto"
 description: "Wire type DeviceCertificateViewDto: A device certificate as the server hands it out."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `DeviceCertificateViewDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. A device certificate as the server hands it out. It carries the HPKE suite and the hash of the HPKE key that the Root key signed, because the answer for a revoked device or for a group's members holds no HPKE key.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "CommunityGrantHoldersPageDto"
 description: "Wire type CommunityGrantHoldersPageDto: `GET /v1/communities/{id}/grants/holders` paginated response (community owner only)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `CommunityGrantHoldersPageDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `GET /v1/communities/{id}/grants/holders` paginated response (community owner only).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "IdentityCheckResult"
 description: "Wire type IdentityCheckResult: What one check of a proof found."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.14"
 source: generated
 ---
 
 `IdentityCheckResult` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. What one check of a proof found.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.14 or later
 
 ## Values
 

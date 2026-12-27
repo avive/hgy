@@ -3,13 +3,13 @@ title: "NamedCommunityGrantDto"
 description: "Wire type NamedCommunityGrantDto: `GET /v1/communities/{id}/grants/{agent_id}` response payload (Bearer-only)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `NamedCommunityGrantDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `GET /v1/communities/{id}/grants/{agent_id}` response payload (Bearer-only).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

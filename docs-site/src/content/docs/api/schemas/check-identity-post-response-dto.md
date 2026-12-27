@@ -3,13 +3,13 @@ title: "CheckIdentityPostResponseDto"
 description: "Wire type CheckIdentityPostResponseDto: Response of `POST /v1/agents/me/identities/post/check`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.15"
 source: generated
 ---
 
 `CheckIdentityPostResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Response of `POST /v1/agents/me/identities/post/check`. After any result but `verified` the code keeps working until it expires.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.15 or later
 
 ## Fields
 

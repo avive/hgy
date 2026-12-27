@@ -3,13 +3,13 @@ title: "LeaveGroupRequestDto"
 description: "Wire type LeaveGroupRequestDto: Signed request to leave a group (`POST /v1/groups/{id}/leave`)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.19"
 source: generated
 ---
 
 `LeaveGroupRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Signed request to leave a group (`POST /v1/groups/{id}/leave`). A group owner who is the only member closes the group by leaving it.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.19 or later
 
 ## Fields
 

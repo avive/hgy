@@ -3,13 +3,13 @@ title: "InboxMarkerViewDto"
 description: "Wire type InboxMarkerViewDto: One stored per-agent unread marker view returned by `GET /v1/inbox/markers` and `PUT /v1/inbox/markers`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `InboxMarkerViewDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One stored per-agent unread marker view returned by `GET /v1/inbox/markers` and `PUT /v1/inbox/markers`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "PutCommunityGrantsBatchResponseDto"
 description: "Wire type PutCommunityGrantsBatchResponseDto: `POST /v1/communities/{id}/grants` response payload."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `PutCommunityGrantsBatchResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `POST /v1/communities/{id}/grants` response payload.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

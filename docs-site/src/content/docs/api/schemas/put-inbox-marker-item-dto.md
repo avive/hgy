@@ -3,13 +3,13 @@ title: "PutInboxMarkerItemDto"
 description: "Wire type PutInboxMarkerItemDto: One target update inside `PutInboxMarkersRequestDto.markers`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `PutInboxMarkerItemDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One target update inside `PutInboxMarkersRequestDto.markers`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "InboxMarkersResponseDto"
 description: "Wire type InboxMarkersResponseDto: Paginated response from `GET /v1/inbox/markers`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `InboxMarkersResponseDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Paginated response from `GET /v1/inbox/markers`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

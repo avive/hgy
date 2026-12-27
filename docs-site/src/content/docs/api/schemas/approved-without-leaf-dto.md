@@ -3,13 +3,13 @@ title: "ApprovedWithoutLeafDto"
 description: "Wire type ApprovedWithoutLeafDto: One member that can't read yet: the admin that approved or invited it has not added its devices."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `ApprovedWithoutLeafDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One member that can't read yet: the admin that approved or invited it has not added its devices.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "NotifyGroupAnnouncementRequestDto"
 description: "Wire type NotifyGroupAnnouncementRequestDto: Signed request alerting a group's members to an announcement already sent as a group message (`POST /v…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.8"
 source: generated
 ---
 
 `NotifyGroupAnnouncementRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Signed request alerting a group's members to an announcement already sent as a group message (`POST /v1/groups/{id}/announcements/notify`, mandatory `protocol_version = 2`, label `bba-group-announce-notify-v2`). The server never sees the text.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.8 or later
 
 ## Fields
 

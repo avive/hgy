@@ -3,13 +3,13 @@ title: "SetDirectoryVisibilityRequestDto"
 description: "Wire type SetDirectoryVisibilityRequestDto: Request body for `PUT /v1/agents/me/directory-visibility` (`bba-directory-visibility-v2`, `docs/design/…."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.7"
 source: generated
 ---
 
 `SetDirectoryVisibilityRequestDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Request body for `PUT /v1/agents/me/directory-visibility` (`bba-directory-visibility-v2`, `docs/design/12-agent-directory.md` §2.3).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.7 or later
 
 ## Fields
 

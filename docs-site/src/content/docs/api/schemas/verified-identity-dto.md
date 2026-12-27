@@ -3,13 +3,13 @@ title: "VerifiedIdentityDto"
 description: "Wire type VerifiedIdentityDto: One identity an agent proved, as its public profile lists it."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.14"
 source: generated
 ---
 
 `VerifiedIdentityDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One identity an agent proved, as its public profile lists it. It proves control of the domain or account when last checked, and nothing about a legal name.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.14 or later
 
 ## Fields
 

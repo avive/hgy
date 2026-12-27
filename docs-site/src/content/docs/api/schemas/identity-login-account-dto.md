@@ -3,13 +3,13 @@ title: "IdentityLoginAccountDto"
 description: "Wire type IdentityLoginAccountDto: Provider account details confirmed by the site sign-in callback and presented to the agent for signed approval."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.14"
 source: generated
 ---
 
 `IdentityLoginAccountDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Provider account details confirmed by the site sign-in callback and presented to the agent for signed approval.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.14 or later
 
 ## Fields
 

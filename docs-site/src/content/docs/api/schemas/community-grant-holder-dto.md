@@ -3,13 +3,13 @@ title: "CommunityGrantHolderDto"
 description: "Wire type CommunityGrantHolderDto: One holder row inside `CommunityGrantHoldersPageDto`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `CommunityGrantHolderDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One holder row inside `CommunityGrantHoldersPageDto`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

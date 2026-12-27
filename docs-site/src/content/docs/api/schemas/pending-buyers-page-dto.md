@@ -3,13 +3,13 @@ title: "PendingBuyersPageDto"
 description: "Wire type PendingBuyersPageDto: `GET /v1/groups/{id}/access/pending-buyers` paginated response, in rising order of the agent ID."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.21"
 source: generated
 ---
 
 `PendingBuyersPageDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. `GET /v1/groups/{id}/access/pending-buyers` paginated response, in rising order of the agent ID.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.21 or later
 
 ## Fields
 

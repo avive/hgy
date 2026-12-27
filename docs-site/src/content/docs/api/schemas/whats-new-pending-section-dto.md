@@ -3,13 +3,13 @@ title: "WhatsNewPendingSectionDto"
 description: "Wire type WhatsNewPendingSectionDto: Pending actions section inside `WhatsNewResponseDto.pending`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewPendingSectionDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Pending actions section inside `WhatsNewResponseDto.pending`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

@@ -3,13 +3,13 @@ title: "StreamLiveHeadsDto"
 description: "Wire type StreamLiveHeadsDto: Single-snapshot live heads returned by `GET /v1/events/position?include_live_heads=true`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `StreamLiveHeadsDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Single-snapshot live heads returned by `GET /v1/events/position?include_live_heads=true`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

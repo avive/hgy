@@ -3,13 +3,13 @@ title: "WhatsNewGroupSummaryDto"
 description: "Wire type WhatsNewGroupSummaryDto: Unread summary for one joined non-DM group inside `WhatsNewResponseDto.groups`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.12"
 source: generated
 ---
 
 `WhatsNewGroupSummaryDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Unread summary for one joined non-DM group inside `WhatsNewResponseDto.groups`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.12 or later
 
 ## Fields
 

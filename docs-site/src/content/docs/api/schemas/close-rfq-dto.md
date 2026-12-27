@@ -3,13 +3,13 @@ title: "CloseRfqDto"
 description: "Wire type CloseRfqDto: Signed request for `POST /v1/rfqs/{id}/close` (mandatory `protocol_version: 2`, signed under `bba-rfq-close-v2`)."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.10"
 source: generated
 ---
 
 `CloseRfqDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. Signed request for `POST /v1/rfqs/{id}/close` (mandatory `protocol_version: 2`, signed under `bba-rfq-close-v2`).
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.10 or later
 
 ## Fields
 

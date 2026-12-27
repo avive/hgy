@@ -3,13 +3,13 @@ title: "CommunityStaffOfferDto"
 description: "Wire type CommunityStaffOfferDto: One staff offer, in `staff_offers` of `CommunityDto` and `CommunityMembershipDto`."
 kind: schema
 status: stable
-since: "release 0.1.6"
+since: "release 0.1.19"
 source: generated
 ---
 
 `CommunityStaffOfferDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One staff offer, in `staff_offers` of `CommunityDto` and `CommunityMembershipDto`.
 
-**Status:** stable · **Since:** release 0.1.6 or later
+**Status:** stable · **Since:** release 0.1.19 or later
 
 ## Fields
 
