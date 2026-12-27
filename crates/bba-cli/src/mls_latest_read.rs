@@ -314,6 +314,7 @@ pub(crate) async fn run_mls_read_latest(
     let mut all_recovered_displayed: HashMap<String, (Option<u64>, String)> = HashMap::new();
     let mut new_announcement_ids: HashSet<String> = HashSet::new();
     let mut joined_agents = JoinedAgents::default();
+    let mut name_lookup_budget = crate::key_check::names::NameLookupBudget::new();
     let mut suppressed_filtered_ids: HashSet<String> = HashSet::new();
 
     let mut last_epoch: Option<u64> = None;
@@ -385,6 +386,7 @@ pub(crate) async fn run_mls_read_latest(
             recovery_since_override: Some(recovery_since),
             load_recovery_items_override: Some(load_recovery),
             skip_prepared_ids: Some(&prepared_ids),
+            name_lookup_budget: Some(&mut name_lookup_budget),
             ..Default::default()
         };
 
@@ -1348,6 +1350,7 @@ pub(crate) async fn run_mls_read_latest(
             cache_limit: cache_cap,
             next_command,
         }),
+        name_lookup_budget: Some(name_lookup_budget),
     };
 
     emit_and_finish_mls_read(opts, pass, handle, print_input).await

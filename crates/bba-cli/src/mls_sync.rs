@@ -842,6 +842,9 @@ pub(crate) struct MlsSession {
     pub(crate) epoch_leave: crate::mls_keep_unread::EpochLeave,
     /// Who came into each group while this session applied its commits.
     pub(crate) new_agents: HashMap<String, NewAgents>,
+    /// Shared best-effort profile-name lookup budget (32 distinct lookups, 3 s wall-clock
+    /// deadline) reused across join notices, message senders, and `--latest` pages of one read.
+    pub(crate) name_lookup_budget: crate::key_check::names::NameLookupBudget,
 }
 
 /// Read-only in-memory snapshot of `mls-state.enc` and selected `<grp_id>.enc` group files loaded
@@ -1459,6 +1462,7 @@ impl MlsSession {
             recorded_first_join_epochs: BTreeMap::new(),
             epoch_leave: crate::mls_keep_unread::EpochLeave::default(),
             new_agents: HashMap::new(),
+            name_lookup_budget: crate::key_check::names::NameLookupBudget::new(),
         })
     }
 
@@ -2470,7 +2474,7 @@ impl MlsSession {
             )
             .await?;
         self.note_new_agents(&canon, &agents_of(&group), &new_group);
-        self.say_who_joined(&canon);
+        self.say_who_joined(ctx, &canon).await;
         if self.apply_staged_doc_pending_marks(&canon, &staged_doc_marks) {
             let _ = self.save(ctx.passphrase);
         }
@@ -5605,7 +5609,7 @@ impl MlsSession {
             .walk_commits(ctx, channel_id, max_target_epoch, options, on_epoch_ready)
             .await;
         // Also after an error: the commits before it are applied and saved.
-        self.say_who_joined(channel_id);
+        self.say_who_joined(ctx, channel_id).await;
         outcome
     }
 

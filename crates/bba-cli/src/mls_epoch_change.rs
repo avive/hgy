@@ -301,7 +301,7 @@ impl MlsSession {
         };
         if let Some(before) = agents_before {
             self.note_new_agents(channel_id, &before, &group);
-            self.say_who_joined(channel_id);
+            self.say_who_joined(ctx, channel_id).await;
         }
         let decrypted =
             self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;

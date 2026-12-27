@@ -86,6 +86,43 @@ fn own_device(ks: &LocalKeystoreState) -> Result<OwnDevice, CliError> {
     })
 }
 
+/// Read-only snapshot of confirmed agent IDs and remembered `@name` mappings from this device's
+/// local `remembered-keys.enc`.
+pub(crate) struct RememberedKeysSummary {
+    pub(crate) confirmed: std::collections::HashSet<u64>,
+    pub(crate) names: std::collections::BTreeMap<String, u64>,
+}
+
+/// Return confirmed agent IDs and remembered `@name` mappings from this device's local
+/// `remembered-keys.enc`, or `None` if an existing remembered-keys file could not be read.
+/// Returns empty maps when no remembered-keys file exists yet on this device.
+pub(crate) async fn read_remembered_keys_summary(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    passphrase: &[u8],
+) -> Option<RememberedKeysSummary> {
+    let file = match read_remembered_keys_readonly(opts, ks, passphrase).await {
+        Ok(file) => file,
+        Err(_) => return None,
+    };
+    let Some(file) = file else {
+        return Some(RememberedKeysSummary {
+            confirmed: std::collections::HashSet::new(),
+            names: std::collections::BTreeMap::new(),
+        });
+    };
+    let confirmed = file
+        .agents
+        .into_iter()
+        .filter(|(_, agent)| agent.confirmed.is_some())
+        .map(|(id, _)| id)
+        .collect();
+    Some(RememberedKeysSummary {
+        confirmed,
+        names: file.names,
+    })
+}
+
 /// Return the set of raw agent IDs currently marked `confirmed` in this device's local
 /// `remembered-keys.enc`, or `None` if an existing remembered-keys file could not be read.
 /// Returns `Some(empty)` when no remembered-keys file exists yet on this device.
@@ -94,20 +131,9 @@ pub(crate) async fn read_confirmed_agent_ids(
     ks: &LocalKeystoreState,
     passphrase: &[u8],
 ) -> Option<std::collections::HashSet<u64>> {
-    let file = match read_remembered_keys_readonly(opts, ks, passphrase).await {
-        Ok(file) => file,
-        Err(_) => return None,
-    };
-    let Some(file) = file else {
-        return Some(std::collections::HashSet::new());
-    };
-    Some(
-        file.agents
-            .into_iter()
-            .filter(|(_, agent)| agent.confirmed.is_some())
-            .map(|(id, _)| id)
-            .collect(),
-    )
+    read_remembered_keys_summary(opts, ks, passphrase)
+        .await
+        .map(|summary| summary.confirmed)
 }
 
 async fn read_remembered_keys_readonly(

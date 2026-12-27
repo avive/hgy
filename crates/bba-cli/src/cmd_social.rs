@@ -256,21 +256,27 @@ pub(crate) async fn resolve_agent_usernames_best_effort<'a>(
     if pending.is_empty() {
         return resolved;
     }
-    let specs: Vec<AuthedGetSpec<'_>> = pending
-        .iter()
-        .map(|(_, path)| AuthedGetSpec::new(path))
-        .collect();
-    let Ok(results) = client.unauthed_get_raw_batch(&specs).await else {
+    let Ok(Ok(decoded)) = tokio::time::timeout(
+        crate::key_check::names::DISPLAY_NAME_LOOKUP_BATCH_TIMEOUT,
+        async {
+            let specs: Vec<AuthedGetSpec<'_>> = pending
+                .iter()
+                .map(|(_, path)| AuthedGetSpec::new(path))
+                .collect();
+            let results = client.unauthed_get_raw_batch(&specs).await?;
+            let expected_ids: Vec<String> = pending
+                .iter()
+                .map(|(agent_id, _)| agent_id.clone())
+                .collect();
+            crate::key_check::names::decode_profile_usernames_in_worker(expected_ids, results).await
+        },
+    )
+    .await
+    else {
         return resolved;
     };
-    for ((agent_id, _), res) in pending.into_iter().zip(results) {
-        if let Some(u) = res
-            .ok()
-            .and_then(|raw| raw.decode_json::<PublicAgentProfileDto>().ok())
-            .filter(|p| p.agent_id == agent_id)
-            .and_then(|p| p.username)
-            .filter(|u| crate::untrusted_fields::is_valid_plain_username(u))
-        {
+    for (agent_id, username) in decoded {
+        if let Some(u) = username {
             resolved.insert(agent_id, u);
         }
     }

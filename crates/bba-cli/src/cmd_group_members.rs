@@ -9,16 +9,18 @@
 
 use crate::client::CliError;
 use crate::cmd_channel::set_channel_arg;
-use crate::cmd_keys::read_confirmed_agent_ids;
+use crate::cmd_keys::read_remembered_keys_summary;
 use crate::community_grant_join::community_rule_joining_line;
 use crate::ctx::Ctx;
 use crate::group_join_check::not_checked_line;
 use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::judge::LeafVerdict;
+use crate::key_check::names::{CheckedAgentName, NameLookupBudget, format_agent_quoted_known_only};
 use crate::key_check::refusal;
 use crate::message_sender::{DeviceLeaf, leaves_in};
 use crate::mls_state::LeftOutReason;
 use crate::mls_sync::{MlsSession, fetch_mls_commits_page};
+use crate::text_fence::TextOutputBuilder;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, parse_cli_id_arg, print_json,
 };
@@ -87,21 +89,54 @@ impl ListedDevice {
 }
 
 struct Member {
+    agent_raw: u64,
     agent_id: String,
     is_own: bool,
     /// Its Root key was confirmed out of band. `None` when the file of remembered keys can't be read,
     /// and for this device's own agent.
     confirmed: Option<bool>,
+    /// Live `@username` checked against strict username syntax and `remembered-keys.enc`.
+    checked_name: Option<CheckedAgentName>,
     devices: BTreeMap<String, ListedDevice>,
 }
 
 impl Member {
-    const fn words(&self) -> &'static str {
+    const fn status_word(&self) -> Option<&'static str> {
         match self.confirmed {
-            _ if self.is_own => " (you)",
-            Some(true) => " (confirmed)",
-            Some(false) => " (not confirmed)",
-            None => "",
+            _ if self.is_own => Some("you"),
+            Some(true) => Some("confirmed"),
+            Some(false) => Some("not confirmed"),
+            None => None,
+        }
+    }
+
+    fn heading_line(&self) -> String {
+        let status = self.status_word();
+        match &self.checked_name {
+            Some(CheckedAgentName::Known(u)) => match status {
+                Some(s) => format!("## @{u} ({}) ({s})", self.agent_id),
+                None => format!("## @{u} ({})", self.agent_id),
+            },
+            Some(CheckedAgentName::Moved {
+                username,
+                remembered_agent,
+            }) => {
+                let remembered = format_typed_id(IdKind::Agent, *remembered_agent);
+                match status {
+                    Some(s) => format!(
+                        "## {} ({s}; hg shows @{username}, which this device remembers as {remembered})",
+                        self.agent_id
+                    ),
+                    None => format!(
+                        "## {} (hg shows @{username}, which this device remembers as {remembered})",
+                        self.agent_id
+                    ),
+                }
+            }
+            None => match status {
+                Some(s) => format!("## {} ({s})", self.agent_id),
+                None => format!("## {}", self.agent_id),
+            },
         }
     }
 
@@ -112,6 +147,11 @@ impl Member {
             .map(|(id, device)| device.json(id))
             .collect();
         let mut entry = json!({ "agent_id": self.agent_id, "devices": devices });
+        if let Some(checked) = &self.checked_name
+            && let Some(obj) = entry.as_object_mut()
+        {
+            checked.insert_json(obj);
+        }
         if let Some(confirmed) = self.confirmed {
             let status = if confirmed {
                 "confirmed"
@@ -126,7 +166,9 @@ impl Member {
 
 /// What the group's signed statements say, without the statements themselves.
 struct SignedSettings {
+    owner_raw: u64,
     owner: String,
+    admin_raws: Vec<u64>,
     admins: Vec<String>,
     /// In the words of `--join-mode`, and of `--policy` for a followers-only stream. `None` while no
     /// join rule counts: then only the group owner and the admins let agents in.
@@ -139,13 +181,17 @@ impl SignedSettings {
         let roles = &statements.roles.as_ref()?.parsed;
         let agent = |id| format_typed_id(IdKind::Agent, id);
         let rule = statements.effective_join_rule();
+        let owner_raw = roles.owner.agent_id;
+        let admin_raws: Vec<u64> = roles
+            .admins
+            .iter()
+            .map(|admin| admin.agent.agent_id)
+            .collect();
         Some(Self {
-            owner: agent(roles.owner.agent_id),
-            admins: roles
-                .admins
-                .iter()
-                .map(|admin| agent(admin.agent.agent_id))
-                .collect(),
+            owner_raw,
+            owner: agent(owner_raw),
+            admins: admin_raws.iter().copied().map(agent).collect(),
+            admin_raws,
             join_mode: rule.map(|rule| match rule.setting {
                 JoinSetting::InviteOnly => "invite_only",
                 JoinSetting::RequestToJoin => "request_to_join",
@@ -157,12 +203,18 @@ impl SignedSettings {
         })
     }
 
-    fn words(&self) -> String {
-        let admins = match &self.admins[..] {
+    fn words(&self, checked_names: &HashMap<u64, CheckedAgentName>) -> String {
+        let owner =
+            format_agent_quoted_known_only(self.owner_raw, checked_names.get(&self.owner_raw));
+        let admins = match &self.admin_raws[..] {
             [] => "none".to_owned(),
-            admins => format!("`{}`", admins.join("`, `")),
+            admins => admins
+                .iter()
+                .map(|raw| format_agent_quoted_known_only(*raw, checked_names.get(raw)))
+                .collect::<Vec<_>>()
+                .join(", "),
         };
-        let mut line = format!("Group owner: `{}`. Admins: {admins}.", self.owner);
+        let mut line = format!("Group owner: {owner}. Admins: {admins}.");
         if let Some(join_mode) = self.join_mode {
             line.push_str(&format!(" Join policy: `{join_mode}`."));
         }
@@ -195,8 +247,8 @@ pub(crate) async fn cmd_group_members(
 
     let mut ctx = Ctx::open_async(opts).await?;
     // Before the session opens: it puts an empty file in the place of a damaged one, and then nobody
-    // would be confirmed.
-    let confirmed = read_confirmed_agent_ids(ctx.opts, &ctx.ks, ctx.passphrase).await;
+    // would be confirmed and remembered names could not be checked.
+    let remembered = read_remembered_keys_summary(ctx.opts, &ctx.ks, ctx.passphrase).await;
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     session.load_channel_group_in_worker(&group_id).await?;
     let Some(group) = session
@@ -228,16 +280,33 @@ pub(crate) async fn cmd_group_members(
         .await?
         .stopped
         .map(|stop| refusal::group_stopped(&group_id, &stop).body);
-    let members = members_of(
+    let mut members = members_of(
         session.self_agent_raw,
         devices,
         &verdicts,
-        confirmed.as_ref(),
+        remembered.as_ref().map(|r| &r.confirmed),
     );
 
     let statements = session.statements_in_force(&group_id).await?;
     let settings = SignedSettings::of(&statements);
     let group_check = session.group_check_json(&group_id).await?;
+    let lookup_ids: Vec<u64> = std::iter::once(session.self_agent_raw)
+        .chain(
+            settings
+                .iter()
+                .flat_map(|s| std::iter::once(s.owner_raw).chain(s.admin_raws.iter().copied())),
+        )
+        .chain(members.iter().map(|m| m.agent_raw))
+        .collect();
+    let checked_names = {
+        let mut budget = NameLookupBudget::new();
+        budget.set_remembered_names_if_unset(remembered.map(|r| r.names));
+        let (client, _, _, _) = ctx.parts();
+        budget.resolve(client, None, lookup_ids).await
+    };
+    for member in &mut members {
+        member.checked_name = checked_names.get(&member.agent_raw).cloned();
+    }
     if ctx.opts.json_output {
         let mut out = json!({
             "group_id": group_id,
@@ -258,39 +327,44 @@ pub(crate) async fn cmd_group_members(
         }
         return print_json(&out);
     }
-    println!("{group_id}, epoch {epoch}: {}", agents(members.len()));
+    let mut out = TextOutputBuilder::new(ctx.opts.unsafe_raw);
+    out.push_own_line(&format!(
+        "{group_id}, epoch {epoch}: {}",
+        agents(members.len())
+    ));
     if let Some(settings) = &settings {
-        println!("{}", settings.words());
+        out.push_own_line(&settings.words(&checked_names));
         if group_check["status"] == "not_checked" {
             let stream_agent = session.stream_agent_of(&group_id);
-            println!("{}", not_checked_line(&group_id, stream_agent.as_deref()));
+            out.push_own_line(&not_checked_line(&group_id, stream_agent.as_deref()));
         }
     }
     if let Some(rule) = statements
         .roles
         .and_then(|roles| roles.parsed.community_rule)
     {
-        println!("{}", community_rule_joining_line(&mut ctx, &rule).await);
+        let line = community_rule_joining_line(&mut ctx, &rule).await;
+        out.push_own_line(&line);
     }
     if let Some(stopped) = &stopped {
-        println!("{}", stopped.message);
+        out.push_own_line(&stopped.message);
     }
     match newer_commits_wait {
         // No command of this device applies them in a group that it doesn't follow.
         _ if stopped.is_some() => {}
         Some(false) => {}
-        Some(true) => println!(
+        Some(true) => out.push_own_line(&format!(
             "Newer changes of the group wait. Run `hgy group read {group_id}`, then this command again."
-        ),
-        None => println!("hg didn't say whether newer changes of the group wait."),
+        )),
+        None => out.push_own_line("hg didn't say whether newer changes of the group wait."),
     }
     for member in &members {
-        println!("{}{}", member.agent_id, member.words());
+        out.push_own_line(&member.heading_line());
         for (id, device) in &member.devices {
-            println!("  {id}: {}", device.words());
+            out.push_own_line(&format!("{id}: {}", device.words()));
         }
     }
-    Ok(())
+    out.print_always_wrapped(&format!("group:{group_id}"))
 }
 
 /// Each agent with its devices, in the order of their IDs.
@@ -312,11 +386,13 @@ fn members_of(
         .map(|(agent, devices)| {
             let is_own = agent == own_agent;
             Member {
+                agent_raw: agent,
                 agent_id: format_typed_id(IdKind::Agent, agent),
                 is_own,
                 confirmed: confirmed
                     .filter(|_| !is_own)
                     .map(|ids| ids.contains(&agent)),
+                checked_name: None,
                 devices,
             }
         })

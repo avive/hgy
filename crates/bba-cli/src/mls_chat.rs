@@ -2761,6 +2761,9 @@ pub(crate) struct MlsReadExecOptions<'a> {
     /// A message that is still undecrypted must never be in here: skipping it lets its epoch
     /// retire before it was read.
     pub skip_prepared_ids: Option<&'a HashSet<String>>,
+    /// Shared best-effort profile-name lookup budget carried across multi-page `--latest` reads
+    /// so joins, message senders, and pages share one 32-lookup cap and one 3 s deadline.
+    pub name_lookup_budget: Option<&'a mut crate::key_check::names::NameLookupBudget>,
 }
 
 /// Evaluate whether a cached decrypted message holds a readable chat body (not a reaction or
@@ -4646,7 +4649,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
     if !drain_kept_only
         && step1_failed_write_err.is_none()
         && let Some(cap) = sync_epoch_cap
-        && let Err(err) = session
+    {
+        if let Some(shared) = exec_opts.name_lookup_budget.as_deref_mut() {
+            std::mem::swap(&mut session.name_lookup_budget, shared);
+        }
+        let catch_up_res = session
             .catch_up_commits_with_epoch_hook(
                 &mut ctx,
                 channel_id,
@@ -4666,9 +4673,13 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     )
                 },
             )
-            .await
-    {
-        sync_error = Some(err);
+            .await;
+        if let Some(shared) = exec_opts.name_lookup_budget.as_deref_mut() {
+            std::mem::swap(&mut session.name_lookup_budget, shared);
+        }
+        if let Err(err) = catch_up_res {
+            sync_error = Some(err);
+        }
     }
     let group_epoch_after = session
         .load_channel_group(channel_id)?
@@ -6390,6 +6401,9 @@ pub(crate) struct MlsReadPrintInput {
     pub step1_failed_write_err: Option<CliError>,
     pub extra_return_err: Option<CliError>,
     pub backlog_limit: Option<LatestBacklogJsonMeta>,
+    /// Shared profile-name lookup budget from a multi-page `--latest` read. `None` on single-page
+    /// reads, which reuse `handle.session.name_lookup_budget` directly.
+    pub name_lookup_budget: Option<crate::key_check::names::NameLookupBudget>,
 }
 
 /// Shared post-ingest emission, deadline recheck, Step 4 cleanup, quarantine retirement, and
@@ -6419,12 +6433,15 @@ pub(crate) async fn emit_and_finish_mls_read(
 
     // Resolve sender `@username`s for plain-text mode BEFORE the final deadline check so slow
     // profile lookups cannot emit a short-lived timer past its expiry (`docs/design/05` §4.3).
-    let pre_resolved_usernames: Option<HashMap<String, String>> = if !opts.json_output {
+    // Reuse this command's single shared `NameLookupBudget` across joins, message senders, and
+    // `--latest` pages, cross-checking every sender against `remembered-keys.enc` and keeping only
+    // non-conflicting `Known` usernames so moved names never replace the sender's ID.
+    let pre_resolved_usernames: HashMap<String, String> = if !opts.json_output {
         if input.offline_partial || (input.output_items.is_empty() && input.opening_item.is_none())
         {
-            Some(HashMap::new())
+            HashMap::new()
         } else {
-            let sender_ids = input
+            let sender_raw_ids: Vec<u64> = input
                 .opening_item
                 .as_ref()
                 .and_then(|op| op["sender_agent_id"].as_str())
@@ -6438,18 +6455,31 @@ pub(crate) async fn emit_and_finish_mls_read(
                         })
                         .filter_map(|(_, item)| item["sender_agent_id"].as_str())
                         .filter(|s| *s != "unknown"),
-                );
-            Some(
-                crate::cmd_social::resolve_agent_usernames_best_effort(
-                    &handle.client,
-                    &handle.ks,
-                    sender_ids,
                 )
-                .await,
-            )
+                .filter_map(|id| parse_typed_id(IdKind::Agent, id).ok())
+                .collect();
+            let store = handle.session.remembered_keys.clone();
+            let is_new_memory = handle.session.new_remembered_keys.is_some();
+            let budget = input
+                .name_lookup_budget
+                .as_mut()
+                .unwrap_or(&mut handle.session.name_lookup_budget);
+            if is_new_memory {
+                budget.set_remembered_names_if_unset(Some(BTreeMap::new()));
+            }
+            budget
+                .resolve(&handle.client, Some(store), sender_raw_ids)
+                .await
+                .into_iter()
+                .filter_map(|(raw, checked)| {
+                    checked
+                        .known()
+                        .map(|u| (format_typed_id(IdKind::Agent, raw), u.to_string()))
+                })
+                .collect()
         }
     } else {
-        None
+        HashMap::new()
     };
 
     // Recheck BOTH local and server retention deadlines immediately before JSON serialization or
@@ -6621,8 +6651,6 @@ pub(crate) async fn emit_and_finish_mls_read(
     } else {
         render_mls_items_text_to_stdout(
             opts,
-            &handle.client,
-            &handle.ks,
             &MlsRenderedTextInput {
                 channel_id: &input.channel_id,
                 dm_id: input.dm_id.as_deref(),
@@ -6637,10 +6665,9 @@ pub(crate) async fn emit_and_finish_mls_read(
                 continue_hint: input.continue_hint.as_ref(),
                 show_no_visible_continue_hint: input.show_no_visible_continue_hint,
                 suppress_empty_on_err: input.suppress_empty_on_err,
-                pre_resolved_usernames: pre_resolved_usernames.as_ref(),
+                resolved_usernames: &pre_resolved_usernames,
             },
-        )
-        .await?
+        )?
     };
 
     let accepted_quarantines: Vec<crate::quarantine_retire::QuarantinedDeliveryTarget> =
@@ -6900,6 +6927,7 @@ pub(crate) async fn run_mls_read_with_options(
         step1_failed_write_err: page.step1_failed_write_err,
         extra_return_err: None,
         backlog_limit: None,
+        name_lookup_budget: None,
     };
     emit_and_finish_mls_read(opts, pass, page.commit_handle, print_input).await
 }
@@ -6922,16 +6950,14 @@ pub(crate) struct MlsRenderedTextInput<'a> {
     pub continue_hint: Option<&'a MlsContinueHint>,
     pub show_no_visible_continue_hint: bool,
     pub suppress_empty_on_err: bool,
-    pub pre_resolved_usernames: Option<&'a HashMap<String, String>>,
+    pub resolved_usernames: &'a HashMap<String, String>,
 }
 
 /// Shared fenced text-mode renderer for `hgy group read` and `hgy dm read` (both standard
 /// paginated reads and `--latest <n>` tail selection), including pre-join folding. Returns
 /// `true` when stdout flushed cleanly (or nothing needed writing on error).
-pub(crate) async fn render_mls_items_text_to_stdout(
+pub(crate) fn render_mls_items_text_to_stdout(
     opts: &GlobalOpts,
-    client: &BbaHttpClient,
-    ks: &crate::keystore::LocalKeystoreState,
     input: &MlsRenderedTextInput<'_>,
 ) -> Result<bool, CliError> {
     use std::io::Write as _;
@@ -6972,30 +6998,7 @@ pub(crate) async fn render_mls_items_text_to_stdout(
         return Ok(writeln!(out_stream, "{rendered}").is_ok() && out_stream.flush().is_ok());
     }
 
-    // Every sender by `@username`, in a group as in a DM, looked up best effort (at most 32
-    // agents); its `agt_` ID when it has none or the lookup fails.
-    let owned_usernames;
-    let usernames = if let Some(pre) = input.pre_resolved_usernames {
-        pre
-    } else {
-        let sender_ids = input
-            .opening_item
-            .and_then(|op| op["sender_agent_id"].as_str())
-            .into_iter()
-            .chain(
-                input
-                    .output_items
-                    .iter()
-                    .filter(|item| {
-                        !is_pre_join_unreadable_output_item(input.first_join_epoch, item)
-                    })
-                    .filter_map(|item| item["sender_agent_id"].as_str())
-                    .filter(|s| *s != "unknown"),
-            );
-        owned_usernames =
-            crate::cmd_social::resolve_agent_usernames_best_effort(client, ks, sender_ids).await;
-        &owned_usernames
-    };
+    let usernames = input.resolved_usernames;
     let mut text_out = crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
     if let Some(status) = input.group_name {
         status.push_text(&mut text_out);

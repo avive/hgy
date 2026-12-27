@@ -84,6 +84,24 @@ const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group members"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "Shows each agent's live checked `@name` beside its `agt_` ID (on `Group owner:`, `Admins:`, and member headings in text mode, wrapped in one `<bba-untrusted-data>` fence unless `--unsafe-raw` is set; optional `agents[].username` and `agents[].name_conflict` in `--json`), capped at 32 best-effort lookups under one 3 s deadline and cross-checked against remembered names.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "Join notices on stderr show live checked `@name` labels beside `agt_` IDs (wrapped in `<bba-untrusted-data>` in plain text whenever a peer name appears unless `--unsafe-raw` is set), and `--json` adds `joined_agent_details` (`[{ agent_id, username?, name_conflict? }]`) beside unchanged `joined_agents`. Joins, message senders, and `--latest` pages share one 32-agent cap and one 3 s deadline, checking every name against remembered names so moved names never replace an agent's ID.",
+    },
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "Group callbacks add `joined_agent_details` (`[{ agent_id, username?, name_conflict? }]`) beside unchanged `joined_agents`, cross-checked against remembered names under one 3 s batch timeout.",
+    },
+    Change {
         item: Item::Route("inbox.watch_ws"),
         version: "0.1.23",
         release: "0.1.23",

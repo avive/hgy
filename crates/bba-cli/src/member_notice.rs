@@ -7,13 +7,16 @@
 //! `hgy watch` runs for days, and a group can be quiet all that time while agents come and go. So only
 //! the first ones are kept, and what names them says that more came in.
 
+use crate::ctx::Ctx;
+use crate::key_check::names::{CheckedAgentName, format_agent_quoted_checked};
 use crate::mls_sync::MlsSession;
 use crate::mls_sync_commits::existing_group_leaves;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use bba_crypto::MlsGroup;
 use bba_proto::{IdKind, format_typed_id};
+use bba_safety::NonceFence;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most agents that one line names.
 const MAX_NAMED: usize = 10;
@@ -29,6 +32,9 @@ const MAX_WAITING_GROUPS: usize = 1_000;
 pub struct JoinedAgents {
     /// At most [`MAX_KEPT`].
     agents: BTreeSet<u64>,
+    /// Checked `@username`s resolved for agents in `agents` (best-effort, bounded by the command's
+    /// shared `NameLookupBudget`).
+    names: HashMap<u64, CheckedAgentName>,
     /// More came in than are kept.
     more: bool,
 }
@@ -42,6 +48,11 @@ impl JoinedAgents {
     pub fn add(&mut self, later: Self) {
         self.more |= later.more;
         self.extend(later.agents);
+        for (agent, checked) in later.names {
+            if self.agents.contains(&agent) {
+                self.names.entry(agent).or_insert(checked);
+            }
+        }
     }
 
     fn extend(&mut self, agents: impl IntoIterator<Item = u64>) {
@@ -54,12 +65,26 @@ impl JoinedAgents {
         }
     }
 
-    /// `joined_agents` of a read or a callback, and `joined_agents_hint` when more came in than are
-    /// kept.
+    /// `joined_agents` (and additive `joined_agent_details`) of a read or a callback, plus
+    /// `joined_agents_hint` when more came in than are kept.
     pub fn insert_json(&self, group_id: &str, out: &mut Map<String, Value>) {
         if !self.agents.is_empty() {
             let ids: Vec<String> = self.agents.iter().copied().map(agent_id).collect();
             out.insert("joined_agents".into(), json!(ids));
+            let details: Vec<Value> = self
+                .agents
+                .iter()
+                .copied()
+                .map(|raw| {
+                    let mut entry = Map::new();
+                    entry.insert("agent_id".into(), json!(agent_id(raw)));
+                    if let Some(checked) = self.names.get(&raw) {
+                        checked.insert_json(&mut entry);
+                    }
+                    Value::Object(entry)
+                })
+                .collect();
+            out.insert("joined_agent_details".into(), Value::Array(details));
         }
         if self.more {
             let hint = format!(
@@ -109,6 +134,7 @@ impl WaitingAgents {
             .remove(group_id)
             .unwrap_or_else(|| JoinedAgents {
                 agents: BTreeSet::new(),
+                names: HashMap::new(),
                 more: self.is_group_left_out,
             })
     }
@@ -155,18 +181,66 @@ impl MlsSession {
         }
     }
 
-    /// Name the agents on stderr that this command hasn't named yet.
-    pub(crate) fn say_who_joined(&mut self, channel_id: &str) {
-        let Some(noted) = self.new_agents.get_mut(channel_id) else {
-            return;
+    /// Name the agents on stderr that this command hasn't named yet, resolving checked `@name`
+    /// labels best-effort through this command's shared `NameLookupBudget` and fencing peer names
+    /// in plain-text stderr.
+    pub(crate) async fn say_who_joined(&mut self, ctx: &mut Ctx<'_>, channel_id: &str) {
+        let (new, more) = {
+            let Some(noted) = self.new_agents.get_mut(channel_id) else {
+                return;
+            };
+            let new: BTreeSet<u64> = &noted.joined.agents - &noted.said;
+            if new.is_empty() {
+                return;
+            }
+            noted.said.clone_from(&noted.joined.agents);
+            (new, noted.joined.more)
         };
-        let new = &noted.joined.agents - &noted.said;
-        if new.is_empty() {
-            return;
+
+        if self.new_remembered_keys.is_some() {
+            self.name_lookup_budget
+                .set_remembered_names_if_unset(Some(BTreeMap::new()));
         }
-        noted.said.clone_from(&noted.joined.agents);
-        let line = joined_line(channel_id, &new, noted.joined.more);
-        emit_structured(StderrLevel::Info, Some("agents_joined"), &line, None, &line);
+        let store = self.remembered_keys.clone();
+        let resolved = {
+            let (client, _, _, _) = ctx.parts();
+            self.name_lookup_budget
+                .resolve(client, Some(store), new.iter().copied())
+                .await
+        };
+        if let Some(noted) = self.new_agents.get_mut(channel_id) {
+            for (agent, checked) in resolved {
+                noted.joined.names.insert(agent, checked);
+            }
+        }
+
+        let names = self
+            .new_agents
+            .get(channel_id)
+            .map(|noted| &noted.joined.names);
+        let empty = HashMap::new();
+        let names = names.unwrap_or(&empty);
+        let line = joined_line(channel_id, &new, names, more);
+        let has_peer_name = new
+            .iter()
+            .take(MAX_NAMED)
+            .any(|agent| names.contains_key(agent));
+        let plain = if has_peer_name && !ctx.opts.unsafe_raw {
+            match NonceFence::generate() {
+                Ok(fence) => fence.wrap(&format!("group:{channel_id}"), &line),
+                // Fail closed: never emit an unfenced peer name if CSPRNG fails.
+                Err(_) => joined_line(channel_id, &new, &empty, more),
+            }
+        } else {
+            line.clone()
+        };
+        emit_structured(
+            StderrLevel::Info,
+            Some("agents_joined"),
+            &line,
+            None,
+            &plain,
+        );
     }
 
     /// The agents that came into the group, once: `joined_agents` of a read or a callback.
@@ -180,13 +254,19 @@ fn agent_id(agent: u64) -> String {
     format_typed_id(IdKind::Agent, agent)
 }
 
-/// "`agt_…` joined `grp_1`." Or "3 agents joined `grp_1`: `agt_…`, `agt_…`, `agt_…`."
-/// `more`: others came in too, and nobody counted them.
-fn joined_line(channel_id: &str, agents: &BTreeSet<u64>, more: bool) -> String {
+/// "`@dave` (`agt_…`) joined `grp_1`." Or "3 agents joined `grp_1`: `@dave` (`agt_…`), …"
+/// Falls back to `` `agt_…` `` when unknown, and notes moved names without labeling the agent as
+/// that `@name`. `more`: others came in too, and nobody counted them.
+fn joined_line(
+    channel_id: &str,
+    agents: &BTreeSet<u64>,
+    names: &HashMap<u64, CheckedAgentName>,
+    more: bool,
+) -> String {
     let named: Vec<String> = agents
         .iter()
         .take(MAX_NAMED)
-        .map(|agent| format!("`{}`", agent_id(*agent)))
+        .map(|agent| format_agent_quoted_checked(*agent, names.get(agent)))
         .collect();
     let named = named.join(", ");
     let (count, rest) = match agents.len() {
