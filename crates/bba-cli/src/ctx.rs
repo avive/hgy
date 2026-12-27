@@ -25,44 +25,6 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    /// Resolve the passphrase and unlock the keystore at `opts.keystore_path`.
-    ///
-    /// The underlying [`BbaHttpClient`] is initialized lazily on the first network call so local
-    /// checks after keystore unlock (such as enrollment checks or request signing) fail without
-    /// initializing TLS or emitting skipped-CA warnings.
-    pub(crate) fn open(opts: &'a GlobalOpts) -> Result<Self, CliError> {
-        let passphrase = crate::require_passphrase(opts)?;
-        let ks = crate::keystore::load_keystore(&opts.keystore_path, passphrase)
-            .map_err(crate::keystore_err)?;
-        Ok(Self {
-            client: None,
-            ks,
-            opts,
-            passphrase,
-            remembered_keys: None,
-            own_devices_checked: false,
-        })
-    }
-
-    /// Like [`Self::open`], reusing an already constructed [`BbaHttpClient`] (for commands that
-    /// validate transport policy or run unauthenticated lookups before unlocking the keystore).
-    pub(crate) fn open_with_client(
-        opts: &'a GlobalOpts,
-        client: BbaHttpClient,
-    ) -> Result<Self, CliError> {
-        let passphrase = crate::require_passphrase(opts)?;
-        let ks = crate::keystore::load_keystore(&opts.keystore_path, passphrase)
-            .map_err(crate::keystore_err)?;
-        Ok(Self {
-            client: Some(client),
-            ks,
-            opts,
-            passphrase,
-            remembered_keys: None,
-            own_devices_checked: false,
-        })
-    }
-
     /// Return the HTTP client for unauthenticated requests (such as public readbacks or lookups),
     /// initializing it on first use.
     pub(crate) fn client(&mut self) -> &BbaHttpClient {
@@ -189,8 +151,12 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Resolve the passphrase and unlock the keystore asynchronously on a blocking worker, leaving
-    /// the underlying [`BbaHttpClient`] lazy until the first network call.
+    /// Resolve the passphrase and unlock the keystore at `opts.keystore_path` asynchronously on a
+    /// blocking worker.
+    ///
+    /// The underlying [`BbaHttpClient`] is initialized lazily on the first network call so local
+    /// checks after keystore unlock (such as enrollment checks or request signing) fail without
+    /// initializing TLS or emitting skipped-CA warnings.
     pub(crate) async fn open_async(opts: &'a GlobalOpts) -> Result<Self, CliError> {
         let passphrase = crate::require_passphrase_async(opts).await?;
         let ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, passphrase).await?;
@@ -204,7 +170,9 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Like [`Self::open_async`], reusing an already constructed [`BbaHttpClient`].
+    /// Like [`Self::open_async`], reusing an already constructed [`BbaHttpClient`] (for commands
+    /// that validate transport policy or run unauthenticated lookups before unlocking the
+    /// keystore).
     pub(crate) async fn open_with_client_async(
         opts: &'a GlobalOpts,
         client: BbaHttpClient,

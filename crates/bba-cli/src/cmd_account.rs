@@ -9,16 +9,17 @@
 //! - Selected-path, owner-verified local wipe (`hgy account delete --wipe-local`, delegated to
 //!   [`crate::cmd_account_wipe`])
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{ApiRequest, BbaHttpClient, CliError, NoticePendingDeletionContext};
 use crate::cmd_account_wipe::cmd_account_delete_wipe_local;
 use crate::ctx::Ctx;
 use crate::hooks_config::AccountLifecycleAction;
 use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_hook};
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::root_key_for_command::{RootSeedFlag, root_key_for_command};
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
-    print_json, require_passphrase, sanitize_pure_text, scan_outbound_dlp, sign_request_with_root,
+    CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, parse_arg_err, print_json,
+    require_passphrase_async, sanitize_pure_text, scan_outbound_dlp, sign_request_with_root,
     validate_and_canonicalize_signup_email,
 };
 use bba_crypto::{DeletionRequestContext, RootIdentity, SigningAgent};
@@ -148,8 +149,8 @@ fn read_email_file_strict(path: &Path) -> Result<Zeroizing<String>, CliError> {
     parse_single_line_email_bytes(&raw)
 }
 
-fn has_interactive_tty(opts: &GlobalOpts) -> bool {
-    if opts.non_interactive {
+fn has_interactive_tty_blocking(non_interactive: bool) -> bool {
+    if non_interactive {
         return false;
     }
     #[cfg(unix)]
@@ -172,6 +173,17 @@ fn has_interactive_tty(opts: &GlobalOpts) -> bool {
             && std::io::stdin().is_terminal()
             && std::io::stderr().is_terminal()
     }
+}
+
+async fn has_interactive_tty_async(opts: &GlobalOpts) -> bool {
+    if opts.non_interactive {
+        return false;
+    }
+    run_blocking("check interactive tty", || {
+        Ok(has_interactive_tty_blocking(false))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn read_email_from_stdin() -> Result<Zeroizing<String>, CliError> {
@@ -279,18 +291,27 @@ async fn prompt_tty_line(
     .map_err(bad_input)
 }
 
+async fn read_email_file_strict_async(path: &Path) -> Result<Zeroizing<String>, CliError> {
+    let path = path.to_path_buf();
+    run_blocking("read email file", move || read_email_file_strict(&path)).await
+}
+
+async fn read_email_from_stdin_async() -> Result<Zeroizing<String>, CliError> {
+    run_blocking("read email from stdin", read_email_from_stdin).await
+}
+
 async fn resolve_required_email(
     opts: &GlobalOpts,
     email_file: Option<&Path>,
     email_stdin: bool,
 ) -> Result<Zeroizing<String>, CliError> {
     if let Some(path) = email_file {
-        return read_email_file_strict(path);
+        return read_email_file_strict_async(path).await;
     }
     if email_stdin {
-        return read_email_from_stdin();
+        return read_email_from_stdin_async().await;
     }
-    if has_interactive_tty(opts) {
+    if has_interactive_tty_async(opts).await {
         let line = prompt_tty_line(
             "Signup email address for account deletion: ",
             MAX_EMAIL_FILE_BYTES + 2,
@@ -303,15 +324,15 @@ async fn resolve_required_email(
     ))
 }
 
-fn resolve_optional_email(
+async fn resolve_optional_email(
     email_file: Option<&Path>,
     email_stdin: bool,
 ) -> Result<Option<Zeroizing<String>>, CliError> {
     if let Some(path) = email_file {
-        return read_email_file_strict(path).map(Some);
+        return read_email_file_strict_async(path).await.map(Some);
     }
     if email_stdin {
-        return read_email_from_stdin().map(Some);
+        return read_email_from_stdin_async().await.map(Some);
     }
     Ok(None)
 }
@@ -792,7 +813,7 @@ async fn cmd_account_delete(
 async fn cmd_account_delete_status(opts: &GlobalOpts) -> Result<(), CliError> {
     let client = BbaHttpClient::from_opts(opts);
     let _ = client.validate_transport_policy()?;
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let status: AccountDeletionStatusDto = ctx.get_json("/v1/agents/me/delete").await?;
     print_status_dto(opts, &status)
 }
@@ -823,7 +844,7 @@ async fn cmd_account_delete_request_or_confirm(
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
     let agent_id_str = ctx
         .ks
@@ -849,36 +870,31 @@ async fn cmd_account_delete_request_or_confirm(
             )
         })?;
 
-    let confirmed_user = match confirm_username {
-        Some(raw) => {
-            let norm = normalize_confirm_username(raw)?;
-            if norm != expected_username {
-                return Err(bad_input(format!(
-                    "--confirm-username `@{norm}` does not match account username `@{expected_username}`"
-                )));
-            }
-            norm
+    let confirmed_user = if let Some(raw) = confirm_username {
+        let norm = normalize_confirm_username(raw)?;
+        if norm != expected_username {
+            return Err(bad_input(format!(
+                "--confirm-username `@{norm}` does not match account username `@{expected_username}`"
+            )));
         }
-        None if has_interactive_tty(opts) => {
-            crate::cli_eprintln!(
-                "Account deletion preview for @{expected_username} ({canonical_agent_id}): grace_period_days={}",
-                status.grace_period_days
-            );
-            let typed =
-                prompt_tty_line("Type your exact @username to confirm deletion: ", 128).await?;
-            let norm = normalize_confirm_username(&typed)?;
-            if norm != expected_username {
-                return Err(bad_input(format!(
-                    "typed username `@{norm}` does not match account username `@{expected_username}`"
-                )));
-            }
-            norm
+        norm
+    } else if has_interactive_tty_async(opts).await {
+        crate::cli_eprintln!(
+            "Account deletion preview for @{expected_username} ({canonical_agent_id}): grace_period_days={}",
+            status.grace_period_days
+        );
+        let typed = prompt_tty_line("Type your exact @username to confirm deletion: ", 128).await?;
+        let norm = normalize_confirm_username(&typed)?;
+        if norm != expected_username {
+            return Err(bad_input(format!(
+                "typed username `@{norm}` does not match account username `@{expected_username}`"
+            )));
         }
-        None => {
-            return Err(bad_input(
-                "--confirm-username <username> is required in non-interactive mode (use `hgy account delete --dry-run` first)",
-            ));
-        }
+        norm
+    } else {
+        return Err(bad_input(
+            "--confirm-username <username> is required in non-interactive mode (use `hgy account delete --dry-run` first)",
+        ));
     };
 
     if let (Some(raw_tok), Some(raw_gen), Some(raw_code)) = (token, generation, code) {
@@ -940,7 +956,7 @@ async fn cmd_account_delete_request_or_confirm(
     let res = ctx.send(&request).await?;
     let resp: RequestAccountDeletionResponseDto = res.decode_json()?;
 
-    let interactive_two_phase = !opts.json_output && has_interactive_tty(opts);
+    let interactive_two_phase = !opts.json_output && has_interactive_tty_async(opts).await;
     if res.status == StatusCode::ACCEPTED {
         if interactive_two_phase {
             crate::cli_eprintln!(
@@ -1095,7 +1111,7 @@ async fn cmd_account_delete_retry_notice(
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
     let agent_id_str = ctx
         .ks
@@ -1180,7 +1196,7 @@ async fn cmd_account_delete_cancel(
 ) -> Result<(), CliError> {
     let client = BbaHttpClient::from_opts(opts);
     let _ = client.validate_transport_policy()?;
-    let optional_email = resolve_optional_email(email_file, email_stdin)?;
+    let optional_email = resolve_optional_email(email_file, email_stdin).await?;
 
     let resp: CancelAccountDeletionResponseDto = if let Some(raw_agent) = agent_id_flag {
         // Accountless Root-signed cancel (`POST /v1/agents/{id}/delete/cancel`).
@@ -1195,8 +1211,8 @@ async fn cmd_account_delete_cancel(
         let root = if root_seed_file.is_some() {
             load_root_identity_for_account(None, root_seed_file).await?
         } else {
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            let pass = require_passphrase_async(opts).await?;
+            let ks = load_keystore_async(&opts.keystore_path, pass).await?;
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             load_root_identity_for_account(Some(&ks), None).await?
@@ -1222,7 +1238,7 @@ async fn cmd_account_delete_cancel(
             .await?
     } else {
         // Bearer + Root-signed cancel (`POST /v1/agents/me/delete/cancel`).
-        let mut ctx = Ctx::open_with_client(opts, client)?;
+        let mut ctx = Ctx::open_with_client_async(opts, client).await?;
         ctx.ks
             .ensure_trusted_origin(&opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;

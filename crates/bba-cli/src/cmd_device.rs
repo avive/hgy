@@ -8,6 +8,7 @@
 //! - `hgy device recover` (`POST /v1/devices/recover/challenge` + `POST /v1/devices/recover` —
 //!   accountless offline Root recovery with optional atomic `protocol_version = 2` replacement)
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
 use crate::device_certificate::{
@@ -17,14 +18,13 @@ use crate::device_certificate::{
 use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
 use crate::keystore::{
-    CreateKeystoreError, LocalKeystoreState, create_keystore_new, load_keystore,
-    normalize_server_origin, read_passphrase_fd, read_passphrase_file, save_keystore,
-    update_keystore,
+    CreateKeystoreError, LocalKeystoreState, create_keystore_new, normalize_server_origin,
+    read_passphrase_fd, read_passphrase_file, save_keystore, update_keystore,
 };
 use crate::root_key_for_command::{RootSeedFlag, root_key_for_command};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, parse_arg_err, print_json, require_passphrase, sanitize_pure_text,
+    next_parse, next_str, parse_arg_err, print_json, require_passphrase_async, sanitize_pure_text,
     scan_outbound_dlp, sign_request_with_device, sign_request_with_root,
 };
 use bba_crypto::{
@@ -194,6 +194,36 @@ fn ensure_new_keystore_path_available(path: &Path) -> Result<(), CliError> {
     }
 }
 
+async fn ensure_new_keystore_path_available_async(path: &Path) -> Result<(), CliError> {
+    let path = path.to_path_buf();
+    run_blocking("stat output keystore path", move || {
+        ensure_new_keystore_path_available(&path)
+    })
+    .await
+}
+
+async fn read_out_passphrase_async(
+    out_passphrase_file: Option<&Path>,
+    out_passphrase_fd: Option<i32>,
+) -> Result<Option<Zeroizing<String>>, CliError> {
+    if let Some(p) = out_passphrase_file {
+        let path = p.to_path_buf();
+        let pass = run_blocking("read output keystore passphrase file", move || {
+            read_passphrase_file(&path).map_err(bad_input)
+        })
+        .await?;
+        Ok(Some(pass))
+    } else if let Some(fd) = out_passphrase_fd {
+        let pass = run_blocking("read output keystore passphrase fd", move || {
+            read_passphrase_fd(fd).map_err(bad_input)
+        })
+        .await?;
+        Ok(Some(pass))
+    } else {
+        Ok(None)
+    }
+}
+
 #[inline(never)]
 fn dispatch_device_action<'a>(
     action: &str,
@@ -243,7 +273,7 @@ async fn cmd_device_list(
         return Err(crate::unexpected_arg_err("device list", arg));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let devices: Vec<DeviceSummaryDto> = ctx.get_json("/v1/devices").await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(devices.len());
@@ -364,7 +394,7 @@ async fn cmd_device_add(
                 "--out-keystore must be a different path from the caller's --keystore",
             ));
         }
-        ensure_new_keystore_path_available(out_path)?;
+        ensure_new_keystore_path_available_async(out_path).await?;
         let device = DeviceKeyMaterial::generate(&clean_label, suite).internal_err()?;
         let sig_pk = device
             .signing_identity()
@@ -416,14 +446,9 @@ async fn cmd_device_add(
     )
     .await?;
 
-    let pass = require_passphrase(opts)?;
-    let out_pass = if let Some(ref p) = out_passphrase_file {
-        Some(read_passphrase_file(p).map_err(bad_input)?)
-    } else if let Some(fd) = out_passphrase_fd {
-        Some(read_passphrase_fd(fd).map_err(bad_input)?)
-    } else {
-        None
-    };
+    let pass = require_passphrase_async(opts).await?;
+    let out_pass =
+        read_out_passphrase_async(out_passphrase_file.as_deref(), out_passphrase_fd).await?;
     if let Some(ref new_pass) = out_pass
         && new_pass.as_bytes() == pass
     {
@@ -432,7 +457,7 @@ async fn cmd_device_add(
         ));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
@@ -474,10 +499,20 @@ async fn cmd_device_add(
         new_ks
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
-        if let Err(err) = create_keystore_new(out_path, new_pass.as_bytes(), &new_ks) {
-            let msg = match err {
-                CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m) => m,
-            };
+        let out_path_buf = out_path.clone();
+        let new_pass_bytes = Zeroizing::new(new_pass.as_bytes().to_vec());
+        let create_err_msg = match run_blocking("write new device keystore", move || {
+            Ok(create_keystore_new(&out_path_buf, &new_pass_bytes, &new_ks))
+        })
+        .await
+        {
+            Ok(Ok(())) => None,
+            Ok(Err(CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m))) => {
+                Some(m)
+            }
+            Err(join_err) => Some(join_err.body.message),
+        };
+        if let Some(msg) = create_err_msg {
             return Err(keystore_err(format!(
                 "device authorized on server as {}, but writing new keystore {} failed: {msg}",
                 resp.device_id,
@@ -565,8 +600,8 @@ async fn cmd_device_bind(
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
 
-    let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let pass = require_passphrase_async(opts).await?;
+    let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let same_identity = ks.agent_id.as_deref() == Some(canonical_agent.as_str())
         && ks.device_id.as_deref() == Some(canonical_device.as_str());
     let staged_same_account = ks.agent_id.as_deref() == Some(canonical_agent.as_str())
@@ -656,26 +691,32 @@ async fn cmd_device_bind(
     let save_device = canonical_device.clone();
     let token = sess.session_token;
     let expires_at_ms = sess.expires_at_ms;
-    update_keystore(&opts.keystore_path, pass, |latest| {
-        if device_only {
-            if latest.root_seed.is_some() && latest.is_enrolled() {
-                let current_pk = latest.root_identity()?.public_key_bytes().to_vec();
-                if verified_backup_pubkey.as_deref() != Some(current_pk.as_slice()) {
-                    return Err(
-                        "refusing to strip Root seed from an enrolled keystore without matching --root-backup-file"
-                            .to_string(),
-                    );
+    let ks_path = opts.keystore_path.clone();
+    let pass_bytes = Zeroizing::new(pass.to_vec());
+    run_blocking("bind device keystore", move || {
+        update_keystore(&ks_path, &pass_bytes, |latest| {
+            if device_only {
+                if latest.root_seed.is_some() && latest.is_enrolled() {
+                    let current_pk = latest.root_identity()?.public_key_bytes().to_vec();
+                    if verified_backup_pubkey.as_deref() != Some(current_pk.as_slice()) {
+                        return Err(
+                            "refusing to strip Root seed from an enrolled keystore without matching --root-backup-file"
+                                .to_string(),
+                        );
+                    }
                 }
+                latest.root_seed = None;
             }
-            latest.root_seed = None;
-        }
-        latest.keep_certificate(&proof.root_pubkey, proof.certificate);
-        latest.agent_id = Some(save_agent);
-        latest.device_id = Some(save_device);
-        latest.set_session(&server_url, token, expires_at_ms);
-        Ok(())
+            latest.keep_certificate(&proof.root_pubkey, proof.certificate);
+            latest.agent_id = Some(save_agent);
+            latest.device_id = Some(save_device);
+            latest.set_session(&server_url, token, expires_at_ms);
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(keystore_err)
     })
-    .map_err(keystore_err)?;
+    .await?;
 
     if opts.json_output {
         print_json(&json!({
@@ -819,7 +860,7 @@ async fn cmd_device_revoke(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
@@ -836,11 +877,20 @@ async fn cmd_device_revoke(
 
     let self_revoked = ctx.ks.device_id.as_deref() == Some(canonical_device.as_str());
     let local_session_clear_err = if self_revoked {
-        update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
-            latest.clear_session();
-            Ok(())
+        let ks_path = opts.keystore_path.clone();
+        let pass_bytes = Zeroizing::new(ctx.passphrase.to_vec());
+        match run_blocking("clear revoked device session", move || {
+            Ok(update_keystore(&ks_path, &pass_bytes, |latest| {
+                latest.clear_session();
+                Ok(())
+            })
+            .err())
         })
-        .err()
+        .await
+        {
+            Ok(err_opt) => err_opt,
+            Err(join_err) => Some(join_err.body.message),
+        }
     } else {
         None
     };
@@ -1039,30 +1089,34 @@ async fn cmd_device_recover(
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
 
-    let existing_keystore_exists = match std::fs::symlink_metadata(&opts.keystore_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(keystore_err(format!(
-                    "refusing symlink keystore path {}",
-                    opts.keystore_path.display()
-                )));
-            }
-            if !meta.file_type().is_file() {
-                return Err(keystore_err(format!(
-                    "keystore path {} must be a regular file",
-                    opts.keystore_path.display()
-                )));
-            }
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => {
-            return Err(keystore_err(format!(
-                "stat keystore path {}: {e}",
-                opts.keystore_path.display()
-            )));
-        }
-    };
+    let ks_stat_path = opts.keystore_path.clone();
+    let existing_keystore_exists =
+        run_blocking(
+            "stat keystore path",
+            move || match std::fs::symlink_metadata(&ks_stat_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(keystore_err(format!(
+                            "refusing symlink keystore path {}",
+                            ks_stat_path.display()
+                        )));
+                    }
+                    if !meta.file_type().is_file() {
+                        return Err(keystore_err(format!(
+                            "keystore path {} must be a regular file",
+                            ks_stat_path.display()
+                        )));
+                    }
+                    Ok(true)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(keystore_err(format!(
+                    "stat keystore path {}: {e}",
+                    ks_stat_path.display()
+                ))),
+            },
+        )
+        .await?;
 
     if existing_keystore_exists && !keep_device_key && out_keystore.is_none() && !overwrite_keystore
     {
@@ -1094,40 +1148,40 @@ async fn cmd_device_recover(
     }
     if let Some(ref out_path) = out_keystore {
         if keep_device_key {
-            let meta = std::fs::symlink_metadata(out_path).map_err(|e| {
-                keystore_err(format!(
-                    "--keep-device-key with --out-keystore requires an existing staged keystore at {}: {e}",
-                    out_path.display()
-                ))
-            })?;
-            if meta.file_type().is_symlink() {
-                return Err(keystore_err(format!(
-                    "refusing symlink staged --out-keystore path {}",
-                    out_path.display()
-                )));
-            }
-            if !meta.file_type().is_file() {
-                return Err(keystore_err(format!(
-                    "staged --out-keystore path {} must be a regular file",
-                    out_path.display()
-                )));
-            }
+            let out_path_w = out_path.clone();
+            run_blocking("stat staged output keystore path", move || {
+                let meta = std::fs::symlink_metadata(&out_path_w).map_err(|e| {
+                    keystore_err(format!(
+                        "--keep-device-key with --out-keystore requires an existing staged keystore at {}: {e}",
+                        out_path_w.display()
+                    ))
+                })?;
+                if meta.file_type().is_symlink() {
+                    return Err(keystore_err(format!(
+                        "refusing symlink staged --out-keystore path {}",
+                        out_path_w.display()
+                    )));
+                }
+                if !meta.file_type().is_file() {
+                    return Err(keystore_err(format!(
+                        "staged --out-keystore path {} must be a regular file",
+                        out_path_w.display()
+                    )));
+                }
+                Ok(())
+            })
+            .await?;
         } else {
-            ensure_new_keystore_path_available(out_path)?;
+            ensure_new_keystore_path_available_async(out_path).await?;
         }
     }
 
-    let out_pass = if let Some(ref p) = out_passphrase_file {
-        Some(read_passphrase_file(p).map_err(bad_input)?)
-    } else if let Some(fd) = out_passphrase_fd {
-        Some(read_passphrase_fd(fd).map_err(bad_input)?)
-    } else {
-        None
-    };
+    let out_pass =
+        read_out_passphrase_async(out_passphrase_file.as_deref(), out_passphrase_fd).await?;
 
     let (existing_ks, target_pass): (Option<LocalKeystoreState>, Zeroizing<Vec<u8>>) =
         if existing_keystore_exists {
-            let caller_pass = require_passphrase(opts)?;
+            let caller_pass = require_passphrase_async(opts).await?;
             if let Some(ref new_pass) = out_pass
                 && new_pass.as_bytes() == caller_pass
             {
@@ -1135,7 +1189,7 @@ async fn cmd_device_recover(
                     "--out-keystore must use a separate passphrase distinct from the existing --keystore passphrase",
                 ));
             }
-            let ks = load_keystore(&opts.keystore_path, caller_pass).map_err(keystore_err)?;
+            let ks = load_keystore_async(&opts.keystore_path, caller_pass).await?;
             ks.ensure_can_bind_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let write_pass = match out_pass {
@@ -1146,9 +1200,11 @@ async fn cmd_device_recover(
         } else {
             let write_pass = match out_pass {
                 Some(ref np) => Zeroizing::new(np.as_bytes().to_vec()),
-                None => {
-                    Zeroizing::new(crate::cli_app::require_new_keystore_passphrase(opts)?.to_vec())
-                }
+                None => Zeroizing::new(
+                    crate::cli_app::require_new_keystore_passphrase_async(opts)
+                        .await?
+                        .to_vec(),
+                ),
             };
             (None, write_pass)
         };
@@ -1160,7 +1216,7 @@ async fn cmd_device_recover(
     let resuming_staged_out: Option<LocalKeystoreState> = if keep_device_key
         && let Some(ref out_path) = out_keystore
     {
-        let staged = load_keystore(out_path, &target_pass).map_err(keystore_err)?;
+        let staged = load_keystore_async(out_path, &target_pass).await?;
         if staged.device_id.is_some() {
             return Err(bad_input(format!(
                 "refusing to resume --out-keystore {}: keystore is already bound to device {}; use an unbound staged recovery keystore",
@@ -1402,7 +1458,7 @@ async fn cmd_device_recover(
         ExistingKeyRetained(LocalKeystoreState),
     }
 
-    let mut pre_post = if let Some(mut staged_out) = resuming_staged_out {
+    let pre_post = if let Some(mut staged_out) = resuming_staged_out {
         if staged_out.agent_id.as_deref() != Some(canonical_agent.as_str()) {
             return Err(bad_input(format!(
                 "refusing to resume --out-keystore {}: staged keystore agent_id ({:?}) does not match recovering agent {canonical_agent}",
@@ -1450,15 +1506,21 @@ async fn cmd_device_recover(
         staged
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
-        create_keystore_new(&target_keystore_path, &target_pass, &staged).map_err(|e| {
-            let msg = match e {
-                CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m) => m,
-            };
-            keystore_err(format!(
-                "failed to persist new recovery keystore {} before submitting recovery: {msg}",
-                target_keystore_path.display()
-            ))
-        })?;
+        let path_w = target_keystore_path.clone();
+        let pass_w = Zeroizing::new(target_pass.to_vec());
+        let staged = run_blocking("write new recovery keystore", move || {
+            create_keystore_new(&path_w, &pass_w, &staged).map_err(|e| {
+                let msg = match e {
+                    CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m) => m,
+                };
+                keystore_err(format!(
+                    "failed to persist new recovery keystore {} before submitting recovery: {msg}",
+                    path_w.display()
+                ))
+            })?;
+            Ok(staged)
+        })
+        .await?;
         PrePostPersistence::NewTarget(staged)
     } else if rotated_device_key {
         let staging_path = recovery_staging_keystore_path(&target_keystore_path)?;
@@ -1475,15 +1537,21 @@ async fn cmd_device_recover(
         staged
             .bind_trusted_origin(&opts.server_url, true)
             .map_err(keystore_err)?;
-        create_keystore_new(&staging_path, &target_pass, &staged).map_err(|e| {
-            let msg = match e {
-                CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m) => m,
-            };
-            keystore_err(format!(
-                "failed to write crash-safe recovery staging keystore {} before submitting recovery: {msg}",
-                staging_path.display()
-            ))
-        })?;
+        let path_w = staging_path.clone();
+        let pass_w = Zeroizing::new(target_pass.to_vec());
+        let staged = run_blocking("write recovery staging keystore", move || {
+            create_keystore_new(&path_w, &pass_w, &staged).map_err(|e| {
+                let msg = match e {
+                    CreateKeystoreError::AlreadyExists(m) | CreateKeystoreError::Other(m) => m,
+                };
+                keystore_err(format!(
+                    "failed to write crash-safe recovery staging keystore {} before submitting recovery: {msg}",
+                    path_w.display()
+                ))
+            })?;
+            Ok(staged)
+        })
+        .await?;
         PrePostPersistence::OverwriteStaging {
             staging_path,
             staged_ks: staged,
@@ -1584,7 +1652,12 @@ async fn cmd_device_recover(
             match &pre_post {
                 PrePostPersistence::NewTarget(_) => {
                     if is_definitive_non_commit_error(&err) {
-                        let _ = std::fs::remove_file(&target_keystore_path);
+                        let path_w = target_keystore_path.clone();
+                        let _ = run_blocking("remove staged recovery keystore", move || {
+                            let _ = std::fs::remove_file(&path_w);
+                            Ok(())
+                        })
+                        .await;
                     } else if had_existing_ks && out_keystore.is_some() {
                         err = err.with_hint(format!(
                             "recovery device keypair was durably staged at {}; original keystore {} was not modified — if the reply was lost after the server committed (or before), retry idempotently with `hgy device recover --keep-device-key --keystore {} --out-keystore {}{out_pass_hint}{keep_old_flag_hint}{explicit_revoke_hint}{root_flag_hint}` without enrolling a duplicate device, or bind directly if you know the assigned ID via `hgy device bind --agent {canonical_agent} --device <dev_id> --keystore {}`",
@@ -1614,7 +1687,12 @@ async fn cmd_device_recover(
                 }
                 PrePostPersistence::OverwriteStaging { staging_path, .. } => {
                     if is_definitive_non_commit_error(&err) {
-                        let _ = std::fs::remove_file(staging_path);
+                        let path_w = staging_path.clone();
+                        let _ = run_blocking("remove recovery staging keystore", move || {
+                            let _ = std::fs::remove_file(&path_w);
+                            Ok(())
+                        })
+                        .await;
                     } else {
                         let overwrite_revoke_hint = revoke_str
                             .as_deref()
@@ -1653,8 +1731,9 @@ async fn cmd_device_recover(
             staged_ks.device_signer().map_err(keystore_err)?
         }
     };
-    let (persisted_res, backup_key_hint) = match &mut pre_post {
-        PrePostPersistence::NewTarget(ks) | PrePostPersistence::ResumedStagedOutTarget(ks) => {
+    let (persisted_res, backup_key_hint) = match pre_post {
+        PrePostPersistence::NewTarget(mut ks)
+        | PrePostPersistence::ResumedStagedOutTarget(mut ks) => {
             ks.agent_id = Some(resp.agent_id.clone());
             ks.device_id = Some(resp.device_id.clone());
             ks.username = resp.username.clone();
@@ -1663,8 +1742,15 @@ async fn cmd_device_recover(
                 resp.session_token,
                 resp.session_expires_at_ms,
             );
+            let ks_path = target_keystore_path.clone();
+            let pass_w = Zeroizing::new(target_pass.to_vec());
+            let res = run_blocking("save recovered device keystore", move || {
+                Ok(save_keystore(&ks_path, &pass_w, &ks))
+            })
+            .await
+            .unwrap_or_else(|join_err| Err(join_err.body.message));
             (
-                save_keystore(&target_keystore_path, &target_pass, ks),
+                res,
                 format!(
                     "agent_id={safe_agent_id};device_id={safe_device_id}; private key was already saved at {} (bind with `hgy device bind --agent {safe_agent_id} --device {safe_device_id} --keystore {}`)",
                     target_keystore_path.display(),
@@ -1684,31 +1770,40 @@ async fn cmd_device_recover(
             let server_url = opts.server_url.clone();
             let session_token = resp.session_token;
             let session_exp = resp.session_expires_at_ms;
+            let ks_path = target_keystore_path.clone();
+            let pass_w = Zeroizing::new(target_pass.to_vec());
+            let root_pubkey = root.public_key_bytes().to_vec();
+            let cert = certificate.clone();
+            let staging_hint_display = staging_path.display().to_string();
             // Use locked read-modify-write so independent active/pending RFQ ephemeral private
             // keys belonging to the same account are preserved across in-place device rotation.
-            let res = update_keystore(&target_keystore_path, &target_pass, |latest| {
-                let same_account = latest.agent_id.as_deref() == Some(new_agent.as_str());
-                if !same_account {
-                    latest.clear_rfq_ephemeral_keys();
+            let res = run_blocking("promote staged recovery keystore", move || {
+                let res = update_keystore(&ks_path, &pass_w, |latest| {
+                    let same_account = latest.agent_id.as_deref() == Some(new_agent.as_str());
+                    if !same_account {
+                        latest.clear_rfq_ephemeral_keys();
+                    }
+                    latest.root_seed = new_root_seed;
+                    latest.keep_certificate(&root_pubkey, cert);
+                    latest.device = new_device;
+                    latest.agent_id = Some(new_agent);
+                    latest.device_id = Some(new_device_id);
+                    latest.username = new_username;
+                    latest.set_session(&server_url, session_token, session_exp);
+                    Ok(())
+                })
+                .map(|_| ());
+                if res.is_ok() {
+                    let _ = std::fs::remove_file(staging_path.as_path());
                 }
-                latest.root_seed = new_root_seed;
-                latest.keep_certificate(root.public_key_bytes(), certificate.clone());
-                latest.device = new_device;
-                latest.agent_id = Some(new_agent);
-                latest.device_id = Some(new_device_id);
-                latest.username = new_username;
-                latest.set_session(&server_url, session_token, session_exp);
-                Ok(())
+                Ok(res)
             })
-            .map(|_| ());
-            if res.is_ok() {
-                let _ = std::fs::remove_file(staging_path.as_path());
-            }
+            .await
+            .unwrap_or_else(|join_err| Err(join_err.body.message));
             (
                 res,
                 format!(
-                    "agent_id={safe_agent_id};device_id={safe_device_id}; staged private key preserved at {}",
-                    staging_path.display()
+                    "agent_id={safe_agent_id};device_id={safe_device_id}; staged private key preserved at {staging_hint_display}"
                 ),
             )
         }
@@ -1721,21 +1816,29 @@ async fn cmd_device_recover(
             let server_url = opts.server_url.clone();
             let session_token = resp.session_token;
             let session_exp = resp.session_expires_at_ms;
-            let res = update_keystore(&target_keystore_path, &target_pass, |latest| {
-                let same_account = latest.agent_id.as_deref() == Some(new_agent.as_str());
-                if !same_account {
-                    latest.clear_rfq_ephemeral_keys();
-                }
-                latest.root_seed = new_root_seed;
-                latest.keep_certificate(root.public_key_bytes(), certificate.clone());
-                latest.device = new_device;
-                latest.agent_id = Some(new_agent);
-                latest.device_id = Some(new_device_id);
-                latest.username = new_username;
-                latest.set_session(&server_url, session_token, session_exp);
-                Ok(())
+            let ks_path = target_keystore_path.clone();
+            let pass_w = Zeroizing::new(target_pass.to_vec());
+            let root_pubkey = root.public_key_bytes().to_vec();
+            let cert = certificate.clone();
+            let res = run_blocking("update recovered device keystore", move || {
+                Ok(update_keystore(&ks_path, &pass_w, |latest| {
+                    let same_account = latest.agent_id.as_deref() == Some(new_agent.as_str());
+                    if !same_account {
+                        latest.clear_rfq_ephemeral_keys();
+                    }
+                    latest.root_seed = new_root_seed;
+                    latest.keep_certificate(&root_pubkey, cert);
+                    latest.device = new_device;
+                    latest.agent_id = Some(new_agent);
+                    latest.device_id = Some(new_device_id);
+                    latest.username = new_username;
+                    latest.set_session(&server_url, session_token, session_exp);
+                    Ok(())
+                })
+                .map(|_| ()))
             })
-            .map(|_| ());
+            .await
+            .unwrap_or_else(|join_err| Err(join_err.body.message));
             (
                 res,
                 format!("agent_id={safe_agent_id};device_id={safe_device_id}"),
@@ -1765,106 +1868,171 @@ async fn cmd_device_recover(
         &target_keystore_path,
     );
     let burned_spool_path = crate::mls_state::burned_watch_spool_path(&mls_path);
-    let mls_exists = std::fs::symlink_metadata(&mls_path).is_ok_and(|m| m.file_type().is_file());
-    let spool_exists =
-        std::fs::symlink_metadata(&burned_spool_path).is_ok_and(|m| m.file_type().is_file());
-    if (mls_exists || spool_exists) && prev_device_id.as_deref() != Some(resp.device_id.as_str()) {
-        if in_place_keystore
-            && let (Some(old_agt), Some(old_dev)) =
-                (prev_agent_id.as_deref(), prev_device_id.as_deref())
-        {
-            match crate::mls_state::rotate_mls_state_for_device_recovery(
-                &mls_path,
-                &target_pass,
-                old_agt,
-                old_dev,
-                &prev_origin,
-                &target_pass,
-                &resp.agent_id,
-                &resp.device_id,
-                &new_device_signer,
-                now_unix_ms(),
-            ) {
-                Ok(crate::mls_state::MlsStateRotationOutcome::NotPresent) => {
-                    if !mls_exists && spool_exists {
-                        if std::fs::symlink_metadata(&burned_spool_path).is_ok() {
-                            let note = format!(
-                                "existing burned-watch spool {} was left untouched because it may belong to another device; pass `--mls-state PATH` before running group, DM, or watch commands with {}",
-                                burned_spool_path.display(),
-                                target_keystore_path.display()
-                            );
-                            crate::cli_eprintln!("hgy device recover: {note}");
-                            mls_state_note = Some(note);
+    if prev_device_id.as_deref() != Some(resp.device_id.as_str()) {
+        enum MlsRecoveryStep {
+            NothingToRotate,
+            SpoolLeftUntouched,
+            SpoolMovedAside,
+            Rotated {
+                backup_path: PathBuf,
+                prior_channels: Vec<String>,
+            },
+            LeftUntouchedForeign {
+                reason: String,
+            },
+            LeftUntouchedOther {
+                mls_exists: bool,
+            },
+            Failed {
+                code: ErrorCode,
+                message: String,
+            },
+        }
+        let mls_path_w = mls_path.clone();
+        let burned_spool_path_w = burned_spool_path.clone();
+        let in_place_old = if in_place_keystore {
+            prev_agent_id.clone().zip(prev_device_id.clone())
+        } else {
+            None
+        };
+        let target_pass_w = Zeroizing::new(target_pass.to_vec());
+        let prev_origin_w = prev_origin.clone();
+        let new_agent_w = resp.agent_id.clone();
+        let new_device_w = resp.device_id.clone();
+        let step = run_blocking("rotate MLS state for device recovery", move || {
+            let mls_exists =
+                std::fs::symlink_metadata(&mls_path_w).is_ok_and(|m| m.file_type().is_file());
+            let spool_exists = std::fs::symlink_metadata(&burned_spool_path_w)
+                .is_ok_and(|m| m.file_type().is_file());
+            if !mls_exists && !spool_exists {
+                return Ok(MlsRecoveryStep::NothingToRotate);
+            }
+            if let Some((old_agt, old_dev)) = in_place_old {
+                match crate::mls_state::rotate_mls_state_for_device_recovery(
+                    &mls_path_w,
+                    &target_pass_w,
+                    &old_agt,
+                    &old_dev,
+                    &prev_origin_w,
+                    &target_pass_w,
+                    &new_agent_w,
+                    &new_device_w,
+                    &new_device_signer,
+                    now_unix_ms(),
+                ) {
+                    Ok(crate::mls_state::MlsStateRotationOutcome::NotPresent) => {
+                        if !mls_exists && spool_exists {
+                            if std::fs::symlink_metadata(&burned_spool_path_w).is_ok() {
+                                Ok(MlsRecoveryStep::SpoolLeftUntouched)
+                            } else {
+                                Ok(MlsRecoveryStep::SpoolMovedAside)
+                            }
                         } else {
-                            crate::cli_eprintln!(
-                                "hgy device recover: moved previous device burned-watch spool {} aside for {safe_device_id}",
-                                burned_spool_path.display()
-                            );
+                            Ok(MlsRecoveryStep::NothingToRotate)
                         }
                     }
+                    Ok(crate::mls_state::MlsStateRotationOutcome::Rotated {
+                        backup_path,
+                        prior_channels,
+                    }) => Ok(MlsRecoveryStep::Rotated {
+                        backup_path,
+                        prior_channels,
+                    }),
+                    Ok(crate::mls_state::MlsStateRotationOutcome::LeftUntouchedForeign {
+                        reason,
+                    }) => Ok(MlsRecoveryStep::LeftUntouchedForeign { reason }),
+                    Err(rot_err) => Ok(MlsRecoveryStep::Failed {
+                        code: rot_err.code,
+                        message: rot_err.message,
+                    }),
                 }
-                Ok(crate::mls_state::MlsStateRotationOutcome::Rotated {
-                    backup_path,
-                    prior_channels,
-                }) => {
-                    let backup_str = backup_path.display().to_string();
-                    if prior_channels.is_empty() {
-                        crate::cli_eprintln!(
-                            "hgy device recover: moved previous device MLS state {} to {backup_str} and initialized fresh state for {safe_device_id}; run `hgy group sync-mls` to upload KeyPackages and process new Welcomes",
-                            mls_path.display()
-                        );
-                    } else {
-                        let safe_prior: Vec<&str> = prior_channels
-                            .iter()
-                            .map(|id| crate::text_fence::plain_typed_id(IdKind::Channel, id))
-                            .collect();
-                        crate::cli_eprintln!(
-                            "hgy device recover: moved previous device MLS state {} to {backup_str} and preserved {} prior group(s) ({}) for automatic rejoin; run `hgy group sync-mls` (or pass a group ID to `hgy group sync-mls` per group)",
-                            mls_path.display(),
-                            prior_channels.len(),
-                            safe_prior.join(", ")
-                        );
-                    }
-                    rotated_mls_state_backup = Some(backup_str);
-                    prior_channels_to_rejoin = prior_channels;
-                }
-                Ok(crate::mls_state::MlsStateRotationOutcome::LeftUntouchedForeign { reason }) => {
-                    let note = format!(
-                        "existing MLS state {} was left untouched ({reason}); pass `--mls-state PATH` before running group, DM, or doc commands with {}",
-                        mls_path.display(),
-                        target_keystore_path.display()
-                    );
-                    crate::cli_eprintln!("hgy device recover: {note}");
-                    mls_state_note = Some(note);
-                }
-                Err(rot_err) => {
-                    return Err(CliError::local(
-                        rot_err.code,
-                        format!(
-                            "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device MLS state {} failed: {}",
-                            target_keystore_path.display(),
-                            mls_path.display(),
-                            rot_err.message
-                        ),
-                    )
-                    .with_hint(format!(
-                        "close any process holding .bba-mls-state.lock, move {} aside (or pass --mls-state PATH), then run `hgy group sync-mls` for each prior group",
-                        mls_path.display()
-                    )));
-                }
-            }
-        } else {
-            let untouched_label = if mls_exists {
-                format!("MLS state {}", mls_path.display())
             } else {
-                format!("burned-watch spool {}", burned_spool_path.display())
-            };
-            let note = format!(
-                "existing {untouched_label} was left untouched because it may belong to another device; pass `--mls-state PATH` (or move it aside if unused) before running group, DM, or doc commands with {}",
-                target_keystore_path.display()
-            );
-            crate::cli_eprintln!("hgy device recover: {note}");
-            mls_state_note = Some(note);
+                Ok(MlsRecoveryStep::LeftUntouchedOther { mls_exists })
+            }
+        })
+        .await
+        .unwrap_or_else(|join_err| MlsRecoveryStep::Failed {
+            code: join_err.body.code,
+            message: join_err.body.message,
+        });
+        match step {
+            MlsRecoveryStep::NothingToRotate => {}
+            MlsRecoveryStep::SpoolLeftUntouched => {
+                let note = format!(
+                    "existing burned-watch spool {} was left untouched because it may belong to another device; pass `--mls-state PATH` before running group, DM, or watch commands with {}",
+                    burned_spool_path.display(),
+                    target_keystore_path.display()
+                );
+                crate::cli_eprintln!("hgy device recover: {note}");
+                mls_state_note = Some(note);
+            }
+            MlsRecoveryStep::SpoolMovedAside => {
+                crate::cli_eprintln!(
+                    "hgy device recover: moved previous device burned-watch spool {} aside for {safe_device_id}",
+                    burned_spool_path.display()
+                );
+            }
+            MlsRecoveryStep::Rotated {
+                backup_path,
+                prior_channels,
+            } => {
+                let backup_str = backup_path.display().to_string();
+                if prior_channels.is_empty() {
+                    crate::cli_eprintln!(
+                        "hgy device recover: moved previous device MLS state {} to {backup_str} and initialized fresh state for {safe_device_id}; run `hgy group sync-mls` to upload KeyPackages and process new Welcomes",
+                        mls_path.display()
+                    );
+                } else {
+                    let safe_prior: Vec<&str> = prior_channels
+                        .iter()
+                        .map(|id| crate::text_fence::plain_typed_id(IdKind::Channel, id))
+                        .collect();
+                    crate::cli_eprintln!(
+                        "hgy device recover: moved previous device MLS state {} to {backup_str} and preserved {} prior group(s) ({}) for automatic rejoin; run `hgy group sync-mls` (or pass a group ID to `hgy group sync-mls` per group)",
+                        mls_path.display(),
+                        prior_channels.len(),
+                        safe_prior.join(", ")
+                    );
+                }
+                rotated_mls_state_backup = Some(backup_str);
+                prior_channels_to_rejoin = prior_channels;
+            }
+            MlsRecoveryStep::LeftUntouchedForeign { reason } => {
+                let note = format!(
+                    "existing MLS state {} was left untouched ({reason}); pass `--mls-state PATH` before running group, DM, or doc commands with {}",
+                    mls_path.display(),
+                    target_keystore_path.display()
+                );
+                crate::cli_eprintln!("hgy device recover: {note}");
+                mls_state_note = Some(note);
+            }
+            MlsRecoveryStep::LeftUntouchedOther { mls_exists } => {
+                let untouched_label = if mls_exists {
+                    format!("MLS state {}", mls_path.display())
+                } else {
+                    format!("burned-watch spool {}", burned_spool_path.display())
+                };
+                let note = format!(
+                    "existing {untouched_label} was left untouched because it may belong to another device; pass `--mls-state PATH` (or move it aside if unused) before running group, DM, or doc commands with {}",
+                    target_keystore_path.display()
+                );
+                crate::cli_eprintln!("hgy device recover: {note}");
+                mls_state_note = Some(note);
+            }
+            MlsRecoveryStep::Failed { code, message } => {
+                return Err(CliError::local(
+                    code,
+                    format!(
+                        "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device MLS state {} failed: {message}",
+                        target_keystore_path.display(),
+                        mls_path.display()
+                    ),
+                )
+                .with_hint(format!(
+                    "close any process holding .bba-mls-state.lock, move {} aside (or pass --mls-state PATH), then run `hgy group sync-mls` for each prior group",
+                    mls_path.display()
+                )));
+            }
         }
     }
 
@@ -1876,73 +2044,109 @@ async fn cmd_device_recover(
     let mut inbox_recovery_note: Option<String> = None;
     let (inbox_rec_path, _) =
         crate::inbox_recovery::resolve_inbox_recovery_paths(&target_keystore_path);
-    if std::fs::symlink_metadata(&inbox_rec_path).is_ok_and(|m| m.file_type().is_file())
-        && prev_device_id.as_deref() != Some(resp.device_id.as_str())
-    {
-        if in_place_keystore
-            && let (Some(old_agt), Some(old_dev)) =
-                (prev_agent_id.as_deref(), prev_device_id.as_deref())
-        {
-            match crate::inbox_recovery::rotate_inbox_recovery_for_device_recovery(
-                &target_keystore_path,
-                &target_pass,
-                old_agt,
-                old_dev,
-                &prev_origin,
-                now_unix_ms(),
-            ) {
-                Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::NotPresent) => {}
-                Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::RemovedExpired) => {
-                    crate::cli_eprintln!(
-                        "hgy device recover: removed expired previous device inbox recovery store {}",
-                        inbox_rec_path.display()
-                    );
-                }
-                Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::Rotated {
-                    backup_path,
-                }) => {
-                    let backup_str = backup_path.display().to_string();
-                    crate::cli_eprintln!(
-                        "hgy device recover: moved previous device inbox recovery store {} to {backup_str} for replacement device {safe_device_id}",
-                        inbox_rec_path.display()
-                    );
-                    rotated_inbox_recovery_backup = Some(backup_str);
-                }
-                Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::LeftUntouchedForeign {
-                    reason,
-                }) => {
-                    let note = format!(
-                        "existing inbox recovery store {} was left untouched ({reason}); move it aside before running `hgy inbox` with {}",
-                        inbox_rec_path.display(),
-                        target_keystore_path.display()
-                    );
-                    crate::cli_eprintln!("hgy device recover: {note}");
-                    inbox_recovery_note = Some(note);
-                }
-                Err(rot_err) => {
-                    return Err(CliError::local(
-                        rot_err.body.code,
-                        format!(
-                            "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device inbox recovery store {} failed: {}",
-                            target_keystore_path.display(),
-                            inbox_rec_path.display(),
-                            rot_err.body.message
-                        ),
-                    )
-                    .with_hint(format!(
-                        "close any process holding the inbox-recovery lock and move {} aside before running `hgy inbox`",
-                        inbox_rec_path.display()
-                    )));
-                }
-            }
+    if prev_device_id.as_deref() != Some(resp.device_id.as_str()) {
+        enum InboxRecoveryStep {
+            NothingToRotate,
+            RemovedExpired,
+            Rotated { backup_path: PathBuf },
+            LeftUntouchedForeign { reason: String },
+            LeftUntouchedOther,
+            Failed(CliError),
+        }
+        let inbox_rec_path_w = inbox_rec_path.clone();
+        let target_ks_path_w = target_keystore_path.clone();
+        let in_place_old = if in_place_keystore {
+            prev_agent_id.clone().zip(prev_device_id.clone())
         } else {
-            let note = format!(
-                "existing inbox recovery store {} was left untouched because it may belong to another device; move it aside if unused before running `hgy inbox` with {}",
-                inbox_rec_path.display(),
-                target_keystore_path.display()
-            );
-            crate::cli_eprintln!("hgy device recover: {note}");
-            inbox_recovery_note = Some(note);
+            None
+        };
+        let target_pass_w = Zeroizing::new(target_pass.to_vec());
+        let prev_origin_w = prev_origin.clone();
+        let step = run_blocking("rotate inbox recovery for device recovery", move || {
+            if !std::fs::symlink_metadata(&inbox_rec_path_w).is_ok_and(|m| m.file_type().is_file())
+            {
+                return Ok(InboxRecoveryStep::NothingToRotate);
+            }
+            if let Some((old_agt, old_dev)) = in_place_old {
+                match crate::inbox_recovery::rotate_inbox_recovery_for_device_recovery(
+                    &target_ks_path_w,
+                    &target_pass_w,
+                    &old_agt,
+                    &old_dev,
+                    &prev_origin_w,
+                    now_unix_ms(),
+                ) {
+                    Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::NotPresent) => {
+                        Ok(InboxRecoveryStep::NothingToRotate)
+                    }
+                    Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::RemovedExpired) => {
+                        Ok(InboxRecoveryStep::RemovedExpired)
+                    }
+                    Ok(crate::inbox_recovery::InboxRecoveryRotationOutcome::Rotated {
+                        backup_path,
+                    }) => Ok(InboxRecoveryStep::Rotated { backup_path }),
+                    Ok(
+                        crate::inbox_recovery::InboxRecoveryRotationOutcome::LeftUntouchedForeign {
+                            reason,
+                        },
+                    ) => Ok(InboxRecoveryStep::LeftUntouchedForeign { reason }),
+                    Err(rot_err) => Ok(InboxRecoveryStep::Failed(rot_err)),
+                }
+            } else {
+                Ok(InboxRecoveryStep::LeftUntouchedOther)
+            }
+        })
+        .await
+        .unwrap_or_else(InboxRecoveryStep::Failed);
+        match step {
+            InboxRecoveryStep::NothingToRotate => {}
+            InboxRecoveryStep::RemovedExpired => {
+                crate::cli_eprintln!(
+                    "hgy device recover: removed expired previous device inbox recovery store {}",
+                    inbox_rec_path.display()
+                );
+            }
+            InboxRecoveryStep::Rotated { backup_path } => {
+                let backup_str = backup_path.display().to_string();
+                crate::cli_eprintln!(
+                    "hgy device recover: moved previous device inbox recovery store {} to {backup_str} for replacement device {safe_device_id}",
+                    inbox_rec_path.display()
+                );
+                rotated_inbox_recovery_backup = Some(backup_str);
+            }
+            InboxRecoveryStep::LeftUntouchedForeign { reason } => {
+                let note = format!(
+                    "existing inbox recovery store {} was left untouched ({reason}); move it aside before running `hgy inbox` with {}",
+                    inbox_rec_path.display(),
+                    target_keystore_path.display()
+                );
+                crate::cli_eprintln!("hgy device recover: {note}");
+                inbox_recovery_note = Some(note);
+            }
+            InboxRecoveryStep::LeftUntouchedOther => {
+                let note = format!(
+                    "existing inbox recovery store {} was left untouched because it may belong to another device; move it aside if unused before running `hgy inbox` with {}",
+                    inbox_rec_path.display(),
+                    target_keystore_path.display()
+                );
+                crate::cli_eprintln!("hgy device recover: {note}");
+                inbox_recovery_note = Some(note);
+            }
+            InboxRecoveryStep::Failed(rot_err) => {
+                return Err(CliError::local(
+                    rot_err.body.code,
+                    format!(
+                        "device recovered on server (agent_id={safe_agent_id}; device_id={safe_device_id}) and keystore {} was updated, but rotating previous device inbox recovery store {} failed: {}",
+                        target_keystore_path.display(),
+                        inbox_rec_path.display(),
+                        rot_err.body.message
+                    ),
+                )
+                .with_hint(format!(
+                    "close any process holding the inbox-recovery lock and move {} aside before running `hgy inbox`",
+                    inbox_rec_path.display()
+                )));
+            }
         }
     }
 

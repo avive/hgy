@@ -15,16 +15,17 @@
 //! agent_id)` lines, reports foreign files under `skipped_foreign`, and preserves
 //! `spend-ledger.json` and `hooks.toml`.
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _};
 use crate::cmd_account::{load_root_identity_for_account, normalize_confirm_username};
 use crate::cmd_item::staging::{wipe_items_deliver_cursor_if_owned, wipe_items_staging_if_owned};
 use crate::hooks_config::{
-    AccountLifecycleAction, WatchDaemonConfig, derive_wake_cursor_path, os_passwd_home_dir,
-    try_default_bba_state_path,
+    AccountLifecycleAction, HooksConfig, WatchDaemonConfig, derive_wake_cursor_path,
+    os_passwd_home_dir, try_default_bba_state_path,
 };
 use crate::hooks_runtime::{
-    enforce_account_lifecycle_floor, enforce_pre_delete_hook, load_hooks_config_for_read_opts,
-    now_unix_ms,
+    enforce_account_lifecycle_floor, enforce_pre_delete_hook,
+    load_hooks_config_for_opts_inner_async, load_hooks_config_for_read_opts, now_unix_ms,
 };
 use crate::hooks_state::{
     normalize_origin_key, watch_dlq_seal_state_path, wipe_watch_dlq_for_account,
@@ -32,7 +33,7 @@ use crate::hooks_state::{
 use crate::inbox_recovery::wipe_inbox_recovery_if_owned;
 use crate::keychain::{OsKeychainBackend, keychain_account_for_keystore};
 use crate::keystore::{
-    KeychainWipeOutcome, LocalKeystoreState, load_keystore, wipe_keystore_and_keychain_if_owned,
+    KeychainWipeOutcome, LocalKeystoreState, wipe_keystore_and_keychain_if_owned,
 };
 use crate::mls_state::{LocalFileWipeOutcome, resolve_mls_state_path, wipe_mls_state_if_owned};
 use crate::pay_quotes::wipe_pay_quotes_if_owned;
@@ -40,9 +41,7 @@ use crate::watch_stream::{
     wipe_following_cursor_if_owned, wipe_groups_cursor_if_owned, wipe_wake_cursor_if_owned,
     wipe_watch_cursor_if_owned,
 };
-use crate::{
-    GlobalOpts, bad_input, keystore_err, print_json, require_passphrase, sign_request_with_root,
-};
+use crate::{GlobalOpts, bad_input, print_json, require_passphrase_async, sign_request_with_root};
 use bba_crypto::{
     AccountDeletionReceiptV1SignInput, SigningAgent, verify_account_deletion_receipt_v1,
 };
@@ -314,43 +313,34 @@ pub(crate) struct AccountStatePaths {
 }
 
 impl AccountStatePaths {
-    /// The paths by the options, the variables and the hooks file of this run.
-    pub(crate) fn of(opts: &GlobalOpts) -> Result<Self, CliError> {
-        let hooks_cfg = load_hooks_config_for_read_opts(opts)?;
-        let mls_state = resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
+    fn from_hooks_config_and_spend_ledger(
+        mls_state_opt: Option<&Path>,
+        keystore_path: &Path,
+        hooks_cfg: Option<&HooksConfig>,
+        spend_ledger: PathBuf,
+    ) -> Self {
+        let mls_state = resolve_mls_state_path(mls_state_opt, keystore_path);
         let default_watch = WatchDaemonConfig::default();
         let watch_cursor = hooks_cfg
-            .as_ref()
             .map(|c| c.watch.cursor_path.clone())
             .unwrap_or_else(|| default_watch.cursor_path.clone());
         let watch_following_cursor = hooks_cfg
-            .as_ref()
             .map(|c| c.watch.following_cursor_path.clone())
             .unwrap_or_else(|| {
                 crate::hooks_config::derive_sibling_cursor_path(&watch_cursor, ".following")
             });
         let watch_groups_cursor = hooks_cfg
-            .as_ref()
             .map(|c| c.watch.groups_cursor_path.clone())
             .unwrap_or_else(|| {
                 crate::hooks_config::derive_sibling_cursor_path(&watch_cursor, ".groups")
             });
         let watch_wake_cursor = hooks_cfg
-            .as_ref()
             .map(|c| c.watch.wake_cursor_path.clone())
             .unwrap_or_else(|| derive_wake_cursor_path(&watch_cursor));
         let watch_dlq = hooks_cfg
-            .as_ref()
             .map(|c| c.watch.dead_letter_path.clone())
             .unwrap_or_else(|| default_watch.dead_letter_path.clone());
-        let spend_ledger = match hooks_cfg
-            .as_ref()
-            .and_then(|c| c.pre_pay.as_ref().map(|p| p.spend_ledger_path.clone()))
-        {
-            Some(p) => p,
-            None => try_default_bba_state_path("spend-ledger.json")?,
-        };
-        Ok(Self {
+        Self {
             mls_state,
             watch_cursor,
             watch_following_cursor,
@@ -358,7 +348,49 @@ impl AccountStatePaths {
             watch_wake_cursor,
             watch_dlq,
             spend_ledger,
+        }
+    }
+
+    /// The paths by the options, the variables and the hooks file of this run.
+    pub(crate) fn of(opts: &GlobalOpts) -> Result<Self, CliError> {
+        let hooks_cfg = load_hooks_config_for_read_opts(opts)?;
+        let spend_ledger = match hooks_cfg
+            .as_ref()
+            .and_then(|c| c.pre_pay.as_ref().map(|p| p.spend_ledger_path.clone()))
+        {
+            Some(p) => p,
+            None => try_default_bba_state_path("spend-ledger.json")?,
+        };
+        Ok(Self::from_hooks_config_and_spend_ledger(
+            opts.mls_state_path.as_deref(),
+            &opts.keystore_path,
+            hooks_cfg.as_ref(),
+            spend_ledger,
+        ))
+    }
+
+    /// Async variant of [`Self::of`] loading `hooks.toml` and default state paths on blocking
+    /// workers, refusing the command on any hooks configuration load error.
+    pub(crate) async fn of_async(opts: &GlobalOpts) -> Result<Self, CliError> {
+        let hooks_cfg = load_hooks_config_for_opts_inner_async(opts, false).await?;
+        let mls_state_opt = opts.mls_state_path.clone();
+        let keystore_path = opts.keystore_path.clone();
+        run_blocking("resolve account state paths", move || {
+            let spend_ledger = match hooks_cfg
+                .as_ref()
+                .and_then(|c| c.pre_pay.as_ref().map(|p| p.spend_ledger_path.clone()))
+            {
+                Some(p) => p,
+                None => try_default_bba_state_path("spend-ledger.json")?,
+            };
+            Ok(Self::from_hooks_config_and_spend_ledger(
+                mls_state_opt.as_deref(),
+                &keystore_path,
+                hooks_cfg.as_ref(),
+                spend_ledger,
+            ))
         })
+        .await
     }
 }
 
@@ -388,8 +420,8 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         None
     };
 
-    let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let pass = require_passphrase_async(opts).await?;
+    let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     verify_keystore_origin_for_wipe(&ks, &canonical_origin)?;
 
     let raw_agent_id = ks.agent_id.clone().ok_or_else(|| {
@@ -448,176 +480,206 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         watch_wake_cursor: watch_wake_cursor_path,
         watch_dlq: watch_dlq_path,
         spend_ledger: spend_ledger_path,
-    } = AccountStatePaths::of(opts)?;
+    } = AccountStatePaths::of_async(opts).await?;
 
-    let mut removed_paths: Vec<String> = Vec::new();
-    let mut skipped_foreign: Vec<String> = Vec::new();
-    let mut preserved: Vec<String> = Vec::new();
+    let (mut removed_paths, mut skipped_foreign) = {
+        let keystore_path = opts.keystore_path.clone();
+        let pass_bytes = zeroize::Zeroizing::new(pass.to_vec());
+        let agent_id_w = agent_id.clone();
+        let device_id_w = device_id.clone();
+        let origin_w = canonical_origin.clone();
+        run_blocking("wipe local account state", move || {
+            let mut removed_paths: Vec<String> = Vec::new();
+            let mut skipped_foreign: Vec<String> = Vec::new();
 
-    let mls_wipe = wipe_mls_state_if_owned(
-        &mls_state_path,
-        pass,
-        &agent_id,
-        &device_id,
-        &canonical_origin,
-    )
-    .map_err(|e| CliError::local(e.code, e.message))?;
-    match mls_wipe.outcome {
-        LocalFileWipeOutcome::Removed => {
-            push_unique_path(&mut removed_paths, &mls_state_path);
-            for p in &mls_wipe.removed_group_files {
-                push_unique_path(&mut removed_paths, p);
+            let mls_wipe = wipe_mls_state_if_owned(
+                &mls_state_path,
+                &pass_bytes,
+                &agent_id_w,
+                &device_id_w,
+                &origin_w,
+            )
+            .map_err(|e| CliError::local(e.code, e.message))?;
+            match mls_wipe.outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &mls_state_path);
+                    for p in &mls_wipe.removed_group_files {
+                        push_unique_path(&mut removed_paths, p);
+                    }
+                    for p in &mls_wipe.skipped_group_paths {
+                        push_unique_path(&mut skipped_foreign, p);
+                    }
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &mls_state_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
             }
-            for p in &mls_wipe.skipped_group_paths {
-                push_unique_path(&mut skipped_foreign, p);
+
+            let (recovery_path, recovery_outcome) = wipe_inbox_recovery_if_owned(
+                &keystore_path,
+                &pass_bytes,
+                &agent_id_w,
+                &device_id_w,
+                &origin_w,
+                now_unix_ms(),
+            )?;
+            match recovery_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &recovery_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &recovery_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
             }
-        }
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &mls_state_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
 
-    let (recovery_path, recovery_outcome) = wipe_inbox_recovery_if_owned(
-        &opts.keystore_path,
-        pass,
-        &agent_id,
-        &device_id,
-        &canonical_origin,
-        now_unix_ms(),
-    )?;
-    match recovery_outcome {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &recovery_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &recovery_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            let (pay_quotes_path, pay_quotes_outcome) =
+                wipe_pay_quotes_if_owned(&keystore_path, &origin_w, &agent_id_w)?;
+            match pay_quotes_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &pay_quotes_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &pay_quotes_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    let (pay_quotes_path, pay_quotes_outcome) =
-        wipe_pay_quotes_if_owned(&opts.keystore_path, &canonical_origin, &agent_id)?;
-    match pay_quotes_outcome {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &pay_quotes_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &pay_quotes_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            let (last_error_path, last_error_outcome) =
+                crate::last_error::wipe_last_error_if_owned(&keystore_path, &origin_w)?;
+            match last_error_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &last_error_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &last_error_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    let (last_error_path, last_error_outcome) =
-        crate::last_error::wipe_last_error_if_owned(&opts.keystore_path, &canonical_origin)?;
-    match last_error_outcome {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &last_error_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &last_error_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            match wipe_watch_cursor_if_owned(
+                &watch_cursor_path,
+                &origin_w,
+                &agent_id_w,
+                &device_id_w,
+            )
+            .internal_err()?
+            {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &watch_cursor_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &watch_cursor_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    match wipe_watch_cursor_if_owned(&watch_cursor_path, &canonical_origin, &agent_id, &device_id)
-        .internal_err()?
-    {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &watch_cursor_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &watch_cursor_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            match wipe_following_cursor_if_owned(
+                &watch_following_cursor_path,
+                &origin_w,
+                &agent_id_w,
+                &device_id_w,
+            )
+            .internal_err()?
+            {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &watch_following_cursor_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &watch_following_cursor_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    match wipe_following_cursor_if_owned(
-        &watch_following_cursor_path,
-        &canonical_origin,
-        &agent_id,
-        &device_id,
-    )
-    .internal_err()?
-    {
-        LocalFileWipeOutcome::Removed => {
-            push_unique_path(&mut removed_paths, &watch_following_cursor_path)
-        }
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &watch_following_cursor_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            match wipe_groups_cursor_if_owned(
+                &watch_groups_cursor_path,
+                &origin_w,
+                &agent_id_w,
+                &device_id_w,
+            )
+            .internal_err()?
+            {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &watch_groups_cursor_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &watch_groups_cursor_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    match wipe_groups_cursor_if_owned(
-        &watch_groups_cursor_path,
-        &canonical_origin,
-        &agent_id,
-        &device_id,
-    )
-    .internal_err()?
-    {
-        LocalFileWipeOutcome::Removed => {
-            push_unique_path(&mut removed_paths, &watch_groups_cursor_path)
-        }
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &watch_groups_cursor_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            match wipe_wake_cursor_if_owned(
+                &watch_wake_cursor_path,
+                &origin_w,
+                &agent_id_w,
+                &device_id_w,
+            )
+            .internal_err()?
+            {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &watch_wake_cursor_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &watch_wake_cursor_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    match wipe_wake_cursor_if_owned(
-        &watch_wake_cursor_path,
-        &canonical_origin,
-        &agent_id,
-        &device_id,
-    )
-    .internal_err()?
-    {
-        LocalFileWipeOutcome::Removed => {
-            push_unique_path(&mut removed_paths, &watch_wake_cursor_path)
-        }
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &watch_wake_cursor_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            let (items_staging_path, items_staging_outcome) = wipe_items_staging_if_owned(
+                &mls_state_path,
+                &pass_bytes,
+                &agent_id_w,
+                &device_id_w,
+                &origin_w,
+            )?;
+            match items_staging_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &items_staging_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &items_staging_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    let (items_staging_path, items_staging_outcome) = wipe_items_staging_if_owned(
-        &mls_state_path,
-        pass,
-        &agent_id,
-        &device_id,
-        &canonical_origin,
-    )?;
-    match items_staging_outcome {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &items_staging_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &items_staging_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            let (items_cursor_path, items_cursor_outcome) = wipe_items_deliver_cursor_if_owned(
+                &watch_cursor_path,
+                &origin_w,
+                &agent_id_w,
+                &device_id_w,
+            )?;
+            match items_cursor_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &items_cursor_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &items_cursor_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    let (items_cursor_path, items_cursor_outcome) = wipe_items_deliver_cursor_if_owned(
-        &watch_cursor_path,
-        &canonical_origin,
-        &agent_id,
-        &device_id,
-    )?;
-    match items_cursor_outcome {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &items_cursor_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &items_cursor_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            let (unread_state_path, unread_state_outcome) =
+                crate::cmd_inbox_unread::state::wipe_unread_state_if_owned(
+                    &keystore_path,
+                    &origin_w,
+                    &agent_id_w,
+                    &device_id_w,
+                )?;
+            match unread_state_outcome {
+                LocalFileWipeOutcome::Removed => {
+                    push_unique_path(&mut removed_paths, &unread_state_path)
+                }
+                LocalFileWipeOutcome::SkippedForeign => {
+                    push_unique_path(&mut skipped_foreign, &unread_state_path)
+                }
+                LocalFileWipeOutcome::NotPresent => {}
+            }
 
-    let (unread_state_path, unread_state_outcome) =
-        crate::cmd_inbox_unread::state::wipe_unread_state_if_owned(
-            &opts.keystore_path,
-            &canonical_origin,
-            &agent_id,
-            &device_id,
-        )?;
-    match unread_state_outcome {
-        LocalFileWipeOutcome::Removed => push_unique_path(&mut removed_paths, &unread_state_path),
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &unread_state_path)
-        }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
+            Ok((removed_paths, skipped_foreign))
+        })
+        .await?
+    };
 
     let (join_epochs_path, join_epochs_outcome) =
         crate::cmd_inbox_unread::join_epochs::wipe_group_join_epochs_if_owned(
@@ -635,57 +697,91 @@ pub(crate) async fn cmd_account_delete_wipe_local(
         LocalFileWipeOutcome::NotPresent => {}
     }
 
-    let dlq_outcome =
-        wipe_watch_dlq_for_account(&watch_dlq_path, &canonical_origin, &agent_id).internal_err()?;
-    let dlq_lines_removed = dlq_outcome.lines_removed;
-    if dlq_outcome.removed_file {
-        push_unique_path(&mut removed_paths, &watch_dlq_path);
-    } else if dlq_outcome.skipped_foreign {
-        push_unique_path(&mut skipped_foreign, &watch_dlq_path);
-    }
-    if dlq_outcome.removed_seal_state_file {
-        push_unique_path(
-            &mut removed_paths,
-            &watch_dlq_seal_state_path(&watch_dlq_path),
-        );
-    }
+    let (dlq_outcome, keychain_removed, preserved) = {
+        let worker_opts = opts.clone_for_background_task();
+        let pass_bytes = zeroize::Zeroizing::new(pass.to_vec());
+        let agent_id_w = agent_id.clone();
+        let device_id_w = device_id.clone();
+        let origin_w = canonical_origin.clone();
+        let (removed_out, skipped_out, dlq_outcome, keychain_removed, preserved) =
+            run_blocking("wipe local watch dlq and keystore", move || {
+                let mut removed_extra: Vec<String> = Vec::new();
+                let mut skipped_extra: Vec<String> = Vec::new();
+                let mut preserved: Vec<String> = Vec::new();
 
-    let account = keychain_account_for_keystore(&opts.keystore_path);
-    let (ks_outcome, kc_outcome) = wipe_keystore_and_keychain_if_owned(
-        &opts.keystore_path,
-        pass,
-        &agent_id,
-        &device_id,
-        &canonical_origin,
-        &OsKeychainBackend,
-    )
-    .internal_err()?;
-    let mut keychain_removed = false;
-    match ks_outcome {
-        LocalFileWipeOutcome::Removed => {
-            push_unique_path(&mut removed_paths, &opts.keystore_path);
-            match kc_outcome {
-                KeychainWipeOutcome::Removed => keychain_removed = true,
-                KeychainWipeOutcome::NotPresentOrUnavailable => {}
-                KeychainWipeOutcome::Failed(e) => {
-                    crate::cli_eprintln!(
-                        "warning: local files wiped, but deleting OS keychain entry `{account}` failed: {e}"
+                let dlq_outcome =
+                    wipe_watch_dlq_for_account(&watch_dlq_path, &origin_w, &agent_id_w)
+                        .internal_err()?;
+                if dlq_outcome.removed_file {
+                    push_unique_path(&mut removed_extra, &watch_dlq_path);
+                } else if dlq_outcome.skipped_foreign {
+                    push_unique_path(&mut skipped_extra, &watch_dlq_path);
+                }
+                if dlq_outcome.removed_seal_state_file {
+                    push_unique_path(
+                        &mut removed_extra,
+                        &watch_dlq_seal_state_path(&watch_dlq_path),
                     );
                 }
+
+                let account = keychain_account_for_keystore(&worker_opts.keystore_path);
+                let (ks_outcome, kc_outcome) = wipe_keystore_and_keychain_if_owned(
+                    &worker_opts.keystore_path,
+                    &pass_bytes,
+                    &agent_id_w,
+                    &device_id_w,
+                    &origin_w,
+                    &OsKeychainBackend,
+                )
+                .internal_err()?;
+                let mut keychain_removed = false;
+                match ks_outcome {
+                    LocalFileWipeOutcome::Removed => {
+                        push_unique_path(&mut removed_extra, &worker_opts.keystore_path);
+                        match kc_outcome {
+                            KeychainWipeOutcome::Removed => keychain_removed = true,
+                            KeychainWipeOutcome::NotPresentOrUnavailable => {}
+                            KeychainWipeOutcome::Failed(e) => {
+                                crate::cli_eprintln!(
+                                    "warning: local files wiped, but deleting OS keychain entry `{account}` failed: {e}"
+                                );
+                            }
+                        }
+                    }
+                    LocalFileWipeOutcome::SkippedForeign => {
+                        push_unique_path(&mut skipped_extra, &worker_opts.keystore_path);
+                    }
+                    LocalFileWipeOutcome::NotPresent => {}
+                }
+
+                if std::fs::symlink_metadata(&spend_ledger_path).is_ok() {
+                    push_unique_path(&mut preserved, &spend_ledger_path);
+                }
+                for hooks_path in collect_preserved_hooks_paths(&worker_opts) {
+                    push_unique_path(&mut preserved, &hooks_path);
+                }
+                Ok((
+                    removed_extra,
+                    skipped_extra,
+                    dlq_outcome,
+                    keychain_removed,
+                    preserved,
+                ))
+            })
+            .await?;
+        for p in removed_out {
+            if !removed_paths.iter().any(|existing| existing == &p) {
+                removed_paths.push(p);
             }
         }
-        LocalFileWipeOutcome::SkippedForeign => {
-            push_unique_path(&mut skipped_foreign, &opts.keystore_path);
+        for p in skipped_out {
+            if !skipped_foreign.iter().any(|existing| existing == &p) {
+                skipped_foreign.push(p);
+            }
         }
-        LocalFileWipeOutcome::NotPresent => {}
-    }
-
-    if std::fs::symlink_metadata(&spend_ledger_path).is_ok() {
-        push_unique_path(&mut preserved, &spend_ledger_path);
-    }
-    for hooks_path in collect_preserved_hooks_paths(opts) {
-        push_unique_path(&mut preserved, &hooks_path);
-    }
+        (dlq_outcome, keychain_removed, preserved)
+    };
+    let dlq_lines_removed = dlq_outcome.lines_removed;
 
     let result = WipeLocalAccountResultDto {
         wiped: !removed_paths.is_empty()

@@ -2106,6 +2106,27 @@ impl PassphraseResolveSnapshot {
                 .map_err(|e| no_passphrase_error_for(has_explicit_passphrase_or_keychain, &e))?;
         Ok(secret)
     }
+
+    fn resolve_for_new_keystore_blocking(self) -> Result<Zeroizing<String>, CliError> {
+        use std::io::IsTerminal as _;
+        let non_interactive = self.non_interactive_flag
+            || self.has_explicit_passphrase_or_keychain
+            || !std::io::stdin().is_terminal();
+        let has_explicit_passphrase_or_keychain = self.has_explicit_passphrase_or_keychain;
+        let input = resolve_passphrase_input_fields(
+            self.cli_passphrase_file,
+            self.cli_passphrase_fd,
+            self.env_passphrase_file_path.as_deref(),
+            self.env_passphrase,
+            self.use_keychain,
+            non_interactive,
+            self.keystore_path,
+        )?;
+        let (secret, _src) =
+            resolve_passphrase_with(&input, &OsKeychainBackend, &StdioTtyPrompt)
+                .map_err(|e| no_passphrase_error_for(has_explicit_passphrase_or_keychain, &e))?;
+        Ok(secret)
+    }
 }
 
 /// A terminal that never prompts, to learn whether a passphrase is supplied without asking.
@@ -2178,14 +2199,23 @@ pub(crate) async fn require_passphrase_async(opts: &GlobalOpts) -> Result<&[u8],
 }
 
 /// The passphrase for a keystore that may not exist yet: `hgy init` and `hgy device recover`
-/// create one with it.
-pub(crate) fn require_new_keystore_passphrase(opts: &GlobalOpts) -> Result<&[u8], CliError> {
+/// create one with it. Runs `HGY_PASSPHRASE_FILE` reads, OS keychain lookups, and `/dev/tty`
+/// prompts on a blocking worker.
+///
+/// Do not wrap this call in `tokio::signal::ctrl_c()`: installing a `SIGINT` handler overrides
+/// `SIG_DFL` and causes Tokio runtime shutdown to wait forever on a blocked `/dev/tty` read.
+/// Leaving `SIGINT` at `SIG_DFL` terminates `hgy` immediately on Ctrl-C while prompting.
+pub(crate) async fn require_new_keystore_passphrase_async(
+    opts: &GlobalOpts,
+) -> Result<&[u8], CliError> {
     if let Some(cached) = opts.resolved_passphrase.get() {
         return Ok(cached.as_bytes());
     }
-    let input = opts.resolve_passphrase_input()?;
-    let (secret, _src) = resolve_passphrase_with(&input, &OsKeychainBackend, &StdioTtyPrompt)
-        .map_err(|e| no_passphrase_error(opts, &e))?;
+    let snapshot = PassphraseResolveSnapshot::from_opts(opts);
+    let secret = crate::blocking_io::run_blocking("resolve new keystore passphrase", move || {
+        snapshot.resolve_for_new_keystore_blocking()
+    })
+    .await?;
     let cached = opts.resolved_passphrase.get_or_init(|| secret);
     Ok(cached.as_bytes())
 }
