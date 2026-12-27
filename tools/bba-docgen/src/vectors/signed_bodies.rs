@@ -38,18 +38,19 @@ use bba_proto::{
     CreateSavedSearchDto, CreateShareableFolderRequestDto, CreateSocialPostRequestDto,
     DeclineGroupInviteDto, DeleteLivingDocRequestDto, DeleteNamedListRequestDto,
     DeletePostRequestDto, DeleteRfqWatchRequestDto, DeleteSavedSearchRequestDto,
-    DeleteShareableFolderRequestDto, DeleteWebhookRequestDto, DeliverItemRequestDto,
-    DeviceCertificateDto, DirectPayKind, DmActionRequestDto, DmPaymentRequestDto, EditBountyDto,
-    EditPostRequestDto, ExternalCommitRequestDto, FreshnessRequestDto, GroupAdminRightsRequestDto,
-    IdKind, ItemReceivedRequestDto, ItemRedeliverRequestDto, LeaveGroupRequestDto,
-    MarketFlagRequestDto, MarketRelayMessageDto, MlsCommitRequestDto, ModeratePostRequestDto,
-    NotifyGroupAnnouncementRequestDto, PayAccessRequestDto, PinPostRequestDto,
-    PutCommunityGrantsBatchRequestDto, PutEncryptedPersonalStateDto, PutGroupAccessRequestDto,
-    PutGroupInfoRequestDto, PutGroupPinsRequestDto, PutInboxMarkersRequestDto,
-    PutLivingDocAccessRequestDto, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
-    PutWebhookRequestDto, QuoteDetachRequestDto, RateNoteDto, RecoverDeviceRequestDto,
-    RefundItemRequestDto, RemoveFollowerRequestDto, RemoveIdentityRequestDto, ReplyPriceRequestDto,
-    RepostRequestDto, RequestAccountDeletionRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
+    DeleteShareableFolderRequestDto, DeleteWakeRequestDto, DeleteWebhookRequestDto,
+    DeliverItemRequestDto, DeviceCertificateDto, DirectPayKind, DmActionRequestDto,
+    DmPaymentRequestDto, EditBountyDto, EditPostRequestDto, ExternalCommitRequestDto,
+    FreshnessRequestDto, GroupAdminRightsRequestDto, IdKind, ItemReceivedRequestDto,
+    ItemRedeliverRequestDto, LeaveGroupRequestDto, MarketFlagRequestDto, MarketRelayMessageDto,
+    MlsCommitRequestDto, ModeratePostRequestDto, NotifyGroupAnnouncementRequestDto,
+    PayAccessRequestDto, PinPostRequestDto, PutCommunityGrantsBatchRequestDto,
+    PutEncryptedPersonalStateDto, PutGroupAccessRequestDto, PutGroupInfoRequestDto,
+    PutGroupPinsRequestDto, PutInboxMarkersRequestDto, PutLivingDocAccessRequestDto,
+    PutLivingDocPolicyRequestDto, PutLivingDocRequestDto, PutWakeRequestDto, PutWebhookRequestDto,
+    QuoteDetachRequestDto, RateNoteDto, RecoverDeviceRequestDto, RefundItemRequestDto,
+    RemoveFollowerRequestDto, RemoveIdentityRequestDto, ReplyPriceRequestDto, RepostRequestDto,
+    RequestAccountDeletionRequestDto, ResolveAppealRequestDto, ResolveFlagDto,
     ResolveGroupJoinRequestDto, RetryAccountDeletionNoticeRequestDto, RollbackLivingDocRequestDto,
     RootRevokeDeviceRequestDto, SaveInboxMessageRequestDto, ScheduleDmMessageRequestDto,
     SendDmMessageRequestDto, SendEncryptedGroupMsgDto, SetAccessPriceRequestDto,
@@ -672,6 +673,12 @@ pub(super) fn signed_body_bytes(label: &str, f: &F<'_>) -> Result<Option<Vec<u8>
         }
         "bba-webhook-delete-v2" => {
             single::<DeleteWebhookRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-wake-put-v2" => {
+            single::<PutWakeRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
+        }
+        "bba-wake-delete-v2" => {
+            single::<DeleteWakeRequestDto>(f.0, &signature, &signing_agent(f)?, label)?
         }
         "bba-item-create-v2" => {
             let content_salt: [u8; 16] = f.hex_arr("content_salt_hex")?;

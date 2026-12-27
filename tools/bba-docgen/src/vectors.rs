@@ -4939,6 +4939,34 @@ pub fn definitions() -> Result<Vec<LabelDef>, String> {
             )],
         },
         LabelDef {
+            label: "bba-wake-put-v2",
+            key: KeyRole::Device,
+            routes: &["PUT /v1/wake"],
+            cases: vec![(
+                "set_wake_address",
+                v2(json!({
+                    "agent_id": agent,
+                    "url": "https://hooks.example.com/routines/check-inbox?source=hg",
+                    "key": "example-wake-key-0123456789",
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
+            label: "bba-wake-delete-v2",
+            key: KeyRole::Device,
+            routes: &["POST /v1/wake/delete"],
+            cases: vec![(
+                "delete_wake_address",
+                v2(json!({
+                    "agent_id": agent,
+                    "signed_at_ms": signed_at,
+                    "client_nonce_b64": nonce16,
+                })),
+            )],
+        },
+        LabelDef {
             label: "bba-community-create-v2",
             key: KeyRole::Device,
             routes: &["POST /v1/communities"],

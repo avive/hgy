@@ -1,4 +1,4 @@
-use bba_safety::{WebhookUrlValidationError, validate_webhook_url};
+use bba_safety::{WebhookUrlValidationError, validate_wake_url, validate_webhook_url};
 
 #[test]
 fn accepts_valid_public_https_webhook_urls_and_normalizes_host_and_path() {
@@ -102,4 +102,25 @@ fn enforces_raw_and_post_nfkc_webhook_url_length_caps() {
     let nfkc_bomb = format!("https://hooks.example.com/{}", "\u{FDFA}".repeat(20));
     assert!(nfkc_bomb.len() < 1024);
     assert!(validate_webhook_url(&nfkc_bomb).is_err());
+}
+
+#[test]
+fn a_wake_address_may_be_longer_than_a_webhook_and_keeps_its_other_rules() {
+    let of_length = |len: usize| {
+        let start = "https://hooks.example.com/";
+        format!("{start}{}", "a".repeat(len - start.len()))
+    };
+    let longest = of_length(512);
+    let accepted = validate_wake_url(&longest).expect("512 bytes are allowed");
+    assert_eq!(accepted.host, "hooks.example.com");
+    assert!(matches!(
+        validate_webhook_url(&longest),
+        Err(WebhookUrlValidationError::TooLong { max: 256, .. })
+    ));
+    assert!(matches!(
+        validate_wake_url(&of_length(513)),
+        Err(WebhookUrlValidationError::TooLong { max: 512, .. })
+    ));
+    assert!(validate_wake_url("http://hooks.example.com/start").is_err());
+    assert!(validate_wake_url("https://127.0.0.1/start").is_err());
 }

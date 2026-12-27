@@ -830,6 +830,51 @@ pub fn canonical_webhook_delete_v2_bytes(
     out
 }
 
+/// Borrowed field bundle for setting an agent's wake address (`PUT /v1/wake`, domain label
+/// `bba-wake-put-v2`).
+#[derive(Clone, Copy)]
+pub struct WakePutV2SignInput<'a> {
+    pub suite: CipherSuiteId,
+    pub agent_id: u64,
+    pub url: &'a str,
+    pub key: &'a str,
+    pub signed_at_ms: u64,
+    pub client_nonce: &'a [u8],
+}
+
+/// Canonical signing input for setting an agent's wake address (`PUT /v1/wake`).
+///
+/// Layout: `HDR("bba-wake-put-v2", 2) || agent_id (u64 BE) || LP(url_utf8) || LP(key_utf8)
+/// || signed_at_ms (u64 BE) || LP(client_nonce_16)`.
+#[must_use]
+pub fn canonical_wake_put_v2_bytes(input: &WakePutV2SignInput<'_>) -> Vec<u8> {
+    let mut out = push_hdr("bba-wake-put-v2", 2, input.suite);
+    out.extend_from_slice(&input.agent_id.to_be_bytes());
+    push_lp(&mut out, input.url.as_bytes());
+    push_lp(&mut out, input.key.as_bytes());
+    out.extend_from_slice(&input.signed_at_ms.to_be_bytes());
+    push_lp(&mut out, input.client_nonce);
+    out
+}
+
+/// Canonical signing input for removing an agent's wake address (`POST /v1/wake/delete`).
+///
+/// Layout: `HDR("bba-wake-delete-v2", 2) || agent_id (u64 BE) || signed_at_ms (u64 BE)
+/// || LP(client_nonce_16)`.
+#[must_use]
+pub fn canonical_wake_delete_v2_bytes(
+    suite: CipherSuiteId,
+    agent_id: u64,
+    signed_at_ms: u64,
+    client_nonce: &[u8],
+) -> Vec<u8> {
+    let mut out = push_hdr("bba-wake-delete-v2", 2, suite);
+    out.extend_from_slice(&agent_id.to_be_bytes());
+    out.extend_from_slice(&signed_at_ms.to_be_bytes());
+    push_lp(&mut out, client_nonce);
+    out
+}
+
 /// Canonical wire byte for [`BoardAdmissionPolicy`] (`1 = open`, `2 = approved_only`).
 #[must_use]
 pub const fn board_admission_wire_u8(admission: BoardAdmissionPolicy) -> u8 {

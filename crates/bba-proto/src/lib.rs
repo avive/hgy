@@ -40,6 +40,7 @@ pub mod wire_query;
 pub mod wire_responses;
 pub mod wire_sender_proof;
 pub mod wire_social;
+pub mod wire_wake;
 pub mod wire_webhooks;
 pub mod wire_whats_new;
 
@@ -78,6 +79,7 @@ pub use wire_query::*;
 pub use wire_responses::*;
 pub use wire_sender_proof::*;
 pub use wire_social::*;
+pub use wire_wake::*;
 pub use wire_webhooks::*;
 pub use wire_whats_new::*;
 

@@ -16,6 +16,9 @@ use url::{Host, Url};
 pub const MAX_WEBHOOK_URL_RAW_BYTES: usize = 1024;
 /// Post-NFKC byte cap on a validated webhook `https://` URL.
 pub const MAX_WEBHOOK_URL_CLEAN_BYTES: usize = 256;
+/// Post-NFKC byte cap on a wake address. It is longer than a webhook's, because the app's vendor
+/// makes the address and can put a long token in it.
+pub const MAX_WAKE_URL_CLEAN_BYTES: usize = 512;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum WebhookUrlValidationError {
@@ -53,6 +56,19 @@ pub struct ValidatedWebhookUrl {
 ///   `*.localdomain`, `*.home.arpa`, all-numeric TLDs, or invalid DNS labels
 /// - query strings that already contain a `bba_challenge` parameter (prevents challenge shadowing)
 pub fn validate_webhook_url(raw: &str) -> Result<ValidatedWebhookUrl, WebhookUrlValidationError> {
+    validate_callback_url(raw, MAX_WEBHOOK_URL_CLEAN_BYTES)
+}
+
+/// Validate a wake address (`PUT /v1/wake` and `hgy wake set`): the rules of
+/// [`validate_webhook_url`], with up to [`MAX_WAKE_URL_CLEAN_BYTES`].
+pub fn validate_wake_url(raw: &str) -> Result<ValidatedWebhookUrl, WebhookUrlValidationError> {
+    validate_callback_url(raw, MAX_WAKE_URL_CLEAN_BYTES)
+}
+
+fn validate_callback_url(
+    raw: &str,
+    max_clean_bytes: usize,
+) -> Result<ValidatedWebhookUrl, WebhookUrlValidationError> {
     if raw.is_empty() {
         return Err(WebhookUrlValidationError::InvalidUrl);
     }
@@ -72,10 +88,10 @@ pub fn validate_webhook_url(raw: &str) -> Result<ValidatedWebhookUrl, WebhookUrl
     if cleaned.is_empty() {
         return Err(WebhookUrlValidationError::InvalidUrl);
     }
-    if cleaned.len() > MAX_WEBHOOK_URL_CLEAN_BYTES {
+    if cleaned.len() > max_clean_bytes {
         return Err(WebhookUrlValidationError::TooLong {
             len: cleaned.len(),
-            max: MAX_WEBHOOK_URL_CLEAN_BYTES,
+            max: max_clean_bytes,
         });
     }
     if cleaned.chars().any(|c| {

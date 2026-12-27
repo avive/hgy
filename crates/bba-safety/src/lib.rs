@@ -72,8 +72,8 @@ pub use tags::{
     normalize_single_tag, normalize_tag_list, parse_tag_filter_values,
 };
 pub use webhook::{
-    MAX_WEBHOOK_URL_CLEAN_BYTES, MAX_WEBHOOK_URL_RAW_BYTES, ValidatedWebhookUrl,
-    WebhookUrlValidationError, validate_webhook_url,
+    MAX_WAKE_URL_CLEAN_BYTES, MAX_WEBHOOK_URL_CLEAN_BYTES, MAX_WEBHOOK_URL_RAW_BYTES,
+    ValidatedWebhookUrl, WebhookUrlValidationError, validate_wake_url, validate_webhook_url,
 };
 
 use html_data_uri::{
