@@ -507,28 +507,10 @@ impl<'a> CachedNameHookGate<'a> {
         }
     }
 
-    pub(crate) fn screen(&mut self, group_id: &str, status: GroupNameStatus) -> GroupNameStatus {
-        if !matches!(status, GroupNameStatus::Set(_)) {
-            return status;
-        }
-        let check = self.cached_check.get_or_insert_with(|| {
-            match crate::hooks_runtime::load_post_decrypt_config(self.opts) {
-                Ok(_) => Ok(()),
-                Err(err) => Err((err.body.code.wire_name().to_string(), err.body.message)),
-            }
-        });
-        if let Err((code, message)) = check {
-            if self.warned_groups.insert(group_id.to_string()) {
-                report_hooks_config_load_withheld(group_id, code, message);
-            }
-            return GroupNameStatus::Unreadable;
-        }
-        status
-    }
-
-    /// Async variant of [`Self::screen`] that runs uncached `hooks.toml` discovery and parsing
-    /// off the Tokio worker thread on the first `GroupNameStatus::Set(_)` check, caching both
-    /// `Ok` and `Err` outcomes so a malformed `hooks.toml` never retries synchronously.
+    /// Check that `hooks.toml` loads cleanly before releasing a cached `GroupNameStatus::Set(_)`
+    /// name, running uncached `hooks.toml` discovery and parsing off the Tokio worker thread on
+    /// the first `Set(_)` check and caching both `Ok` and `Err` outcomes so a malformed
+    /// `hooks.toml` never retries synchronously.
     pub(crate) async fn screen_async(
         &mut self,
         group_id: &str,
@@ -561,21 +543,9 @@ impl<'a> CachedNameHookGate<'a> {
 /// The cached name of `group_id`, for a command that holds no MLS session: opens this device's
 /// state for the lookup alone, with no request (§3.3). `unknown` when there is no state or it
 /// can't be opened, so a name never fails the command.
-pub(crate) fn cached_status_offline(
-    opts: &GlobalOpts,
-    ks: &LocalKeystoreState,
-    passphrase: &[u8],
-    group_id: &str,
-) -> GroupNameStatus {
-    match MlsSession::open_if_exists(opts, ks, passphrase) {
-        Ok(Some(session)) => cached_status(&session, group_id),
-        _ => GroupNameStatus::Unknown,
-    }
-}
-
-/// Async variant of [`cached_status_offline`] opening `mls-state.enc` and reading
-/// `<grp_id>.name.enc` inside a single blocking worker, releasing `.bba-mls-state.lock` before
-/// returning.
+///
+/// Opens `mls-state.enc` and reads `<grp_id>.name.enc` inside a single blocking worker, releasing
+/// `.bba-mls-state.lock` before returning.
 pub(crate) async fn cached_status_offline_async(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,

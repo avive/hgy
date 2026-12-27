@@ -69,19 +69,6 @@ pub fn utc_year_month_from_secs(unix_secs: u64) -> String {
     format!("{year:04}-{month:02}")
 }
 
-/// Load the active layered `hooks.toml` configuration (cached once per command).
-///
-/// The owner hooks floor is strictly Layer 1 (root-owned `/etc/hgy/hooks.toml`) and Layer 2
-/// (`<passwd_home>/.config/hgy/hooks.toml`). Any other file (`$HOME` fallback when `$HOME` differs
-/// from passwd home, `HGY_HOOKS_CONFIG`, `XDG_CONFIG_HOME`, or `--hooks-config`) is agent
-/// configuration only. Records a loud stderr warning whenever an unfloored Layer 3/4 hooks file is
-/// loaded, while staying quiet when no `hooks.toml` file exists anywhere so ordinary commands do
-/// not spam stderr (use [`record_no_owner_floor_warning_if_unconfigured`] for `hgy init` and
-/// `LOCAL_POLICY_BLOCKED` errors).
-pub fn load_hooks_config_for_opts(opts: &GlobalOpts) -> Result<Option<HooksConfig>, CliError> {
-    load_hooks_config_for_opts_inner(opts, false)
-}
-
 /// Record the `"no owner hooks floor is installed"` notice when neither Layer 1
 /// (`/etc/hgy/hooks.toml`) nor Layer 2 (`<passwd_home>/.config/hgy/hooks.toml`) is installed,
 /// even if no `hooks.toml` exists anywhere. Used strictly on `hgy init` and `LOCAL_POLICY_BLOCKED`
@@ -90,10 +77,10 @@ pub(crate) async fn record_no_owner_floor_warning_if_unconfigured(opts: &GlobalO
     let _ = load_hooks_config_for_opts_inner_async(opts, true).await;
 }
 
-/// Variant of [`load_hooks_config_for_opts`] for read-only commands (accountless reads and
-/// `[post_decrypt]` inbox/DM/doc reads): runs all configured hooks identically and still records
-/// the loud no-owner-floor warning whenever a non-floor Layer 3/4 hooks file is active, while
-/// staying quiet on `stderr` when no `hooks.toml` file exists anywhere.
+/// Synchronous loader for the active layered `hooks.toml` configuration (cached once per command)
+/// used by blocking-worker callers: runs all configured hooks identically and still records the
+/// loud no-owner-floor warning whenever a non-floor Layer 3/4 hooks file is active, while staying
+/// quiet on `stderr` when no `hooks.toml` file exists anywhere.
 pub fn load_hooks_config_for_read_opts(opts: &GlobalOpts) -> Result<Option<HooksConfig>, CliError> {
     load_hooks_config_for_opts_inner(opts, false)
 }
@@ -150,9 +137,17 @@ fn load_hooks_config_for_opts_inner(
     ))
 }
 
-/// Async variant of [`load_hooks_config_for_opts_inner`] running uncached `hooks.toml` discovery,
-/// stat/permission validation, and parsing on a blocking worker while preserving cache hits and
-/// the single no-owner-floor warning on `opts`.
+/// Load the active layered `hooks.toml` configuration (cached once per command), running uncached
+/// `hooks.toml` discovery, stat/permission validation, and parsing on a blocking worker while
+/// preserving cache hits and the single no-owner-floor warning on `opts`.
+///
+/// The owner hooks floor is strictly Layer 1 (root-owned `/etc/hgy/hooks.toml`) and Layer 2
+/// (`<passwd_home>/.config/hgy/hooks.toml`). Any other file (`$HOME` fallback when `$HOME` differs
+/// from passwd home, `HGY_HOOKS_CONFIG`, `XDG_CONFIG_HOME`, or `--hooks-config`) is agent
+/// configuration only. Records a loud stderr warning whenever an unfloored Layer 3/4 hooks file is
+/// loaded, while staying quiet when no `hooks.toml` file exists anywhere so ordinary commands do
+/// not spam stderr (use [`record_no_owner_floor_warning_if_unconfigured`] for `hgy init` and
+/// `LOCAL_POLICY_BLOCKED` errors).
 pub(crate) async fn load_hooks_config_for_opts_inner_async(
     opts: &GlobalOpts,
     warn_when_unconfigured: bool,
@@ -1832,14 +1827,9 @@ pub fn eip3009_commitment_auth_key(
     eip3009_auth_key_with_origin_tag(&origin_tag, from, to, value_atomic, nonce)
 }
 
-/// Load optional `[post_decrypt]` hook configuration from the active `hooks.toml` (failing closed
-/// with exit `2` if an explicit or default `hooks.toml` is malformed or insecure).
-pub fn load_post_decrypt_config(
-    opts: &GlobalOpts,
-) -> Result<Option<PostDecryptHookConfig>, CliError> {
-    Ok(load_hooks_config_for_read_opts(opts)?.and_then(|c| c.post_decrypt))
-}
-
+/// Load optional `[post_decrypt]` hook configuration from the active `hooks.toml` off the Tokio
+/// worker thread (failing closed with exit `2` if an explicit or default `hooks.toml` is malformed
+/// or insecure).
 pub(crate) async fn load_post_decrypt_config_async(
     opts: &GlobalOpts,
 ) -> Result<Option<PostDecryptHookConfig>, CliError> {

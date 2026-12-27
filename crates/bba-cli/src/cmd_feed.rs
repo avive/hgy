@@ -84,10 +84,10 @@ pub(crate) fn push_feed_source_label(h: &mut HeaderLine<'_>, label: &str) {
 /// `hgy feed show` in text mode: one answer in one fence using the feed's name (never its
 /// internal bare-hex `id` or `sid`), every stored token validated, and cached private group
 /// names printed on their own fenced `Name:` lines.
-fn print_feed_details_plain(
+async fn print_feed_details_plain(
     opts: &GlobalOpts,
     feed: &NamedFeedV1,
-    mls_session: Option<&MlsSession>,
+    cached_group_names: Option<Vec<crate::group_name::GroupNameStatus>>,
 ) -> Result<(), CliError> {
     let mut out = TextOutputBuilder::new(opts.unsafe_raw);
     out.header()
@@ -105,6 +105,7 @@ fn print_feed_details_plain(
         out.push_label("(no sources)");
     }
     let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
+    let mut group_names = cached_group_names.map(Vec::into_iter);
     for src in &feed.sources {
         {
             let mut h = out.header();
@@ -121,11 +122,14 @@ fn print_feed_details_plain(
                 .finish();
         }
         if src.kind == FeedSourceKind::Group
-            && let Some(session) = mls_session
+            && let Some(iter) = group_names.as_mut()
         {
-            let status = crate::group_name::cached_status(session, &src.target_ref);
+            let status = iter
+                .next()
+                .unwrap_or(crate::group_name::GroupNameStatus::Unknown);
             name_gate
-                .screen(&src.target_ref, status)
+                .screen_async(&src.target_ref, status)
+                .await
                 .push_text(&mut out);
         }
     }
@@ -223,15 +227,44 @@ async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         });
         crate::print_json(&out)?;
     } else {
-        let mls_session = if feed.sources.iter().any(|s| s.kind == FeedSourceKind::Group) {
-            MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
+        let cached_group_names: Option<Vec<crate::group_name::GroupNameStatus>> = if feed
+            .sources
+            .iter()
+            .any(|s| s.kind == FeedSourceKind::Group)
+        {
+            let mut session = MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
                 .await
                 .ok()
-                .flatten()
+                .flatten();
+            let group_ids: Vec<String> = feed
+                .sources
+                .iter()
+                .filter(|s| s.kind == FeedSourceKind::Group)
+                .map(|s| s.target_ref.clone())
+                .collect();
+            let names = if let Some(ref mut s) = session {
+                let store = s.group_store.for_worker();
+                match s
+                    .run_locked_disk_op(group_ids, "read cached group names", move |ids, _lock| {
+                        Ok(ids
+                            .iter()
+                            .map(|id| crate::group_name::recorded_status(&store, id))
+                            .collect::<Vec<_>>())
+                    })
+                    .await
+                {
+                    Ok((Ok(names), _)) => Some(names),
+                    _ => Some(Vec::new()),
+                }
+            } else {
+                None
+            };
+            drop(session);
+            names
         } else {
             None
         };
-        print_feed_details_plain(opts, feed, mls_session.as_ref())?;
+        print_feed_details_plain(opts, feed, cached_group_names).await?;
     }
     Ok(())
 }

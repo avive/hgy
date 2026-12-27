@@ -555,18 +555,18 @@ async fn cmd_channel_list(
     .ok()
     .flatten();
     let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
-    let mut name_of = |group_id: &str| {
-        let status = match names.as_ref() {
-            Some(snap) => snap.group_name(group_id),
-            None => crate::group_name::GroupNameStatus::Unknown,
-        };
-        name_gate.screen(group_id, status)
-    };
     if opts.json_output {
         let mut groups = Vec::with_capacity(channels.len());
         for ch in &channels {
             let mut val = serde_json::to_value(ch).internal_err()?;
-            name_of(&ch.group_id).insert_json(&mut val, &ch.group_id, opts.unsafe_raw)?;
+            let status = match names.as_ref() {
+                Some(snap) => snap.group_name(&ch.group_id),
+                None => crate::group_name::GroupNameStatus::Unknown,
+            };
+            name_gate
+                .screen_async(&ch.group_id, status)
+                .await
+                .insert_json(&mut val, &ch.group_id, opts.unsafe_raw)?;
             groups.push(val);
         }
         let mut out = json!({ "groups": groups });
@@ -595,7 +595,14 @@ async fn cmd_channel_list(
             }
             h.lit("  created_at_ms=").u64(ch.created_at_ms).finish();
         }
-        name_of(&ch.group_id).push_text(&mut out);
+        let status = match names.as_ref() {
+            Some(snap) => snap.group_name(&ch.group_id),
+            None => crate::group_name::GroupNameStatus::Unknown,
+        };
+        name_gate
+            .screen_async(&ch.group_id, status)
+            .await
+            .push_text(&mut out);
     }
     if let Some(ref cur) = next_cursor {
         out.push_cursor("More groups available: hgy group list --after ", cur);

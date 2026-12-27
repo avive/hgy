@@ -2995,12 +2995,16 @@ pub(crate) async fn run_unread_scan(
         }
 
         if unread_count > 0 {
-            let name_raw = readonly_mls_snapshot.as_ref().and_then(|snap| {
-                match name_gate.screen(grp_id, snap.group_name(grp_id)) {
+            let name_raw = match readonly_mls_snapshot.as_ref() {
+                Some(snap) => match name_gate
+                    .screen_async(grp_id, snap.group_name(grp_id))
+                    .await
+                {
                     GroupNameStatus::Set(n) => Some(n),
                     _ => None,
-                }
-            });
+                },
+                None => None,
+            };
             let has_mention = mention_alert_group_ids.contains(grp_id);
             let first_unread_raw = first_unread_id.as_deref().and_then(event_id_raw);
             let has_prior_unread_marker = grp_marker

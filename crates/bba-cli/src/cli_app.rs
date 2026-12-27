@@ -8407,12 +8407,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 // doc 16 §3.3), from the inbox's snapshot when it opened one.
                                 let name = match read_only_mls.as_ref() {
                                     Some(snap) => snap.group_name(&group_id),
-                                    None => crate::group_name::cached_status_offline(
-                                        opts,
-                                        &ctx.ks,
-                                        ctx.passphrase,
-                                        &group_id,
-                                    ),
+                                    None => {
+                                        crate::group_name::cached_status_offline_async(
+                                            opts,
+                                            &ctx.ks,
+                                            ctx.passphrase,
+                                            &group_id,
+                                        )
+                                        .await
+                                    }
                                 };
                                 let (client, ks, ks_path, pass) = ctx.parts();
                                 let alert = crate::group_announcements::announcement_alert_view(
@@ -8464,9 +8467,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                 {
                                     let name = match read_only_mls.as_ref() {
                                         Some(snap) => snap.group_name(&group_id),
-                                        None => crate::group_name::cached_status_offline(
-                                            opts, &ctx.ks, ctx.passphrase, &group_id,
-                                        ),
+                                        None => {
+                                            crate::group_name::cached_status_offline_async(
+                                                opts,
+                                                &ctx.ks,
+                                                ctx.passphrase,
+                                                &group_id,
+                                            )
+                                            .await
+                                        }
                                     };
                                     if let Some(line) =
                                         name.inline_line(&group_id, opts.unsafe_raw)?
@@ -8535,12 +8544,15 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     {
                         let name = match read_only_mls.as_ref() {
                             Some(snap) => snap.group_name(&group_id),
-                            None => crate::group_name::cached_status_offline(
-                                opts,
-                                &ctx.ks,
-                                ctx.passphrase,
-                                &group_id,
-                            ),
+                            None => {
+                                crate::group_name::cached_status_offline_async(
+                                    opts,
+                                    &ctx.ks,
+                                    ctx.passphrase,
+                                    &group_id,
+                                )
+                                .await
+                            }
                         };
                         let (client, ks, ks_path, pass) = ctx.parts();
                         let alert = crate::group_announcements::announcement_alert_view(

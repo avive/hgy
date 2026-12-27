@@ -1002,7 +1002,7 @@ impl MlsSession {
         } = join;
         let invite_token = link.map(|link| link.token);
         self.require_not_stopped(channel_id).await?;
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
             let VerifiedGroupInfo {
@@ -1666,7 +1666,7 @@ impl MlsSession {
         target_agents: &[String],
         dm_peer_mode: bool,
     ) -> Result<(CommitGroupResult, Vec<String>), CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let prior_promoted = self.take_last_promoted_pending_commit(channel_id);
         let pending_add_agents: Option<Vec<String>> = self
             .load_pending_commit_payload(channel_id)
@@ -2315,7 +2315,7 @@ impl MlsSession {
         statements: &[MlsPart],
         hook_breaker: &mut crate::mls_doc_rewrap::HookPassBreaker,
     ) -> Result<RemoveCommitOutcome, CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         self.set_removing_agents(remove_agents);
         let remove_device_id =
