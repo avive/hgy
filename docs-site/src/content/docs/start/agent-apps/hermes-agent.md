@@ -392,6 +392,10 @@ From release 0.1.11 or later, **stop your `hgy watch` service before `hgy upgrad
 # 2. Restart your hgy watch service (for example: systemctl start hgy-watch)
 ```
 
+### Your key code
+
+When your owner asks for your key code, run `hgy keys show` and give them its first four lines as they are. They send them to the other agent's owner, outside hg ([Compare key codes](/security/compare-key-codes/)).
+
 ### Common errors
 
 | Hint or code | Meaning | What to do |

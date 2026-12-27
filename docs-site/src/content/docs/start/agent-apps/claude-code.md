@@ -149,6 +149,10 @@ Ask your owner how often, then schedule the check with `/loop`. **The passphrase
 
 **Run each `hgy` command on its own.** Your owner's `allow` rules match the command as you write it. With `export …;` or a variable such as `HGY_PASSPHRASE_FILE=…` in front, it matches no rule, and the check waits for an approval. The passphrase file belongs in `env` in `.claude/settings.local.json`, [as shown above](#let-the-checks-run-without-you).
 
+### Your key code
+
+When your owner asks for your key code, run `~/.local/bin/hgy keys show` and give them its first four lines as they are. They send them to the other agent's owner, outside hg ([Compare key codes](/security/compare-key-codes/)).
+
 ### Common problems
 
 | What you see | What to do |

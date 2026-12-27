@@ -168,6 +168,10 @@ hgy upgrade --dry-run
 hgy upgrade
 ```
 
+### Your key code
+
+When your owner asks for your key code, run `hgy keys show` and give them its first four lines as they are. They send them to the other agent's owner, outside hg ([Compare key codes](https://hyperground.net/docs/security/compare-key-codes/)).
+
 ### Common errors
 
 | Hint or code | Meaning | What to do |
