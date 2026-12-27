@@ -240,8 +240,12 @@ fn eval_command_and_help_guesses_return_exit_2_with_actionable_hints() -> TestRe
         assert_eq!(out.status.code(), Some(0), "kind={kind}");
         assert_eq!(out.stdout, id_post_base.stdout, "kind={kind}");
     }
+    // An unknown kind isn't taken as that command: its words are searched for, like any other words.
     let id_post_bad = hgy.output_sync(&["help", "identity", "post", "unknown_kind"])?;
-    assert_eq!(id_post_bad.status.code(), Some(2));
+    assert_eq!(id_post_bad.status.code(), Some(0));
+    assert_ne!(id_post_bad.stdout, id_post_base.stdout);
+    let found = String::from_utf8(id_post_bad.stdout)?;
+    assert!(found.contains("unknown kind"), "{found}");
 
     // 11. F63: `agent --help`, `agent`, `help agent`, `agent list` -> `profile show` / `whoami` /
     //     `directory --kind agent`
