@@ -84,6 +84,12 @@ const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("help"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "`hgy help <words>` lists the five commands that match best when the words name no command, and exits `0`. Before, it refused such words with `INVALID_INPUT` and exit `2`, as it still does for words that match nothing or are longer than 256 bytes together. With `--json` the answer is an object with `matches` (`name`, `usage`, `summary`) and `total_matches`, and a command name still gives an array.",
+    },
+    Change {
         item: Item::Route("groups.get_group_membership"),
         version: "0.1.22",
         release: "0.1.22",

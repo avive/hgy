@@ -141,9 +141,10 @@ async fn json_mode_emits_json_lines_for_warnings_info_and_errors_while_plain_mod
     assert_eq!(unknown_subcmd_lines.len(), 1);
     assert_eq!(unknown_subcmd_lines[0]["level"], "error");
     assert_eq!(unknown_subcmd_lines[0]["code"], "INVALID_INPUT");
-    assert_eq!(
-        unknown_subcmd_lines[0]["hint"],
-        "run `hgy help --all` to list available commands"
+    assert!(
+        unknown_subcmd_lines[0]["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("`hgy help <words>`"))
     );
     assert!(
         unknown_subcmd_lines[0]["doc_url"]
@@ -176,10 +177,7 @@ async fn json_mode_emits_json_lines_for_warnings_info_and_errors_while_plain_mod
     assert_eq!(plain_err.status.code(), Some(2));
     let plain_err_val: Value = serde_json::from_slice(&plain_err.stderr)?;
     assert!(plain_err_val.get("level").is_none());
-    assert_eq!(
-        plain_err_val["hint"],
-        "run `hgy help --all` to list available commands"
-    );
+    assert_eq!(plain_err_val["hint"], unknown_subcmd_lines[0]["hint"]);
     assert_eq!(plain_err_val["code"], "INVALID_INPUT");
 
     // 3. Warnings + info notices under `--json` vs plain-text without `--json` (`hgy inbox`).

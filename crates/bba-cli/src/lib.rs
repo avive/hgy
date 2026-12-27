@@ -108,6 +108,7 @@ mod group_statement_signing;
 pub mod group_statements;
 pub mod group_upkeep;
 mod help;
+mod help_search;
 pub mod hooks_config;
 pub mod hooks_path_guard;
 mod hooks_runtime;

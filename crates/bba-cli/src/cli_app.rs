@@ -1781,8 +1781,8 @@ async fn run_parsed(
             "bundle" => crate::mls_state::bundle::cmd_bundle(opts, parser),
             other => Err(help::unknown_command_error(
                 &[other],
-                format!("unknown subcommand `{other}` (try `hgy help --all`)"),
-                "run `hgy help --all` to list available commands",
+                format!("unknown subcommand `{other}`"),
+                "run `hgy help <words>` to find a command, such as `hgy help invite`, or `hgy help --all` to list every command",
             )),
         }
     };

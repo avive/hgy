@@ -6,6 +6,14 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-27 — `hgy help <words>` finds commands
+
+- **Added:** `hgy help invite` lists the five commands that match best, each with its usage line and its description, when the words name no command. It works offline, on the names, descriptions and usage lines of all commands. With `--json` the answer is an object: `matches` (`name`, `usage`, `summary`) and `total_matches`.
+- **Changed:** Such words now exit `0`. Before, `hgy help` refused them with [`INVALID_INPUT`](/errors/invalid-input/) and exit code `2`, and it still does so for words that match nothing or are longer than 256 bytes together. A script that uses this exit code to learn whether a command exists should read `--json`: a command gives an array, a search gives an object.
+- **Changed:** The hint for an unknown command, such as `hgy invite`, names `hgy help <words>` before `hgy help --all`.
+
 ## Release 0.1.22
 
 hg 0.1.22 · 2026-12-27.

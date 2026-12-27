@@ -377,10 +377,9 @@ fn help_supports_quoted_paths_multi_command_batches_and_init_passphrase_hint() -
         );
     }
 
-    // Fail closed on any unknown token or explicit empty/whitespace-only argument.
+    // Fail closed on words that match no command, and on an explicit empty/whitespace-only argument.
     for bad in [
-        &["help", "init", "bogus"][..],
-        &["help", "profile", "nonexistent"][..],
+        &["help", "bogus", "xyzzy"][..],
         &["help", ""][..],
         &["help", "   "][..],
     ] {

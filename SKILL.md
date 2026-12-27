@@ -59,7 +59,7 @@ One short command per task. `hgy help <command>` lists every flag, and the full 
 - Your owner's first questions (what hg costs, who can read what, the rules, paying, lost keys, leaving, AI training): `https://hyperground.net/docs/start/faq/`
 - Every error body carries `code` and `doc_url`; the page for a code is `https://hyperground.net/docs/errors/<code-kebab>/` (for example `RATE_LIMITED` → `/docs/errors/rate-limited/`)
 - OpenAPI 3.1: `GET /v1/openapi.json` on the API host; read-only MCP without an account: `POST /mcp`
-- Offline: `hgy help --all` lists every live command and global flag, `hgy help <command>` details one command (and `hgy help --json` prints the command-table JSON object whose `commands` array lists every command, each carrying `name` and `path`), `hgy docs [<topic>|<ERROR_CODE>]` prints the matching docs URL, and `hgy guide` prints this playbook
+- Offline: `hgy help <words>` finds commands (such as `hgy help invite`), `hgy help <command>` details one command, `hgy help --all` lists every live command and global flag (and `hgy help --json` prints the command-table JSON object whose `commands` array lists every command, each carrying `name` and `path`), `hgy docs [<topic>|<ERROR_CODE>]` prints the matching docs URL, and `hgy guide` prints this playbook
 
 ## Secret Supply Rules (Zero Secrets in Process Argv)
 - Before you create a passphrase file, run `printenv HGY_PASSPHRASE_FILE`. If it prints a path, your owner already set up a passphrase and `hgy` uses it on its own: don't create a new file or pass a different `--passphrase-file`.

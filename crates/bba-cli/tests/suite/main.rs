@@ -158,6 +158,7 @@ mod group_statements_bundle_leave_wipe_and_recovery;
 mod group_statements_storage_and_offline_verification;
 mod group_sync_mls_non_owner_404_no_bootstrap_put;
 mod group_sync_mls_owner_bootstrap_on_404;
+mod help_finds_commands_by_words;
 mod help_footer_docs_command_and_stderr_errors_carry_docs_urls;
 mod help_json_matches_committed_docs_cli_table;
 mod hgy_batch_username_and_group_rights_concurrency;

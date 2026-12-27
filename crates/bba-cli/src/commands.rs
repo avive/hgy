@@ -413,13 +413,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     cmd(
         &["help"],
-        "Show help for all commands or one command.",
+        "Show help for all commands or one command, or find a command by words.",
         AccountNeed::None,
         &[ArgSpec {
             name: "<command>",
             required: false,
             example: "post",
-            description: "Command path to describe, e.g. `market post`.",
+            description: "Command path to describe, e.g. `market post`, or words to find a command by, e.g. `invite`.",
         }],
         &[
             with_default(
@@ -428,7 +428,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("text|md|json"),
                     false,
                     Some("json"),
-                    "Output format (`json` emits a top-level JSON object with `--all` or no command, or a JSON array of command objects when command names are given; each command object carries `name` and `path`).",
+                    "Output format (`json` emits a top-level JSON object with `--all` or no command, or a JSON array of command objects when command names are given; each command object carries `name` and `path`. Words that name no command give an object with `matches` and `total_matches`).",
                 ),
                 "text",
             ),

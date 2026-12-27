@@ -3,6 +3,7 @@
 
 use crate::CmdArgRef::*;
 use crate::commands::{self, AccountNeed, ArgSpec, CommandSpec, FlagSpec};
+use crate::help_search::find_commands;
 use crate::{CliError, GlobalOpts, bad_input, next_str};
 use bba_proto::ErrorCode;
 use serde::Serialize;
@@ -90,7 +91,7 @@ fn flag_usage(f: &FlagSpec) -> String {
     }
 }
 
-fn synopsis(c: &CommandSpec) -> String {
+pub(crate) fn synopsis(c: &CommandSpec) -> String {
     if c.path == ["dm", "send"] {
         let mut parts = vec![
             "hgy dm send".to_string(),
@@ -245,6 +246,7 @@ fn render_text_overview() -> String {
          \x20 guide       Print the full Hyperground agent playbook (SKILL.md)\n\n\
          Common global flags: --json, --server <url>, --keystore <path>, --passphrase-file <path>\n\n\
          More help:\n\
+         \x20 hgy help <words>                Find commands, such as `hgy help invite`\n\
          \x20 hgy help --all                  List every command and global flag\n\
          \x20 hgy help <command>              Show usage, arguments, and flags for one command\n\
          \x20 hgy help --all --format json    Full machine-readable JSON object (`{ cli_version, global_flags, refused_flags, environment, exit_codes, commands: [...] }`, each entry carrying `name` and `path`; not a bare array)\n",
@@ -825,7 +827,7 @@ fn resolve_command_help_output(raw_args: &[std::ffi::OsString]) -> Option<String
     None
 }
 
-/// `hgy help [<command> [<subcommand>]] [--format text|md|json] [--all]`.
+/// `hgy help [<command> [<subcommand>] | <words>] [--format text|md|json] [--all]`.
 pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut words: Vec<String> = Vec::new();
     let mut format = Format::Text;
@@ -870,22 +872,15 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let selected: Vec<&'static CommandSpec> = if path.is_empty() {
         Vec::new()
     } else {
-        select_commands(&path)
-            .or_else(|| {
-                (!is_guessed_account_whoami)
-                    .then_some(())
-                    .and_then(|()| select_multiple_commands(&path))
-            })
-            .ok_or_else(|| {
-                unknown_command_error(
-                    &path,
-                    format!(
-                        "unknown command `{}` (run `hgy help --all`)",
-                        path.join(" ")
-                    ),
-                    "run `hgy help --all` to list available commands",
-                )
-            })?
+        let named = select_commands(&path).or_else(|| {
+            (!is_guessed_account_whoami)
+                .then_some(())
+                .and_then(|()| select_multiple_commands(&path))
+        });
+        match named {
+            Some(selected) => selected,
+            None => return print_found_commands(&path, format),
+        }
     };
 
     let out = match (format, all || selected.is_empty()) {
@@ -913,6 +908,33 @@ pub(crate) fn cmd_help(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             }
         }
         (Format::Text, false) => render_text_selected(&path, &selected),
+    };
+    println!("{}", out.trim_end());
+    Ok(())
+}
+
+/// The answer for words that name no command. A guess with a hint of its own in
+/// [`unknown_command_hint`] keeps that hint: it says more than a search.
+fn print_found_commands(path: &[&str], format: Format) -> Result<(), CliError> {
+    let found = match unknown_command_hint(path) {
+        Some(_) => None,
+        None => find_commands(path)?,
+    };
+    let Some(found) = found else {
+        return Err(unknown_command_error(
+            path,
+            format!(
+                "unknown command `{}` (run `hgy help --all`)",
+                path.join(" ")
+            ),
+            "run `hgy help --all` to list available commands",
+        ));
+    };
+    let out = match format {
+        Format::Json => {
+            serde_json::to_string_pretty(&found).map_err(|e| bad_input(e.to_string()))?
+        }
+        Format::Text | Format::Markdown => found.to_text(),
     };
     println!("{}", out.trim_end());
     Ok(())

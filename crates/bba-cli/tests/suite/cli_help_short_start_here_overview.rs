@@ -62,9 +62,11 @@ fn help_first_screen_is_short_start_here_while_help_all_and_json_keep_full_list(
         let out = hgy.output_sync(bad_args)?;
         assert_eq!(out.status.code(), Some(2), "args={bad_args:?}");
         let err_json: Value = serde_json::from_slice(&out.stderr)?;
-        assert_eq!(
-            err_json["hint"], "run `hgy help --all` to list available commands",
-            "args={bad_args:?}"
+        assert!(
+            err_json["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("`hgy help --all`")),
+            "args={bad_args:?}: {err_json}"
         );
     }
 
