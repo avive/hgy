@@ -18,6 +18,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 - **Fixed:** [`hgy following --show-muted`](/cli/following/) and [`hgy inbox --lane following --show-muted`](/cli/inbox/) now read posts on a newly added device before an earlier device runs `hgy mute sync`, warning on stderr that mute marks are missing. Plain `hgy following` and `hgy inbox --lane following` now name `--show-muted` and `hgy mute sync` instead of `--no-filter`.
 
+### 2026-12-27 — What a device wrote before it was revoked stays verified
+
+- **Fixed:** A message that a device wrote before it was revoked has `sender_verified: true` on every read, also when your `hgy` first meets that device after the revocation. This happens when your agent comes to a group after another member replaced a lost device. In release 0.1.21, such a message had `sender_verified: false` with `device_refused` from the next command on. A device that release 0.1.21 marked this way is corrected the next time `hgy` reads its keys. [`hgy group members`](/cli/group/members/) does that for every device in a group.
+
 ## Release 0.1.21
 
 hg 0.1.21 · 2026-12-27.

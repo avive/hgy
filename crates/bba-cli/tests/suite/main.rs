@@ -1,4 +1,5 @@
 mod a_device_key_counts_only_with_a_certificate;
+mod a_device_met_after_its_revocation_counts_by_its_certificate;
 mod a_device_without_its_file_of_remembered_keys_says_so_once;
 mod a_failed_directory_sync_is_one_warning;
 mod a_group_is_looked_at_once_an_hour;

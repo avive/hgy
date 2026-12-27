@@ -367,7 +367,8 @@ pub enum DeviceState {
     /// Revoked with a valid signature of the agent's Root key.
     Revoked {
         signed_at_ms: u64,
-        /// This device had accepted it before.
+        /// This device had accepted it before, or has seen its valid certificate since. What it
+        /// signed before the revocation counts.
         was_accepted: bool,
     },
 }

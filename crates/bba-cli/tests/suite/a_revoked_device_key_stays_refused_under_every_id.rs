@@ -10,6 +10,7 @@
 use crate::common::shown_keys::{DAY_MS, Memory, TestAgent, TestDevice};
 use bba_cli::key_check::judge::AcceptedAs::Certified;
 use bba_cli::key_check::judge::LeafVerdict::{self, Accepted, Refused};
+use bba_cli::key_check::judge::ShownDevice;
 use bba_cli::mls_state::LeftOutReason::{KeyOfDevice, Revoked};
 
 const AT: u64 = 20_005 * DAY_MS;
@@ -75,12 +76,17 @@ fn a_true_revocation_shown_with_another_devices_key_leaves_that_device_alone() {
 
     // Device 11 was revoked before this device met the agent. The key beside it is the phone's.
     let list = bob.full_list(vec![
-        phone.revoked(11, AT, Some(bob.revoke(11, AT))),
+        ShownDevice {
+            certificate: Some(bob.certify(&phone)),
+            ..phone.revoked(11, AT, Some(bob.revoke(11, AT)))
+        },
         phone.active(10),
     ]);
     assert_eq!(memory.verdict(&list, 11), Refused(KeyOfDevice(10)));
     assert_eq!(memory.verdict(&list, 10), Accepted(Certified));
-    assert_eq!(memory.file.agents[&2].devices[&11].signing_sha384, None);
+    let remembered = &memory.file.agents[&2].devices[&11];
+    assert_eq!(remembered.signing_sha384, None);
+    assert_eq!(remembered.hpke_sha384, None);
 }
 
 #[test]

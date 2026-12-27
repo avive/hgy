@@ -334,16 +334,39 @@ impl Look<'_> {
         let signing = KeyHash::of(&device.signing_pubkey);
         self.revoked_here.push(signing);
         let entry = self.agent.devices.get(&device.device_id);
-        let was_accepted = match entry.map(|entry| entry.state) {
-            Some(DeviceState::Certified) => true,
-            Some(DeviceState::Revoked { was_accepted, .. }) => was_accepted,
-            Some(DeviceState::Refused { .. }) | None => false,
-        };
-        let signed_at_ms = match entry.map(|entry| entry.state) {
+        let own_key = entry.and_then(|entry| entry.signing_sha384);
+        let state = entry.map(|entry| entry.state);
+        let was_accepted = matches!(
+            state,
+            Some(
+                DeviceState::Certified
+                    | DeviceState::Revoked {
+                        was_accepted: true,
+                        ..
+                    }
+            )
+        );
+        let signed_at_ms = match state {
             Some(DeviceState::Revoked { signed_at_ms, .. }) => Some(signed_at_ms),
             _ => self.signed_revocation(device),
         };
-        let holder = self.other_device_with(device.device_id, signing);
+        let other_key = match self.other_device_with(device.device_id, signing) {
+            Some((holder, _)) => Some(LeftOutReason::KeyOfDevice(holder)),
+            None => own_key
+                .is_some_and(|own_key| own_key != signing)
+                .then_some(LeftOutReason::OtherKey),
+        };
+        // A certificate stays valid after the revocation. So it also counts for a device that this
+        // one meets only now, or that it had refused before.
+        let certified = if was_accepted || other_key.is_some() {
+            None
+        } else {
+            match self.certificate(device) {
+                Certificate::Valid(hpke) => Some(hpke),
+                Certificate::Invalid | Certificate::None => None,
+            }
+        };
+        let was_accepted = was_accepted || certified.is_some();
         if let Some(signed_at_ms) = signed_at_ms {
             let state = DeviceState::Revoked {
                 signed_at_ms,
@@ -358,27 +381,19 @@ impl Look<'_> {
                     hpke_sha384: None,
                     state,
                 });
-            if entry.signing_sha384.is_none() && holder.is_none() {
+            if other_key.is_none() {
                 entry.signing_sha384 = Some(signing);
             }
+            entry.hpke_sha384 = entry.hpke_sha384.or(certified);
             entry.state = state;
         }
-        let own_key = self
-            .agent
-            .devices
-            .get(&device.device_id)
-            .and_then(|entry| entry.signing_sha384);
-        if let Some((holder, _)) = holder {
-            return LeafVerdict::Refused(LeftOutReason::KeyOfDevice(holder));
-        }
-        if own_key.is_some_and(|own_key| own_key != signing) {
-            return LeafVerdict::Refused(LeftOutReason::OtherKey);
+        if let Some(reason) = other_key {
+            return LeafVerdict::Refused(reason);
         }
         LeafVerdict::Revoked {
             at_ms: signed_at_ms.unwrap_or(revoked_at_ms),
             signed: signed_at_ms.is_some(),
-            counts_before: was_accepted
-                || matches!(self.certificate(device), Certificate::Valid(_)),
+            counts_before: was_accepted,
         }
     }
 
