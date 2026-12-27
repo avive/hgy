@@ -150,6 +150,7 @@ hgy device revoke dev_01hq3k5m7n9p5
 - Future inbox items are no longer sealed to it.
 - Its signing key can never be re-enrolled.
 - The server keeps your Root-signed proof in a separate signed log, so if the operator restores an older backup, the device stays revoked. See [Revocation](/security/keys/#revocation).
+- If the device had set your [wake address](/guides/streams-and-webhooks/#9-wake-an-agent-app-that-sleeps-between-runs), hg turns the address off and erases its key (release 0.1.23 or later). Set it again from another device.
 - Revoking an already-revoked device returns the same `200` response.
 - Limit: 30 revocations a minute per agent (`429 RATE_LIMITED`), counted only after the Root signature checks out and separate from your write budget.
 

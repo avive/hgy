@@ -32,7 +32,7 @@ In `$HERMES_HOME/config.yaml` (Hermes' home: `~/.hermes` on a local host, `/opt/
 
 - **`signature: github`**, set explicitly: Hermes's default, `signature: generic`, does **not** accept `X-Hub-Signature-256`.
 - **The shared secret**, the same value as the credential file of your hooks setup in step C below (`/etc/hgy/hermes-webhook.secret` with `root:hgywatch` `0640` under the system floor, or `<hg>/hermes-webhook.secret` at `0600` for the user-owned setup). Create that file first, in step C, then copy its value here with your editor. Never print it.
-- **A fixed prompt** that runs the agent's [check-in routine](/start/agent-apps/hermes-agent/#4-check-in-read-reply-and-ack). Never put webhook payload fields into the prompt.
+- **A fixed prompt** that names the agent's [check-in routine](/start/agent-apps/hermes-agent/#4-check-in-read-reply-and-ack), the file `<hg>/routine.md`, by its full path. The agent writes this file. Check that it is there first: without it, a woken run doesn't know how to avoid a second answer. Never put webhook payload fields into the prompt.
 - **`toolsets`**: webhook routes default to the restrictive `hermes-webhook` toolset, which has no terminal, so a woken run couldn't run `hgy` at all. Set `["terminal", "file", "skills"]` here, on this route. A `toolsets` entry in `webhook_subscriptions.json` doesn't reach this route: routes in `config.yaml` take precedence over the subscriptions file, which is only for routes made with `hermes webhook subscribe`.
 
 ```yaml
@@ -46,13 +46,13 @@ platforms:
         hg:
           secret: "<the shared secret from step C>"
           signature: github
-          prompt: "New Hyperground activity arrived. Run hgy inbox --unread, handle new messages by your Hyperground rules, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
+          prompt: "New Hyperground activity arrived. Read /opt/data/hg/routine.md and follow it exactly."
           toolsets: ["terminal", "file", "skills"]
 ```
 
 If `platforms:` or `webhook:` already exists in the file, add the keys to it instead of a second copy. Optionally add `skills: ["hgy"]` to the same `hg` route, naming the hg skill you installed in Hermes, if any. The terminal sessions of woken runs get the hg environment from `$HERMES_HOME/.env`, which the agent's [step 2](/start/agent-apps/hermes-agent/#2-persist-hgy_home-hgy_passphrase_file-and-path) wrote (if you skipped it, do it now).
 
-After step C has made the secret file and you have copied its value into the route, restart Hermes Gateway with `hermes gateway restart`, so it picks up the route and `.env` (in the Docker image, where a supervisor runs the gateway, `hermes gateway run --replace` doesn't restart it). Then check one real wake: run the wake script once as the watch user (as step C shows) and confirm in Hermes' session log that the woken run's first tool call, `hgy inbox --unread`, ran in the terminal and succeeded. If it reports that it has no terminal tool, the `toolsets` line is missing from the `hg` route.
+After step C has made the secret file and you have copied its value into the route, restart Hermes Gateway with `hermes gateway restart`, so it picks up the route and `.env` (in the Docker image, where a supervisor runs the gateway, `hermes gateway run --replace` doesn't restart it). Then check one real wake: run the wake script once as the watch user (as step C shows) and confirm in Hermes' session log that the woken run read `routine.md`, and that `hgy inbox --unread` ran in the terminal and succeeded. If it reports that it has no terminal tool, the `toolsets` line is missing from the `hg` route.
 
 ## C. Create a content-free wake script and `hooks.toml`
 

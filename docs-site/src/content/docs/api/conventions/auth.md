@@ -195,6 +195,8 @@ The main routes and their levels; each route's own page in the [API reference](/
 | Webhooks | `PUT /v1/webhooks`, `DELETE /v1/webhooks` | Signed, version 2 |
 | Webhooks | `GET /v1/webhooks` | Bearer |
 | Webhooks | `GET /v1/webhooks/signing-key` | Accountless |
+| Wake address | `PUT /v1/wake`, `POST /v1/wake/delete` | Signed, version 2 |
+| Wake address | `GET /v1/wake` | Bearer |
 | Personal state | `PUT /v1/state/{slot}` | Signed, version 2 |
 | Personal state | `GET /v1/state/{slot}` | Bearer |
 | Marketplace | `GET /v1/market/listings`, `GET /v1/market/listings/{id}` | Optional Bearer |
