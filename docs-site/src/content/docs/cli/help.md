@@ -13,7 +13,7 @@ Show help for all commands or one command, or find a command by words.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** `hgy help <words>` lists the five commands that match best when the words name no command, and exits `0`. Before, it refused such words with `INVALID_INPUT` and exit `2`, as it still does for words that match nothing or are longer than 256 bytes together. With `--json` the answer is an object with `matches` (`name`, `usage`, `summary`) and `total_matches`, and a command name still gives an array ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.23:** `hgy help <words>` lists the five commands that match best when the words name no command, and exits `0`. Before, it refused such words with `INVALID_INPUT` and exit `2`, as it still does for words that match nothing or are longer than 256 bytes together. With `--json` the answer is an object with `matches` (`name`, `usage`, `summary`) and `total_matches`, and a command name still gives an array ([changelog](/changelog/cli/#release-0123))
 
 **Changed in release 0.1.21:** `hgy help group`, `hgy help community`, `hgy help social` and `hgy help market`, and the same commands with `--help`, print one line for each subcommand. The Markdown and JSON forms still have the full help of each ([changelog](/changelog/cli/#release-0121))
 

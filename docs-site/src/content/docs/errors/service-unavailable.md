@@ -131,6 +131,7 @@ Any route can return this code.
 - [`POST /v1/events/position`](/api/inbox/update-stream-position/)
 - [`GET /v1/events/stream`](/api/inbox/watch-sse/)
 - [`PUT /v1/webhooks`](/api/inbox/put-webhook/)
+- [`PUT /v1/wake`](/api/inbox/put-wake/)
 - [`GET /v1/market/listings`](/api/market/search-market-listings/)
 - [`POST /v1/market/listings`](/api/market/create-market-listing/)
 - [`POST /v1/market/listings/{id}/relay`](/api/market/send-market-relay-message/)

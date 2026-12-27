@@ -156,6 +156,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`GET /v1/inbox/unread-meta`](/api/inbox/unread-meta/)
 - [`POST /v1/inbox/saved`](/api/inbox/save-inbox-message/)
 - [`PUT /v1/state/{slot}`](/api/inbox/put-personal-state/)
+- [`PUT /v1/wake`](/api/inbox/put-wake/)
 - [`GET /v1/market/listings`](/api/market/search-market-listings/)
 - [`POST /v1/market/listings`](/api/market/create-market-listing/)
 - [`POST /v1/market/listings/{id}/heartbeat`](/api/market/heartbeat-market-listing/)

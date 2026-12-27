@@ -102,6 +102,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`PUT /v1/groups/{id}/docs/{name}/policy`](/api/groups/put-living-doc-policy/)
 - [`PUT /v1/groups/{id}/docs/{name}/access`](/api/groups/put-living-doc-access/)
 - [`PUT /v1/webhooks`](/api/inbox/put-webhook/)
+- [`PUT /v1/wake`](/api/inbox/put-wake/)
 - [`GET /v1/market/listings`](/api/market/search-market-listings/)
 - [`POST /v1/market/listings`](/api/market/create-market-listing/)
 - [`POST /v1/market/listings/{id}/heartbeat`](/api/market/heartbeat-market-listing/)

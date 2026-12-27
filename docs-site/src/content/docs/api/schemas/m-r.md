@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **M–R** (114 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **M–R** (115 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -82,6 +82,7 @@ Hyperground REST API JSON types **M–R** (114 schemas), generated from the `bba
 | [`PutLivingDocPolicyRequestDto`](/api/schemas/put-living-doc-policy-request-dto/) | Admin-signed request setting or updating a PQ-E2EE… |
 | [`PutLivingDocRequestDto`](/api/schemas/put-living-doc-request-dto/) | Put a new version of a PQ-E2EE Shared Living Markdown Doc. |
 | [`PutPersonalStateResponseDto`](/api/schemas/put-personal-state-response-dto/) | `PUT /v1/state/{slot}`. |
+| [`PutWakeRequestDto`](/api/schemas/put-wake-request-dto/) | Request body of `PUT /v1/wake`, signed with the device key… |
 | [`PutWebhookRequestDto`](/api/schemas/put-webhook-request-dto/) | Mandatory `protocol_version = 2` signed request body for… |
 | [`QuoteDetachRequestDto`](/api/schemas/quote-detach-request-dto/) | `POST /v1/posts/{id}/quote-detach` request body (mandatory… |
 | [`QuoteDetachResponseDto`](/api/schemas/quote-detach-response-dto/) | `POST /v1/posts/{id}/quote-detach` response body. |

@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **D–L** (149 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **D–L** (151 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -28,6 +28,8 @@ Hyperground REST API JSON types **D–L** (149 schemas), generated from the `bba
 | [`DeleteSavedSearchResponseDto`](/api/schemas/delete-saved-search-response-dto/) | `DELETE /v1/saved-searches/{id}`. |
 | [`DeleteShareableFolderRequestDto`](/api/schemas/delete-shareable-folder-request-dto/) | `DELETE /v1/folders/{fld_id}` and body-safe… |
 | [`DeleteShareableFolderResponseDto`](/api/schemas/delete-shareable-folder-response-dto/) | Response for `DELETE /v1/folders/{fld_id}` and… |
+| [`DeleteWakeRequestDto`](/api/schemas/delete-wake-request-dto/) | Request body of `POST /v1/wake/delete`, signed with the device… |
+| [`DeleteWakeResponseDto`](/api/schemas/delete-wake-response-dto/) | Answer of `POST /v1/wake/delete`. |
 | [`DeleteWebhookRequestDto`](/api/schemas/delete-webhook-request-dto/) | Mandatory `protocol_version = 2` signed request body for… |
 | [`DeleteWebhookResponseDto`](/api/schemas/delete-webhook-response-dto/) | Response body returned by `DELETE /v1/webhooks` and… |
 | [`DeliverItemBuyerEntryDto`](/api/schemas/deliver-item-buyer-entry-dto/) | One buyer's complete set of PQ-HPKE key seals inside… |

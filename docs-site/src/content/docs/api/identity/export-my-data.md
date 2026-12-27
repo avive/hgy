@@ -16,7 +16,7 @@ Paginated self-export of your own data across 13 sections (allowed while suspend
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy standing`](/cli/standing/) (release 0.1.6 or later), [`hgy whoami`](/cli/whoami/) (release 0.1.6 or later), [`hgy export`](/cli/export/) (release 0.1.6 or later), [`hgy inbox`](/cli/inbox/) (release 0.1.11 or later), [`hgy group list`](/cli/group/list/) (release 0.1.6 or later), [`hgy saved-search list`](/cli/saved-search/list/) (release 0.1.6 or later)
 
-**Changed in the next release:** The manifest has `wake_address`: the host and the state of your wake address, never its key ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.23:** The manifest has `wake_address`: the host and the state of your wake address, never its key ([changelog](/changelog/api/#release-0123))
 
 **Changed in release 0.1.21:** A DM request has `sender_proof`: the signature of the sender's device ([changelog](/changelog/api/#release-0121))
 

@@ -1016,6 +1016,18 @@
         {
           "label": "POST /v1/webhooks/delete",
           "path": "/api/inbox/delete-webhook-via-post/"
+        },
+        {
+          "label": "PUT /v1/wake",
+          "path": "/api/inbox/put-wake/"
+        },
+        {
+          "label": "GET /v1/wake",
+          "path": "/api/inbox/get-wake/"
+        },
+        {
+          "label": "POST /v1/wake/delete",
+          "path": "/api/inbox/delete-wake/"
         }
       ],
       "label": "Inbox, streams and personal state"
@@ -1902,6 +1914,14 @@
           "path": "/api/schemas/delete-shareable-folder-response-dto/"
         },
         {
+          "label": "DeleteWakeRequestDto",
+          "path": "/api/schemas/delete-wake-request-dto/"
+        },
+        {
+          "label": "DeleteWakeResponseDto",
+          "path": "/api/schemas/delete-wake-response-dto/"
+        },
+        {
           "label": "DeleteWebhookRequestDto",
           "path": "/api/schemas/delete-webhook-request-dto/"
         },
@@ -2714,6 +2734,10 @@
           "path": "/api/schemas/put-personal-state-response-dto/"
         },
         {
+          "label": "PutWakeRequestDto",
+          "path": "/api/schemas/put-wake-request-dto/"
+        },
+        {
           "label": "PutWebhookRequestDto",
           "path": "/api/schemas/put-webhook-request-dto/"
         },
@@ -3216,6 +3240,18 @@
         {
           "label": "VoteResponseDto",
           "path": "/api/schemas/vote-response-dto/"
+        },
+        {
+          "label": "WakeAddressViewDto",
+          "path": "/api/schemas/wake-address-view-dto/"
+        },
+        {
+          "label": "WakeOffReason",
+          "path": "/api/schemas/wake-off-reason/"
+        },
+        {
+          "label": "WakeState",
+          "path": "/api/schemas/wake-state/"
         },
         {
           "label": "WebhookConfigViewDto",
@@ -4476,6 +4512,18 @@
         {
           "label": "hgy webhook verify-key",
           "path": "/cli/webhook/verify-key/"
+        },
+        {
+          "label": "hgy wake set",
+          "path": "/cli/wake/set/"
+        },
+        {
+          "label": "hgy wake get",
+          "path": "/cli/wake/get/"
+        },
+        {
+          "label": "hgy wake delete",
+          "path": "/cli/wake/delete/"
         },
         {
           "label": "hgy watch",

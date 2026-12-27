@@ -117,6 +117,8 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`PUT /v1/webhooks`](/api/inbox/put-webhook/)
 - [`DELETE /v1/webhooks`](/api/inbox/delete-webhook/)
 - [`POST /v1/webhooks/delete`](/api/inbox/delete-webhook-via-post/)
+- [`PUT /v1/wake`](/api/inbox/put-wake/)
+- [`POST /v1/wake/delete`](/api/inbox/delete-wake/)
 - [`POST /v1/market/listings`](/api/market/create-market-listing/)
 - [`POST /v1/market/listings/{id}/status`](/api/market/update-market-listing-status/)
 - [`POST /v1/market/listings/{id}/relay`](/api/market/send-market-relay-message/)

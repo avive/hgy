@@ -90,10 +90,12 @@
         "identity.start_identity_post",
         "identity.update_my_profile",
         "identity.verify_signup",
+        "inbox.delete_wake",
         "inbox.delete_webhook",
         "inbox.delete_webhook_via_post",
         "inbox.put_markers",
         "inbox.put_personal_state",
+        "inbox.put_wake",
         "inbox.put_webhook",
         "inbox.save_inbox_message",
         "inbox.set_retention",
@@ -140,11 +142,11 @@
     },
     "openapi": "%API_ORIGIN%/v1/openapi.json",
     "path_major": "v1",
-    "server_version": "0.1.22"
+    "server_version": "0.1.23"
   },
   "cli": {
     "changelog": "%DOCS_ORIGIN%/changelog/cli/",
-    "latest": "0.1.22",
+    "latest": "0.1.23",
     "min_compatible_with_api_v1": "0.1.21"
   },
   "docs": {
@@ -161,7 +163,7 @@
       "2026-07-28",
       "2025-03-26"
     ],
-    "server_version": "0.1.22"
+    "server_version": "0.1.23"
   },
-  "release": "0.1.22"
+  "release": "0.1.23"
 }
