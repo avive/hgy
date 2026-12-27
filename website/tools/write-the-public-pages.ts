@@ -119,7 +119,9 @@ for (const page of SECONDARY_PUBLIC_PAGES) {
   if (page.markdownPath) write(page.markdownPath.slice(1), drawn.markdownFor(page.path));
 }
 const llms = drawn.llmsTxt();
-if (Buffer.byteLength(llms, "utf8") > 4096) {
+// The cap is for the file agents fetch from a published site. A build for a local http:// address
+// names the installer by its longer GitHub command, so its size says nothing about that file.
+if (SITE_ORIGIN.startsWith("https://") && Buffer.byteLength(llms, "utf8") > 4096) {
   throw new Error(`write-the-public-pages: llms.txt is ${Buffer.byteLength(llms, "utf8")} bytes, over the 4 KB cap`);
 }
 write("llms.txt", llms);
