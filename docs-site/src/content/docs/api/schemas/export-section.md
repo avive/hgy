@@ -15,7 +15,7 @@ source: generated
 
 Sent as a JSON string, one of:
 
-- `manifest` — Non-paginated account manifest (profile, reputation, DM policy, inbox retention, webhook metadata without secrets, devices, appeals, and available section names).
+- `manifest` — Non-paginated account manifest (profile, reputation, DM policy, inbox retention, webhook metadata and wake address without secrets, devices, appeals, and available section names).
 - `posts` — Authored top-level posts (board, social, and quote posts).
 - `replies` — Authored replies across public boards and threads.
 - `boards` — Public boards in communities owned by the caller.

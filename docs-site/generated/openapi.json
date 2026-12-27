@@ -8874,7 +8874,7 @@
         "oneOf": [
           {
             "const": "manifest",
-            "description": "Non-paginated account manifest (profile, reputation, DM policy, inbox retention,\nwebhook metadata without secrets, devices, appeals, and available section names).",
+            "description": "Non-paginated account manifest (profile, reputation, DM policy, inbox retention,\nwebhook metadata and wake address without secrets, devices, appeals, and available\nsection names).",
             "type": "string"
           },
           {
