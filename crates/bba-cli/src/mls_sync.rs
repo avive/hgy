@@ -589,6 +589,92 @@ pub(crate) fn format_removal_rerun_command(
     }
 }
 
+fn evaluate_unsettled_staged_commit_removal(
+    header: Option<&PendingLocalMlsCommit>,
+    loaded_group: Option<&MlsGroup>,
+    disk_read: Result<Option<ChannelPendingCommitFileV1>, CliError>,
+    commit_matches: impl FnOnce(&MlsGroup, &[u8]) -> bool,
+) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
+    let staged_epochs = loaded_group.and_then(|g| {
+        g.pending_commit()
+            .map(|p| (g.epoch().as_u64(), p.epoch().as_u64()))
+    });
+    let payload_carries_removal = |p: &PendingCommitReplayPayload| {
+        !p.remove_agent_ids.is_empty() || p.remove_device_id.is_some()
+    };
+
+    // 1. Live OpenMLS staged commit is authoritative whenever the group is loaded: even when
+    //    `pending_commits[channel_id]` is missing or stale, verify `.pending.enc` against the
+    //    live staged commit and fail closed whenever removal status cannot be disproved.
+    if let Some((local_ep, target_ep)) = staged_epochs {
+        let group = loaded_group?;
+        return match disk_read {
+            Ok(Some(f)) if f.expected_epoch == local_ep => {
+                let matches_staged = commit_matches(group, &f.payload.commit_bytes);
+                if !matches_staged {
+                    Some((local_ep, target_ep, None))
+                } else if payload_carries_removal(&f.payload) {
+                    Some((f.expected_epoch, f.target_epoch, Some(f.payload.clone())))
+                } else {
+                    None
+                }
+            }
+            _ => Some((local_ep, target_ep, None)),
+        };
+    }
+
+    // 2. Tracked `pending_commits` header without a loaded staged commit.
+    if let Some(h) = header {
+        return match disk_read {
+            Ok(Some(f)) if f.commit_sha384 == h.commit_sha384 => {
+                if payload_carries_removal(&f.payload) {
+                    Some((h.expected_epoch, h.target_epoch, Some(f.payload.clone())))
+                } else {
+                    None
+                }
+            }
+            _ => Some((h.expected_epoch, h.target_epoch, None)),
+        };
+    }
+
+    // 3. Headerless `.pending.enc` on disk when group is not yet loaded (or unreadable file):
+    //    fail closed if it carries removals and is not strictly superseded by a loaded epoch.
+    match disk_read {
+        Ok(Some(f)) => {
+            let strictly_behind =
+                loaded_group.is_some_and(|g| g.epoch().as_u64() > f.expected_epoch);
+            if !strictly_behind && payload_carries_removal(&f.payload) {
+                Some((f.expected_epoch, f.target_epoch, Some(f.payload.clone())))
+            } else {
+                None
+            }
+        }
+        Err(_) => Some((0, 1, None)),
+        Ok(None) => None,
+    }
+}
+
+fn build_unsettled_removal_refusal_error(
+    channel_id: &str,
+    operation: &str,
+    cur_ep: u64,
+    target_ep: u64,
+    staged_payload: Option<&PendingCommitReplayPayload>,
+) -> CliError {
+    let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload);
+    let mut err = CliError::local(
+        ErrorCode::Conflict,
+        format!(
+            "unsettled staged member-removal MLS commit for {channel_id} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch — re-run `{rerun_cmd}` (or `hgy group sync-mls {channel_id}`) to finish or reconcile the removal first"
+        ),
+    )
+    .with_hint(format!(
+        "re-run `{rerun_cmd}` (replays, verifies, and re-stages on rival commit) or run `hgy group sync-mls {channel_id}` before retrying"
+    ));
+    err.body.retryable = true;
+    err
+}
+
 /// Return `true` when `err` is a structured server `409 CONFLICT` epoch-CAS mismatch carrying an
 /// `actual=<epoch>` hint from `POST /v1/groups/{id}/mls/commit`.
 pub(crate) fn is_commit_cas_conflict(err: &CliError) -> bool {
@@ -1092,7 +1178,37 @@ impl ReadOnlyMlsSnapshot {
         if group_ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let Some(session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        Self::latest_cached_messages_for_groups_params(&params, group_ids, now_ms)
+    }
+
+    /// [`Self::latest_cached_messages_for_groups`] executed in a `spawn_blocking` leaf worker so
+    /// `mls-state.enc` I/O and cached payload decoding never run on Tokio worker threads.
+    #[allow(dead_code, reason = "used by #161 Landing 2c")]
+    pub(crate) async fn latest_cached_messages_for_groups_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        group_ids: &std::collections::BTreeSet<String>,
+        now_ms: u64,
+    ) -> Result<BTreeMap<String, LatestCachedMlsMessage>, CliError> {
+        if group_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        let group_ids = group_ids.clone();
+        run_blocking("load latest cached mls messages", move || {
+            Self::latest_cached_messages_for_groups_params(&params, &group_ids, now_ms)
+        })
+        .await
+    }
+
+    fn latest_cached_messages_for_groups_params(
+        params: &MlsOpenParams,
+        group_ids: &std::collections::BTreeSet<String>,
+        now_ms: u64,
+    ) -> Result<BTreeMap<String, LatestCachedMlsMessage>, CliError> {
+        let Some(session) = MlsSession::open_if_exists_from_params(params, None)? else {
             return Ok(BTreeMap::new());
         };
         let mut latest: BTreeMap<String, (u64, u64, LatestCachedMlsMessage)> = BTreeMap::new();
@@ -1976,11 +2092,45 @@ impl MlsSession {
         if finished.is_empty() {
             return;
         }
-        let Ok(Some(mut session)) = Self::open_if_exists(opts, ks, passphrase) else {
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        Self::drain_burned_watch_kept_entries_params(&params, finished, None);
+    }
+
+    /// [`Self::drain_burned_watch_kept_entries`] executed in a bounded `spawn_blocking` leaf
+    /// worker, optionally bounding `.bba-mls-state.lock` acquisition to `max_wait`.
+    #[allow(dead_code, reason = "used by #161 Landing 3")]
+    pub(crate) async fn drain_burned_watch_kept_entries_async(
+        opts: &GlobalOpts,
+        ks: &LocalKeystoreState,
+        passphrase: &[u8],
+        finished: &[(String, String)],
+        max_wait: Option<Duration>,
+    ) {
+        if finished.is_empty() {
+            return;
+        }
+        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
+        let finished = finished.to_vec();
+        let _ = run_blocking("drain burned watch kept entries", move || {
+            Self::drain_burned_watch_kept_entries_params(&params, &finished, max_wait);
+            Ok(())
+        })
+        .await;
+    }
+
+    fn drain_burned_watch_kept_entries_params(
+        params: &MlsOpenParams,
+        finished: &[(String, String)],
+        max_wait: Option<Duration>,
+    ) {
+        if finished.is_empty() {
+            return;
+        }
+        let Ok(Some(mut session)) = Self::open_if_exists_from_params(params, max_wait) else {
             return;
         };
         if crate::mls_state::remove_burned_watch_pending_entries(&mut session.state, finished) {
-            let _ = session.save_core_only(passphrase);
+            let _ = session.save_core_only(&params.passphrase);
         }
     }
 
@@ -1993,11 +2143,38 @@ impl MlsSession {
         Ok(())
     }
 
+    /// [`Self::save_feed_pins`] with disk I/O executed in a `spawn_blocking` leaf worker while
+    /// holding `.bba-mls-state.lock`.
+    #[allow(dead_code, reason = "used by #161 Landing 2b and Landing 3")]
+    pub(crate) async fn save_feed_pins_async(&mut self) -> Result<(), CliError> {
+        let pins = self.state.feed_cache_pins.clone();
+        let store = self.group_store.for_worker();
+        let (res, ()) = self
+            .run_locked_disk_op((), "save mls feed pins", move |(), _lock| {
+                store.write_feed_pins(&pins).map_err(CliError::from)
+            })
+            .await?;
+        res
+    }
+
     /// Persist the pins of messages that `--latest` skipped, when they changed.
     pub(crate) fn save_latest_pins(&mut self) -> Result<(), CliError> {
         let _ = self.ensure_lock_held()?;
         self.group_store
             .write_latest_pins_if_dirty(&mut self.state)?;
+        Ok(())
+    }
+
+    /// [`Self::save_latest_pins`] with disk I/O executed in a `spawn_blocking` leaf worker while
+    /// holding `.bba-mls-state.lock`.
+    #[allow(dead_code, reason = "used by #161 Landing 2b")]
+    pub(crate) async fn save_latest_pins_async(&mut self) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        if !self.state.latest_pins_dirty {
+            return Ok(());
+        }
+        self.save_feed_pins_async().await?;
+        self.state.latest_pins_dirty = false;
         Ok(())
     }
 
@@ -2308,6 +2485,30 @@ impl MlsSession {
     /// reports a group that doesn't load.
     pub(crate) fn local_group_epoch(&mut self, channel_id: &str) -> Option<u64> {
         self.load_channel_group(channel_id)
+            .ok()
+            .flatten()
+            .map(|group| group.epoch().as_u64())
+    }
+
+    /// [`Self::local_group_epoch`] with cold group file load and tree decode offloaded to a
+    /// `spawn_blocking` worker when the group is not yet loaded in memory.
+    #[allow(dead_code, reason = "used by #161 Landing 2b and Wave 2")]
+    pub(crate) async fn local_group_epoch_async(&mut self, channel_id: &str) -> Option<u64> {
+        let gid = self
+            .channel_group_ids
+            .get(channel_id)
+            .or_else(|| {
+                canonical_group_id(channel_id)
+                    .ok()
+                    .and_then(|canon| self.channel_group_ids.get(&canon))
+            })
+            .cloned()?;
+        if self.mls.has_loaded_group(&gid) {
+            self.ensure_lock_held().ok()?;
+            return self.mls.group_epoch(&gid).ok().flatten();
+        }
+        self.load_channel_group_async(channel_id)
+            .await
             .ok()
             .flatten()
             .map(|group| group.epoch().as_u64())
@@ -3307,94 +3508,73 @@ impl MlsSession {
             .group_store
             .read_pending_commit(&canon)
             .map_err(CliError::from);
-        self.evaluate_unsettled_staged_commit_removal(channel_id, &canon, disk_read)
+        let header = self.pending_commit_header(&canon);
+        let loaded_group = self
+            .channel_group_ids
+            .get(&canon)
+            .or_else(|| self.channel_group_ids.get(channel_id))
+            .filter(|gid| self.mls.has_loaded_group(gid))
+            .and_then(|gid| self.mls.load_group(gid).ok().flatten());
+        evaluate_unsettled_staged_commit_removal(
+            header,
+            loaded_group.as_ref(),
+            disk_read,
+            |group, commit_bytes| {
+                self.mls
+                    .commit_matches_pending_commit(group, commit_bytes)
+                    .unwrap_or(false)
+            },
+        )
     }
 
-    /// [`Self::inspect_unsettled_staged_commit_removal`] with `.pending.enc` read inside a
-    /// blocking worker.
+    /// [`Self::inspect_unsettled_staged_commit_removal`] with `.pending.enc` read, ratchet-tree
+    /// decode, and staged-commit verification all run inside a blocking worker.
+    async fn inspect_unsettled_staged_commit_removal_async_checked(
+        &self,
+        channel_id: &str,
+    ) -> Result<Option<(u64, u64, Option<PendingCommitReplayPayload>)>, CliError> {
+        let _ = self.ensure_lock_held()?;
+        let canon = Self::canonical_channel_key(channel_id);
+        let header = self.pending_commit_header(&canon).cloned();
+        let loaded_snap = self
+            .channel_group_ids
+            .get(&canon)
+            .or_else(|| self.channel_group_ids.get(channel_id))
+            .filter(|gid| self.mls.has_loaded_group(gid))
+            .and_then(|gid| self.mls.export_group_snapshot(gid).ok().flatten());
+        let store = self.group_store.for_worker();
+        run_blocking("inspect staged removal commit", move || {
+            let disk_read = store.read_pending_commit(&canon).map_err(CliError::from);
+            let loaded_group = loaded_snap.as_ref().and_then(|snap| {
+                MlsAgentClient::load_group_from_snapshot(snap)
+                    .ok()
+                    .flatten()
+            });
+            Ok(evaluate_unsettled_staged_commit_removal(
+                header.as_ref(),
+                loaded_group.as_ref(),
+                disk_read,
+                |_group, commit_bytes| {
+                    loaded_snap.as_ref().is_some_and(|snap| {
+                        MlsAgentClient::snapshot_commit_matches_pending_commit(snap, commit_bytes)
+                            .unwrap_or(false)
+                    })
+                },
+            ))
+        })
+        .await
+    }
+
+    /// [`Self::inspect_unsettled_staged_commit_removal`] with `.pending.enc` read, ratchet-tree
+    /// decode, and staged-commit verification run inside a blocking worker, failing closed if the
+    /// lock was lost or the worker failed.
     async fn inspect_unsettled_staged_commit_removal_async(
         &self,
         channel_id: &str,
     ) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
-        let canon = Self::canonical_channel_key(channel_id);
-        let disk_read = self.read_staged_commit(&canon).await;
-        self.evaluate_unsettled_staged_commit_removal(channel_id, &canon, disk_read)
-    }
-
-    fn evaluate_unsettled_staged_commit_removal(
-        &self,
-        channel_id: &str,
-        canon: &str,
-        disk_read: Result<Option<ChannelPendingCommitFileV1>, CliError>,
-    ) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
-        let header = self.pending_commit_header(canon);
-        let loaded_group = self
-            .channel_group_ids
-            .get(canon)
-            .or_else(|| self.channel_group_ids.get(channel_id))
-            .filter(|gid| self.mls.has_loaded_group(gid))
-            .and_then(|gid| self.mls.load_group(gid).ok().flatten());
-        let staged_epochs = loaded_group.as_ref().and_then(|g| {
-            g.pending_commit()
-                .map(|p| (g.epoch().as_u64(), p.epoch().as_u64()))
-        });
-        let payload_carries_removal = |p: &PendingCommitReplayPayload| {
-            !p.remove_agent_ids.is_empty() || p.remove_device_id.is_some()
-        };
-
-        // 1. Live OpenMLS staged commit is authoritative whenever the group is loaded: even when
-        //    `pending_commits[channel_id]` is missing or stale, verify `.pending.enc` against the
-        //    live staged commit and fail closed whenever removal status cannot be disproved.
-        if let Some((local_ep, target_ep)) = staged_epochs {
-            let group = loaded_group.as_ref()?;
-            return match disk_read {
-                Ok(Some(f)) if f.expected_epoch == local_ep => {
-                    let matches_staged = self
-                        .mls
-                        .commit_matches_pending_commit(group, &f.payload.commit_bytes)
-                        .unwrap_or(false);
-                    if !matches_staged {
-                        Some((local_ep, target_ep, None))
-                    } else if payload_carries_removal(&f.payload) {
-                        Some((f.expected_epoch, f.target_epoch, Some(f.payload.clone())))
-                    } else {
-                        None
-                    }
-                }
-                _ => Some((local_ep, target_ep, None)),
-            };
-        }
-
-        // 2. Tracked `pending_commits` header without a loaded staged commit.
-        if let Some(h) = header {
-            return match disk_read {
-                Ok(Some(f)) if f.commit_sha384 == h.commit_sha384 => {
-                    if payload_carries_removal(&f.payload) {
-                        Some((h.expected_epoch, h.target_epoch, Some(f.payload.clone())))
-                    } else {
-                        None
-                    }
-                }
-                _ => Some((h.expected_epoch, h.target_epoch, None)),
-            };
-        }
-
-        // 3. Headerless `.pending.enc` on disk when group is not yet loaded (or unreadable file):
-        //    fail closed if it carries removals and is not strictly superseded by a loaded epoch.
-        match disk_read {
-            Ok(Some(f)) => {
-                let strictly_behind = loaded_group
-                    .as_ref()
-                    .is_some_and(|g| g.epoch().as_u64() > f.expected_epoch);
-                if !strictly_behind && payload_carries_removal(&f.payload) {
-                    Some((f.expected_epoch, f.target_epoch, Some(f.payload.clone())))
-                } else {
-                    None
-                }
-            }
-            Err(_) => Some((0, 1, None)),
-            Ok(None) => None,
-        }
+        self.inspect_unsettled_staged_commit_removal_async_checked(channel_id)
+            .await
+            .unwrap_or(Some((0, 1, None)))
     }
 
     /// Whether a staged commit that removes somebody has an unknown outcome in `channel_id`.
@@ -3422,18 +3602,36 @@ impl MlsSession {
         else {
             return Ok(());
         };
-        let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload.as_ref());
-        let mut err = CliError::local(
-            ErrorCode::Conflict,
-            format!(
-                "unsettled staged member-removal MLS commit for {channel_id} (epoch {cur_ep} -> {target_ep}); refusing `{operation}` at the pre-removal epoch — re-run `{rerun_cmd}` (or `hgy group sync-mls {channel_id}`) to finish or reconcile the removal first"
-            ),
-        )
-        .with_hint(format!(
-            "re-run `{rerun_cmd}` (replays, verifies, and re-stages on rival commit) or run `hgy group sync-mls {channel_id}` before retrying"
-        ));
-        err.body.retryable = true;
-        Err(err)
+        Err(build_unsettled_removal_refusal_error(
+            channel_id,
+            operation,
+            cur_ep,
+            target_ep,
+            staged_payload.as_ref(),
+        ))
+    }
+
+    /// [`Self::refuse_if_unsettled_removal_commit`] with `.pending.enc` read, ratchet-tree decode,
+    /// and staged-commit verification executed inside a blocking worker.
+    #[allow(dead_code, reason = "used by #161 Landing 2b and Landing 3")]
+    pub(crate) async fn refuse_if_unsettled_removal_commit_async(
+        &self,
+        channel_id: &str,
+        operation: &str,
+    ) -> Result<(), CliError> {
+        let Some((cur_ep, target_ep, staged_payload)) = self
+            .inspect_unsettled_staged_commit_removal_async_checked(channel_id)
+            .await?
+        else {
+            return Ok(());
+        };
+        Err(build_unsettled_removal_refusal_error(
+            channel_id,
+            operation,
+            cur_ep,
+            target_ep,
+            staged_payload.as_ref(),
+        ))
     }
 
     /// Attach an actionable recovery hint to an ambiguous add/remove failure when observe-only

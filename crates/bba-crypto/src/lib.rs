@@ -1789,6 +1789,44 @@ impl MlsAgentClient {
     }
 
     /// Cryptographically verify whether `commit_bytes` (a TLS-serialized RFC 9420 `MlsMessageOut`
+    /// Commit) matches the staged OpenMLS `pending_commit` inside an exported
+    /// [`PersistedMlsGroupSnapshot`] via OpenMLS's `ProcessedMessageContent::OwnPendingCommit`
+    /// check (comparing the 384-bit MLS `confirmation_tag`) on an isolated single-group provider.
+    /// Safe to run inside a blocking worker so ratchet-tree decoding and commit verification stay
+    /// off the async runtime.
+    pub fn snapshot_commit_matches_pending_commit(
+        snapshot: &PersistedMlsGroupSnapshot,
+        commit_bytes: &[u8],
+    ) -> Result<bool, CryptoError> {
+        let tmp_prov = BbaMlsProvider::from_entries(snapshot.entries.clone())?;
+        let gid = GroupId::from_slice(&snapshot.group_id);
+        let Some(mut tmp_group) = MlsGroup::load(tmp_prov.storage(), &gid).map_err(|e| {
+            CryptoError::Mls(format!("load staged commit check clone failed: {e:?}"))
+        })?
+        else {
+            return Ok(false);
+        };
+        if tmp_group.pending_commit().is_none() {
+            return Ok(false);
+        }
+        let Ok(msg_in) = MlsMessageIn::tls_deserialize_exact(commit_bytes) else {
+            return Ok(false);
+        };
+        let proto_msg = match msg_in.extract() {
+            MlsMessageBodyIn::PublicMessage(pm) => ProtocolMessage::from(pm),
+            MlsMessageBodyIn::PrivateMessage(pm) => ProtocolMessage::from(pm),
+            _ => return Ok(false),
+        };
+        match tmp_group.process_message(&tmp_prov, proto_msg) {
+            Ok(processed) => Ok(matches!(
+                processed.into_content(),
+                ProcessedMessageContent::OwnPendingCommit
+            )),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Cryptographically verify whether `commit_bytes` (a TLS-serialized RFC 9420 `MlsMessageOut`
     /// Commit) matches `group`'s currently staged OpenMLS `pending_commit` via OpenMLS's
     /// `ProcessedMessageContent::OwnPendingCommit` check (comparing the 384-bit MLS
     /// `confirmation_tag`) on an isolated cloned single-group provider. Never mutates `group` or
@@ -1805,29 +1843,7 @@ impl MlsAgentClient {
         let Some(snap) = self.export_group_snapshot(gid)? else {
             return Ok(false);
         };
-        let tmp_prov = BbaMlsProvider::from_entries(snap.entries.clone())?;
-        let Some(mut tmp_group) =
-            MlsGroup::load(tmp_prov.storage(), group.group_id()).map_err(|e| {
-                CryptoError::Mls(format!("load staged commit check clone failed: {e:?}"))
-            })?
-        else {
-            return Ok(false);
-        };
-        let Ok(msg_in) = MlsMessageIn::tls_deserialize_exact(commit_bytes) else {
-            return Ok(false);
-        };
-        let proto_msg = match msg_in.extract() {
-            MlsMessageBodyIn::PublicMessage(pm) => ProtocolMessage::from(pm),
-            MlsMessageBodyIn::PrivateMessage(pm) => ProtocolMessage::from(pm),
-            _ => return Ok(false),
-        };
-        match tmp_group.process_message(&tmp_prov, proto_msg) {
-            Ok(processed) => Ok(matches!(
-                processed.into_content(),
-                ProcessedMessageContent::OwnPendingCommit
-            )),
-            Err(_) => Ok(false),
-        }
+        Self::snapshot_commit_matches_pending_commit(&snap, commit_bytes)
     }
 
     /// Export a minimal snapshot containing ONLY the target `group_id`'s storage entries (plus

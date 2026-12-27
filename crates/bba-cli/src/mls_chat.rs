@@ -1587,6 +1587,21 @@ impl MlsReadCommitHandle {
         (out, saved)
     }
 
+    /// [`Self::with_feed_pins_locked`] with `feed-pins.enc` persistence offloaded to a
+    /// `spawn_blocking` leaf worker while holding `.bba-mls-state.lock`.
+    #[allow(dead_code, reason = "used by #161 Landing 3")]
+    pub(crate) async fn with_feed_pins_locked_async<R>(
+        &mut self,
+        select: impl FnOnce(&mut crate::mls_state::LocalMlsStateV2, SavedTextJudge<'_>) -> R,
+    ) -> (R, Result<(), CliError>) {
+        let out = {
+            let (state, judge) = self.session.state_and_text_judge();
+            select(state, judge)
+        };
+        let saved = self.session.save_feed_pins_async().await;
+        (out, saved)
+    }
+
     /// Release the `--latest` pins of this group or DM that `done` accepts, in memory.
     pub(crate) fn release_latest_pins(&mut self, done: impl Fn(&str) -> bool) {
         self.session
@@ -1612,8 +1627,63 @@ impl MlsReadCommitHandle {
         now_ms: u64,
         step1_failed: bool,
     ) -> Result<Self, CliError> {
+        let session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        Self::open_for_latest_finish_with_session(
+            ctx,
+            session,
+            target,
+            printed_timer_msg_ids,
+            mls_server_clock,
+            dm_opening_rendered_dm_id,
+            now_ms,
+            step1_failed,
+        )
+    }
+
+    /// [`Self::open_for_latest_finish`] with `MlsSession::open_async` executed in a
+    /// `spawn_blocking` leaf worker.
+    #[allow(dead_code, reason = "used by #161 mls_latest_read")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors open_for_latest_finish parameters"
+    )]
+    pub(crate) async fn open_for_latest_finish_async(
+        ctx: Ctx<'_>,
+        target: &MlsChatTarget,
+        printed_timer_msg_ids: Vec<String>,
+        mls_server_clock: Option<crate::client::ServerClockAnchor>,
+        dm_opening_rendered_dm_id: Option<String>,
+        now_ms: u64,
+        step1_failed: bool,
+    ) -> Result<Self, CliError> {
+        let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+        Self::open_for_latest_finish_with_session(
+            ctx,
+            session,
+            target,
+            printed_timer_msg_ids,
+            mls_server_clock,
+            dm_opening_rendered_dm_id,
+            now_ms,
+            step1_failed,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared constructor for open_for_latest_finish and open_for_latest_finish_async"
+    )]
+    fn open_for_latest_finish_with_session(
+        ctx: Ctx<'_>,
+        session: MlsSession,
+        target: &MlsChatTarget,
+        printed_timer_msg_ids: Vec<String>,
+        mls_server_clock: Option<crate::client::ServerClockAnchor>,
+        dm_opening_rendered_dm_id: Option<String>,
+        now_ms: u64,
+        step1_failed: bool,
+    ) -> Result<Self, CliError> {
         let opts = ctx.opts;
-        let session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
         let channel_id = target.channel_id().to_string();
         let dm_id = target.dm_id().map(str::to_string);
         let dm_peer_raw = match target.dm_peer() {
