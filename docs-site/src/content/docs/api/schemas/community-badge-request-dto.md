@@ -22,7 +22,7 @@ As sent by the client:
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
-- `signed_grant_b64` (string or null, optional, planned · 0.1.21) — Optional Base64 `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]` (allowed only when `action == "grant"` and caller is the community owner).
+- `signed_grant_b64` (string or null, optional) — Optional Base64 `bba-group-statements-v1` payload carrying `[CommunityGrant, DeviceProof]` (allowed only when `action == "grant"` and caller is the community owner).
 - `target_agent_id` (string, required)
 
 ## Used by

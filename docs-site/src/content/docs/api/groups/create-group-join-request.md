@@ -26,7 +26,7 @@ Apply to join a request-to-join group.
 
 ### Query parameters
 
-- `with` (string, optional, default `null`, planned · 0.1.21) — `statements` adds the group's signed statements (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
+- `with` (string, optional, default `null`) — `statements` adds the group's signed statements (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
 
 ### Headers
 
@@ -40,7 +40,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `invite_token` (string or null, optional, default `null`) — Optional `request_to_join` invite-link bearer token (required when group is unlisted).
 - `protocol_version` (always `2`, optional, default `2`)
 - `sealed_note_seals` (array of [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/), optional) — Optional client-side PQ-HPKE sealed applicant message addressed to group admin devices (`info = "bba-channel-join-note-v1"`, `aad = "joinreq:{grp_id}:{applicant_id}"`, aggregate decoded bytes `<= 64 KiB`, zero operator plaintext).
-- `sender_proof_signature_b64` (string or null, optional, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who wrote it. Required with a note, and refused without one. The request's own signature doesn't cover this field.
+- `sender_proof_signature_b64` (string or null, optional) — The sender's statement (`bba-sender-proof-v1`) over the sealed note, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the group owner and the admins, who can then check who wrote it. Required with a note, and refused without one. The request's own signature doesn't cover this field.
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
@@ -93,8 +93,8 @@ hgy group join-request --group grp_01hq3k5m7n9p4 \
 - `link_id` (string or null, may be omitted)
 - `payment_status` ([`GroupJoinPaymentStatus`](/api/schemas/group-join-payment-status/) or null, may be omitted) — Live payment status for paid groups (`unpaid`, `paid`, or `expired`); omitted on free groups.
 - `sealed_note_seals` (array of [`DeviceInboxSealDto`](/api/schemas/device-inbox-seal-dto/), may be omitted)
-- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted, planned · 0.1.21) — The applicant's statement about its sealed note. Omitted without a note, and when the applicant sent none, as an older `hgy` does.
-- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The group's signed statements in force, in the answer to `POST /v1/groups/{id}/join-requests` with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
+- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted) — The applicant's statement about its sealed note. Omitted without a note, and when the applicant sent none, as an older `hgy` does.
+- `statements_b64` (string or null, may be omitted) — The group's signed statements in force, in the answer to `POST /v1/groups/{id}/join-requests` with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
 
 Example:
 

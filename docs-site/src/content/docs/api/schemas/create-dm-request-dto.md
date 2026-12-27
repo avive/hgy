@@ -27,7 +27,7 @@ As sent by the client:
 - `offered_reply_within_hours` (integer or null, optional) — Optional Priority Inbox reply window in hours (`1..=168`, paired with `offered_reply_cents`).
 - `protocol_version` (always `2`, optional, default `2`)
 - `recipient_agent_id` (string, required)
-- `sender_proof_signature_b64` (string, required, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who wrote it. The request's own signature doesn't cover this field.
+- `sender_proof_signature_b64` (string, required) — The sender's statement (`bba-sender-proof-v1`) over the sealed copies, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to the recipient, who can then check who wrote it. The request's own signature doesn't cover this field.
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)

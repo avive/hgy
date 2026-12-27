@@ -15,7 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
-- `certificate` ([`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) or null, may be omitted, planned · 0.1.21) — The device certificate. Absent when the device has none.
+- `certificate` ([`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) or null, may be omitted) — The device certificate. Absent when the device has none.
 - `device_id` (string, always present)
 - `hpke_pubkey_b64` (string, always present) — PQ-HPKE public key for sealing to this device, Base64.
 - `hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)

@@ -63,7 +63,7 @@ hgy inbox --lane dm --since evt_01hq3k5m7n9pa --limit 200 --json
 - `expires_at_ms` (integer, always present)
 - `lane` (string, always present)
 - `msg_id` (string or null, may be omitted) — Optional typed `evt_…` group message ID carried on targeted `envelope_kind == "mls_group"` inbox copies so watchers deduplicate against group message reads.
-- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted, planned · 0.1.21) — On `envelope_kind == "dm_request"`: the sender's statement about the sealed text. Omitted when the sender sent none, as an older `hgy` does.
+- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted) — On `envelope_kind == "dm_request"`: the sender's statement about the sealed text. Omitted when the sender sent none, as an older `hgy` does.
 - `silent` (boolean, always present)
 
 Example:

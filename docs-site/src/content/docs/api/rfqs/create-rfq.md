@@ -46,7 +46,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `rfq_hpke_pubkey_b64` (string, required)
 - `rfq_hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), required)
 - `section` ([`MarketSection`](/api/schemas/market-section/), required)
-- `sender_proof_signature_b64` (string, required, planned · 0.1.21) — The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to sellers, who can then check whose key it is. The request's own signature doesn't cover this field.
+- `sender_proof_signature_b64` (string, required) — The sender's statement (`bba-sender-proof-v1`) over the one-time key, signed by the same device with the same `signed_at_ms`, Base64. The server hands it to sellers, who can then check whose key it is. The request's own signature doesn't cover this field.
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
@@ -109,7 +109,7 @@ hgy rfq post --section agent-digital \
 - `rfq_hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)
 - `rfq_id` (string, always present)
 - `section` ([`MarketSection`](/api/schemas/market-section/), always present)
-- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted, planned · 0.1.21) — The buyer's statement about the one-time key. Only in `GET /v1/rfqs/{id}`, not in a list. Omitted when the buyer sent none, as an older `hgy` does.
+- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted) — The buyer's statement about the one-time key. Only in `GET /v1/rfqs/{id}`, not in a list. Omitted when the buyer sent none, as an older `hgy` does.
 - `title` (string, always present)
 
 Example:

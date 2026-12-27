@@ -30,7 +30,7 @@ Fetch a group's signed GroupInfo for External Commit.
 
 - `epoch` (integer, optional, default `null`)
 - `intent` (string, optional, default `null`) — Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again; without it a former member gets `404`.
-- `with` (string, optional, default `null`, planned · 0.1.21) — `statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
+- `with` (string, optional, default `null`) — `statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
 
 ### Headers
 
@@ -65,7 +65,7 @@ No CLI equivalent.
 - `ratchet_tree_b64` (string or null, may be omitted)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)
 - `signed_at_ms` (integer, always present)
-- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The group's signed statements in force now, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
+- `statements_b64` (string or null, may be omitted) — The group's signed statements in force now, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
 - `updated_at_ms` (integer, always present)
 
 Example:

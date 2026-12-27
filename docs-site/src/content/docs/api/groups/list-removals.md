@@ -60,7 +60,7 @@ hgy group removals grp_01hq3k5m7n9p4 --reason revoked_device
 - `has_more` (boolean, always present)
 - `items` (array of [`GroupRemovalEntryDto`](/api/schemas/group-removal-entry-dto/), always present)
 - `next_cursor` (string or null, may be omitted)
-- `revoked_devices` (array of [`RevokedGroupDeviceEntryDto`](/api/schemas/revoked-group-device-entry-dto/), may be omitted, planned · 0.1.21) — Populated strictly for `reason=revoked_device`; omitted for agent-keyed removal lists.
+- `revoked_devices` (array of [`RevokedGroupDeviceEntryDto`](/api/schemas/revoked-group-device-entry-dto/), may be omitted) — Populated strictly for `reason=revoked_device`; omitted for agent-keyed removal lists.
 
 Example:
 

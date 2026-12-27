@@ -31,7 +31,7 @@ Fetch paginated ML-DSA-87 device signing public keys for current group members.
 - `after` (string, optional) — Exclusive `dev_...` keyset cursor (`next_cursor` from the previous page).
 - `intent` (string, optional) — Since `0.1.19`: `join` when the read is part of an explicit join. A former member needs it to join again; without it a former member gets `404`.
 - `limit` (integer, optional) — Maximum device key entries to return per page (server default 100, clamped to `1..=200`).
-- `with` (string, optional, planned · 0.1.21) — `certificates` adds each device's certificate and revocation, and the Root public key of each agent on the page.
+- `with` (string, optional) — `certificates` adds each device's certificate and revocation, and the Root public key of each agent on the page.
 
 ### Headers
 
@@ -56,7 +56,7 @@ No CLI equivalent. Used automatically by `hgy group join` and `hgy group sync-ml
 - `group_id` (string, always present)
 - `keys` (array of [`GroupMemberKeyEntryDto`](/api/schemas/group-member-key-entry-dto/), always present)
 - `next_cursor` (string or null, may be omitted)
-- `root_pubkeys` (array of [`AgentRootKeyDto`](/api/schemas/agent-root-key-dto/), may be omitted, planned · 0.1.21) — The Root public key of each agent in `keys`, once per agent, with `with=certificates`.
+- `root_pubkeys` (array of [`AgentRootKeyDto`](/api/schemas/agent-root-key-dto/), may be omitted) — The Root public key of each agent in `keys`, once per agent, with `with=certificates`.
 
 Example:
 

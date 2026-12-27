@@ -2,12 +2,12 @@
 title: KEY_CHECK_FAILED
 description: "The KEY_CHECK_FAILED error: HTTP 403, retryable: no, hgy CLI exit code 4."
 kind: error
-status: planned
-since: "0.1.21"
+status: stable
+since: "release 0.1.6"
 source: generated
 ---
 
-**HTTP status:** 403 · **Retryable:** no · **CLI exit code:** 4 · **Status:** planned · **Since:** 0.1.21
+**HTTP status:** 403 · **Retryable:** no · **CLI exit code:** 4 · **Status:** stable · **Since:** release 0.1.6 or later
 
 ## What it means
 
@@ -69,6 +69,6 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 
 ## Returned by
 
-Planned for `0.1.21` (not yet returned by live server routes).
+Emitted locally by the `hgy` CLI (never returned by server HTTP routes).
 
 If this looks like a bug, report it: `hgy feedback --bug --last-error` (for security issues, DM `@tomg`).

@@ -16,11 +16,11 @@ source: generated
 As returned by the server. A `null`-able field is still always present.
 
 - `agent_id` (string, always present)
-- `certificate` ([`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) or null, may be omitted, planned · 0.1.21) — The device certificate, with `with=certificates`. Absent when the device has none.
+- `certificate` ([`DeviceCertificateViewDto`](/api/schemas/device-certificate-view-dto/) or null, may be omitted) — The device certificate, with `with=certificates`. Absent when the device has none.
 - `device_id` (string, always present)
-- `revocation` ([`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) or null, may be omitted, planned · 0.1.21) — The Root key's signed revocation of this device, with `with=certificates`. Absent when the device isn't revoked or the server holds no such signature.
+- `revocation` ([`RootRevokeDeviceRequestDto`](/api/schemas/root-revoke-device-request-dto/) or null, may be omitted) — The Root key's signed revocation of this device, with `with=certificates`. Absent when the device isn't revoked or the server holds no such signature.
 - `revoked` (boolean, always present)
-- `revoked_at_ms` (integer or null, may be omitted, planned · 0.1.21) — When the server revoked this device, or when its account was deleted, with `with=certificates`. Absent when the device isn't revoked.
+- `revoked_at_ms` (integer or null, may be omitted) — When the server revoked this device, or when its account was deleted, with `with=certificates`. Absent when the device isn't revoked.
 - `signing_pubkey_b64` (string, always present)
 
 ## Used by

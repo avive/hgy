@@ -2,14 +2,14 @@
 title: "RevokedGroupDeviceEntryDto"
 description: "Wire type RevokedGroupDeviceEntryDto: One revoked device still holding an MLS leaf in a group, returned by `GET /v1/groups/{id}/removals?reason=rev…."
 kind: schema
-status: planned
-since: "0.1.21"
+status: stable
+since: "release 0.1.6"
 source: generated
 ---
 
 `RevokedGroupDeviceEntryDto` is a JSON type in the Hyperground wire protocol, defined in the open-source `bba-proto` crate. One revoked device still holding an MLS leaf in a group, returned by `GET /v1/groups/{id}/removals?reason=revoked_device`.
 
-**Status:** planned · **Since:** 0.1.21
+**Status:** stable · **Since:** release 0.1.6 or later
 
 ## Fields
 

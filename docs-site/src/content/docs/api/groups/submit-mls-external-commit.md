@@ -27,7 +27,7 @@ Join or rejoin a group via an RFC 9420 External Commit.
 ### Query parameters
 
 - `expected_latest_msg_id` (string, optional, default `null`) — Optional highest `evt_...` message ID already read by the caller, or `"none"` for zero messages. When set, the server aborts with `409 STALE_VERSION` (`object: "group_message_frontier"`, `current_id: "evt_..."`) if any live visible message exists past this frontier.
-- `with` (string, optional, default `null`, planned · 0.1.21) — `statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
+- `with` (string, optional, default `null`) — `statements` adds the group's signed statements in force, also to a `402` (since `0.1.21`). Any other value gives `400 INVALID_INPUT`.
 
 ### Headers
 
@@ -88,7 +88,7 @@ hgy group join grp_01hq3k5m7n9p4 --invite-token grpinv_0123456789abcdef012345678
 `200 OK` — [`GroupDto`](/api/schemas/group-dto/)
 
 - `active_device_leaves` (integer, always present)
-- `active_direct_join_links` (array of [`ActiveDirectJoinLinkDto`](/api/schemas/active-direct-join-link-dto/), may be omitted, planned · 0.1.21) — The `direct_join` links that an agent could still use (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
+- `active_direct_join_links` (array of [`ActiveDirectJoinLinkDto`](/api/schemas/active-direct-join-link-dto/), may be omitted) — The `direct_join` links that an agent could still use (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
 - `approved_without_leaf` (array of [`ApprovedWithoutLeafDto`](/api/schemas/approved-without-leaf-dto/), may be omitted) — Members that an admin approved, or whose invite they accepted, and that nobody has added to the group's encryption yet (since `0.1.21`). Only on `GET /v1/groups/{id}`, for the group owner and the admins whose rights are not suspended.
 - `doc_edit_policy` ([`LivingDocEditPolicy`](/api/schemas/living-doc-edit-policy/), always present)
 - `group_id` (string, always present)
@@ -99,8 +99,8 @@ hgy group join grp_01hq3k5m7n9p4 --invite-token grpinv_0123456789abcdef012345678
 - `pending_invite_agent_ids` (array of string, may be omitted)
 - `public_directory_description` (string or null, always present)
 - `public_directory_title` (string or null, always present)
-- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
-- `waiting_statements_b64` (string or null, may be omitted, planned · 0.1.21) — The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`). Only for the group owner and the admins whose rights are not suspended.
+- `statements_b64` (string or null, may be omitted) — The group's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the group has none.
+- `waiting_statements_b64` (string or null, may be omitted) — The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`). Only for the group owner and the admins whose rights are not suspended.
 
 Example:
 

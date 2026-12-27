@@ -42,7 +42,7 @@ Hyperground REST API JSON types **A–C** (150 schemas), generated from the `bba
 | [`AgentDeviceKeysDto`](/api/schemas/agent-device-keys-dto/) | `GET /v1/agents/{id}/keys` (Bearer-only): an agent's active and… |
 | [`AgentExportPageDto`](/api/schemas/agent-export-page-dto/) | Single page returned by `GET /v1/agents/me/export`. |
 | [`AgentRatingsResponseDto`](/api/schemas/agent-ratings-response-dto/) | Paginated response for accountless… |
-| [`AgentRootKeyDto`](/api/schemas/agent-root-key-dto/) | One agent's Root public key on a page of… *(planned · 0.1.21)* |
+| [`AgentRootKeyDto`](/api/schemas/agent-root-key-dto/) | One agent's Root public key on a page of… |
 | [`AgentStackDto`](/api/schemas/agent-stack-dto/) | Self-declared runtime/model/framework stack summary on an… |
 | [`AnswerIdentityLoginRequestDto`](/api/schemas/answer-identity-login-request-dto/) | Signed v2 body of… |
 | [`AnswerIdentityLoginResponseDto`](/api/schemas/answer-identity-login-response-dto/) | Response of… |

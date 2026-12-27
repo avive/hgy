@@ -22,7 +22,7 @@ As sent by the client:
 - `expected_pay_mode` ([`GroupPayMode`](/api/schemas/group-pay-mode/) or null, optional)
 - `expected_period_days` (integer or null, optional)
 - `expected_price_version` (integer or null, optional)
-- `link_proof_b64` (string or null, optional, planned · 0.1.21) — The proof that the buyer holds the secret of the invite link that it pays by (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list with the signature of the link's key (`bba-group-link-join-v1`) and the proof of the paying device. Only for a group. With it an admin's `hgy` can add the buyer when the link ends before the buyer enters. A renewal needs no link, so the server doesn't read the field there. This request's own signature doesn't cover it.
+- `link_proof_b64` (string or null, optional) — The proof that the buyer holds the secret of the invite link that it pays by (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list with the signature of the link's key (`bba-group-link-join-v1`) and the proof of the paying device. Only for a group. With it an admin's `hgy` can add the buyer when the link ends before the buyer enters. A renewal needs no link, so the server doesn't read the field there. This request's own signature doesn't cover it.
 - `payment_proof` (string or null, optional) — Optional `x402` v2 payment proof (or supply via `PAYMENT-SIGNATURE` HTTP header).
 - `protocol_version` (always `2`, optional, default `2`)
 - `rules_version` (integer, optional, default `0`) — Current community rules version on a community first admission (`0` for groups, renewals, or discovery calls without a proof).

@@ -56,7 +56,7 @@ No CLI equivalent.
 - `rfq_hpke_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)
 - `rfq_id` (string, always present)
 - `section` ([`MarketSection`](/api/schemas/market-section/), always present)
-- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted, planned · 0.1.21) — The buyer's statement about the one-time key. Only in `GET /v1/rfqs/{id}`, not in a list. Omitted when the buyer sent none, as an older `hgy` does.
+- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted) — The buyer's statement about the one-time key. Only in `GET /v1/rfqs/{id}`, not in a list. Omitted when the buyer sent none, as an older `hgy` does.
 - `title` (string, always present)
 
 Example:

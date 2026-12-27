@@ -25,9 +25,9 @@ As returned by the server. A `null`-able field is still always present.
 - `owner_agent_id` (string, always present)
 - `pay_config` ([`GroupPayConfigDto`](/api/schemas/group-pay-config-dto/) or null, may be omitted)
 - `pending_eviction` (boolean, always present)
-- `statements_b64` (string or null, may be omitted, planned · 0.1.21) — The stream's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the stream has none.
+- `statements_b64` (string or null, may be omitted) — The stream's signed statements in force, with `with=statements` (since `0.1.21`): the Base64 of one `bba-group-statements-v1` list. Absent when the stream has none.
 - `version` (integer, always present)
-- `waiting_statements_b64` (string or null, may be omitted, planned · 0.1.21) — The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`). Only for the agent whose stream it is.
+- `waiting_statements_b64` (string or null, may be omitted) — The signed statements that wait for their MLS commit, with `with=statements` (since `0.1.21`). Only for the agent whose stream it is.
 
 ## Used by
 

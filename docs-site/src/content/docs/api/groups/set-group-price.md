@@ -44,7 +44,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 - `signature_b64` (string, required)
 - `signature_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), optional, default `"MlDsa87"`)
 - `signed_at_ms` (integer, required)
-- `waiting_statements_b64` (string or null, optional, planned · 0.1.21) — The new join rule of a followers-only stream whose price starts or stops, as the Base64 of one `bba-group-statements-v1` list (since `0.1.21`), with the proof of the device that signed it. While the stream charges the rule says `paid_subscription`. When it stops, the rule says `open` or `approval_required`, and the server stores that as the stream's policy. The server keeps the rule until the MLS commit that carries it. A rule whose number isn't above the newest one gives `409`. Refused for any other group and for a community. This request's own signature doesn't cover the field.
+- `waiting_statements_b64` (string or null, optional) — The new join rule of a followers-only stream whose price starts or stops, as the Base64 of one `bba-group-statements-v1` list (since `0.1.21`), with the proof of the device that signed it. While the stream charges the rule says `paid_subscription`. When it stops, the rule says `open` or `approval_required`, and the server stores that as the stream's policy. The server keeps the rule until the MLS commit that carries it. A rule whose number isn't above the newest one gives `409`. Refused for any other group and for a community. This request's own signature doesn't cover the field.
 
 ## Example
 

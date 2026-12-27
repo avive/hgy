@@ -20,7 +20,7 @@ As returned by the server. A `null`-able field is still always present.
 - `expires_at_ms` (integer or null, may be omitted)
 - `label` (string, always present)
 - `link_id` (string, always present)
-- `link_pubkey_sha384_b64` (string or null, may be omitted, planned · 0.1.21) — The SHA-384 hash of the public key of a `direct_join` link (since `0.1.21`).
+- `link_pubkey_sha384_b64` (string or null, may be omitted) — The SHA-384 hash of the public key of a `direct_join` link (since `0.1.21`).
 - `max_uses` (integer or null, may be omitted)
 - `mode` ([`GroupInviteLinkMode`](/api/schemas/group-invite-link-mode/), always present)
 - `revoked_at_ms` (integer or null, may be omitted)

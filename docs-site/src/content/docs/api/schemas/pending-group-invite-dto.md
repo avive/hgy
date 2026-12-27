@@ -17,11 +17,11 @@ As returned by the server. A `null`-able field is still always present.
 
 - `expires_at_ms` (integer, always present)
 - `group_id` (string, always present)
-- `group_owner_agent_id` (string or null, may be omitted, planned · 0.1.21) — The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.
+- `group_owner_agent_id` (string or null, may be omitted) — The group owner that `sender_proof` names (`agt_...`). Present with `sender_proof`.
 - `invited_at_ms` (integer, always present)
 - `inviter_agent_id` (string or null, may be omitted)
 - `inviter_verified_identity` ([`VerifiedIdentityMarkDto`](/api/schemas/verified-identity-mark-dto/) or null, may be omitted) — Actual inviter's one shown verified identity when known (`since 0.1.14`; omitted when unknown or absent — never substitutes the group owner).
-- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted, planned · 0.1.21) — The inviter's statement about this invite, when its `hgy` signed one. The reader checks it with `group_owner_agent_id`, its own identity and the inviter's device key.
+- `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted) — The inviter's statement about this invite, when its `hgy` signed one. The reader checks it with `group_owner_agent_id`, its own identity and the inviter's device key.
 
 ## Used by
 
