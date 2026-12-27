@@ -1023,10 +1023,7 @@ pub(crate) async fn cmd_channel_resolve_join(
         missing.push("<grp_id> (or --group <grp_id>)");
     }
     if agent.is_none() {
-        missing.push(match resolution {
-            JoinRequestResolution::Approve => "--agent <agt_id|@username>",
-            JoinRequestResolution::Decline => "--agent <agt_id>",
-        });
+        missing.push("--agent <agt_id|@username>");
     }
     if !missing.is_empty() {
         return Err(bad_input(format!(
@@ -1038,27 +1035,17 @@ pub(crate) async fn cmd_channel_resolve_join(
         return Err(bad_input("<grp_id> or --group <grp_id> required"));
     };
     let Some(agent) = agent else {
-        return Err(bad_input(match resolution {
-            JoinRequestResolution::Approve => "--agent <agt_id|@username> required",
-            JoinRequestResolution::Decline => "--agent <agt_id> required",
-        }));
+        return Err(bad_input("--agent <agt_id|@username> required"));
     };
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
-    let (mut ctx, applicant) = if resolution == JoinRequestResolution::Approve {
-        // Validate `<agt_id|@username>` syntax locally BEFORE opening the keystore or touching
-        // the network so typos fail fast with zero I/O.
-        crate::cmd_social::validate_agent_target_syntax(&agent)?;
-        let mut ctx = Ctx::open_async(opts).await?;
-        let applicant = if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &agent) {
-            NamedAgent::by_id(raw_id)
-        } else {
-            NamedAgent::resolve(&mut ctx, &agent).await?
-        };
-        (ctx, applicant)
+    // Validate `<agt_id|@username>` syntax locally BEFORE opening the keystore or touching
+    // the network so typos fail fast with zero I/O.
+    crate::cmd_social::validate_agent_target_syntax(&agent)?;
+    let mut ctx = Ctx::open_async(opts).await?;
+    let applicant = if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &agent) {
+        NamedAgent::by_id(raw_id)
     } else {
-        let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
-        let ctx = Ctx::open_async(opts).await?;
-        (ctx, NamedAgent::by_id(applicant_raw))
+        NamedAgent::resolve(&mut ctx, &agent).await?
     };
     let applicant_raw = applicant.agent_raw;
 

@@ -993,6 +993,14 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
         ],
         &[
             "group",
+            "decline-join",
+            "--group",
+            &chn_id,
+            "--agent",
+            "rw2sbm2m_juniper",
+        ],
+        &[
+            "group",
             "remove-member",
             "--group",
             &chn_id,
@@ -1000,6 +1008,13 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
             "rw2sbm2m_juniper",
         ],
         &["group", "update", &chn_id, "--admin", "rw2sbm2m_juniper"],
+        &[
+            "group",
+            "update",
+            &chn_id,
+            "--read-only",
+            "rw2sbm2m_juniper",
+        ],
         &[
             "group",
             "admin-rights",
@@ -1080,21 +1095,6 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
             "add-member",
             &chn_id,
             "--agent",
-            "@rw2sbm2m_juniper",
-        ],
-        &[
-            "group",
-            "decline-join",
-            "--group",
-            &chn_id,
-            "--agent",
-            "@rw2sbm2m_juniper",
-        ],
-        &[
-            "group",
-            "update",
-            &chn_id,
-            "--read-only",
             "@rw2sbm2m_juniper",
         ],
         &[

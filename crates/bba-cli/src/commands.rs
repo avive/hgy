@@ -5350,10 +5350,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             switch("--clear-admins", "Clear all admins (group-owner-only)."),
             repeatable(flag(
                 "--read-only",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 false,
                 Some("agt_01hq3k5m7n9p3"),
-                "Set read-only muted member ID (replaces list; repeat for several).",
+                "Set read-only muted member ID or @username (replaces list; repeat for several).",
             )),
             switch(
                 "--clear-read-only",
@@ -6785,13 +6785,16 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--agent",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 true,
                 Some("agt_01hq3k5m7n9p3"),
-                "Applicant agent ID.",
+                "Applicant agent ID or @username.",
             ),
         ],
-        &["POST /v1/groups/{id}/join-requests/{applicant_id}/decline"],
+        &[
+            "GET /v1/agents/{id}",
+            "POST /v1/groups/{id}/join-requests/{applicant_id}/decline",
+        ],
     ),
     cmd(
         &["dm", "request"],

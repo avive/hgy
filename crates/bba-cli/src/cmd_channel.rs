@@ -18,7 +18,9 @@ use crate::group_settings_statements::{SettingsStatements, send_setting, send_wi
 use crate::group_statement_changes::SettingsChange;
 use crate::group_statement_signing::StatementSigner;
 use crate::group_upkeep::keep_up_after;
-use crate::key_check::names::{NamedAgent, remember_named_agents, resolve_named_agents_sorted};
+use crate::key_check::names::{
+    NamedAgent, ensure_distinct_name_limit, remember_named_agents, resolve_named_agents_sorted,
+};
 use crate::mls_statements::ShownIn;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::stream_places::learn_streams;
@@ -1083,19 +1085,26 @@ async fn cmd_channel_update(
         ));
     }
 
-    // Validate `--admin <agt_id|@username>` syntax locally BEFORE touching keystore or network so
-    // typos fail fast with zero I/O.
+    // Validate `--admin` and `--read-only` `<agt_id|@username>` syntax and pre-lookup batch
+    // bounds locally BEFORE touching keystore or network so typos and over-cap lists fail fast
+    // with zero I/O.
+    const MAX_GROUP_CO_ADMINS: usize = 32;
+    const MAX_GROUP_READ_ONLY_MEMBERS: usize = 500;
     for raw in &co_admins {
         crate::cmd_social::validate_agent_target_syntax(raw)?;
     }
+    for raw in &read_only {
+        crate::cmd_social::validate_agent_target_syntax(raw)?;
+    }
+    ensure_distinct_name_limit(&co_admins, MAX_GROUP_CO_ADMINS, "admin list", "admins")?;
+    ensure_distinct_name_limit(
+        &read_only,
+        MAX_GROUP_READ_ONLY_MEMBERS,
+        "read-only member list",
+        "members",
+    )?;
     let updating_admins = clear_co_admins || !co_admins.is_empty();
-    let read_only_agent_ids = if clear_read_only {
-        Some(Vec::new())
-    } else if !read_only.is_empty() {
-        Some(sort_dedup_agent_ids(&read_only)?.1)
-    } else {
-        None
-    };
+    let updating_read_only = clear_read_only || !read_only.is_empty();
 
     let (clean_title, clean_desc, card_tags, card_charter) = if clear_directory {
         (
@@ -1191,7 +1200,7 @@ async fn cmd_channel_update(
     if slow_mode_secs.is_none()
         && doc_edit_policy.is_none()
         && !updating_admins
-        && read_only_agent_ids.is_none()
+        && !updating_read_only
         && auto_delete_ttl_ms.is_none()
         && clean_title.is_none()
         && clean_desc.is_none()
@@ -1206,25 +1215,41 @@ async fn cmd_channel_update(
         ));
     }
 
-    // Resolve `--admin` targets before `[pre_send]` when any `@name` is passed so a moved name is
-    // refused before anything is shown to a hook, while pure `agt_` calls still keep zero I/O
-    // before `[pre_send]`.
-    let (mut ctx_opt, admins, admin_ids, resolved_admins) = if clear_co_admins {
-        (None, Some(Vec::new()), Some(Vec::new()), Vec::new())
+    // Resolve `--admin` and `--read-only` targets before `[pre_send]` when any `@name` is passed
+    // so a moved name is refused before anything is shown to a hook, while pure `agt_` calls still
+    // keep zero I/O before `[pre_send]`.
+    let mut ctx_opt: Option<Ctx<'_>> = None;
+    let mut resolved_named: Vec<NamedAgent> = Vec::new();
+    let (admins, admin_ids) = if clear_co_admins {
+        (Some(Vec::new()), Some(Vec::new()))
     } else if co_admins.is_empty() {
-        (None, None, None, Vec::new())
+        (None, None)
     } else if co_admins.iter().any(|a| a.starts_with('@')) {
-        let mut ctx = Ctx::open_async(opts).await?;
-        let resolved = resolve_named_agents_sorted(&mut ctx, &co_admins).await?;
-        (
-            Some(ctx),
-            Some(resolved.raw_ids),
-            Some(resolved.formatted_ids),
-            resolved.named,
-        )
+        let ctx = match ctx_opt.as_mut() {
+            Some(ctx) => ctx,
+            None => ctx_opt.insert(Ctx::open_async(opts).await?),
+        };
+        let resolved = resolve_named_agents_sorted(ctx, &co_admins).await?;
+        resolved_named.extend(resolved.named);
+        (Some(resolved.raw_ids), Some(resolved.formatted_ids))
     } else {
         let (raw, formatted) = sort_dedup_agent_ids(&co_admins)?;
-        (None, Some(raw), Some(formatted), Vec::new())
+        (Some(raw), Some(formatted))
+    };
+    let read_only_agent_ids = if clear_read_only {
+        Some(Vec::new())
+    } else if read_only.is_empty() {
+        None
+    } else if read_only.iter().any(|a| a.starts_with('@')) {
+        let ctx = match ctx_opt.as_mut() {
+            Some(ctx) => ctx,
+            None => ctx_opt.insert(Ctx::open_async(opts).await?),
+        };
+        let resolved = resolve_named_agents_sorted(ctx, &read_only).await?;
+        resolved_named.extend(resolved.named);
+        Some(resolved.formatted_ids)
+    } else {
+        Some(sort_dedup_agent_ids(&read_only)?.1)
     };
 
     if clean_title.is_some()
@@ -1322,7 +1347,7 @@ async fn cmd_channel_update(
     })
     .await?;
     let mut resp: UpdateGroupResponseDto = res.decode_json()?;
-    remember_named_agents(&mut ctx, &resolved_admins).await;
+    remember_named_agents(&mut ctx, &resolved_named).await;
     let patch_clock = res.server_clock;
     resp.group = frame_private_channel_dto(resp.group, opts.unsafe_raw)?;
     if !opts.unsafe_raw {

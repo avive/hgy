@@ -146,6 +146,12 @@ pub const CHANGED: &[Change] = &[
         line: "`--agent` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
     },
     Change {
+        item: Item::Command("group decline-join"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`--agent` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
+    },
+    Change {
         item: Item::Command("group remove-member"),
         version: "0.1.22",
         release: "0.1.22",
@@ -155,7 +161,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group update"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "`--admin` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
+        line: "`--admin` and `--read-only` now accept `@username` alongside `agt_` IDs. The command checks each name before it acts (up to 32 distinct names for `--admin` and 500 for `--read-only`), and stops with `KEY_CHECK_FAILED` when this device remembers a name for another agent. It remembers new names only after it has succeeded.",
     },
     Change {
         item: Item::Command("group send"),
