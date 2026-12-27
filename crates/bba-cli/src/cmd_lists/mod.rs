@@ -255,8 +255,8 @@ async fn optional_authed_get_json<T: serde::de::DeserializeOwned>(
     opts: &GlobalOpts,
     path: &str,
 ) -> Result<(T, Option<LocalKeystoreState>), CliError> {
-    if let Some(pass) = crate::optional_passphrase(opts)? {
-        match std::fs::symlink_metadata(&opts.keystore_path) {
+    if let Some(pass) = crate::optional_passphrase_async(opts).await? {
+        match tokio::fs::symlink_metadata(&opts.keystore_path).await {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) | Err(_) => {
                 let mut ks = load_keystore_async(&opts.keystore_path, pass).await?;

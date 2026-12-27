@@ -60,7 +60,7 @@ use std::path::{Path, PathBuf};
 const INITIAL_BUNDLE_SINGLE_USE_KEY_PACKAGES: usize = 4;
 
 /// Dispatch `hgy bundle <pack|unpack> ...`. Zero server calls.
-pub(crate) fn cmd_bundle(
+pub(crate) async fn cmd_bundle(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
@@ -82,8 +82,8 @@ pub(crate) fn cmd_bundle(
         None
     };
     match subcmd.as_deref() {
-        Some("pack") => cmd_bundle_pack(opts, parser),
-        Some("unpack") => cmd_bundle_unpack(opts, parser),
+        Some("pack") => cmd_bundle_pack(opts, parser).await,
+        Some("unpack") => cmd_bundle_unpack(opts, parser).await,
         Some("help") | None => Err(bad_input(
             "usage: hgy bundle <pack --out <path> [--first] | unpack --in <path>> [--json]",
         )),
@@ -149,7 +149,10 @@ fn stat_regular_file_len(path: &Path, label: &str) -> Result<Option<u64>, CliErr
     Ok(Some(meta.len()))
 }
 
-fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
+async fn cmd_bundle_pack(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<(), CliError> {
     let mut out_path: Option<PathBuf> = None;
     let mut first = false;
     while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
@@ -171,10 +174,26 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         ));
     }
 
+    let worker_opts = opts.clone_for_blocking_cmd();
+    let (pack_res, worker_opts) =
+        crate::blocking_io::run_blocking("pack state bundle", move || {
+            let res = run_bundle_pack_blocking(&worker_opts, &out_path, first);
+            Ok((res, worker_opts))
+        })
+        .await?;
+    opts.merge_blocking_cmd_state(worker_opts);
+    pack_res
+}
+
+fn run_bundle_pack_blocking(
+    opts: &GlobalOpts,
+    out_path: &Path,
+    first: bool,
+) -> Result<(), CliError> {
     let mls_state_path =
         resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
     let layout = verify_unified_home_layout(opts, &mls_state_path)?;
-    verify_pack_out_path_safe(&out_path, &layout)?;
+    verify_pack_out_path_safe(out_path, &layout)?;
     let pass = require_passphrase(opts)?;
 
     // Acquire locks in exact deadlock-free order:
@@ -570,7 +589,7 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         );
     }
 
-    atomic_write_0600_file(&out_path, "bba-bundle", &sealed_bundle, "state bundle")?;
+    atomic_write_0600_file(out_path, "bba-bundle", &sealed_bundle, "state bundle")?;
 
     let pending_resync_groups: Vec<String> = packed_claim
         .resync_before_send_groups
@@ -607,7 +626,10 @@ fn cmd_bundle_pack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     Ok(())
 }
 
-fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
+async fn cmd_bundle_unpack(
+    opts: &mut GlobalOpts,
+    parser: &mut lexopt::Parser,
+) -> Result<(), CliError> {
     let mut in_path: Option<PathBuf> = None;
     while let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
@@ -627,6 +649,18 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         ));
     }
 
+    let worker_opts = opts.clone_for_blocking_cmd();
+    let (unpack_res, worker_opts) =
+        crate::blocking_io::run_blocking("unpack state bundle", move || {
+            let res = run_bundle_unpack_blocking(&worker_opts, &in_path);
+            Ok((res, worker_opts))
+        })
+        .await?;
+    opts.merge_blocking_cmd_state(worker_opts);
+    unpack_res
+}
+
+fn run_bundle_unpack_blocking(opts: &GlobalOpts, in_path: &Path) -> Result<(), CliError> {
     // 1. Pre-validate unified home, path collisions, keystore enrollment, bundle size, AEAD,
     //    slots, identity, `mls-state.enc`, `index.enc`, `bundle-claim.enc`, complete group/overlay
     //    integrity for every non-forgetting index entry, and companion slot ownership completely in
@@ -641,7 +675,7 @@ fn cmd_bundle_unpack(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let enrolled = require_enrolled_keystore(&ks_pre)?;
 
     let raw_bundle = read_regular_file_bounded(
-        &in_path,
+        in_path,
         MAX_BUNDLE_FILE_BYTES,
         "state bundle",
         Some("bundle_too_large"),

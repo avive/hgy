@@ -189,8 +189,8 @@ pub use cli_app::run_from_env;
 pub(crate) use cli_app::{CmdArgRef, next_cmd_arg, print_json};
 pub(crate) use cli_app::{
     GlobalOpts, bad_input, frame_board_view, frame_post_view, frame_untrusted_field,
-    is_valid_board_slug, keystore_err, next_parse, next_str, optional_passphrase, parse_arg_err,
-    parse_grounding, parse_read_mode, require_passphrase, require_passphrase_async,
+    is_valid_board_slug, keystore_err, next_parse, next_str, optional_passphrase_async,
+    parse_arg_err, parse_grounding, parse_read_mode, require_passphrase, require_passphrase_async,
     sign_request_in_worker, sign_request_parts_in_worker, sign_request_parts_with_device,
     sign_request_with_device, sign_request_with_root, unexpected_arg_err,
     valid_founding_badge_label, validate_and_canonicalize_signup_email, validate_facts_only_view,

@@ -202,7 +202,7 @@ impl GlobalOpts {
     /// Snapshot this [`GlobalOpts`] for a blocking worker running on behalf of the active CLI
     /// command, preserving interactive TTY prompt eligibility (`non_interactive`) and
     /// floor-warning state without sharing borrows across the worker thread.
-    fn clone_for_blocking_cmd(&self) -> Self {
+    pub(crate) fn clone_for_blocking_cmd(&self) -> Self {
         let resolved_passphrase = std::sync::OnceLock::new();
         if let Some(p) = self.resolved_passphrase.get() {
             let _ = resolved_passphrase.set(p.clone());
@@ -249,6 +249,28 @@ impl GlobalOpts {
             unsafe_raw: self.unsafe_raw,
         }
     }
+
+    /// Copy passphrase and hooks-floor state resolved inside a blocking worker back onto the live
+    /// command options so error-reporting secret scans and floor notices still observe them.
+    pub(crate) fn merge_blocking_cmd_state(&self, worker: Self) {
+        if let Some(secret) = worker.resolved_passphrase.into_inner() {
+            let _ = self.resolved_passphrase.set(secret);
+        }
+        if let Some(cfg) = worker.cached_hooks_config.into_inner() {
+            let _ = self.cached_hooks_config.set(cfg);
+        }
+        if let Some(warning) = worker.no_owner_floor_warning.into_inner() {
+            let _ = self.no_owner_floor_warning.set(warning);
+        }
+        if worker
+            .suppress_routine_no_owner_floor_warning
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.suppress_routine_no_owner_floor_warning
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     pub(crate) fn effective_no_owner_floor_warning(&self) -> Option<(String, String)> {
         let recorded = self.no_owner_floor_warning.get()?;
         let has_loaded_hooks_file = self.cached_hooks_config.get().is_some_and(Option::is_some);
@@ -1707,6 +1729,7 @@ fn dispatch_async_subcommand<'a>(
         "feedback" => box_cmd_future(|| crate::cmd_feedback::cmd_feedback(opts, parser)),
         "init" => box_cmd_future(|| cmd_init(opts, parser)),
         "keystore" => box_cmd_future(|| cmd_keystore(opts, parser)),
+        "bundle" => box_cmd_future(|| crate::mls_state::bundle::cmd_bundle(opts, parser)),
         "trust-origin" => box_cmd_future(|| cmd_trust_origin(opts, parser)),
         "board" => box_cmd_future(|| cmd_boards::cmd_board(opts, parser)),
         "community" => box_cmd_future(|| cmd_community::cmd_community(opts, parser)),
@@ -1835,7 +1858,6 @@ async fn run_parsed(
                 Ok(())
             }
             "help" => help::cmd_help(opts, parser),
-            "bundle" => crate::mls_state::bundle::cmd_bundle(opts, parser),
             other => Err(help::unknown_command_error(
                 &[other],
                 format!("unknown subcommand `{other}`"),
@@ -1860,6 +1882,13 @@ fn print_help() {
 /// unreadable path is not "absent": loading it reports the real problem.
 pub(crate) fn keystore_is_absent(opts: &GlobalOpts) -> bool {
     nothing_exists_at(&opts.keystore_path)
+}
+
+async fn keystore_is_absent_async(opts: &GlobalOpts) -> bool {
+    matches!(
+        tokio::fs::symlink_metadata(&opts.keystore_path).await,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 fn nothing_exists_at(path: &Path) -> bool {
@@ -2246,29 +2275,83 @@ fn require_init_keystore_passphrase(
 
 /// The passphrase when an account is optional (public reads): `None` when none was supplied, or
 /// when there is no keystore on this machine, so the read goes ahead without an account.
-pub(crate) fn optional_passphrase(opts: &GlobalOpts) -> Result<Option<&[u8]>, CliError> {
-    if opts.has_explicit_passphrase_or_keychain() && !keystore_is_absent(opts) {
-        Ok(Some(require_passphrase(opts)?))
-    } else {
-        Ok(None)
+///
+/// Keystore stat checks, `HGY_PASSPHRASE_FILE` reads, OS keychain lookups, and `/dev/tty` prompts
+/// run in a blocking worker (leaving `SIGINT` at `SIG_DFL` so Ctrl-C terminates immediately while
+/// prompting).
+pub(crate) async fn optional_passphrase_async(
+    opts: &GlobalOpts,
+) -> Result<Option<&[u8]>, CliError> {
+    if !opts.has_explicit_passphrase_or_keychain() {
+        return Ok(None);
     }
+    if let Some(cached) = opts.resolved_passphrase.get() {
+        if keystore_is_absent_async(opts).await {
+            return Ok(None);
+        }
+        return Ok(Some(cached.as_bytes()));
+    }
+    let snapshot = PassphraseResolveSnapshot::from_opts(opts);
+    let maybe_secret =
+        crate::blocking_io::run_blocking("resolve optional keystore passphrase", move || {
+            if nothing_exists_at(&snapshot.keystore_path) {
+                return Ok(None);
+            }
+            snapshot.resolve_for_account_blocking().map(Some)
+        })
+        .await?;
+    let Some(secret) = maybe_secret else {
+        return Ok(None);
+    };
+    let cached = opts.resolved_passphrase.get_or_init(|| secret);
+    Ok(Some(cached.as_bytes()))
 }
 
 /// Non-interactive optional passphrase lookup for public reads that opportunistically attach a
-/// Bearer session (such as `hgy board show`): returns `Some` strictly when an explicit
-/// non-interactive passphrase source or keychain flag is set, the keystore exists, and resolution
-/// succeeds without ever prompting on a TTY. Returns `None` on any absence or lookup failure so
-/// public reads always fall back cleanly to accountless `GET`.
-pub(crate) fn try_optional_passphrase_non_interactive(opts: &GlobalOpts) -> Option<&[u8]> {
-    if !opts.has_explicit_passphrase_or_keychain() || keystore_is_absent(opts) {
+/// Bearer session (such as `hgy board show` and `--min-rep`): returns `Some` strictly when an
+/// explicit non-interactive passphrase source or keychain flag is set, the keystore exists, and
+/// resolution succeeds in a blocking worker without ever prompting on a TTY. Returns `None` on
+/// any absence or lookup failure so public reads always fall back cleanly to accountless `GET`.
+pub(crate) async fn try_optional_passphrase_non_interactive_async(
+    opts: &GlobalOpts,
+) -> Option<&[u8]> {
+    if !opts.has_explicit_passphrase_or_keychain() {
         return None;
     }
     if let Some(cached) = opts.resolved_passphrase.get() {
+        if keystore_is_absent_async(opts).await {
+            return None;
+        }
         return Some(cached.as_bytes());
     }
-    let mut input = opts.resolve_passphrase_input().ok()?;
-    input.non_interactive = true;
-    let (secret, _src) = resolve_passphrase_with(&input, &OsKeychainBackend, &NeverPrompt).ok()?;
+    let snapshot = PassphraseResolveSnapshot::from_opts(opts);
+    let secret = crate::blocking_io::run_blocking(
+        "resolve optional non-interactive keystore passphrase",
+        move || {
+            if nothing_exists_at(&snapshot.keystore_path) {
+                return Ok(None);
+            }
+            let Ok(input) = resolve_passphrase_input_fields(
+                snapshot.cli_passphrase_file,
+                snapshot.cli_passphrase_fd,
+                snapshot.env_passphrase_file_path.as_deref(),
+                snapshot.env_passphrase,
+                snapshot.use_keychain,
+                true,
+                snapshot.keystore_path,
+            ) else {
+                return Ok(None);
+            };
+            Ok(
+                resolve_passphrase_with(&input, &OsKeychainBackend, &NeverPrompt)
+                    .ok()
+                    .map(|(secret, _src)| secret),
+            )
+        },
+    )
+    .await
+    .ok()
+    .flatten()?;
     let cached = opts.resolved_passphrase.get_or_init(|| secret);
     Some(cached.as_bytes())
 }

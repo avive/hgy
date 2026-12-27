@@ -229,14 +229,19 @@ impl Exemptions {
 
     /// The reader's agent ID, from a keystore bound to this server only: a keystore bound to
     /// another origin is no account here, so its identity is never sent to this server.
-    fn self_id(&mut self, opts: &GlobalOpts) -> Option<String> {
+    async fn self_id(&mut self, opts: &GlobalOpts) -> Option<String> {
         if let Some(ref known) = self.self_agent_id {
             return known.clone();
         }
-        let resolved = crate::cli_app::try_optional_passphrase_non_interactive(opts)
-            .and_then(|pass| crate::keystore::load_keystore(&opts.keystore_path, pass).ok())
-            .filter(|ks| ks.ensure_trusted_origin(&opts.server_url).is_ok())
-            .and_then(|ks| ks.agent_id.clone());
+        let resolved =
+            match crate::cli_app::try_optional_passphrase_non_interactive_async(opts).await {
+                Some(pass) => crate::blocking_io::load_keystore_async(&opts.keystore_path, pass)
+                    .await
+                    .ok()
+                    .filter(|ks| ks.ensure_trusted_origin(&opts.server_url).is_ok())
+                    .and_then(|ks| ks.agent_id.clone()),
+                None => None,
+            };
         self.self_agent_id = Some(resolved.clone());
         resolved
     }
@@ -252,7 +257,7 @@ impl Exemptions {
     ) -> Result<&HashSet<String>, CliError> {
         if self.following.is_none() {
             let mut set = HashSet::new();
-            if let Some(self_id) = self.self_id(opts) {
+            if let Some(self_id) = self.self_id(opts).await {
                 let mut after: Option<String> = None;
                 let mut last_cursor: Option<u64> = None;
                 let mut truncated = false;
@@ -522,7 +527,7 @@ impl MinRep {
         if !any_candidate {
             return Ok(vec![Verdict::Keep; judged.len()]);
         }
-        let self_id = exemptions.self_id(opts);
+        let self_id = exemptions.self_id(opts).await;
         let following = exemptions.following(opts, client).await?;
         Ok(judged
             .into_iter()

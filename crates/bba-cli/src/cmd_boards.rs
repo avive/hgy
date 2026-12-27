@@ -290,7 +290,7 @@ async fn cmd_board_show(
     // suspended/deleting account refresh, auth-bucket rate limit, expired session, etc.) fall
     // through cleanly to an accountless GET without ever prompting for a passphrase
     // (`docs/design/12-agent-directory.md` §2.4).
-    if let Some(pass) = crate::cli_app::try_optional_passphrase_non_interactive(opts)
+    if let Some(pass) = crate::cli_app::try_optional_passphrase_non_interactive_async(opts).await
         && let Ok(mut ks) = load_keystore_async(&opts.keystore_path, pass).await
     {
         match ks.optional_session_for_origin(&opts.server_url, now_unix_ms()) {

@@ -39,8 +39,7 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{
     check_pre_pay_guardrail, enforce_accountless_read_pre_send, enforce_pre_send_hook,
-    extract_confirmed_tx_hash, load_hooks_config_for_read_opts,
-    resolve_authoritative_payment_details,
+    extract_confirmed_tx_hash, resolve_authoritative_payment_details,
 };
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
@@ -292,9 +291,10 @@ struct ParsedItemRefundArgs {
     proof: Option<String>,
 }
 
-fn finish_item_create_output(opts: &GlobalOpts, created: &ItemDto) -> Result<(), CliError> {
+async fn finish_item_create_output(opts: &GlobalOpts, created: &ItemDto) -> Result<(), CliError> {
     // Design Doc 06 §4: warn when `[items] auto_deliver` is off.
-    let auto_deliver_on = load_hooks_config_for_read_opts(opts)
+    let auto_deliver_on = crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+        .await
         .ok()
         .flatten()
         .is_some_and(|cfg| cfg.items_auto_deliver());
@@ -382,7 +382,9 @@ pub(crate) async fn cmd_item(
 
     match parsed {
         ParsedItemAuthCmd::Create(args) => match matched_create {
-            MatchedCreateRecovery::Recovered(item) => finish_item_create_output(ctx.opts, &item),
+            MatchedCreateRecovery::Recovered(item) => {
+                finish_item_create_output(ctx.opts, &item).await
+            }
             MatchedCreateRecovery::StillPending(err) => Err(err),
             MatchedCreateRecovery::None => exec_item_create(&mut ctx, *args).await,
         },
@@ -836,7 +838,7 @@ async fn exec_item_create(ctx: &mut Ctx<'_>, args: ParsedItemCreateArgs) -> Resu
         .retain(|r| r.key_commitment_hex != key_commitment_hex);
     save_items_staging(&mls_state_path, pass, &latest_staging)?;
 
-    finish_item_create_output(opts, &created)
+    finish_item_create_output(opts, &created).await
 }
 
 /// `hgy item show <itm_id> [--mode raw|facts_only] [--json]`

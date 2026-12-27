@@ -2198,9 +2198,9 @@ pub async fn cmd_bounty(
             // no credentials or keystore file are present.
             let mut fallback_warning: Option<String> = None;
             let optional_bearer: Option<Zeroizing<String>> = if let Some(pass) =
-                crate::optional_passphrase(opts)?
+                crate::optional_passphrase_async(opts).await?
             {
-                match std::fs::symlink_metadata(&opts.keystore_path) {
+                match tokio::fs::symlink_metadata(&opts.keystore_path).await {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
                     Ok(_) | Err(_) => {
                         let now_ms = std::time::SystemTime::now()
