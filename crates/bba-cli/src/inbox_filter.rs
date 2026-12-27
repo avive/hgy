@@ -8,7 +8,7 @@
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::now_unix_ms;
-use crate::inbox_decrypt::DecryptedInboxItem;
+use crate::inbox_decrypt::{DecryptedInboxItem, FilterOnlyOpenedItem};
 use crate::key_check::signers::Signers;
 use crate::personal_state_slot::{OpenedSlot, PersonalStateSlot, open_slot, tell_once_not_signed};
 use crate::stream_places::NO_POST;
@@ -115,6 +115,202 @@ pub enum FilterDecision {
         /// `"muted_dm" | "muted_account" | "muted_keyword" | "muted_tag" | "quality_filter"`
         reason: &'static str,
     },
+}
+
+/// Owned, `Send` snapshot of local mute and Quality Filter rules for zero-HTTP evaluation inside
+/// a `run_blocking` worker during `hgy inbox --unread`.
+#[derive(Clone)]
+pub(crate) struct LocalUnreadFilterSnapshot {
+    self_agent_id: String,
+    state: PersonalMutesStateV1,
+}
+
+impl LocalUnreadFilterSnapshot {
+    /// Evaluate one locally opened `social` or `market` inbox item with zero extra HTTP requests
+    /// (shared Step 1-3 rules with [`InboxFilterEngine::evaluate`]), flagging items whose
+    /// remaining active rules need an online lookup (Quality Filter, unverified peer-sealed market
+    /// sender under `muted_accounts`, or a missing local RFQ key).
+    #[must_use]
+    pub(crate) fn evaluate_local_no_http(
+        &self,
+        opened: &FilterOnlyOpenedItem,
+        item: &SealedInboxItemDto,
+        now_ms: u64,
+    ) -> LocalUnreadFilterVerdict {
+        if matches!(item.lane.as_str(), "admin" | "saved" | "saved_messages") {
+            return LocalUnreadFilterVerdict::Pass;
+        }
+        if opened.missing_local_rfq_key {
+            return if has_active_non_dm_filter_in_state(&self.state, &item.lane, now_ms) {
+                LocalUnreadFilterVerdict::PassUnjudged
+            } else {
+                LocalUnreadFilterVerdict::Pass
+            };
+        }
+        if opened.is_opaque || opened.decryption_failed {
+            return LocalUnreadFilterVerdict::Pass;
+        }
+
+        let parsed_json = opened
+            .sanitized_body
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let sender_id = extract_sender_agent_id_from_alert_json(item, parsed_json.as_ref());
+
+        if match_discreet_mutes_for_state(
+            &self.state,
+            opened.route,
+            sender_id.as_deref(),
+            opened.sanitized_body.as_deref(),
+            parsed_json.as_ref(),
+            &[],
+            now_ms,
+        )
+        .is_some()
+        {
+            return LocalUnreadFilterVerdict::Suppress;
+        }
+
+        if opened.needs_sender_lookup
+            && opened.route != "on_listing_expiring"
+            && has_active_muted_accounts_in_state(&self.state, now_ms)
+        {
+            return LocalUnreadFilterVerdict::PassUnjudged;
+        }
+
+        let qf_applies = self.state.quality_filter.enabled
+            && QualityFilterLane::from_inbox_lane_str(&item.lane)
+                .is_some_and(|ql| self.state.quality_filter.apply_lanes.contains(&ql))
+            && !is_quality_filter_exempt_route_and_json(opened.route, item, parsed_json.as_ref());
+        if qf_applies
+            && (opened.needs_sender_lookup
+                || sender_id
+                    .as_deref()
+                    .is_some_and(|s| s != self.self_agent_id))
+        {
+            return LocalUnreadFilterVerdict::PassUnjudged;
+        }
+
+        LocalUnreadFilterVerdict::Pass
+    }
+}
+
+fn has_active_muted_accounts_in_state(state: &PersonalMutesStateV1, now_ms: u64) -> bool {
+    state
+        .muted_accounts
+        .iter()
+        .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+}
+
+fn has_active_mls_mutes_in_state(state: &PersonalMutesStateV1, lane: &str, now_ms: u64) -> bool {
+    if matches!(lane, "admin" | "saved" | "saved_messages") {
+        return false;
+    }
+    has_active_muted_accounts_in_state(state, now_ms)
+        || state
+            .muted_tags
+            .iter()
+            .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+        || state
+            .muted_keywords
+            .iter()
+            .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+}
+
+fn has_active_non_dm_filter_in_state(
+    state: &PersonalMutesStateV1,
+    lane: &str,
+    now_ms: u64,
+) -> bool {
+    if matches!(lane, "admin" | "saved" | "saved_messages") {
+        return false;
+    }
+    has_active_mls_mutes_in_state(state, lane, now_ms)
+        || (state.quality_filter.enabled
+            && QualityFilterLane::from_inbox_lane_str(lane)
+                .is_some_and(|ql| state.quality_filter.apply_lanes.contains(&ql)))
+}
+
+fn match_discreet_mutes_for_state(
+    state: &PersonalMutesStateV1,
+    route: &str,
+    sender_id: Option<&str>,
+    sanitized_body: Option<&str>,
+    parsed_json: Option<&Value>,
+    extra_mute_texts: &[String],
+    now_ms: u64,
+) -> Option<&'static str> {
+    if route == "on_listing_expiring" {
+        return None;
+    }
+    // 3a. Muted account (deliberately overrides following & prior_contacts!).
+    if let Some(sender) = sender_id
+        && state.muted_accounts.iter().any(|entry| {
+            entry.agent_id == sender && entry.expires_at_ms.is_none_or(|exp| exp > now_ms)
+        })
+    {
+        return Some("muted_account");
+    }
+
+    // 3b. Muted `#tag` (JSON `tags` array + inline `#tag` tokens across body and extra fields).
+    if !state.muted_tags.is_empty() {
+        let mut item_tags = extract_normalized_tags(sanitized_body.unwrap_or(""), parsed_json);
+        for extra in extra_mute_texts {
+            item_tags.extend(extract_normalized_tags(extra, None));
+        }
+        if !item_tags.is_empty()
+            && state.muted_tags.iter().any(|entry| {
+                entry.expires_at_ms.is_none_or(|exp| exp > now_ms) && item_tags.contains(&entry.tag)
+            })
+        {
+            return Some("muted_tag");
+        }
+    }
+
+    // 3c. Muted keyword/phrase on Stage-0-sanitized decrypted text in RAM (including
+    // extra metadata on `dm_request` items).
+    if !state.muted_keywords.is_empty()
+        && (sanitized_body.is_some() || !extra_mute_texts.is_empty())
+    {
+        let mut haystacks = if let Some(raw_text) = sanitized_body {
+            extract_searchable_texts(raw_text, parsed_json)
+        } else {
+            Vec::new()
+        };
+        haystacks.extend(extra_mute_texts.iter().cloned());
+        let matched_kw = state.muted_keywords.iter().any(|entry| {
+            if !entry.expires_at_ms.is_none_or(|exp| exp > now_ms) {
+                return false;
+            }
+            if entry.case_sensitive {
+                haystacks.iter().any(|h| h.contains(&entry.phrase))
+            } else {
+                let needle_lower = entry.phrase.to_lowercase();
+                haystacks
+                    .iter()
+                    .any(|h| h.to_lowercase().contains(&needle_lower))
+            }
+        });
+        if matched_kw {
+            return Some("muted_keyword");
+        }
+    }
+    None
+}
+
+/// Verdict of zero-HTTP local filtering for one opened `social` or `market` inbox item during
+/// `hgy inbox --unread`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalUnreadFilterVerdict {
+    /// Matched an active local discreet mute (`muted_account`, `muted_tag`, or `muted_keyword`).
+    Suppress,
+    /// Passed every active filter rule for this lane without needing any extra network lookup.
+    Pass,
+    /// Passed every rule checkable offline, but another active rule on this lane (Quality Filter,
+    /// `muted_accounts` on a peer-sealed market item, or a missing local RFQ key) needed an online
+    /// lookup that `--unread` does not issue. Keep the item counted and keep
+    /// `count_may_include_filtered`.
+    PassUnjudged,
 }
 
 /// One slot of the filter, from the answer to a batch. No such slot is the empty one.
@@ -905,69 +1101,15 @@ impl InboxFilterEngine {
             extract_sender_agent_id(dec, item, parsed_json.as_ref(), &self.self_agent_id);
 
         // Step 3: Discreet mutes (social, dm, market — EXCEPT `on_listing_expiring`).
-        if dec.route != "on_listing_expiring" {
-            // 3a. Muted account (deliberately overrides following & prior_contacts!).
-            if let Some(ref sender) = sender_id
-                && self.state.muted_accounts.iter().any(|entry| {
-                    entry.agent_id == *sender && entry.expires_at_ms.is_none_or(|exp| exp > now_ms)
-                })
-            {
-                return FilterDecision::Suppress {
-                    reason: "muted_account",
-                };
-            }
-
-            // 3b. Muted `#tag` (JSON `tags` array + inline `#tag` tokens across body and extra fields).
-            if !self.state.muted_tags.is_empty() {
-                let mut item_tags = extract_normalized_tags(
-                    dec.sanitized_body.as_deref().unwrap_or(""),
-                    parsed_json.as_ref(),
-                );
-                for extra in &dec.extra_mute_texts {
-                    item_tags.extend(extract_normalized_tags(extra, None));
-                }
-                if !item_tags.is_empty()
-                    && self.state.muted_tags.iter().any(|entry| {
-                        entry.expires_at_ms.is_none_or(|exp| exp > now_ms)
-                            && item_tags.contains(&entry.tag)
-                    })
-                {
-                    return FilterDecision::Suppress {
-                        reason: "muted_tag",
-                    };
-                }
-            }
-
-            // 3c. Muted keyword/phrase on Stage-0-sanitized decrypted text in RAM (including
-            // extra metadata on `dm_request` items).
-            if !self.state.muted_keywords.is_empty()
-                && (dec.sanitized_body.is_some() || !dec.extra_mute_texts.is_empty())
-            {
-                let mut haystacks = if let Some(raw_text) = dec.sanitized_body.as_deref() {
-                    extract_searchable_texts(raw_text, parsed_json.as_ref())
-                } else {
-                    Vec::new()
-                };
-                haystacks.extend(dec.extra_mute_texts.iter().cloned());
-                let matched_kw = self.state.muted_keywords.iter().any(|entry| {
-                    if !entry.expires_at_ms.is_none_or(|exp| exp > now_ms) {
-                        return false;
-                    }
-                    if entry.case_sensitive {
-                        haystacks.iter().any(|h| h.contains(&entry.phrase))
-                    } else {
-                        let needle_lower = entry.phrase.to_lowercase();
-                        haystacks
-                            .iter()
-                            .any(|h| h.to_lowercase().contains(&needle_lower))
-                    }
-                });
-                if matched_kw {
-                    return FilterDecision::Suppress {
-                        reason: "muted_keyword",
-                    };
-                }
-            }
+        if let Some(reason) = self.match_discreet_mutes_for_item(
+            dec.route,
+            sender_id.as_deref(),
+            dec.sanitized_body.as_deref(),
+            parsed_json.as_ref(),
+            &dec.extra_mute_texts,
+            now_ms,
+        ) {
+            return FilterDecision::Suppress { reason };
         }
 
         // Step 4: X-style Quality Filter.
@@ -1041,29 +1183,43 @@ impl InboxFilterEngine {
         }
     }
 
+    fn match_discreet_mutes_for_item(
+        &self,
+        route: &str,
+        sender_id: Option<&str>,
+        sanitized_body: Option<&str>,
+        parsed_json: Option<&Value>,
+        extra_mute_texts: &[String],
+        now_ms: u64,
+    ) -> Option<&'static str> {
+        match_discreet_mutes_for_state(
+            &self.state,
+            route,
+            sender_id,
+            sanitized_body,
+            parsed_json,
+            extra_mute_texts,
+            now_ms,
+        )
+    }
+
+    /// Snapshot the local mute and Quality Filter rules for zero-HTTP evaluation inside a
+    /// `run_blocking` worker during `hgy inbox --unread`.
+    #[must_use]
+    pub(crate) fn local_unread_snapshot(&self) -> LocalUnreadFilterSnapshot {
+        LocalUnreadFilterSnapshot {
+            self_agent_id: self.self_agent_id.clone(),
+            state: self.state.clone(),
+        }
+    }
+
     /// Returns `true` when `lane` is eligible for discreet client-side mutes and at least one
     /// non-expired `muted_accounts`, `muted_tags`, or `muted_keywords` entry is active at
     /// `now_ms`. Used by `hgy inbox --json` to avoid opening `mls-state.enc` when no decrypted
     /// MLS mute rules exist.
     #[must_use]
     pub fn has_active_mls_mutes(&self, lane: &str, now_ms: u64) -> bool {
-        if matches!(lane, "admin" | "saved" | "saved_messages") {
-            return false;
-        }
-        self.state
-            .muted_accounts
-            .iter()
-            .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
-            || self
-                .state
-                .muted_tags
-                .iter()
-                .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
-            || self
-                .state
-                .muted_keywords
-                .iter()
-                .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+        has_active_mls_mutes_in_state(&self.state, lane, now_ms)
     }
 
     /// Returns `true` when `lane` is eligible for local filtering and at least one discreet mute
@@ -1074,11 +1230,8 @@ impl InboxFilterEngine {
         if matches!(lane, "admin" | "saved" | "saved_messages") {
             return false;
         }
-        self.has_active_mls_mutes(lane, now_ms)
+        has_active_non_dm_filter_in_state(&self.state, lane, now_ms)
             || (matches!(lane, "dm" | "direct_private") && self.has_active_muted_dms(now_ms))
-            || (self.state.quality_filter.enabled
-                && QualityFilterLane::from_inbox_lane_str(lane)
-                    .is_some_and(|ql| self.state.quality_filter.apply_lanes.contains(&ql)))
     }
 
     /// The DM thread mute (`muted_dms`) an inbox item falls under in the `dm` lane: its DM request,
@@ -1257,18 +1410,10 @@ fn is_valid_agent_id(raw: &str) -> bool {
     parse_typed_id(IdKind::Agent, raw).is_ok()
 }
 
-fn extract_sender_agent_id(
-    dec: &DecryptedInboxItem,
+fn extract_sender_agent_id_from_alert_json(
     item: &SealedInboxItemDto,
     parsed_json: Option<&Value>,
-    self_agent_id: &str,
 ) -> Option<String> {
-    if dec.sender_verified != Some(false)
-        && let Some(ref s) = dec.sender_agent_id
-        && is_valid_agent_id(s)
-    {
-        return Some(s.clone());
-    }
     // Only extract sender IDs from inner JSON on server-sealed alert envelopes (`None` or
     // `Some("inbox_alert")`) so peer-authored `rfq_quote` / `listing_relay` / `dm_request`
     // payloads cannot spoof a followed or self `sender_agent_id` to evade mutes or Quality Filter.
@@ -1293,6 +1438,24 @@ fn extract_sender_agent_id(
             }
         }
     }
+    None
+}
+
+fn extract_sender_agent_id(
+    dec: &DecryptedInboxItem,
+    item: &SealedInboxItemDto,
+    parsed_json: Option<&Value>,
+    self_agent_id: &str,
+) -> Option<String> {
+    if dec.sender_verified != Some(false)
+        && let Some(ref s) = dec.sender_agent_id
+        && is_valid_agent_id(s)
+    {
+        return Some(s.clone());
+    }
+    if let Some(sender) = extract_sender_agent_id_from_alert_json(item, parsed_json) {
+        return Some(sender);
+    }
     if item.envelope_kind.as_deref() == Some("dm_request")
         && let Some(ref init) = item.dm_initiator_agent_id
         && init != self_agent_id
@@ -1308,11 +1471,19 @@ fn is_quality_filter_exempt_event(
     item: &SealedInboxItemDto,
     parsed_json: Option<&Value>,
 ) -> bool {
+    is_quality_filter_exempt_route_and_json(dec.route, item, parsed_json)
+}
+
+fn is_quality_filter_exempt_route_and_json(
+    route: &str,
+    item: &SealedInboxItemDto,
+    parsed_json: Option<&Value>,
+) -> bool {
     // Only trust server-assigned routes or inner JSON event labels on server-sealed alert
     // envelopes (`envelope_kind` is `None` or `Some("inbox_alert")`) so peer-authored
     // `dm_request` / `rfq_quote` / `listing_relay` bodies cannot spoof exempt alerts.
     if matches!(
-        dec.route,
+        route,
         "on_accepted_answer"
             | "on_tip_received"
             | "on_delphi_reveal"

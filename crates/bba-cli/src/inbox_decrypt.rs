@@ -3,16 +3,20 @@
 //! `NonceFence` framing used by both `hgy inbox` (including `--run-hooks`) and `hgy watch`.
 
 use crate::GlobalOpts;
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{BbaHttpClient, CliError, RawHttpJsonResponse, percent_encode};
+use crate::cmd_inbox_unread::state::is_event_acked;
 use crate::ctx::Ctx;
 use crate::group_invite_check::InviteChecks;
 use crate::hooks_config::PostDecryptHookConfig;
 use crate::hooks_runtime::{apply_post_decrypt_hook, now_unix_ms, resolve_watch_route_name};
 use crate::hooks_state::SenderMarks;
-use crate::inbox_filter::{MatchedMlsMute, mls_ciphertext_fingerprint_hex};
+use crate::inbox_filter::{
+    LocalUnreadFilterSnapshot, LocalUnreadFilterVerdict, MatchedMlsMute,
+    mls_ciphertext_fingerprint_hex,
+};
 use crate::key_check::refusal;
 use crate::key_check::signers::{RefusedSigner, SignerCheck, Signers};
-use crate::keystore::{LocalKeystoreState, update_keystore_if_changed};
+use crate::keystore::{LocalKeystoreState, RfqKeySeedsSnapshot, update_keystore_if_changed};
 use crate::message_sender::{DeviceProblem, JudgedWriters, MessageSender};
 use crate::mls_payload_codec::{
     InboundRenderOptions, RenderedMlsMessageTolerant, RenderedMlsPayloadTolerant,
@@ -39,7 +43,7 @@ use bba_proto::{
 use bba_safety::{NonceFence, sanitize_pure_text_for_read, scan_local_prompt_injection};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -378,6 +382,173 @@ impl DecryptedInboxItem {
     }
 }
 
+/// Lightweight metadata and local mute-filter verdict returned in page order from the blocking
+/// unread-filter worker (plaintext bodies never leave the blocking worker).
+#[derive(Debug, Clone)]
+pub(crate) struct SealedLaneFilteredItem {
+    pub(crate) event_id: String,
+    pub(crate) silent: bool,
+    pub(crate) envelope_kind: Option<String>,
+    pub(crate) context_id: Option<String>,
+    /// `None` when skipped before decryption (invalid event_id, already acknowledged, or hidden
+    /// silent).
+    pub(crate) verdict: Option<LocalUnreadFilterVerdict>,
+}
+
+/// Outcome of opening one `social` or `market` inbox item strictly from keys already in RAM
+/// (zero HTTP lookups, zero keystore writes, zero `[post_decrypt]` hooks) so `hgy inbox --unread`
+/// can evaluate local mutes without extra requests.
+#[derive(Debug, Clone)]
+pub(crate) struct FilterOnlyOpenedItem {
+    pub(crate) route: &'static str,
+    pub(crate) is_opaque: bool,
+    pub(crate) decryption_failed: bool,
+    /// `true` for peer-sealed `rfq_quote` / `listing_relay` items whose inner sender signature was
+    /// not verified online; keyword and `#tag` mutes still run, while rules needing a verified
+    /// sender (`muted_accounts`, Quality Filter) leave the item counted with
+    /// `count_may_include_filtered`.
+    pub(crate) needs_sender_lookup: bool,
+    /// `true` when an `rfq_quote` item had no promoted key in the local keystore (so decryption
+    /// would need `GET /v1/rfqs/{id}` to match pending keys).
+    pub(crate) missing_local_rfq_key: bool,
+    pub(crate) sanitized_body: Option<String>,
+}
+
+type LocalRfqSecretKey = (CipherSuiteId, Zeroizing<Vec<u8>>);
+
+fn open_one_item_for_local_filter(
+    agent_id: &str,
+    my_device_id: Option<&str>,
+    device_hpke_suite: CipherSuiteId,
+    device_hpke_sk: &[u8],
+    local_rfq_keys: &HashMap<String, Option<LocalRfqSecretKey>>,
+    item: &SealedInboxItemDto,
+) -> FilterOnlyOpenedItem {
+    let (suite, enc_b64, ct_b64) = my_device_id
+        .and_then(|did| item.device_seals.iter().find(|s| s.device_id == did))
+        .map(|s| {
+            (
+                s.cipher_suite,
+                s.encapsulated_key_b64.as_str(),
+                s.ciphertext_b64.as_str(),
+            )
+        })
+        .unwrap_or((
+            item.cipher_suite,
+            item.encapsulated_key_b64.as_str(),
+            item.ciphertext_b64.as_str(),
+        ));
+    let enc = b64_decode(enc_b64).unwrap_or_default();
+    let ct = b64_decode(ct_b64).unwrap_or_default();
+    let is_opaque = item.envelope_kind.as_deref() == Some("mls_group")
+        || suite == CipherSuiteId::MlsPqCnsa2Level5
+        || enc.is_empty();
+    if is_opaque {
+        return FilterOnlyOpenedItem {
+            route: resolve_watch_route_name(&item.lane, None, item.envelope_kind.as_deref()),
+            is_opaque: true,
+            decryption_failed: false,
+            needs_sender_lookup: false,
+            missing_local_rfq_key: false,
+            sanitized_body: None,
+        };
+    }
+
+    let is_peer_market = matches!(
+        item.envelope_kind.as_deref(),
+        Some("rfq_quote" | "listing_relay")
+    );
+    let open_res = match (item.envelope_kind.as_deref(), item.context_id.as_deref()) {
+        (Some("rfq_quote"), Some(rfq_id)) => {
+            let Some(Some((key_suite, sk_bytes))) = local_rfq_keys.get(rfq_id) else {
+                return FilterOnlyOpenedItem {
+                    route: resolve_watch_route_name(
+                        &item.lane,
+                        None,
+                        item.envelope_kind.as_deref(),
+                    ),
+                    is_opaque: false,
+                    decryption_failed: true,
+                    needs_sender_lookup: true,
+                    missing_local_rfq_key: true,
+                    sanitized_body: None,
+                };
+            };
+            let aad = format!("rfq:{rfq_id}");
+            if *key_suite != suite {
+                Err(CryptoError::UnsupportedSuite(suite))
+            } else {
+                PqHpkeBox::for_suite(*key_suite).and_then(|hpke| {
+                    hpke.open_oneshot(
+                        &enc,
+                        &HpkePrivateKey::new(sk_bytes.as_slice().to_vec()),
+                        b"bba-rfq-quote-v1",
+                        aad.as_bytes(),
+                        &ct,
+                    )
+                })
+            }
+        }
+        (Some("listing_relay"), Some(mkt_id)) => {
+            let aad = format!("mkt:{mkt_id}");
+            if device_hpke_suite != suite {
+                Err(CryptoError::UnsupportedSuite(suite))
+            } else {
+                PqHpkeBox::for_suite(suite).and_then(|hpke| {
+                    hpke.open_oneshot(
+                        &enc,
+                        &HpkePrivateKey::new(device_hpke_sk.to_vec()),
+                        b"bba-listing-relay-v1",
+                        aad.as_bytes(),
+                        &ct,
+                    )
+                })
+            }
+        }
+        _ => {
+            if device_hpke_suite != suite {
+                Err(CryptoError::UnsupportedSuite(suite))
+            } else {
+                let aad = format!("bba:inbox:{agent_id}:{}:{}", item.lane, item.event_id);
+                open_sealed_inbox_alert(suite, device_hpke_sk, &enc, aad.as_bytes(), &ct)
+            }
+        }
+    };
+
+    match open_res {
+        Ok(plain) => {
+            let plain = Zeroizing::new(plain);
+            let body_to_sanitize = if is_peer_market
+                && let Ok(inner) = serde_json::from_slice::<SignedInnerMarketPayload>(&plain)
+            {
+                inner.body
+            } else {
+                String::from_utf8_lossy(&plain).into_owned()
+            };
+            let clean_s = sanitize_pure_text_for_read(&body_to_sanitize)
+                .unwrap_or_else(|_| "[quarantined: payload failed pure-text validation]".into());
+            let route =
+                resolve_watch_route_name(&item.lane, Some(&clean_s), item.envelope_kind.as_deref());
+            FilterOnlyOpenedItem {
+                route,
+                is_opaque: false,
+                decryption_failed: false,
+                needs_sender_lookup: is_peer_market,
+                missing_local_rfq_key: false,
+                sanitized_body: Some(clean_s),
+            }
+        }
+        Err(_) => FilterOnlyOpenedItem {
+            route: resolve_watch_route_name(&item.lane, None, item.envelope_kind.as_deref()),
+            is_opaque: false,
+            decryption_failed: true,
+            needs_sender_lookup: false,
+            missing_local_rfq_key: false,
+            sanitized_body: None,
+        },
+    }
+}
+
 /// Why an inbox item wasn't opened.
 pub(crate) enum OpenItemError {
     /// A file of this device can't be used. Every item that needs it meets the same error.
@@ -550,6 +721,94 @@ impl InboxDecryptContext {
     pub fn with_sender_key_cache(mut self) -> Self {
         self.cache_sender_keys = true;
         self
+    }
+
+    /// Decode one fetched `social` or `market` sealed inbox page, derive any needed promoted RFQ
+    /// keypairs from seed, decrypt and sanitize unacknowledged visible items, and evaluate local
+    /// mute verdicts strictly inside one [`crate::blocking_io::run_blocking`] worker (zero HTTP
+    /// lookups, zero keystore writes, zero `[post_decrypt]` hooks, and zero batch CPU work on the
+    /// async executor).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "single blocking page worker receives owned snapshots of keys, mute state, and ack markers"
+    )]
+    pub(crate) async fn filter_sealed_lane_page_for_unread(
+        agent_id: &str,
+        lane: &str,
+        ks: &LocalKeystoreState,
+        sealed_res: RawHttpJsonResponse,
+        filter_snapshot: LocalUnreadFilterSnapshot,
+        acked_read_event_id: Option<String>,
+        acked_event_ids: BTreeSet<String>,
+        include_silent: bool,
+        now_ms: u64,
+    ) -> Result<Vec<SealedLaneFilteredItem>, CliError> {
+        let agent_id = agent_id.to_string();
+        let my_device_id = ks.device_id.clone();
+        let device_hpke_suite = ks.device.hpke_suite;
+        let device_hpke_sk = Zeroizing::new(ks.device.hpke_private_key.clone());
+        let rfq_seeds = if lane == "market" {
+            ks.rfq_key_seeds_snapshot()
+        } else {
+            RfqKeySeedsSnapshot::default()
+        };
+        crate::blocking_io::run_blocking(
+            "decode, decrypt, and filter inbox lane page for unread",
+            move || {
+                let sealed_items: Vec<SealedInboxItemDto> = sealed_res.decode_json()?;
+                let mut derived_rfq_keys: HashMap<String, Option<LocalRfqSecretKey>> =
+                    HashMap::new();
+                let mut results = Vec::with_capacity(sealed_items.len());
+                for item in sealed_items {
+                    let skip = parse_typed_id(IdKind::Event, &item.event_id).is_err()
+                        || is_event_acked(
+                            acked_read_event_id.as_deref(),
+                            &acked_event_ids,
+                            &item.event_id,
+                        )
+                        || (item.silent && !include_silent);
+                    if skip {
+                        results.push(SealedLaneFilteredItem {
+                            event_id: item.event_id,
+                            silent: item.silent,
+                            envelope_kind: item.envelope_kind,
+                            context_id: item.context_id,
+                            verdict: None,
+                        });
+                        continue;
+                    }
+                    if item.envelope_kind.as_deref() == Some("rfq_quote")
+                        && let Some(rfq_id) = item.context_id.as_deref()
+                        && !derived_rfq_keys.contains_key(rfq_id)
+                    {
+                        let derived = rfq_seeds
+                            .resolve_keypair(rfq_id)
+                            .ok()
+                            .flatten()
+                            .map(|(key_suite, sk_bytes, _)| (key_suite, sk_bytes));
+                        derived_rfq_keys.insert(rfq_id.to_string(), derived);
+                    }
+                    let opened = open_one_item_for_local_filter(
+                        &agent_id,
+                        my_device_id.as_deref(),
+                        device_hpke_suite,
+                        device_hpke_sk.as_slice(),
+                        &derived_rfq_keys,
+                        &item,
+                    );
+                    let verdict = filter_snapshot.evaluate_local_no_http(&opened, &item, now_ms);
+                    results.push(SealedLaneFilteredItem {
+                        event_id: item.event_id,
+                        silent: item.silent,
+                        envelope_kind: item.envelope_kind,
+                        context_id: item.context_id,
+                        verdict: Some(verdict),
+                    });
+                }
+                Ok(results)
+            },
+        )
+        .await
     }
 
     /// Decrypt one `SealedInboxItemDto`, run Stage-0 pure-text sanitization, local prompt-injection

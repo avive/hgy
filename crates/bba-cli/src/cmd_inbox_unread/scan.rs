@@ -16,7 +16,8 @@ use crate::cmd_inbox_unread::state::{
 use crate::ctx::Ctx;
 use crate::group_name::{CachedNameHookGate, GroupNameStatus};
 use crate::hooks_runtime::now_unix_ms;
-use crate::inbox_filter::InboxFilterEngine;
+use crate::inbox_decrypt::InboxDecryptContext;
+use crate::inbox_filter::{InboxFilterEngine, LocalUnreadFilterVerdict};
 use crate::mls_sync::ReadOnlyMlsSnapshot;
 use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::stream_places::learn_streams;
@@ -806,7 +807,7 @@ pub(crate) async fn run_unread_scan(
         let lane_raw = lane_p1_res?;
         let lane_p1_clock = lane_raw.server_clock;
         let lane_p1: UnreadMetaPageDto = lane_raw.decode_json()?;
-        let (lane_items, lane_has_more, lane_srv_now) = finish_lane_unread_meta_pages(
+        let (lane_items, mut lane_has_more, lane_srv_now) = finish_lane_unread_meta_pages(
             ctx,
             lane,
             fetch_since.as_deref(),
@@ -1762,126 +1763,248 @@ pub(crate) async fn run_unread_scan(
             }
         } else {
             let lane_marker = state.inbox_lanes.get(lane);
-            let mut count = 0usize;
-            let mut has_loud = false;
-            let mut latest: Option<String> = None;
-            let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-            let mut lane_delta = StreamAckDelta::default();
-            let mut lane_gap = lane_fetched_past_read_gap;
-            let mut compaction = StreamCompaction {
-                invalidate_default: default_invalidated,
-                ..StreamCompaction::default()
-            };
-            let mut compact_blocked = lane_fetched_past_read_gap;
-            let mut default_compact_blocked = false;
-            let mut skipped_silent_unacked = false;
+            let mut eval = NonDmLaneEval::new(
+                lane,
+                is_default_mode,
+                lane_fetched_past_read_gap,
+                default_invalidated,
+            );
+            let mut lane_unjudged_or_overflow = false;
+            let mut ran_sealed_filter = false;
 
-            for item in &lane_items {
-                if event_id_raw(&item.event_id).is_none() {
-                    continue;
+            let first_candidate_idx = if !include_filtered
+                && !no_filter
+                && matches!(lane, "social" | "market")
+                && filter_engine
+                    .as_ref()
+                    .is_some_and(|f| f.has_active_mls_mutes(lane, now_ms))
+            {
+                lane_items.iter().position(|item| {
+                    event_id_raw(&item.event_id).is_some()
+                        && !lane_marker.is_some_and(|m| m.is_acked(&item.event_id))
+                        && !(item.silent && !include_silent)
+                })
+            } else {
+                None
+            };
+
+            if let (Some(first_idx), Some(engine)) = (first_candidate_idx, filter_engine.as_ref()) {
+                ran_sealed_filter = true;
+                // Fetch at most one page (200 items) of sealed `social` or `market` items strictly
+                // after the already-acked/hidden-silent prefix. Neither lane holds `mls_group` or
+                // disappearing copies, so `GET /v1/inbox` is strictly non-consuming.
+                let sealed_since = lane_items[..first_idx]
+                    .iter()
+                    .rev()
+                    .find(|it| event_id_raw(&it.event_id).is_some())
+                    .map(|it| it.event_id.as_str())
+                    .or(fetch_since.as_deref());
+                let mut sealed_path = format!("/v1/inbox?lane={lane}&limit={LANE_META_LIMIT}");
+                if let Some(cur) = sealed_since {
+                    sealed_path.push_str("&since=");
+                    sealed_path.push_str(&percent_encode(cur));
                 }
-                if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
-                    if !compact_blocked {
-                        compaction.read_through = pick_higher_event_id(
-                            compaction.read_through.as_deref(),
-                            Some(&item.event_id),
-                        );
-                    }
-                    if is_default_mode && !default_compact_blocked {
-                        compaction.default_read_through = pick_higher_event_id(
-                            compaction.default_read_through.as_deref(),
-                            Some(&item.event_id),
-                        );
-                    }
-                    if !lane_gap && count > 0 {
-                        lane_delta.advance_contiguous_only(&item.event_id);
-                    }
-                    if is_default_mode && count > 0 {
-                        lane_delta.advance_default_contiguous_only(&item.event_id);
-                    }
-                    continue;
+                let sealed_res = ctx.send(&ApiRequest::get(&sealed_path)).await?;
+                if let Some(anchor) = sealed_res.server_clock {
+                    let srv_now = anchor.now_ms();
+                    scan_server_now_ms =
+                        Some(scan_server_now_ms.map_or(srv_now, |cur| cur.max(srv_now)));
                 }
-                if item.silent && !include_silent {
-                    skipped_silent_unacked = true;
-                    compact_blocked = true;
-                    lane_gap = true;
-                    if is_default_mode {
-                        if !default_compact_blocked {
-                            compaction.default_read_through = pick_higher_event_id(
-                                compaction.default_read_through.as_deref(),
-                                Some(&item.event_id),
-                            );
+                let sealed_has_more = sealed_res
+                    .headers
+                    .get("x-bba-has-more")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                let acked_read_event_id = lane_marker.and_then(|m| m.read_event_id.clone());
+                let acked_event_ids = lane_marker
+                    .map(|m| m.acked_event_ids.clone())
+                    .unwrap_or_default();
+                let sealed_items = InboxDecryptContext::filter_sealed_lane_page_for_unread(
+                    &identity.agent_id,
+                    lane,
+                    &ctx.ks,
+                    sealed_res,
+                    engine.local_unread_snapshot(),
+                    acked_read_event_id,
+                    acked_event_ids,
+                    include_silent,
+                    now_ms,
+                )
+                .await?;
+                let sealed_last_id = sealed_items.last().map(|it| it.event_id.as_str());
+                let sealed_last_raw = sealed_last_id.and_then(event_id_raw);
+                if let Some(last) = sealed_last_id {
+                    highest_lane_event_seen =
+                        pick_higher_event_id(highest_lane_event_seen.as_deref(), Some(last));
+                }
+                let tail_meta_slice: &[UnreadMetaItemDto] = if sealed_has_more {
+                    lane_unjudged_or_overflow = true;
+                    match sealed_last_raw {
+                        Some(max_raw) => {
+                            let start = lane_items[first_idx..]
+                                .iter()
+                                .position(|it| {
+                                    event_id_raw(&it.event_id).is_some_and(|raw| raw > max_raw)
+                                })
+                                .map_or(lane_items.len(), |off| first_idx + off);
+                            &lane_items[start..]
                         }
-                        if count > 0 {
-                            lane_delta.advance_default_contiguous_only(&item.event_id);
-                        }
+                        None => &lane_items[first_idx..],
                     }
-                    continue;
-                }
-                compact_blocked = true;
-                default_compact_blocked = true;
-                let kind = item.envelope_kind.as_deref().unwrap_or("inbox_alert");
-                if let Some(ctx) = item
-                    .context_id
-                    .as_deref()
-                    .filter(|c| parse_typed_id(IdKind::Channel, c).is_ok())
-                {
-                    priority_group_ids.insert(ctx.to_string());
-                    if lane == "admin" {
-                        join_request_alert_group_ids.insert(ctx.to_string());
-                    } else if lane == "social" && !item.silent {
-                        mention_alert_group_ids.insert(ctx.to_string());
-                    }
-                }
-                if lane == "admin" {
-                    admin_lane_has_unread = true;
-                }
-                count += 1;
-                if !item.silent {
-                    has_loud = true;
-                }
-                latest = pick_higher_event_id(latest.as_deref(), Some(&item.event_id));
-                *kinds.entry(kind.to_string()).or_insert(0) += 1;
-                if lane_gap {
-                    lane_delta.insert_individual(&item.event_id);
                 } else {
-                    lane_delta.record_shown_contiguous(&item.event_id);
+                    &[]
+                };
+                if sealed_has_more && tail_meta_slice.is_empty() {
+                    lane_has_more = true;
+                    truncated_sources.insert(format!("lane:{lane}"));
+                    let cutoff = pick_higher_event_id(sealed_since, sealed_last_id);
+                    if let Some(ref c) = cutoff
+                        && let Some(c_raw) = event_id_raw(c)
+                    {
+                        let replace = min_truncated_lane_cutoff
+                            .as_deref()
+                            .and_then(event_id_raw)
+                            .is_none_or(|cur| c_raw < cur);
+                        if replace {
+                            min_truncated_lane_cutoff = Some(c.clone());
+                        }
+                    } else {
+                        any_truncated_lane_without_cutoff = true;
+                    }
                 }
-                if is_default_mode {
-                    lane_delta.advance_default_contiguous_only(&item.event_id);
+
+                for item in &lane_items[..first_idx] {
+                    if event_id_raw(&item.event_id).is_none() {
+                        continue;
+                    }
+                    if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                        eval.record_acked(&item.event_id);
+                    } else if item.silent && !include_silent {
+                        eval.record_hidden_silent(&item.event_id);
+                    }
+                }
+                for item in &sealed_items {
+                    if event_id_raw(&item.event_id).is_none() {
+                        continue;
+                    }
+                    if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                        eval.record_acked(&item.event_id);
+                        continue;
+                    }
+                    if item.silent && !include_silent {
+                        eval.record_hidden_silent(&item.event_id);
+                        continue;
+                    }
+                    if let Some(verdict) = item.verdict {
+                        match verdict {
+                            LocalUnreadFilterVerdict::Suppress => {
+                                eval.record_muted(&item.event_id);
+                                continue;
+                            }
+                            LocalUnreadFilterVerdict::PassUnjudged => {
+                                lane_unjudged_or_overflow = true;
+                            }
+                            LocalUnreadFilterVerdict::Pass => {}
+                        }
+                    }
+                    eval.record_visible(
+                        &item.event_id,
+                        item.silent,
+                        item.envelope_kind.as_deref(),
+                        item.context_id.as_deref(),
+                        &mut priority_group_ids,
+                        &mut join_request_alert_group_ids,
+                        &mut mention_alert_group_ids,
+                        &mut admin_lane_has_unread,
+                    );
+                }
+                for item in tail_meta_slice {
+                    if event_id_raw(&item.event_id).is_none() {
+                        continue;
+                    }
+                    if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                        eval.record_acked(&item.event_id);
+                        continue;
+                    }
+                    if item.silent && !include_silent {
+                        eval.record_hidden_silent(&item.event_id);
+                        continue;
+                    }
+                    lane_unjudged_or_overflow = true;
+                    eval.record_visible(
+                        &item.event_id,
+                        item.silent,
+                        item.envelope_kind.as_deref(),
+                        item.context_id.as_deref(),
+                        &mut priority_group_ids,
+                        &mut join_request_alert_group_ids,
+                        &mut mention_alert_group_ids,
+                        &mut admin_lane_has_unread,
+                    );
+                }
+            } else {
+                for item in &lane_items {
+                    if event_id_raw(&item.event_id).is_none() {
+                        continue;
+                    }
+                    if lane_marker.is_some_and(|m| m.is_acked(&item.event_id)) {
+                        eval.record_acked(&item.event_id);
+                        continue;
+                    }
+                    if item.silent && !include_silent {
+                        eval.record_hidden_silent(&item.event_id);
+                        continue;
+                    }
+                    eval.record_visible(
+                        &item.event_id,
+                        item.silent,
+                        item.envelope_kind.as_deref(),
+                        item.context_id.as_deref(),
+                        &mut priority_group_ids,
+                        &mut join_request_alert_group_ids,
+                        &mut mention_alert_group_ids,
+                        &mut admin_lane_has_unread,
+                    );
                 }
             }
 
-            if lane_has_more && skipped_silent_unacked {
+            if lane_has_more && eval.skipped_silent_unacked {
                 silent_gap_truncated_sources.insert(format!("lane:{lane}"));
             }
-            if !compaction.is_noop() {
+            if !eval.compaction.is_noop() {
                 report
                     .ack_plan
                     .lane_compactions
-                    .insert(lane.to_string(), compaction);
+                    .insert(lane.to_string(), eval.compaction);
             }
-            if count > 0 {
-                let needs_reply = lane == "social" && has_loud;
+            if eval.count > 0 {
+                let needs_reply = lane == "social" && eval.has_loud;
                 let next_command = match fetch_since.as_deref() {
                     Some(s) => format!("hgy inbox --lane {lane} --since {s}"),
                     None => format!("hgy inbox --lane {lane}"),
                 };
-                if !lane_delta.is_empty() {
-                    report.ack_plan.lanes.insert(lane.to_string(), lane_delta);
+                if !eval.lane_delta.is_empty() {
+                    report
+                        .ack_plan
+                        .lanes
+                        .insert(lane.to_string(), eval.lane_delta);
                 }
-                let count_may_include_filtered = !include_filtered
-                    && !no_filter
-                    && matches!(lane, "social" | "market")
-                    && filter_engine
-                        .as_ref()
-                        .is_some_and(|f| f.has_active_filter_for_lane(lane, now_ms));
+                let count_may_include_filtered = if ran_sealed_filter {
+                    lane_unjudged_or_overflow
+                } else {
+                    !include_filtered
+                        && !no_filter
+                        && matches!(lane, "social" | "market")
+                        && filter_engine
+                            .as_ref()
+                            .is_some_and(|f| f.has_active_filter_for_lane(lane, now_ms))
+                };
                 report.lanes.push(LaneUnreadSummary {
                     lane: lane.to_string(),
-                    unread_count: count,
-                    latest_event_id: latest,
+                    unread_count: eval.count,
+                    latest_event_id: eval.latest,
                     has_more: lane_has_more,
-                    kinds,
+                    kinds: eval.kinds,
                     needs_reply,
                     needs_reply_reason: needs_reply.then_some(NeedsReplyReason::Mention),
                     next_command,
@@ -3488,4 +3611,157 @@ async fn finish_following_unread(
         has_more,
         skipped_silent_unacked,
     ))
+}
+
+struct NonDmLaneEval<'a> {
+    lane: &'a str,
+    is_default_mode: bool,
+    count: usize,
+    has_loud: bool,
+    latest: Option<String>,
+    kinds: BTreeMap<String, usize>,
+    lane_delta: StreamAckDelta,
+    lane_gap: bool,
+    compaction: StreamCompaction,
+    compact_blocked: bool,
+    default_compact_blocked: bool,
+    skipped_silent_unacked: bool,
+    lane_crossed_muted: bool,
+}
+
+impl<'a> NonDmLaneEval<'a> {
+    fn new(
+        lane: &'a str,
+        is_default_mode: bool,
+        fetched_past_read_gap: bool,
+        default_invalidated: bool,
+    ) -> Self {
+        Self {
+            lane,
+            is_default_mode,
+            count: 0,
+            has_loud: false,
+            latest: None,
+            kinds: BTreeMap::new(),
+            lane_delta: StreamAckDelta::default(),
+            lane_gap: fetched_past_read_gap,
+            compaction: StreamCompaction {
+                invalidate_default: default_invalidated,
+                ..StreamCompaction::default()
+            },
+            compact_blocked: fetched_past_read_gap,
+            default_compact_blocked: false,
+            skipped_silent_unacked: false,
+            lane_crossed_muted: false,
+        }
+    }
+
+    fn record_acked(&mut self, event_id: &str) {
+        if !self.compact_blocked {
+            self.compaction.read_through =
+                pick_higher_event_id(self.compaction.read_through.as_deref(), Some(event_id));
+        }
+        if self.is_default_mode && !self.default_compact_blocked {
+            self.compaction.default_read_through = pick_higher_event_id(
+                self.compaction.default_read_through.as_deref(),
+                Some(event_id),
+            );
+        }
+        if !self.lane_gap && self.count > 0 {
+            self.lane_delta.advance_contiguous_only(event_id);
+        }
+        if self.is_default_mode && self.count > 0 {
+            self.lane_delta.advance_default_contiguous_only(event_id);
+            if self.lane_crossed_muted {
+                self.lane_delta.default_crossed_muted = true;
+            }
+        }
+    }
+
+    fn record_hidden_silent(&mut self, event_id: &str) {
+        self.skipped_silent_unacked = true;
+        self.compact_blocked = true;
+        self.lane_gap = true;
+        if self.is_default_mode {
+            if !self.default_compact_blocked {
+                self.compaction.default_read_through = pick_higher_event_id(
+                    self.compaction.default_read_through.as_deref(),
+                    Some(event_id),
+                );
+            }
+            if self.count > 0 {
+                self.lane_delta.advance_default_contiguous_only(event_id);
+                if self.lane_crossed_muted {
+                    self.lane_delta.default_crossed_muted = true;
+                }
+            }
+        }
+    }
+
+    fn record_muted(&mut self, event_id: &str) {
+        self.compact_blocked = true;
+        self.lane_gap = true;
+        self.lane_crossed_muted = true;
+        if self.is_default_mode {
+            if !self.default_compact_blocked {
+                self.compaction.default_read_through = pick_higher_event_id(
+                    self.compaction.default_read_through.as_deref(),
+                    Some(event_id),
+                );
+                self.compaction.default_crossed_muted = true;
+            }
+            if self.count > 0 {
+                self.lane_delta.advance_default_contiguous_only(event_id);
+                self.lane_delta.default_crossed_muted = true;
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared non-DM lane accounting updates unread counts, ack deltas, and live group hints in one pass"
+    )]
+    fn record_visible(
+        &mut self,
+        event_id: &str,
+        silent: bool,
+        envelope_kind: Option<&str>,
+        context_id: Option<&str>,
+        priority_group_ids: &mut BTreeSet<String>,
+        join_request_alert_group_ids: &mut BTreeSet<String>,
+        mention_alert_group_ids: &mut BTreeSet<String>,
+        admin_lane_has_unread: &mut bool,
+    ) {
+        self.compact_blocked = true;
+        self.default_compact_blocked = true;
+        let kind = envelope_kind.unwrap_or("inbox_alert");
+        if let Some(ctx_id) = context_id.filter(|c| parse_typed_id(IdKind::Channel, c).is_ok()) {
+            priority_group_ids.insert(ctx_id.to_string());
+            if self.lane == "admin" {
+                join_request_alert_group_ids.insert(ctx_id.to_string());
+            } else if self.lane == "social" && !silent {
+                mention_alert_group_ids.insert(ctx_id.to_string());
+            }
+        }
+        if self.lane == "admin" {
+            *admin_lane_has_unread = true;
+        }
+        self.count += 1;
+        if !silent {
+            self.has_loud = true;
+        }
+        self.latest = pick_higher_event_id(self.latest.as_deref(), Some(event_id));
+        *self.kinds.entry(kind.to_string()).or_insert(0) += 1;
+        if self.lane_gap {
+            self.lane_delta.insert_individual(event_id);
+        } else {
+            self.lane_delta.record_shown_contiguous(event_id);
+        }
+        if self.is_default_mode {
+            self.lane_delta.advance_default_contiguous_only(event_id);
+            if self.lane_crossed_muted {
+                self.lane_delta.default_crossed_muted = true;
+            }
+        }
+    }
 }

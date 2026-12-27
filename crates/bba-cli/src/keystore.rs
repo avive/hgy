@@ -78,6 +78,27 @@ pub struct EphemeralRfqKey {
 /// Resolved `(cipher_suite, private_key, public_key)` triple for an ephemeral RFQ PQ-HPKE key.
 pub type ResolvedRfqKeypair = (CipherSuiteId, Zeroizing<Vec<u8>>, Vec<u8>);
 
+/// Owned snapshot of promoted per-RFQ ephemeral key seeds for offline key derivation inside a
+/// blocking worker (never copies Root keys or `pending:` staging entries).
+#[derive(Clone, Default)]
+pub(crate) struct RfqKeySeedsSnapshot {
+    entries: BTreeMap<String, EphemeralRfqKey>,
+}
+
+impl RfqKeySeedsSnapshot {
+    /// Derive `(cipher_suite, private_key, public_key)` for `rfq_id` inside a blocking worker.
+    pub(crate) fn resolve_keypair(
+        &self,
+        rfq_id: &str,
+    ) -> Result<Option<ResolvedRfqKeypair>, String> {
+        let canonical = canonicalize_rfq_key_id(rfq_id);
+        self.entries
+            .get(&canonical)
+            .map(EphemeralRfqKey::resolve_keypair)
+            .transpose()
+    }
+}
+
 impl EphemeralRfqKey {
     /// Returns `true` when this entry carries a non-empty deterministic key seed.
     #[must_use]
@@ -536,6 +557,20 @@ impl LocalKeystoreState {
             .get(&canonical)
             .map(EphemeralRfqKey::resolve_keypair)
             .transpose()
+    }
+
+    /// Snapshot promoted per-RFQ ephemeral key seeds (`rfq_...`, skipping `pending:` staging
+    /// entries) so a blocking worker can derive keypairs off the async executor without copying
+    /// Root keys.
+    #[must_use]
+    pub(crate) fn rfq_key_seeds_snapshot(&self) -> RfqKeySeedsSnapshot {
+        let entries = self
+            .rfq_ephemeral_keys
+            .iter()
+            .filter(|(k, _)| !k.starts_with("pending:"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        RfqKeySeedsSnapshot { entries }
     }
 
     /// Return the keystore's persistently bound server origin (`trusted_origin`).

@@ -84,6 +84,12 @@ const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("inbox"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "By default, `hgy inbox --unread` hides `social` and `market` alerts that match a mute it can check locally on the first page. Those alerts no longer end `--wait`, and unmuting resurfaces them without recounting acknowledged items. Alerts beyond that page or needing a lookup can still count and end `--wait`, with the existing note.",
+    },
+    Change {
         item: Item::Command("group members"),
         version: "0.1.23",
         release: "0.1.23",
