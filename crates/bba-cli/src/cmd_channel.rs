@@ -507,7 +507,7 @@ async fn cmd_channel_list(
     };
     let target_limit = limit.resolve_or(50, crate::limit::LIMIT_1_100_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     // Page `GET /v1/agents/me/export?section=channels` automatically across empty/partial hidden-row
     // pages (such as skipped 1:1 DM backing channels in `acm:`) up to `target_limit` items.
@@ -544,12 +544,14 @@ async fn cmd_channel_list(
     }
 
     // Each group's private name, from this device's cache (design doc 16 §3.3): no request.
-    let names = crate::mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups(
+    let names = crate::mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
         ctx.opts,
         &ctx.ks,
         ctx.passphrase,
-        &std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+        None,
     )
+    .await
     .ok()
     .flatten();
     let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
@@ -1505,7 +1507,7 @@ async fn cmd_channel_expired_subscribers(
     })?;
     let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let resp: ExpiredSubscribersResponseDto = ctx
         .get_json(&format!(
             "/v1/groups/{}/subscriptions/expired",
@@ -1803,7 +1805,7 @@ async fn cmd_channel_audit(
     };
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut path = format!("/v1/groups/{}/audit", percent_encode(&channel));
     let mut sep = '?';
     if let Some(ref s) = since {
@@ -2415,7 +2417,7 @@ async fn cmd_channel_access_lapsed(
     let channel = format_typed_id(IdKind::Channel, grp_num);
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mut params: Vec<String> = Vec::new();
     if let Some(cur) = after {
@@ -2544,7 +2546,7 @@ async fn cmd_channel_pins(
     let channel = channel.ok_or_else(|| bad_input("usage: hgy group pins <grp_id>"))?;
     let _ = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let pins_path = format!("/v1/groups/{}/pins", percent_encode(&channel));
     let resp: GroupPinsResponseDto = ctx.get_json(&pins_path).await?;
     print_group_pins(&resp, opts)?;
@@ -2589,7 +2591,7 @@ async fn cmd_channel_pin(
     let target_msg_raw = crate::parse_cli_typed_id(IdKind::Event, &msg_id_raw_str)?;
     let target_msg_id = format_typed_id(IdKind::Event, target_msg_raw);
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let pins_path = format!("/v1/groups/{}/pins", percent_encode(&channel));
     let current: GroupPinsResponseDto = ctx.get_json(&pins_path).await?;
 

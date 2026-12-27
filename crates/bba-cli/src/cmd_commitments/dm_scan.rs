@@ -331,7 +331,8 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     let mut local_bodies_by_group: HashMap<String, BTreeMap<String, String>> = HashMap::new();
     let mut local_candidates: Vec<LocalDmPayload> = Vec::new();
     if let Some(session) =
-        crate::mls_sync::MlsSession::open_if_exists(ctx.opts, &ctx.ks, ctx.passphrase)?
+        crate::mls_sync::MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None)
+            .await?
     {
         state.unpinned_all = session
             .state

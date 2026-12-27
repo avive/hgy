@@ -169,7 +169,7 @@ async fn cmd_feed_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("feed ls", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     warn_if_future_version(&doc);
 
@@ -206,7 +206,7 @@ async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let name = name.ok_or_else(|| bad_input("usage: hgy feed show <name>"))?;
     let name = validate_feed_name_arg(&name)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     warn_if_future_version(&doc);
     let feed = doc.find_by_name(&name).ok_or_else(|| {
@@ -224,7 +224,8 @@ async fn cmd_feed_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         crate::print_json(&out)?;
     } else {
         let mls_session = if feed.sources.iter().any(|s| s.kind == FeedSourceKind::Group) {
-            MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
+            MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
+                .await
                 .ok()
                 .flatten()
         } else {
@@ -270,7 +271,7 @@ async fn cmd_feed_create(
         screen_outbound_arg(s)?;
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
@@ -380,7 +381,7 @@ async fn cmd_feed_add(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
         screen_outbound_arg(s)?;
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
@@ -510,7 +511,7 @@ async fn cmd_feed_remove(
         return Err(bad_input("usage: hgy feed remove <name> <source>..."));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
@@ -599,7 +600,7 @@ async fn cmd_feed_rename(
     let name = validate_feed_name_arg(&name)?;
     let new_name = validate_feed_name_arg(&new_name)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
@@ -665,7 +666,7 @@ async fn cmd_feed_delete(
     let name = name.ok_or_else(|| bad_input("usage: hgy feed delete <name>"))?;
     let name = validate_feed_name_arg(&name)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
@@ -762,7 +763,7 @@ async fn cmd_feed_mark_read(
     let name = name.ok_or_else(|| bad_input("usage: hgy feed mark-read <name> [<source>]..."))?;
     let name = validate_feed_name_arg(&name)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (doc, version) = fetch_feeds_doc(&mut ctx).await?;
     if doc.is_future_version() {
@@ -801,7 +802,9 @@ async fn cmd_feed_mark_read(
     // A read-only snapshot of the local MLS state, to find each group or DM's group; the
     // positions themselves are capped later, under the lock that the write holds.
     let mls_state_opt: Option<LocalMlsStateV2> = if targets.iter().any(|s| s.kind.is_private()) {
-        MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)?.map(|s| s.state)
+        MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
+            .await?
+            .map(|s| s.state)
     } else {
         None
     };
@@ -916,7 +919,7 @@ async fn cmd_feed_mark_read(
     let locked = if private_targets.is_empty() {
         None
     } else {
-        MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)?
+        MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None).await?
     };
     if let Some(ref session) = locked {
         for (sid, group, pos) in &private_targets {

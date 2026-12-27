@@ -8,13 +8,14 @@
 //! trimmed to the newest `n` after every page, reactions are folded once at the end, and
 //! [`emit_and_finish_mls_read`] prints.
 
+use crate::blocking_io::load_keystore_async;
 use crate::client::CliError;
 use crate::cmd_dm_opening::opening_counts_as_read;
 use crate::cmd_inbox_unread::state::{dm_id_of_group, explicit_ack_raw, resolve_unread_cursor};
 use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::signers::Signers;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::member_notice::JoinedAgents;
 use crate::mls_chat::{
     ForegroundReadProofContext, LatestBacklogJsonMeta, MlsChatTarget, MlsIngestMode,
@@ -31,7 +32,7 @@ use crate::mls_state::{
 };
 use crate::mls_sync::{MlsSession, now_unix_ms};
 use crate::payment_commitment_cli::fetch_self_payable_x402_address_best_effort;
-use crate::{GlobalOpts, keystore_err, require_passphrase};
+use crate::{GlobalOpts, require_passphrase_async};
 use bba_proto::{
     DecodedMlsPayloadOutcome, DmViewDto, ErrorCode, IdKind, MlsOrphanReaction,
     MlsTolerantReactionEvent, decode_mls_application_payload_tolerant,
@@ -220,7 +221,7 @@ pub(crate) async fn run_mls_read_latest(
     args: &MlsLatestReadArgs,
     ks: LocalKeystoreState,
 ) -> Result<(), CliError> {
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let _post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
     let mut ctx = Ctx::from_keystore(opts, pass, ks);
     let channel_id = target_channel_id(target).to_string();
@@ -247,7 +248,7 @@ pub(crate) async fn run_mls_read_latest(
 
     // `wm_raw` is the last message this device has read without a gap, 0 before its first read.
     let (wm_raw, kept_ids_at_start) =
-        if let Some(sess) = MlsSession::open_if_exists(opts, &ctx.ks, pass)? {
+        if let Some(sess) = MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None).await? {
             let wm = sess
                 .state
                 .unfiltered_read_watermark(&channel_id)
@@ -799,17 +800,19 @@ pub(crate) async fn run_mls_read_latest(
             break;
         }
         if history.is_none() {
-            history = MlsSession::open_if_exists(opts, &ctx.ks, pass)?.map(|sess| {
-                CachedHistory::load(
-                    &sess.state,
-                    &channel_id,
-                    dm_id.is_some(),
-                    filter_engine.as_ref(),
-                    args.include_filtered,
-                    args.no_filter,
-                    now_unix_ms(),
-                )
-            });
+            history = MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None)
+                .await?
+                .map(|sess| {
+                    CachedHistory::load(
+                        &sess.state,
+                        &channel_id,
+                        dm_id.is_some(),
+                        filter_engine.as_ref(),
+                        args.include_filtered,
+                        args.no_filter,
+                        now_unix_ms(),
+                    )
+                });
         }
         let Some(ref cached) = history else {
             break;
@@ -890,7 +893,7 @@ pub(crate) async fn run_mls_read_latest(
 
     // Reload keystore once after catch-up so token changes during the loop are preserved, then
     // fold reactions once from non-expired cached_messages + loop reaction events.
-    ctx.ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    ctx.ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let now_fold = now_unix_ms();
     let mut known_target_ids: BTreeSet<String> =
         caught_up.iter().map(|it| it.msg_id.clone()).collect();
@@ -898,7 +901,7 @@ pub(crate) async fn run_mls_read_latest(
         BTreeMap::new();
 
     let mut most_skipped_in: Option<String> = None;
-    if let Some(sess) = MlsSession::open_if_exists(opts, &ctx.ks, pass)? {
+    if let Some(sess) = MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None).await? {
         most_skipped_in = sess
             .state
             .channel_with_most_latest_pins()
@@ -1093,7 +1096,9 @@ pub(crate) async fn run_mls_read_latest(
         let resolved_dm = match dm_id {
             Some(ref d) => Some(d.clone()),
             None if !offline_partial => {
-                if let Ok(Some(mut sess)) = MlsSession::open_if_exists(opts, &ctx.ks, pass) {
+                if let Ok(Some(mut sess)) =
+                    MlsSession::open_if_exists_async(opts, &ctx.ks, pass, None).await
+                {
                     sess.resolve_dm_id_for_channel(&mut ctx, &channel_id).await
                 } else {
                     None

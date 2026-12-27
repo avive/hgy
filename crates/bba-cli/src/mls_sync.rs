@@ -912,28 +912,11 @@ impl ReadOnlyMlsSnapshot {
         crate::stream_places::stream_agent_in(&self.stream_agents, channel_id)
     }
 
-    /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`
-    /// plus strictly the requested `group_ids` into memory, and immediately release the lock
-    /// before returning. Returns `Ok(None)` without initializing a new file when `mls-state.enc`
-    /// does not exist.
-    pub fn open_if_exists_for_groups(
-        opts: &GlobalOpts,
-        ks: &LocalKeystoreState,
-        passphrase: &[u8],
-        group_ids: &std::collections::BTreeSet<String>,
-    ) -> Result<Option<Self>, CliError> {
-        Self::open_if_exists_with_cached(
-            opts,
-            ks,
-            passphrase,
-            group_ids,
-            &std::collections::BTreeSet::new(),
-        )
-    }
-
-    /// [`Self::open_if_exists_for_groups`], also keeping the cached decrypted payloads of the
-    /// messages `cached_refs` names (`(channel_id, msg_id)`), read with
-    /// [`Self::read_back_payload`].
+    /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`,
+    /// strictly the requested `group_ids`, and the cached decrypted payloads of the messages
+    /// `cached_refs` names (`(channel_id, msg_id)`, read with [`Self::read_back_payload`]), and
+    /// immediately release the lock before returning. Returns `Ok(None)` without initializing a
+    /// new file when `mls-state.enc` does not exist.
     pub fn open_if_exists_with_cached(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -945,9 +928,10 @@ impl ReadOnlyMlsSnapshot {
         Self::open_if_exists_with_cached_params(&params, group_ids, cached_refs, None)
     }
 
-    /// Async variant of [`Self::open_if_exists_for_groups`] bounded by `max_wait`, opening
-    /// `mls-state.enc` and selected `<grp_id>.enc` files off Tokio worker threads and releasing
-    /// `.bba-mls-state.lock` strictly before returning.
+    /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`
+    /// plus strictly the requested `group_ids` off Tokio worker threads (bounded by `max_wait`),
+    /// and release `.bba-mls-state.lock` strictly before returning. Returns `Ok(None)` without
+    /// initializing a new file when `mls-state.enc` does not exist.
     pub(crate) async fn open_if_exists_for_groups_async(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,

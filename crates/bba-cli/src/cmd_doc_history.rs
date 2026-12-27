@@ -12,6 +12,7 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
+use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
 use crate::keystore::{decode_hex_32_zeroizing, read_key_hex_file};
@@ -91,7 +92,7 @@ struct DocHistoryTarget<'a> {
     doc_name: &'a str,
 }
 
-fn open_read_only_decrypt_context(
+async fn open_read_only_decrypt_context(
     opts: &GlobalOpts,
     ks: &crate::keystore::LocalKeystoreState,
     passphrase: &[u8],
@@ -100,7 +101,11 @@ fn open_read_only_decrypt_context(
     explicit_epoch: Option<u64>,
 ) -> Result<ReadOnlyDocDecryptContext, CliError> {
     if let Some(kf) = key_file {
-        let key = read_key_hex_file(kf, "doc key file").map_err(bad_input)?;
+        let path = kf.to_path_buf();
+        let key = run_blocking("read doc key file", move || {
+            read_key_hex_file(&path, "doc key file").map_err(bad_input)
+        })
+        .await?;
         return Ok(ReadOnlyDocDecryptContext {
             key: Some(key),
             local_epoch: Some(explicit_epoch.unwrap_or(0)),
@@ -115,7 +120,10 @@ fn open_read_only_decrypt_context(
             .all(|b| b.is_ascii_whitespace())
     {
         let expanded = crate::expand_user_path(path);
-        let key = read_key_hex_file(&expanded, "HGY_DOC_KEY_FILE").map_err(bad_input)?;
+        let key = run_blocking("read doc key file", move || {
+            read_key_hex_file(&expanded, "HGY_DOC_KEY_FILE").map_err(bad_input)
+        })
+        .await?;
         return Ok(ReadOnlyDocDecryptContext {
             key: Some(key),
             local_epoch: Some(explicit_epoch.unwrap_or(0)),
@@ -135,7 +143,8 @@ fn open_read_only_decrypt_context(
         });
     }
 
-    let Some(mut session) = MlsSession::open_if_exists(opts, ks, passphrase)? else {
+    let Some(mut session) = MlsSession::open_if_exists_async(opts, ks, passphrase, None).await?
+    else {
         return Ok(ReadOnlyDocDecryptContext {
             key: None,
             local_epoch: None,
@@ -143,23 +152,29 @@ fn open_read_only_decrypt_context(
             session: None,
         });
     };
-    let (key, local_epoch) = match session.load_channel_group(target.channel)? {
-        Some(group) if group.is_active() => {
-            let derived = session
-                .mls
-                .derive_living_doc_key(&group, target.channel_raw, target.doc_name)
-                .internal_err()?;
-            let epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());
-            (Some(Zeroizing::new(derived)), Some(epoch))
-        }
-        _ => (None, None),
-    };
-    Ok(ReadOnlyDocDecryptContext {
-        key,
-        local_epoch,
-        is_explicit_key: false,
-        session: Some(session),
+    let channel = target.channel.to_owned();
+    let channel_raw = target.channel_raw;
+    let doc_name = target.doc_name.to_owned();
+    run_blocking("load doc history group", move || {
+        let (key, local_epoch) = match session.load_channel_group(&channel)? {
+            Some(group) if group.is_active() => {
+                let derived = session
+                    .mls
+                    .derive_living_doc_key(&group, channel_raw, &doc_name)
+                    .internal_err()?;
+                let epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());
+                (Some(Zeroizing::new(derived)), Some(epoch))
+            }
+            _ => (None, None),
+        };
+        Ok(ReadOnlyDocDecryptContext {
+            key,
+            local_epoch,
+            is_explicit_key: false,
+            session: Some(session),
+        })
     })
+    .await
 }
 
 /// `hgy doc history [<grp_id> <doc_name> | --group <grp_id> --name <doc_name>]`
@@ -276,7 +291,7 @@ pub(crate) async fn cmd_doc_history(
         path.push_str(&format!("limit={n}"));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let res = ctx.send(&ApiRequest::get(&path)).await?;
     let revs: Vec<LivingDocViewDto> = res.decode_json()?;
     let server_has_more: Option<bool> = res
@@ -290,18 +305,21 @@ pub(crate) async fn cmd_doc_history(
         });
 
     let decrypt_ctx = if decrypt {
-        Some(open_read_only_decrypt_context(
-            opts,
-            &ctx.ks,
-            ctx.passphrase,
-            DocHistoryTarget {
-                channel: &channel,
-                channel_raw,
-                doc_name: &clean_name,
-            },
-            key_file.as_deref(),
-            explicit_epoch,
-        )?)
+        Some(
+            open_read_only_decrypt_context(
+                opts,
+                &ctx.ks,
+                ctx.passphrase,
+                DocHistoryTarget {
+                    channel: &channel,
+                    channel_raw,
+                    doc_name: &clean_name,
+                },
+                key_file.as_deref(),
+                explicit_epoch,
+            )
+            .await?,
+        )
     } else {
         None
     };

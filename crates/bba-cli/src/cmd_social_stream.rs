@@ -27,7 +27,7 @@ use crate::mls_sync_commits::{ExternalJoin, ExternalJoinOutcome, RemoveCommitOut
 use crate::stream_places::{AskedStream, LocalState, stream_of_asked_agent};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
-    print_json, require_passphrase,
+    print_json, require_passphrase_async,
 };
 use bba_crypto::{AccessPayContext, SigningAgent};
 use bba_proto::{
@@ -201,7 +201,7 @@ async fn cmd_stream_configure(
         .or_else(|| current.as_ref().map(|c| c.admission_policy))
         .unwrap_or(ToFollowersAdmissionPolicy::Open);
     if bootstrap_mls {
-        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         if let Some(ref existing) = existing_stream {
             // Its first setup may have failed, and it may charge since.
             let policy_now = match existing.admission_policy {
@@ -295,7 +295,7 @@ async fn cmd_stream_configure(
     // partial success (`mls_setup_error` + stderr warning) so callers keep `resp.group_id`.
     let setup_err = if bootstrap_mls && existing_stream.is_none() {
         let bootstrap_res: Result<(), CliError> = async {
-            let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+            let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
             let preflight = BundleWritePreflight {
                 next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
                 since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
@@ -705,12 +705,14 @@ async fn cmd_stream_join(
     //    again — render the confirmed settled receipt and stop (`INVALID_INPUT` exit `2` on
     //    mismatch; `NOT_FOUND` exit `5` when the stream no longer exists).
     // 4. On `404 NOT_FOUND`: proceed to `resolve_stream_view` -> verify saved quote from
-    //    `pay-quotes.json` -> `MlsSession::open` -> `ensure_channel_join_eligible_before_pay` ->
+    //    `pay-quotes.json` -> `MlsSession::open_async` -> `ensure_channel_join_eligible_before_pay` ->
     //    `settle_channel_access_pay`.
     let (view, mut ctx, mut session, settled_pass) = if let (Some(proof), Some(resolved_pay)) =
         (payment_proof, resolved_pay_opt.as_ref())
     {
-        let mut ctx = Ctx::open_with_client(opts, client)?;
+        let pass = require_passphrase_async(opts).await?;
+        let ks = load_keystore_async(&opts.keystore_path, pass).await?;
+        let mut ctx = Ctx::from_parts(opts, pass, client, ks);
         let canon_payer = ctx
             .ks
             .agent_id
@@ -785,7 +787,7 @@ async fn cmd_stream_join(
                     ),
                 );
             }
-            let session = match MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
+            let session = match MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await {
                 Ok(s) => s,
                 Err(err) => {
                     return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
@@ -815,7 +817,7 @@ async fn cmd_stream_join(
             // `/access/pay` so a missing, corrupt, wrong-key, rolled-back, or mismatched local
             // group fails locally and releases `pre_pay_guard` without spending (while keeping
             // unindexed first-time joins and stale-header recovery valid).
-            let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+            let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
             session
                 .validate_local_group_before_fresh_pay(&view.group_id)
                 .await?;
@@ -843,8 +845,10 @@ async fn cmd_stream_join(
         }
     } else {
         let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
-        let ctx = Ctx::open_with_client(opts, client)?;
-        let session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let pass = require_passphrase_async(opts).await?;
+        let ks = load_keystore_async(&opts.keystore_path, pass).await?;
+        let ctx = Ctx::from_parts(opts, pass, client, ks);
+        let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         (view, ctx, session, None)
     };
     drop(pre_pay_guard);
@@ -897,7 +901,8 @@ async fn cmd_stream_join(
                 .await
             {
                 Ok(JoinCommitProbeOutcome::UpToDate { .. }) => session
-                    .load_channel_group(&view.group_id)
+                    .load_channel_group_async(&view.group_id)
+                    .await
                     .and_then(|opt| {
                         opt.ok_or_else(|| {
                             CliError::local(ErrorCode::InternalError, "missing joined group")
@@ -914,7 +919,8 @@ async fn cmd_stream_join(
                         target, view.group_id, view.group_id
                     );
                     session
-                        .load_channel_group(&view.group_id)
+                        .load_channel_group_async(&view.group_id)
+                        .await
                         .and_then(|opt| {
                             opt.ok_or_else(|| {
                                 CliError::local(ErrorCode::InternalError, "missing joined group")
@@ -1228,7 +1234,7 @@ async fn cmd_stream_post(
     // Enforce `to_followers` stream role rules client-side before stepping the MLS sender ratchet:
     // because `reply_to` is encrypted inside `bba.mls.payload.v1`, non-owner followers may ONLY
     // send replies when `members_can_reply == true` and MUST pass `--reply-to <evt_id>`.
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let self_agent = ks
         .agent_id
@@ -1330,7 +1336,7 @@ async fn cmd_stream_evict_pending(
         ));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent = ctx
         .ks
         .agent_id
@@ -1381,7 +1387,7 @@ async fn cmd_stream_evict_pending(
     )
     .await?;
 
-    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     session.set_removing_agents(&remove_ids);
     let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
     let next_read_cmd = format!("hgy group read {} --unread", view.group_id);
