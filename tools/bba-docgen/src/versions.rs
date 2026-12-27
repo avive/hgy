@@ -65,6 +65,12 @@ const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Error("RATE_LIMITED"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`retry_after_ms` (and `Retry-After` / `RateLimit` `t=`) on sliding-window limits now gives the earliest wait until the limit that refused lets one request through, if nothing else used that budget and the limit did not change, instead of the time until the current window ends. Another limit can still refuse.",
+    },
+    Change {
         item: Item::Command("group approve-join"),
         version: "0.1.22",
         release: "0.1.22",

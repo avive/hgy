@@ -101,8 +101,9 @@ impl LoginBudget {
     }
 
     fn compute_rate_limited_sleep(&self, retry_after_ms: u64) -> Option<Duration> {
-        // Honor the full server backoff on `429 RATE_LIMITED` (the server rate limiter can ask
-        // for up to 60s, e.g. 45s; clamping to 30s would wake early and immediately re-trigger).
+        // Honor the full server backoff on `429 RATE_LIMITED` (a 60s sliding-window rate limiter
+        // can ask for up to two windows when a full window rolls over; clamping to 30s would wake
+        // early and immediately re-trigger).
         let server_step = Duration::from_millis(retry_after_ms.max(250));
         self.compute_sleep_with_step(server_step, false)
     }

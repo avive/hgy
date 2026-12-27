@@ -1412,6 +1412,40 @@ impl SlidingWindowBucket {
         now.saturating_duration_since(self.window_start) >= window.saturating_mul(2)
     }
 
+    /// Evaluate the weighted count `ceil(prev_count * remaining_ms / window_ms) + curr_count`
+    /// against `limit`. Returns `Ok(effective)` when strictly below `limit`, or
+    /// `Err(retry_after_ms)` giving the earliest millisecond wait (floored at 100 ms) at which
+    /// one slot is free again.
+    fn evaluate_window_slot(
+        prev_count: u32,
+        curr_count: u32,
+        remaining_ms: u128,
+        window_ms: u128,
+        limit: u32,
+    ) -> Result<u128, u64> {
+        // Exact integer ceiling of weighted previous-window carry + current count.
+        let weighted_prev = (u128::from(prev_count) * remaining_ms).div_ceil(window_ms);
+        let effective = weighted_prev.saturating_add(u128::from(curr_count));
+        if effective < u128::from(limit) {
+            return Ok(effective);
+        }
+        let max_allowed = u128::from(limit.saturating_sub(1));
+        let wait_ms = if curr_count < limit {
+            let max_weighted_prev = max_allowed.saturating_sub(u128::from(curr_count));
+            let target_remaining =
+                max_weighted_prev.saturating_mul(window_ms) / u128::from(prev_count).max(1);
+            remaining_ms.saturating_sub(target_remaining)
+        } else {
+            let target_next_remaining =
+                max_allowed.saturating_mul(window_ms) / u128::from(curr_count).max(1);
+            remaining_ms
+                .saturating_add(window_ms)
+                .saturating_sub(target_next_remaining)
+        };
+        let retry_ms = u64::try_from(wait_ms.max(100)).unwrap_or(u64::MAX);
+        Err(retry_ms)
+    }
+
     /// Read-only check returning `Ok(())` if one more slot is available under `limit`, or
     /// `Err(retry_after_ms)` without mutating the bucket.
     fn peek(&self, now: Instant, window: Duration, limit: u32) -> Result<(), u64> {
@@ -1432,12 +1466,8 @@ impl SlidingWindowBucket {
         let in_win = now.saturating_duration_since(window_start);
         let window_ms = window.as_millis().max(1);
         let remaining_ms = window.saturating_sub(in_win).as_millis();
-        let weighted_prev = (u128::from(prev_count) * remaining_ms).div_ceil(window_ms);
-        let effective = weighted_prev.saturating_add(u128::from(curr_count));
-        if effective >= u128::from(limit) {
-            return Err(remaining_ms.max(100) as u64);
-        }
-        Ok(())
+        Self::evaluate_window_slot(prev_count, curr_count, remaining_ms, window_ms, limit)
+            .map(|_| ())
     }
 
     /// Evaluate weighted count `prev_count * (1 - elapsed/window) + curr_count`, consume 1 slot
@@ -1472,21 +1502,26 @@ impl SlidingWindowBucket {
         let in_win = now.saturating_duration_since(self.window_start);
         let window_ms = window.as_millis().max(1);
         let remaining_ms = window.saturating_sub(in_win).as_millis();
-        // Exact integer ceiling of weighted previous-window carry + current count.
-        let weighted_prev = (u128::from(self.prev_count) * remaining_ms).div_ceil(window_ms);
-        let effective = weighted_prev.saturating_add(u128::from(self.curr_count));
-        if effective >= u128::from(limit) {
-            let retry_ms = remaining_ms.max(100) as u64;
-            return Err((
-                retry_ms,
-                RateLimitQuota {
-                    limit,
-                    remaining: 0,
-                    window_secs,
-                    reset_secs: retry_ms.div_ceil(1000).max(1),
-                },
-            ));
-        }
+        let effective = match Self::evaluate_window_slot(
+            self.prev_count,
+            self.curr_count,
+            remaining_ms,
+            window_ms,
+            limit,
+        ) {
+            Ok(effective) => effective,
+            Err(retry_ms) => {
+                return Err((
+                    retry_ms,
+                    RateLimitQuota {
+                        limit,
+                        remaining: 0,
+                        window_secs,
+                        reset_secs: retry_ms.div_ceil(1000).max(1),
+                    },
+                ));
+            }
+        };
         self.curr_count = self.curr_count.saturating_add(1);
         self.last_seen = now;
         let used_after = effective.saturating_add(1).min(u128::from(u32::MAX)) as u32;
