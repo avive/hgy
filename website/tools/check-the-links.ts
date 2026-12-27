@@ -14,10 +14,11 @@
 // each public page, the 404 page, every Markdown twin, `llms.txt` and
 // `sitemap.xml`, and collects the addresses in `href`, `src` and `content`
 // attributes, JSON-LD, Markdown links and the bare addresses in the text.
-// A placeholder in an address (`{query}`, `…`) is filled with a word, a
-// fragment is dropped, and `/mcp` is asked with a POST, the only method it
-// takes. Vocabularies and namespaces (schema.org, sitemaps.org, the SVG and
-// XHTML namespaces) are not links and are skipped, and so is `mailto:`.
+// A placeholder in an address (`{query}`, `…`) is filled with a word, an
+// address that runs into a `<placeholder>` is left out, a fragment is
+// dropped, and `/mcp` is asked with a POST, the only method it takes.
+// Vocabularies and namespaces (schema.org, sitemaps.org, the SVG and XHTML
+// namespaces) are not links and are skipped, and so is `mailto:`.
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -74,6 +75,10 @@ const NOT_LINKS = [
   /^mailto:/,
 ];
 const ADDRESS = /https?:\/\/[^\s"'<>()`\]]+/g;
+// `…/search?q=<subject>` is a pattern the reader completes, not an address:
+// `ADDRESS` stops at the `<`, so the check would ask for half of it. A closing
+// tag, such as `</loc>` in a sitemap, isn't a placeholder.
+const PLACEHOLDER = /^<[\w -]+>/;
 const RELEASE_BASE = "HGY_RELEASE_BASE_URL=";
 
 const ASKED = POSITIONAL_ARGS.slice(1);
@@ -94,6 +99,8 @@ function addressesIn(body: string, base: string, html: boolean): string[] {
   const found = new Set<string>();
   const bare = (text: string) => {
     for (const match of text.matchAll(ADDRESS)) {
+      const end = (match.index ?? 0) + match[0].length;
+      if (PLACEHOLDER.test(text.slice(end, end + 80))) continue;
       const address = match[0].replace(/[.,;:&]+$/, "").replaceAll("&amp;", "&");
       // A release directory given to the installer (`HGY_RELEASE_BASE_URL=…`)
       // is a base, not a page: GitHub answers 404 for the directory itself.
