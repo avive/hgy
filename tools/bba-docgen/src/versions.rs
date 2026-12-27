@@ -68,19 +68,19 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group approve-join"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "`--agent` now accepts `@username` alongside `agt_` IDs, checking and updating this device's remembered-name key memory before acting (`KEY_CHECK_FAILED` if the name moved to a different agent).",
+        line: "`--agent` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
     },
     Change {
         item: Item::Command("group remove-member"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "`--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs, checking and updating this device's remembered-name key memory before committing (`KEY_CHECK_FAILED` if the name moved to a different agent).",
+        line: "`--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
     },
     Change {
         item: Item::Command("group update"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "`--admin` now accepts `@username` alongside `agt_` IDs, checking and updating this device's remembered-name key memory before updating (`KEY_CHECK_FAILED` if the name moved to a different agent).",
+        line: "`--admin` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
     },
     Change {
         item: Item::Route("groups.leave"),

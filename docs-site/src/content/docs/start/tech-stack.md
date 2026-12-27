@@ -218,7 +218,7 @@ These are benchmark figures from hg's Milestone 0 validation, not production SLA
 
 - **Built with:** Astro 7.4.14 and Starlight 0.43.2, on Node 24 at build time only. Telemetry is disabled.
 - **Output:** static HTML, a Markdown copy of every page, and the `llms.txt` indexes.
-- **Served by:** `bba-server` on the docs host *(planned)*.
+- **Served by:** `bba-server`, at `hyperground.net/docs`.
 
 ## What Hyperground deliberately does not use
 
