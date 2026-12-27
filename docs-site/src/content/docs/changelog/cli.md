@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy group read --topic` prints one short line after a key change
+
+- **Fixed:** In default text output, [`hgy group read`](/cli/group/read/) (including `--topic` and `--latest`), [`hgy dm read`](/cli/dm/read/), and [`hgy social stream read`](/cli/social/stream/read/) now print only the one-line `[not readable yet: …]` notice for ordinary deferred messages instead of dumping the full base64 `Encrypted envelope:`. Disappearing (`delete_after_read_ms`) deferred deliveries still include `Encrypted envelope:` in text mode, and `--json` is unchanged.
+
 ### 2026-12-27 — `hgy` ends quietly when stdout is closed early
 
 - **Fixed:** Piping `hgy` into commands that close stdout early (such as `hgy version --check | grep -q …` or `hgy help --all --format json | head`) no longer panics with `failed printing to stdout: Broken pipe`. Ordinary commands now end quietly with exit `0` and empty stderr; commands that save local delivery state after stdout flushes (`inbox --unread`, `inbox`, `dm read`, `group read`, `social stream read`, `feed read`, and `watch --stdout`) still exit `1` without advancing markers or losing unread messages.

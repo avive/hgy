@@ -7117,13 +7117,16 @@ pub(crate) async fn render_mls_items_text_to_stdout(
             }
             push_json_extra_fields_and_commitment_plain(&mut text_out, item, input.is_1on1_dm);
         } else {
-            // A deferred message keeps its encrypted envelope (for burn-on-read deliveries
-            // already marked read on the server); show it, and any key lookup error, as quoted
-            // data under their own labels.
+            // A deferred burn-on-read message keeps its encrypted envelope in text output (the
+            // server may already have burned it on delivery); other deferred messages stay on the
+            // server and print only their one-line `[not readable ...]` header above (plus any key
+            // lookup error). `--json` keeps the full envelope either way.
             if let Some(err) = item["key_lookup_error"].as_str() {
                 text_out.push_field(crate::text_fence::PeerFieldLabel::KeyLookupError, err);
             }
-            if let Some(wire_env) = item.get("wire_envelope") {
+            if item["delete_after_read_ms"].is_u64()
+                && let Some(wire_env) = item.get("wire_envelope")
+            {
                 // Sanitized once at the envelope's own cap: the standard 64 KiB cap would
                 // quarantine the envelope of any message body over about 48 KB.
                 let env_json = serde_json::to_string(wire_env).unwrap_or_default();

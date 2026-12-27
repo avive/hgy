@@ -59,6 +59,24 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group read"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other unread deferred messages, such as `hgy group read --topic` after a key change, print only their one-line `[not readable yet: …]` notice. `--json` is unchanged.",
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged.",
+    },
+    Change {
+        item: Item::Command("social stream read"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged.",
+    },
+    Change {
         item: Item::Route("groups.list_pending_group_invites"),
         version: "0.1.21",
         release: "0.1.21",
