@@ -410,6 +410,17 @@ fn bundle_stale_conflict_error(
     })
 }
 
+/// Return `true` when the server refused the `Idempotency-Key` itself: an earlier request used it, or
+/// is still running with it. A newer epoch changes nothing about that, so the same send must not be
+/// tried again.
+pub(crate) fn is_idempotency_key_conflict(err: &CliError) -> bool {
+    err.body.code == ErrorCode::Conflict
+        && matches!(
+            err.body.hint.as_deref(),
+            Some("idempotency_key_reused_with_different_payload" | "idempotency_request_in_flight")
+        )
+}
+
 /// Gate 4 conflict classifier for state-bundle-managed devices: on any HTTP `409 Conflict`
 /// from a write endpoint, mark `retryable = false`, preserve idempotency conflict hints verbatim,
 /// and classify epoch/version conflicts as `bundle_epoch_changed_reread_before_send` instead of
@@ -417,11 +428,7 @@ fn bundle_stale_conflict_error(
 pub(crate) fn bundle_epoch_conflict_error(err: CliError) -> CliError {
     let mut stop = err;
     stop.body.retryable = false;
-    let is_idem_conflict = matches!(
-        stop.body.hint.as_deref(),
-        Some("idempotency_key_reused_with_different_payload" | "idempotency_request_in_flight")
-    );
-    if !is_idem_conflict {
+    if !is_idempotency_key_conflict(&stop) {
         stop.body = stop
             .body
             .with_hint("bundle_epoch_changed_reread_before_send");

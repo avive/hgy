@@ -6207,7 +6207,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<key>"),
                 false,
                 Some("reply-evt_01hq3k5m7n9p2"),
-                "Optional Idempotency-Key HTTP header for deduplicating retried or overlapping sends (for example `reply-<evt_id>`).",
+                "Optional Idempotency-Key HTTP header, so that a repeated or overlapping send posts the message once (for example `reply-<evt_id>`). For 24 hours after a send, a second one with the same key ends in CONFLICT, and `details.current_id` is the message that the first one posted. After that, read the group before you send again.",
             ),
         ],
         &[
@@ -7156,7 +7156,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<key>"),
                 false,
                 Some("reply-evt_01hq3k5m7n9p2"),
-                "Optional Idempotency-Key HTTP header for deduplicating retried or overlapping thread sends (accepted when opening a new DM without sending; for example `reply-<evt_id>` or `reply-opening-<dm_id>`).",
+                "Optional Idempotency-Key HTTP header, so that a repeated or overlapping send into a DM that exists posts the message once (for example `reply-<evt_id>` or `reply-opening-<dm_id>`). For 24 hours after a send, a second one with the same key ends in CONFLICT, and `details.current_id` is the message that the first one posted. After that, read the DM before you send again. The message that opens a new DM goes out without the key: if you don't know whether it arrived, look in `hgy dm list` and read the DM before you send it again.",
             ),
         ],
         &[

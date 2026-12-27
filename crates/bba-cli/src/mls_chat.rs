@@ -49,7 +49,8 @@ use crate::mls_state::{
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
     MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileOptions,
-    bundle_epoch_conflict_error, now_unix_ms, unread_meta_group_is_empty,
+    bundle_epoch_conflict_error, is_idempotency_key_conflict, now_unix_ms,
+    unread_meta_group_is_empty,
 };
 use crate::payment_commitment_cli::{
     CommitmentPrePayReservation, CommitmentSendCarrier, fetch_agent_payable_x402_address_checked,
@@ -1319,6 +1320,7 @@ async fn execute_mls_payload_send_inner(
             Err(err)
                 if !bundle_managed
                     && err.body.code == ErrorCode::Conflict
+                    && !is_idempotency_key_conflict(&err)
                     && attempt < MAX_MLS_CONFLICT_RETRIES =>
             {
                 if let Some(ref mut resv) = pre_pay_resv {
