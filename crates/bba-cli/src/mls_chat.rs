@@ -1173,7 +1173,9 @@ async fn execute_mls_payload_send_inner(
                         MlsChatTarget::Channel { channel_id } => {
                             // The group's private name follows from this device's cache, inside
                             // the command's one fence (design doc 16 §3.4).
-                            let name = crate::group_name::cached_status(&session, channel_id);
+                            let name =
+                                crate::group_name::cached_status_async(&mut session, channel_id)
+                                    .await;
                             let mut out =
                                 crate::text_fence::TextOutputBuilder::new(opts.unsafe_raw);
                             {
@@ -1226,11 +1228,9 @@ async fn execute_mls_payload_send_inner(
                     // doc 16 §3.4); a DM's never does.
                     let mut resp_json = resp_json;
                     if let MlsChatTarget::Channel { channel_id } = target {
-                        crate::group_name::cached_status(&session, channel_id).insert_json(
-                            &mut resp_json,
-                            channel_id,
-                            opts.unsafe_raw,
-                        )?;
+                        crate::group_name::cached_status_async(&mut session, channel_id)
+                            .await
+                            .insert_json(&mut resp_json, channel_id, opts.unsafe_raw)?;
                     } else if verb == "send"
                         && let Some(obj) = resp_json.as_object_mut()
                     {

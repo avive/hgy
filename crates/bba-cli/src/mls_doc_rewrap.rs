@@ -315,6 +315,15 @@ enum LiveDocVerifyOutcome {
 }
 
 impl MlsSession {
+    /// Best-effort async save that ignores ordinary disk write errors while `.bba-mls-state.lock`
+    /// stays held, but fails closed whenever the state lock was lost.
+    async fn save_best_effort_checking_lock(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+        if let Err(err) = self.save_async(passphrase).await {
+            self.ensure_lock_held().map_err(|_| err)?;
+        }
+        Ok(())
+    }
+
     /// Discover authoritative Living Doc names in `channel_id` via `GET /v1/groups/{id}/docs`,
     /// merging with locally cached names so newly created docs authored solely by another (or
     /// departing) member are never missed.
@@ -398,7 +407,7 @@ impl MlsSession {
                         && !is_reversible_access_denial(&err)
                         && self.state.clear_channel_pending_doc_rewraps(channel_id)
                     {
-                        let _ = self.save(ctx.passphrase);
+                        self.save_best_effort_checking_lock(ctx.passphrase).await?;
                     }
                     crate::cli_eprintln!(
                         "hgy doc: skipping pre-advance doc capture for {channel_id} ({}: {}); local cached docs preserved",
@@ -487,11 +496,14 @@ impl MlsSession {
 
         if pending.is_empty() {
             if cache_updated {
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
             }
             return Ok(Vec::new());
         }
-        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+        let post_decrypt_cfg =
+            crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false)
+                .await?
+                .and_then(|c| c.post_decrypt);
         let mut local_breaker = HookPassBreaker::unbounded();
         let active_breaker: &mut HookPassBreaker = match breaker {
             Some(b) => b,
@@ -672,7 +684,7 @@ impl MlsSession {
                                 }
                                 Err(err) => {
                                     if cache_updated && self.state.doc_cache_within_bounds() {
-                                        let _ = self.save(ctx.passphrase);
+                                        self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                     }
                                     return Err(err);
                                 }
@@ -692,7 +704,7 @@ impl MlsSession {
                     }
                     Err(err) => {
                         if cache_updated && self.state.doc_cache_within_bounds() {
-                            let _ = self.save(ctx.passphrase);
+                            self.save_best_effort_checking_lock(ctx.passphrase).await?;
                         }
                         return Err(err);
                     }
@@ -725,7 +737,7 @@ impl MlsSession {
                                 Ok(trusted) => !trusted,
                                 Err(err) => {
                                     if cache_updated && self.state.doc_cache_within_bounds() {
-                                        let _ = self.save(ctx.passphrase);
+                                        self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                     }
                                     return Err(err);
                                 }
@@ -737,12 +749,13 @@ impl MlsSession {
                             cache_updated |=
                                 self.state.evict_doc_snapshots_only(channel_id, &doc_name);
                             crate::group_name::record_unreadable_head(
-                                &self.group_store,
+                                self,
                                 channel_id,
                                 doc.version,
                                 doc.mls_epoch,
                                 living_doc_envelope_b64_sha384(&doc.nonce_b64, &doc.ciphertext_b64),
-                            );
+                            )
+                            .await?;
                         } else if doc.mls_epoch == cur_epoch {
                             let live_digest =
                                 living_doc_envelope_b64_sha384(&doc.nonce_b64, &doc.ciphertext_b64);
@@ -750,7 +763,7 @@ impl MlsSession {
                             // when this device's name record describes the same head; otherwise
                             // the head is verified and screened now, so a rename this device hasn't
                             // read is recorded before the epoch retires.
-                            let already_matched = self
+                            let snapshot_matched = self
                                 .state
                                 .get_doc_snapshot(channel_id, &doc_name, doc.version)
                                 .is_some_and(|c| {
@@ -759,14 +772,20 @@ impl MlsSession {
                                             &doc.nonce_b64,
                                             &doc.ciphertext_b64,
                                         )
-                                })
-                                && (doc_name != crate::group_name::GROUP_NAME_DOC
-                                    || crate::group_name::record_matches_head(
-                                        &self.group_store,
-                                        channel_id,
-                                        doc.version,
-                                        live_digest.as_deref(),
-                                    ));
+                                });
+                            let already_matched = if snapshot_matched
+                                && doc_name == crate::group_name::GROUP_NAME_DOC
+                            {
+                                crate::group_name::record_matches_head(
+                                    self,
+                                    channel_id,
+                                    doc.version,
+                                    live_digest.as_deref(),
+                                )
+                                .await?
+                            } else {
+                                snapshot_matched
+                            };
                             if already_matched {
                                 cache_updated |= self.state.touch_doc_snapshot_saved_at(
                                     channel_id,
@@ -795,13 +814,14 @@ impl MlsSession {
                                     Ok(LiveDocVerifyOutcome::Approved { clean, digest }) => {
                                         if doc_name == crate::group_name::GROUP_NAME_DOC {
                                             crate::group_name::record_verified_head(
-                                                &self.group_store,
+                                                self,
                                                 channel_id,
                                                 doc.version,
                                                 doc.mls_epoch,
                                                 Some(digest.clone()),
                                                 &clean,
-                                            );
+                                            )
+                                            .await?;
                                         }
                                         match self.state.record_doc_snapshot_pinned_checked(
                                             channel_id,
@@ -910,12 +930,13 @@ impl MlsSession {
                                             && crate::group_name::is_screening_refusal(&err)
                                         {
                                             crate::group_name::record_unreadable_head(
-                                                &self.group_store,
+                                                self,
                                                 channel_id,
                                                 doc.version,
                                                 doc.mls_epoch,
                                                 live_digest.clone(),
-                                            );
+                                            )
+                                            .await?;
                                         }
                                         crate::cli_eprintln!(
                                             "hgy doc: skipping pre-advance capture of doc {channel_id}/{doc_name} (v{}): {}: {}",
@@ -926,7 +947,8 @@ impl MlsSession {
                                     }
                                     Err(err) => {
                                         if cache_updated && self.state.doc_cache_within_bounds() {
-                                            let _ = self.save(ctx.passphrase);
+                                            self.save_best_effort_checking_lock(ctx.passphrase)
+                                                .await?;
                                         }
                                         return Err(err);
                                     }
@@ -946,7 +968,7 @@ impl MlsSession {
                     }
                     Err(err) => {
                         if cache_updated && self.state.doc_cache_within_bounds() {
-                            let _ = self.save(ctx.passphrase);
+                            self.save_best_effort_checking_lock(ctx.passphrase).await?;
                         }
                         return Err(err);
                     }
@@ -1031,7 +1053,7 @@ impl MlsSession {
                     .extend(uncached_overflow_docs.iter().cloned());
             } else {
                 if cache_updated {
-                    let _ = self.save(ctx.passphrase);
+                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                 }
                 let skipped_list: Vec<String> = uncached_overflow_docs.into_iter().collect();
                 let other_pending: Vec<String> = if overflow_hit_total_byte_limit {
@@ -1080,7 +1102,7 @@ impl MlsSession {
             }
         }
         if cache_updated {
-            self.save(ctx.passphrase)?;
+            self.save_async(ctx.passphrase).await?;
         }
         Ok(staged_cur_epoch_pending_marks)
     }
@@ -1095,7 +1117,7 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<Vec<(String, bool)>, CliError> {
-        let Some(group) = self.load_channel_group(channel_id)? else {
+        let Some(group) = self.load_channel_group_async(channel_id).await? else {
             return Ok(Vec::new());
         };
         if !group.is_active() {
@@ -1491,7 +1513,12 @@ impl MlsSession {
     ) -> Result<PreparedDocRewraps, CliError> {
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let cur_epoch = group.epoch().as_u64();
-        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+        let hooks_cfg =
+            crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
+        let (post_decrypt_cfg, has_ps_hook) = match hooks_cfg {
+            Some(c) => (c.post_decrypt, !c.pre_send.is_empty()),
+            None => (None, false),
+        };
         let doc_names = match self.discover_channel_doc_names(ctx, channel_id).await {
             Ok(names) => names,
             Err(err) if best_effort_for_remove && is_non_retryable_structured_client_skip(&err) => {
@@ -1526,8 +1553,6 @@ impl MlsSession {
         let has_pd_hook = post_decrypt_cfg
             .as_ref()
             .is_some_and(|c| !c.hooks.is_empty());
-        let has_ps_hook = crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?
-            .is_some_and(|c| !c.pre_send.is_empty());
         let now = now_unix_ms();
 
         for doc_name in doc_names {
@@ -1620,7 +1645,7 @@ impl MlsSession {
                             }
                             Ok(LiveDocVerifyOutcome::HookRuntimeFailure { mut err, .. }) => {
                                 if cache_updated {
-                                    let _ = self.save(ctx.passphrase);
+                                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}`"
@@ -1641,7 +1666,7 @@ impl MlsSession {
                             }
                             Err(err) => {
                                 if cache_updated {
-                                    let _ = self.save(ctx.passphrase);
+                                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
                                 return Err(err);
                             }
@@ -1715,7 +1740,10 @@ impl MlsSession {
                                             }
                                             Err(mut err) => {
                                                 if cache_updated {
-                                                    let _ = self.save(ctx.passphrase);
+                                                    self.save_best_effort_checking_lock(
+                                                        ctx.passphrase,
+                                                    )
+                                                    .await?;
                                                 }
                                                 err.body = err.body.with_hint(format!(
                                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}` before retrying"
@@ -1766,7 +1794,7 @@ impl MlsSession {
                 }
                 Err(err) => {
                     if cache_updated {
-                        let _ = self.save(ctx.passphrase);
+                        self.save_best_effort_checking_lock(ctx.passphrase).await?;
                     }
                     return Err(err);
                 }
@@ -1813,7 +1841,7 @@ impl MlsSession {
                     if let Some(err) = name_trust_err {
                         if !best_effort_for_remove {
                             if cache_updated {
-                                let _ = self.save(ctx.passphrase);
+                                self.save_best_effort_checking_lock(ctx.passphrase).await?;
                             }
                             return Err(err);
                         }
@@ -1826,12 +1854,13 @@ impl MlsSession {
                     } else if untrusted_name {
                         cache_updated |= self.state.evict_doc_snapshots_only(channel_id, &doc_name);
                         crate::group_name::record_unreadable_head(
-                            &self.group_store,
+                            self,
                             channel_id,
                             doc.version,
                             doc.mls_epoch,
                             living_doc_envelope_b64_sha384(&doc.nonce_b64, &doc.ciphertext_b64),
-                        );
+                        )
+                        .await?;
                     } else if doc.mls_epoch == cur_epoch {
                         match self
                             .verify_and_decrypt_live_doc(
@@ -1849,13 +1878,14 @@ impl MlsSession {
                             Ok(LiveDocVerifyOutcome::Approved { clean, digest }) => {
                                 if doc_name == crate::group_name::GROUP_NAME_DOC {
                                     crate::group_name::record_verified_head(
-                                        &self.group_store,
+                                        self,
                                         channel_id,
                                         doc.version,
                                         doc.mls_epoch,
                                         Some(digest.clone()),
                                         &clean,
-                                    );
+                                    )
+                                    .await?;
                                 }
                                 if self.state.record_doc_snapshot_pinned(
                                     channel_id,
@@ -1913,7 +1943,7 @@ impl MlsSession {
                             }
                             Ok(LiveDocVerifyOutcome::HookRuntimeFailure { mut err, .. }) => {
                                 if cache_updated {
-                                    let _ = self.save(ctx.passphrase);
+                                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` before retrying"
@@ -1928,7 +1958,7 @@ impl MlsSession {
                                     && crate::group_name::is_screening_refusal(&err)
                                 {
                                     crate::group_name::record_unreadable_head(
-                                        &self.group_store,
+                                        self,
                                         channel_id,
                                         doc.version,
                                         doc.mls_epoch,
@@ -1936,7 +1966,8 @@ impl MlsSession {
                                             &doc.nonce_b64,
                                             &doc.ciphertext_b64,
                                         ),
-                                    );
+                                    )
+                                    .await?;
                                 }
                                 doc_skipped = true;
                                 crate::cli_eprintln!(
@@ -1951,7 +1982,7 @@ impl MlsSession {
                                     && crate::group_name::is_screening_refusal(&err)
                                 {
                                     crate::group_name::record_unreadable_head(
-                                        &self.group_store,
+                                        self,
                                         channel_id,
                                         doc.version,
                                         doc.mls_epoch,
@@ -1959,18 +1990,20 @@ impl MlsSession {
                                             &doc.nonce_b64,
                                             &doc.ciphertext_b64,
                                         ),
-                                    );
+                                    )
+                                    .await?;
                                 }
                                 if cache_updated {
-                                    let _ = self.save(ctx.passphrase);
+                                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
                                 return Err(err);
                             }
                         }
                     } else if doc.mls_epoch < cur_epoch {
-                        if let Some(cached) =
-                            self.state
-                                .get_doc_snapshot(channel_id, &doc_name, doc.version)
+                        if let Some(cached) = self
+                            .state
+                            .get_doc_snapshot(channel_id, &doc_name, doc.version)
+                            .cloned()
                             && cached.mls_epoch == doc.mls_epoch
                         {
                             if cached.matches_envelope_b64(&doc.nonce_b64, &doc.ciphertext_b64) {
@@ -2016,12 +2049,13 @@ impl MlsSession {
                                             && crate::group_name::is_screening_refusal(err)
                                         {
                                             crate::group_name::record_unreadable_head(
-                                                &self.group_store,
+                                                self,
                                                 channel_id,
                                                 doc.version,
                                                 doc.mls_epoch,
                                                 cached.ciphertext_sha384.clone(),
-                                            );
+                                            )
+                                            .await?;
                                         }
                                         match res {
                                             Ok(()) => {
@@ -2049,7 +2083,10 @@ impl MlsSession {
                                             }
                                             Err(mut err) => {
                                                 if cache_updated {
-                                                    let _ = self.save(ctx.passphrase);
+                                                    self.save_best_effort_checking_lock(
+                                                        ctx.passphrase,
+                                                    )
+                                                    .await?;
                                                 }
                                                 err.body = err.body.with_hint(format!(
                                                     "fix the [post_decrypt] hook or raise timeout_ms in hooks.toml, or replace/remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` before retrying"
@@ -2098,7 +2135,7 @@ impl MlsSession {
                 }
                 Err(err) => {
                     if cache_updated {
-                        let _ = self.save(ctx.passphrase);
+                        self.save_best_effort_checking_lock(ctx.passphrase).await?;
                     }
                     return Err(err);
                 }
@@ -2178,7 +2215,7 @@ impl MlsSession {
                                 planned_pol = None;
                             } else {
                                 if cache_updated {
-                                    let _ = self.save(ctx.passphrase);
+                                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "replace the policy via `hgy doc policy-put --group {channel_id} --name {doc_name}` or adjust [pre_send] / timeout_ms in hooks.toml before retrying"
@@ -2262,7 +2299,7 @@ impl MlsSession {
                                 planned_doc = None;
                             } else {
                                 if cache_updated {
-                                    let _ = self.save(ctx.passphrase);
+                                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                                 }
                                 err.body = err.body.with_hint(format!(
                                     "replace or remove the doc via `hgy doc put --group {channel_id} --name {doc_name}` / `hgy doc delete --group {channel_id} --name {doc_name}` (or adjust [pre_send] / timeout_ms in hooks.toml) before retrying"
@@ -2290,7 +2327,7 @@ impl MlsSession {
             }
         }
         if cache_updated {
-            self.save(ctx.passphrase)?;
+            self.save_async(ctx.passphrase).await?;
         }
         Ok(PreparedDocRewraps {
             plan,
@@ -2473,7 +2510,7 @@ impl MlsSession {
                 Some((expected_v, _orig_pv, ref doc_plain))
                     if item.doc_name == crate::group_name::GROUP_NAME_DOC =>
                 {
-                    match crate::group_name::reseal_body(&self.group_store, channel_id, doc_plain) {
+                    match crate::group_name::reseal_body(self, channel_id, doc_plain).await? {
                         Some(body) => Some((expected_v, std::borrow::Cow::Owned(body))),
                         None => {
                             settled_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
@@ -2528,13 +2565,14 @@ impl MlsSession {
                         .or_else(|| Some(living_doc_envelope_sha384(&nonce, &ct)));
                         if item.doc_name == crate::group_name::GROUP_NAME_DOC {
                             crate::group_name::record_verified_head(
-                                &self.group_store,
+                                self,
                                 channel_id,
                                 updated_doc.version,
                                 new_epoch,
                                 digest.clone(),
                                 doc_plain,
-                            );
+                            )
+                            .await?;
                         }
                         self.state.record_doc_snapshot(
                             channel_id,
@@ -2589,7 +2627,15 @@ impl MlsSession {
             }
         }
         let save_err = if !rewrapped.is_empty() || settled_updated {
-            self.save(ctx.passphrase).err()
+            match self.save_async(ctx.passphrase).await {
+                Ok(()) => None,
+                Err(se) => {
+                    if self.ensure_lock_held().is_err() {
+                        return Err(se);
+                    }
+                    Some(se)
+                }
+            }
         } else {
             None
         };
@@ -2627,24 +2673,38 @@ impl MlsSession {
                 return Ok(Vec::new());
             }
         }
-        let Some(group) = self.load_channel_group(channel_id)? else {
+        let Some(group) = self.load_channel_group_async(channel_id).await? else {
             if self.state.clear_channel_pending_doc_rewraps(channel_id) {
-                let _ = self.save(ctx.passphrase);
+                self.save_best_effort_checking_lock(ctx.passphrase).await?;
             }
             return Ok(Vec::new());
         };
         if !group.is_active() {
             if self.state.clear_channel_pending_doc_rewraps(channel_id) {
-                let _ = self.save(ctx.passphrase);
+                self.save_best_effort_checking_lock(ctx.passphrase).await?;
             }
             return Ok(Vec::new());
         }
+        self.retry_pending_living_doc_rewraps_for_group(ctx, channel_id, group, ignore_settled)
+            .await
+    }
+
+    async fn retry_pending_living_doc_rewraps_for_group(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        group: MlsGroup,
+        ignore_settled: bool,
+    ) -> Result<Vec<String>, CliError> {
         let cur_epoch = group.epoch().as_u64();
         let mut cache_updated = self
             .state
             .clear_stale_current_epoch_pending_doc_rewraps(channel_id, cur_epoch)
             > 0;
-        let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+        let post_decrypt_cfg =
+            crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false)
+                .await?
+                .and_then(|c| c.post_decrypt);
         let doc_names = match self.discover_channel_doc_names(ctx, channel_id).await {
             Ok(names) => names,
             Err(err) if is_non_retryable_structured_client_skip(&err) => {
@@ -2654,7 +2714,7 @@ impl MlsSession {
                     cache_updated |= self.state.clear_channel_pending_doc_rewraps(channel_id);
                 }
                 if cache_updated {
-                    let _ = self.save(ctx.passphrase);
+                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                 }
                 crate::cli_eprintln!(
                     "hgy doc: skipping pending living-doc re-seal check on {channel_id} ({}: {}); local cached docs preserved",
@@ -2665,7 +2725,7 @@ impl MlsSession {
             }
             Err(err) => {
                 if cache_updated {
-                    let _ = self.save(ctx.passphrase);
+                    self.save_best_effort_checking_lock(ctx.passphrase).await?;
                 }
                 return Err(err);
             }
@@ -2822,12 +2882,13 @@ impl MlsSession {
                                 channel_id, &doc_name, false, cur_epoch,
                             );
                             crate::group_name::record_unreadable_head(
-                                &self.group_store,
+                                self,
                                 channel_id,
                                 live_doc.version,
                                 live_doc.mls_epoch,
                                 live_digest.clone(),
-                            );
+                            )
+                            .await?;
                         } else if live_doc.mls_epoch >= cur_epoch {
                             // Live head is already sealed at or ahead of `cur_epoch`; stop
                             // refetching this doc during subsequent `sync-mls` runs at `cur_epoch`.
@@ -2981,16 +3042,19 @@ impl MlsSession {
                     // An explicit quarantine of the cached name records `unreadable`.
                     if doc_name == crate::group_name::GROUP_NAME_DOC
                         && crate::group_name::is_screening_refusal(&err)
-                        && let Some(snap) =
-                            self.state.get_doc_snapshot(channel_id, &doc_name, doc_ver)
+                        && let Some((snap_epoch, snap_digest)) = self
+                            .state
+                            .get_doc_snapshot(channel_id, &doc_name, doc_ver)
+                            .map(|snap| (snap.mls_epoch, snap.ciphertext_sha384.clone()))
                     {
                         crate::group_name::record_unreadable_head(
-                            &self.group_store,
+                            self,
                             channel_id,
                             doc_ver,
-                            snap.mls_epoch,
-                            snap.ciphertext_sha384.clone(),
-                        );
+                            snap_epoch,
+                            snap_digest,
+                        )
+                        .await?;
                     }
                     if is_doc_content_or_policy_refusal(&err) {
                         cache_updated |= self.state.mark_doc_rewrap_settled_at_epoch(
@@ -3055,7 +3119,7 @@ impl MlsSession {
             }
         }
         if cache_updated {
-            let _ = self.save(ctx.passphrase);
+            self.save_best_effort_checking_lock(ctx.passphrase).await?;
         }
         let apply_res = if plan.is_empty() {
             Ok(Vec::new())
@@ -3109,24 +3173,37 @@ impl MlsSession {
                 return;
             }
         }
-        let Some(group) = self
-            .load_channel_group(channel_id)
-            .ok()
-            .flatten()
-            .filter(|g| g.is_active())
-        else {
-            if self.state.clear_channel_pending_doc_rewraps(channel_id) {
-                let _ = self.save(ctx.passphrase);
+        let group = match self.load_channel_group_async(channel_id).await {
+            Ok(Some(group)) if group.is_active() => group,
+            Ok(_) => {
+                if self.state.clear_channel_pending_doc_rewraps(channel_id) {
+                    let _ = self.save_best_effort_checking_lock(ctx.passphrase).await;
+                }
+                return;
             }
-            return;
+            Err(_) => return,
         };
+        self.best_effort_rewrap_cached_living_docs_for_group(ctx, channel_id, group)
+            .await;
+    }
+
+    async fn best_effort_rewrap_cached_living_docs_for_group(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        channel_id: &str,
+        group: MlsGroup,
+    ) {
         let cur_epoch = group.epoch().as_u64();
         if self
             .state
             .clear_stale_current_epoch_pending_doc_rewraps(channel_id, cur_epoch)
             > 0
+            && self
+                .save_best_effort_checking_lock(ctx.passphrase)
+                .await
+                .is_err()
         {
-            let _ = self.save(ctx.passphrase);
+            return;
         }
         let cached_docs = self.state.cached_doc_names_for_channel(channel_id);
         let has_unsettled_prior_epoch = cached_docs.iter().any(|doc_name| {
@@ -3149,7 +3226,7 @@ impl MlsSession {
             return;
         }
         match self
-            .retry_pending_living_doc_rewraps(ctx, channel_id, false)
+            .retry_pending_living_doc_rewraps_for_group(ctx, channel_id, group, false)
             .await
         {
             Ok(_) => {}
@@ -3178,7 +3255,9 @@ impl MlsSession {
         if ctx.ks.agent_id.is_none() || ctx.ks.device_id.is_none() {
             return;
         }
-        let Ok(Some(mut session)) = Self::open_if_exists(ctx.opts, &ctx.ks, ctx.passphrase) else {
+        let Ok(Some(mut session)) =
+            Self::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None).await
+        else {
             return;
         };
         // Bundle-managed devices keep `hgy inbox` strictly read-only wrt MLS epochs and Living
@@ -3197,15 +3276,20 @@ impl MlsSession {
             return;
         }
         for chn in candidate_channels {
-            let is_solo_epoch_zero =
-                session
-                    .load_channel_group(&chn)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|g| {
-                        g.is_active() && g.epoch().as_u64() == 0 && g.members().count() == 1
-                    });
+            let loaded_group = match session.load_channel_group_async(&chn).await {
+                Ok(group) => group,
+                Err(_) => {
+                    if session.ensure_lock_held().is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let is_solo_epoch_zero = loaded_group.as_ref().is_some_and(|g| {
+                g.is_active() && g.epoch().as_u64() == 0 && g.members().count() == 1
+            });
             let mut deferred = false;
+            let mut epoch_advanced = false;
             if is_solo_epoch_zero {
                 match session
                     .sync_channel_commits_defer_unread(
@@ -3221,16 +3305,44 @@ impl MlsSession {
                 {
                     Ok(outcome) => {
                         deferred = outcome.deferred_for_unread;
+                        epoch_advanced =
+                            outcome.merged_commits > 0 || outcome.rejoined_via_external_commit;
                     }
                     Err(_) => {
+                        if session.ensure_lock_held().is_err() {
+                            break;
+                        }
                         continue;
                     }
                 }
             }
             if !deferred {
-                session
-                    .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, &chn)
-                    .await;
+                if epoch_advanced {
+                    session
+                        .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, &chn)
+                        .await;
+                } else {
+                    match loaded_group {
+                        Some(group) if group.is_active() => {
+                            session
+                                .best_effort_rewrap_cached_living_docs_for_group(ctx, &chn, group)
+                                .await;
+                        }
+                        _ => {
+                            if session.state.clear_channel_pending_doc_rewraps(&chn)
+                                && session
+                                    .save_best_effort_checking_lock(ctx.passphrase)
+                                    .await
+                                    .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if session.ensure_lock_held().is_err() {
+                break;
             }
         }
     }

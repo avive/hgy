@@ -388,72 +388,88 @@ fn record_status(
 /// record), and only when the cached plaintext says the same, always padded to
 /// [`GROUP_NAME_BODY_BYTES`] so a re-seal never reveals the length of an older, unpadded body.
 /// `None` means don't re-seal: there is no record, it is unreadable, or the plaintext differs.
-pub(crate) fn reseal_body(
-    store: &MlsGroupStore,
+pub(crate) async fn reseal_body(
+    session: &mut MlsSession,
     group_id: &str,
     cached_plain: &str,
-) -> Option<String> {
-    let rec = store.read_group_name_record(group_id).ok().flatten()?;
-    if rec.unreadable || rec.pending {
-        return None;
-    }
-    let cached = match decode_group_name_body(cached_plain) {
-        DecodedGroupName::Set(n) => Some(n),
-        DecodedGroupName::None => None,
-        DecodedGroupName::Unreadable => return None,
-    };
-    (cached == rec.name).then(|| encode_group_name_body(rec.name.as_deref()))
+) -> Result<Option<String>, CliError> {
+    let store = session.group_store.for_worker();
+    let group_id = group_id.to_string();
+    let cached_plain = cached_plain.to_string();
+    let (res, ()) = session
+        .run_locked_disk_op((), "read group name record for reseal", move |(), _lock| {
+            let Some(rec) = store.read_group_name_record(&group_id).ok().flatten() else {
+                return Ok(None);
+            };
+            if rec.unreadable || rec.pending {
+                return Ok(None);
+            }
+            let cached = match decode_group_name_body(&cached_plain) {
+                DecodedGroupName::Set(n) => Some(n),
+                DecodedGroupName::None => None,
+                DecodedGroupName::Unreadable => return Ok(None),
+            };
+            Ok((cached == rec.name).then(|| encode_group_name_body(rec.name.as_deref())))
+        })
+        .await?;
+    res
 }
 
 /// Record a head this device authenticated (§2.1) and screened with its `[post_decrypt]` hook,
 /// or re-sealed itself: a live capture before an epoch retires, a re-seal, a read. A capture whose
 /// hook failed never comes here.
-pub(crate) fn record_verified_head(
-    store: &MlsGroupStore,
+pub(crate) async fn record_verified_head(
+    session: &mut MlsSession,
     group_id: &str,
     version: u64,
     mls_epoch: u64,
     envelope_sha384: Option<Vec<u8>>,
     verified_body: &str,
-) {
+) -> Result<(), CliError> {
     let status = GroupNameStatus::from_decoded(decode_group_name_body(verified_body));
-    record_status(
-        store,
+    record_status_async(
+        session,
         group_id,
         version,
         mls_epoch,
         envelope_sha384,
         &status,
-    );
+    )
+    .await
 }
 
 /// Record that this head is unreadable here: the `[post_decrypt]` hook quarantined it, or the
 /// author check failed, so no command shows a name this device verified earlier (§3.4).
-pub(crate) fn record_unreadable_head(
-    store: &MlsGroupStore,
+pub(crate) async fn record_unreadable_head(
+    session: &mut MlsSession,
     group_id: &str,
     version: u64,
     mls_epoch: u64,
     envelope_sha384: Option<Vec<u8>>,
-) {
-    record_status(
-        store,
+) -> Result<(), CliError> {
+    record_status_async(
+        session,
         group_id,
         version,
         mls_epoch,
         envelope_sha384,
         &GroupNameStatus::Unreadable,
-    );
+    )
+    .await
 }
 
 /// Whether this device's record describes exactly this head (same version and envelope).
-pub(crate) fn record_matches_head(
-    store: &MlsGroupStore,
+pub(crate) async fn record_matches_head(
+    session: &mut MlsSession,
     group_id: &str,
     version: u64,
     envelope_sha384: Option<&[u8]>,
-) -> bool {
-    record_for_head(store, group_id, version, envelope_sha384).is_some()
+) -> Result<bool, CliError> {
+    Ok(
+        record_for_head_async(session, group_id, version, envelope_sha384)
+            .await?
+            .is_some(),
+    )
 }
 
 /// Whether a live-doc check refused the head because the `[post_decrypt]` hook quarantined it
@@ -582,7 +598,12 @@ pub(crate) async fn cached_status_offline_async(
     }
 }
 
-async fn cached_status_async(session: &mut MlsSession, group_id: &str) -> GroupNameStatus {
+/// Async variant of [`cached_status`] reading `<grp_id>.name.enc` inside a blocking worker under
+/// the session's held `.bba-mls-state.lock`.
+pub(crate) async fn cached_status_async(
+    session: &mut MlsSession,
+    group_id: &str,
+) -> GroupNameStatus {
     let store = session.group_store.for_worker();
     let group_id = group_id.to_string();
     match session
