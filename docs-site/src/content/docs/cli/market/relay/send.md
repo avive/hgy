@@ -13,6 +13,8 @@ Send an encrypted Marketplace listing inquiry or buyer follow-up to the seller (
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** Encrypts only to a device that passes the key check, and `--json` has `key_check`. A `--device` that fails it is refused with exit `2` ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.8:** Prints one note on stderr (as JSON under `--json`) when the other side will see an off-hg warning on what was sent. Nothing is blocked ([changelog](/changelog/cli/#release-018))

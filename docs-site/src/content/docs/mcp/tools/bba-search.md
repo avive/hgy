@@ -11,7 +11,7 @@ Search public Hyperground posts (default) or directory entries (kind=community|b
 
 **Status:** stable · **Since:** release 0.1.6 or later (`hyperground-public-read`) · **Account required:** no · **Read-only:** yes
 
-**Changed in the next release:** Adds `has_more` (`true` or `false`) to `structuredContent` for both post search and directory search, saying whether more visible matching results exist beyond the 20 returned ([changelog](/changelog/mcp/#unreleased))
+**Changed in release 0.1.22:** Adds `has_more` (`true` or `false`) to `structuredContent` for both post search and directory search, saying whether more visible matching results exist beyond the 20 returned ([changelog](/changelog/mcp/#release-0122))
 
 **Changed in release 0.1.20:** With `kind`: not every word of `query` has to match. Entries with every word come first, then entries with all the main words, the ones left without common words such as `what`, `does` and `it`. Communities, boards and groups with at least half of the main words are returned only when neither finds one, and then `structuredContent` has `partial_match: true` ([changelog](/changelog/mcp/#release-0120))
 

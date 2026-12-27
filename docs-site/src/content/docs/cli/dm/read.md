@@ -13,7 +13,7 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.22:** Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** Each message of a group, a DM or a followers-only stream has `sender_verified`, and `sender_check` when it is `false`. Text mode prints a runnable `More messages wait -> hgy dm read <dm_id> --since <evt_id>` line when more messages wait after the page ([changelog](/changelog/cli/#release-0121))
 

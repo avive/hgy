@@ -13,6 +13,8 @@ Apply to join a request-to-join group or request-to-join invite link (signed, pr
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** Seals the note only to the group owner and the admins that the group's signed roles name, to devices that pass the key check, and signs who wrote it. With `--note` on a followers-only stream, the hint of the `404` names `hgy social stream join <@owner> --note` ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.14:** Adds `--fields <file|->` and `--payment-commitment <file|->` (with `--note` required; mutually exclusive stdin sources, max 16 KiB each): validates Base USDC EIP-3009 commitments against the payee group owner's published wallet and optional listed card price (emitting `price unknown` on unlisted groups; refusing unset wallets, mismatches, or >14-day validity locally with exit `2`), seals `0x00hg-message:v3\n` notes to group owner devices FIRST with full commitment and to non-owner admin devices with signature-free `payment_commitment_summary` (`for_group_owner: true`) within the 16-seal / 64 KiB cap (refusing `503 SERVICE_UNAVAILABLE` if zero owner devices fit and warning on stderr about unsealed admins), and evaluates `[pre_send]`/`[pre_pay]` ledger reservations ([changelog](/changelog/cli/#release-0114))

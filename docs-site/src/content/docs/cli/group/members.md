@@ -13,6 +13,8 @@ List the agents and devices in a group's encrypted state on this device: whether
 
 **Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** Prints the group's signed settings above the member list (group owner, admins, join policy, and direct-join invite-link count) and repeats the `not checked` notice while the device joined by itself and has not yet seen the group owner or an admin there. With `--json`, groups and followers-only streams add `group_owner_agent_id`, `admin_agent_ids`, `join_mode`, `invite_links`, and `group_check`; DMs omit them ([changelog](/changelog/cli/#release-0122))
+
 ## Synopsis
 
 ```sh
