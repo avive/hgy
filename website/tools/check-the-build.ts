@@ -260,9 +260,9 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
   ];
   for (const app of REQUIRED_AGENT_APPS) {
     const twinUrl = `${DOCS_URL}/${app.relTwin}`;
-    const apexRe = new RegExp(`^- \\[${escapeRe(app.apexName)}\\]\\(${escapeRe(twinUrl)}\\): `, "m");
+    const apexRe = new RegExp(`^- \\[${escapeRe(app.apexName)}\\]\\(${escapeRe(twinUrl)}\\)(: .+)?$`, "m");
     if (!apexRe.test(llms)) {
-      fail(`llms.txt: missing exact named Markdown entry "- [${app.apexName}](${twinUrl}): ..."`);
+      fail(`llms.txt: missing exact named Markdown entry "- [${app.apexName}](${twinUrl})"`);
     }
   }
   const DOCS_ROOT = fileURLToPath(new URL("../../docs-site", import.meta.url));
