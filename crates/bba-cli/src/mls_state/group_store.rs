@@ -49,9 +49,9 @@ use super::types::{
 use crate::private_file::replace;
 use bba_crypto::{
     EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup,
-    MlsStorageDirtyState, PersistedMlsGroupSnapshot, RootIdentity, aes256_gcm_open,
-    aes256_gcm_seal, constant_time_eq_bytes, derive_external_store_key_fingerprint,
-    derive_external_store_subkey, random_bytes,
+    MlsStorageDirtyState, PersistedMlsClientSnapshot, PersistedMlsGroupSnapshot, RootIdentity,
+    aes256_gcm_open, aes256_gcm_seal, constant_time_eq_bytes,
+    derive_external_store_key_fingerprint, derive_external_store_subkey, random_bytes,
 };
 use bba_proto::{ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use serde::de::DeserializeOwned;
@@ -61,6 +61,7 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
@@ -643,7 +644,9 @@ pub struct MlsGroupStore {
     /// cleared ONLY after Phase 5 (`mls-state.enc` commit) AND `core-tx.enc` unlink succeed.
     /// Prevents any subsequent retry inside the same process from overwriting the only
     /// recoverable `core-tx.enc` or mutating further group files after a partial commit.
-    core_tx_poisoned: AtomicBool,
+    /// Shared across blocking-worker handles (`for_worker`) via lock-free `Arc<AtomicBool>` so a
+    /// partial commit in a worker immediately poisons the owning session too.
+    core_tx_poisoned: Arc<AtomicBool>,
 }
 
 /// What a group's files hold, read and decrypted, before [`MlsGroupStore::insert_group_files`] takes
@@ -653,10 +656,51 @@ pub(crate) struct GroupFiles {
     overlay: ResolvedSecretsOverlay,
 }
 
+/// One planned per-group file update collected from in-memory OpenMLS state before disk writes
+/// begin in [`MlsGroupStore::commit_planned_writes`].
+enum PlannedGroupWrite {
+    SecretsOverlay {
+        canon: String,
+        gid: Vec<u8>,
+        file: ChannelMessageSecretsFileV1,
+        next_ratchet: u64,
+    },
+    FullGroupRaw {
+        canon: String,
+        gid: Vec<u8>,
+        snap: PersistedMlsGroupSnapshot,
+        next_state_gen: u64,
+    },
+}
+
+enum ResolvedGroupWrite {
+    SecretsOverlay {
+        canon: String,
+        gid: Vec<u8>,
+        file: ChannelMessageSecretsFileV1,
+        next_ratchet: u64,
+    },
+    FullGroup {
+        canon: String,
+        gid: Vec<u8>,
+        file: ChannelGroupStateFileV1,
+        next_state_gen: u64,
+        live_epoch: u64,
+        live_active: bool,
+    },
+}
+
+/// In-memory plan of dirty per-group writes and core OpenMLS client state captured before moving
+/// Phases 1–5 onto a blocking worker via [`MlsGroupStore::commit_planned_writes`].
+pub struct PersistPlan {
+    planned_writes: Vec<PlannedGroupWrite>,
+    core_snapshot: PersistedMlsClientSnapshot,
+}
+
 impl MlsGroupStore {
-    /// The same store for a blocking worker that reads, or that writes `bundle-claim.enc`. It doesn't
-    /// know whether a commit of this session was left half written, so it must write no other file.
-    pub(crate) fn for_worker(&self) -> Self {
+    /// The same store for a blocking worker, sharing this session's monotonic `core_tx_poisoned`
+    /// latch so a partial cross-file commit in a worker immediately poisons the owning session.
+    pub fn for_worker(&self) -> Self {
         Self {
             mls_state_path: self.mls_state_path.clone(),
             groups_root: self.groups_root.clone(),
@@ -666,7 +710,7 @@ impl MlsGroupStore {
             trusted_origin: self.trusted_origin.clone(),
             external_store_key: self.external_store_key.clone(),
             key_fp: self.key_fp,
-            core_tx_poisoned: AtomicBool::new(false),
+            core_tx_poisoned: Arc::clone(&self.core_tx_poisoned),
         }
     }
 
@@ -711,14 +755,15 @@ impl MlsGroupStore {
             trusted_origin: trusted_origin.to_string(),
             external_store_key: Zeroizing::new(external_store_key),
             key_fp,
-            core_tx_poisoned: AtomicBool::new(false),
+            core_tx_poisoned: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Fail closed whenever a prior partial cross-file commit poisoned this session OR an
-    /// unrecovered `core-tx.enc` still exists on disk. Callers must reopen a fresh session so
-    /// startup transaction recovery can complete cleanly without overwriting `core-tx.enc`.
-    pub(crate) fn ensure_not_poisoned(&self) -> Result<(), MlsStateError> {
+    /// Fast in-memory check of the monotonic poison latch (no filesystem stat).
+    ///
+    /// Blocking write paths still run [`Self::ensure_not_poisoned`] inside the worker to also
+    /// detect an unrecovered `core-tx.enc` on disk before mutating any file.
+    pub fn ensure_not_poisoned_in_memory(&self) -> Result<(), MlsStateError> {
         if self.core_tx_poisoned.load(Ordering::Acquire) {
             return Err(MlsStateError::new(
                 ErrorCode::InternalError,
@@ -728,6 +773,14 @@ impl MlsGroupStore {
                 ),
             ));
         }
+        Ok(())
+    }
+
+    /// Fail closed whenever a prior partial cross-file commit poisoned this session OR an
+    /// unrecovered `core-tx.enc` still exists on disk. Callers must reopen a fresh session so
+    /// startup transaction recovery can complete cleanly without overwriting `core-tx.enc`.
+    pub fn ensure_not_poisoned(&self) -> Result<(), MlsStateError> {
+        self.ensure_not_poisoned_in_memory()?;
         match std::fs::symlink_metadata(self.core_tx_path()) {
             Ok(_) => {
                 self.core_tx_poisoned.store(true, Ordering::Release);
@@ -3301,52 +3354,16 @@ impl MlsGroupStore {
         Ok((grp, reconciled))
     }
 
-    /// Persist dirty loaded groups (using the `<grp>.secrets.enc` fast path when strictly
-    /// `MessageSecrets` mutated and full `<grp>.enc` + `.secrets.enc` unlink otherwise), unlink
-    /// any completed `.pending.enc` files, write `index.enc` BEFORE `mls-state.enc`, and persist
-    /// `mls-state.enc` LAST — guarded by a recoverable sealed `<dev_id>/core-tx.enc` transaction
-    /// staged BEFORE any external group/index file advances and unlinked AFTER `mls-state.enc`
-    /// commits so crashes between `.secrets.enc`/`index.enc` and `mls-state.enc` never lose
-    /// cached decrypted ordinary messages or `unfiltered_read_watermarks`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "coordinates crash-safe cross-file write ordering across core-tx.enc, per-group files, index.enc, and mls-state.enc"
-    )]
-    pub fn persist_dirty_groups_and_state(
+    /// Phase 0: Plan all dirty or unindexed loaded group file mutations and export the core
+    /// OpenMLS client snapshot in memory BEFORE writing any file on disk, skipping clean loaded
+    /// entries before calling `load_group` so saves never deserialize untouched ratchet trees.
+    pub fn plan_dirty_group_writes(
         &self,
-        state: &mut LocalMlsStateV2,
-        index: &mut ChannelGroupIndexFileV1,
-        index_dirty: &mut bool,
+        index: &ChannelGroupIndexFileV1,
         mls: &MlsAgentClient,
         channel_group_ids: &BTreeMap<String, Vec<u8>>,
-        unlink_pending_for: &[String],
-        passphrase: &[u8],
         now_ms: u64,
-        lock: &MlsStateLock,
-    ) -> Result<(), MlsStateError> {
-        self.ensure_not_poisoned()?;
-        self.write_latest_pins_if_dirty(state)?;
-
-        enum PlannedGroupWrite {
-            SecretsOverlay {
-                canon: String,
-                gid: Vec<u8>,
-                file: ChannelMessageSecretsFileV1,
-                next_ratchet: u64,
-            },
-            FullGroup {
-                canon: String,
-                gid: Vec<u8>,
-                file: ChannelGroupStateFileV1,
-                next_state_gen: u64,
-                live_epoch: u64,
-                live_active: bool,
-            },
-        }
-
-        // Phase 0: Plan all dirty or unindexed loaded group file mutations in memory BEFORE
-        // writing any file on disk, skipping clean loaded entries before calling `load_group` so
-        // saves never deserialize untouched ratchet trees.
+    ) -> Result<PersistPlan, MlsStateError> {
         let mut planned_writes: Vec<PlannedGroupWrite> = Vec::new();
         let loaded_ids: BTreeSet<Vec<u8>> = mls.loaded_group_ids().into_iter().collect();
         if !loaded_ids.is_empty() {
@@ -3416,15 +3433,9 @@ impl MlsGroupStore {
                 }
 
                 // Full group state rewrite: epoch advance, commit stage/clear/merge, new group
-                // join, activity change, or any non-`MessageSecrets` storage key mutation.
-                let Some(live_grp) = mls
-                    .load_group(&gid)
-                    .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?
-                else {
-                    continue;
-                };
-                let live_epoch = live_grp.epoch().as_u64();
-                let live_active = live_grp.is_active();
+                // join, activity change, or any non-`MessageSecrets` storage key mutation. Export
+                // only the raw snapshot here so full ratchet-tree deserialization to derive
+                // `(mls_epoch, is_active)` runs inside the blocking worker before any disk write.
                 let Some(snap) = mls
                     .export_group_snapshot(&gid)
                     .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?
@@ -3434,295 +3445,425 @@ impl MlsGroupStore {
                 let next_state_gen = prev
                     .as_ref()
                     .map_or(1, |p| p.state_generation.saturating_add(1));
-                let group_file = ChannelGroupStateFileV1 {
-                    schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
-                    agent_id: self.agent_id.clone(),
-                    device_id: self.device_id.clone(),
-                    trusted_origin: self.trusted_origin.clone(),
-                    group_id_typed: canon.clone(),
-                    mls_epoch: live_epoch,
-                    state_generation: next_state_gen,
-                    is_active: live_active,
-                    updated_at_ms: now_ms,
-                    group: PersistedMlsGroupState {
-                        group_id: snap.group_id.clone(),
-                        entries: snap.entries.clone(),
-                    },
-                };
-                planned_writes.push(PlannedGroupWrite::FullGroup {
+                planned_writes.push(PlannedGroupWrite::FullGroupRaw {
                     canon,
                     gid,
-                    file: group_file,
+                    snap,
                     next_state_gen,
-                    live_epoch,
-                    live_active,
                 });
             }
         }
+        let core_snapshot = mls
+            .export_client_core_snapshot()
+            .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
+        Ok(PersistPlan {
+            planned_writes,
+            core_snapshot,
+        })
+    }
 
-        // Absorb any lock-independent burned-watch spool entries into `state` (strictly within
-        // kept-set limits, never evicting live irreplaceable rows) AND materialize every live
-        // ciphertext-only staged burned row (`hgy-inbox-burned*` and `hgy-watch-burned`) for
-        // groups about to advance on disk, reading the pre-advance `<grp>.enc` + `<grp>.secrets.enc`
-        // files strictly BEFORE `core-tx.enc` staging and Phase 2 key retirement so neither ratchet
-        // advancement (>5 generations) nor epoch transitions can ever strand an undelivered burned
-        // message. If an advancing group still has an unabsorbed live current-epoch spool entry
-        // blocked by kept-set capacity, restore `state` and refuse advancement before touching disk.
-        let known_channels: BTreeSet<String> = index
-            .groups
-            .iter()
-            .filter(|(_, e)| !e.forgetting)
-            .map(|(chn, _)| chn.clone())
-            .collect();
-        let spool_exists_pre = std::fs::symlink_metadata(
-            super::burned_spool::burned_watch_spool_path(&self.mls_state_path),
-        )
-        .is_ok();
-        let pre_absorb_pending = if spool_exists_pre {
-            Some((
-                state.pending_undecrypted_messages.clone(),
-                state.pending_forward_distance_msg_ids.clone(),
-            ))
-        } else {
-            None
-        };
-        let absorbed_watch_spool = super::burned_spool::absorb_burned_watch_spool_into_state(
-            &self.mls_state_path,
-            passphrase,
-            &self.agent_id,
-            &self.device_id,
-            &self.trusted_origin,
-            state,
-            &known_channels,
-            now_ms,
-        );
-        for pw in &planned_writes {
-            let (canon, pw_gid, pw_epoch) = match pw {
-                PlannedGroupWrite::SecretsOverlay {
-                    canon, gid, file, ..
-                } => (canon.as_str(), gid.as_slice(), file.mls_epoch),
-                PlannedGroupWrite::FullGroup {
-                    canon,
-                    gid,
-                    live_epoch,
-                    ..
-                } => (canon.as_str(), gid.as_slice(), *live_epoch),
-            };
-            let pre_group_file = match self.read_group_state_file_raw(canon) {
-                Ok(Some(ContainerOpenOutcome::Ok(gf))) => Some(gf),
-                _ => None,
-            };
-            let (check_gid, check_epoch) = match pre_group_file.as_ref() {
-                Some(gf) => (gf.group.group_id.as_slice(), gf.mls_epoch),
-                None => (pw_gid, pw_epoch),
-            };
-            if absorbed_watch_spool.has_overflow_for_group_epoch(canon, check_gid, check_epoch) {
-                if let Some((prev_pending, prev_fd)) = pre_absorb_pending {
-                    state.pending_undecrypted_messages = prev_pending;
-                    state.pending_forward_distance_msg_ids = prev_fd;
-                }
-                return Err(super::burned_spool::no_room_for_waiting_messages(canon));
-            }
-            if !super::burned_spool::has_ciphertext_only_staged_burned_for_channel(
-                state, canon, now_ms,
-            ) {
-                continue;
-            }
-            let Some(group_file) = pre_group_file else {
-                continue;
-            };
-            let Ok((_, overlay, _)) = self.resolve_secrets_overlay(canon, &group_file) else {
-                continue;
-            };
-            let snap = PersistedMlsGroupSnapshot {
-                group_id: group_file.group.group_id.clone(),
-                entries: group_file.group.entries.clone(),
-            };
-            let overlay_ref = overlay.as_ref().map(|(k, v)| (k.as_slice(), v.as_slice()));
-            let _ = super::burned_spool::materialize_staged_burned_rows_from_snapshot(
-                state,
-                canon,
-                group_file.mls_epoch,
-                &snap,
-                overlay_ref,
-                now_ms,
-            );
-        }
-
-        state.sync_core_from_client(mls)?;
-        let index_will_advance = *index_dirty || !planned_writes.is_empty();
-        let target_idx_gen = if index_will_advance {
-            index
-                .group_index_generation
-                .max(state.group_index_generation)
-                .saturating_add(1)
-        } else {
-            state.group_index_generation
-        };
-
-        // Phase 1: Stage recoverable sealed `core-tx.enc` BEFORE advancing any `.secrets.enc`,
-        // `<grp>.enc`, or `index.enc` so an interruption before `mls-state.enc` commits can finish
-        // atomically on reopen without losing cached decrypted plaintexts or watermarks.
-        if index_will_advance {
-            let _ = trim_state_for_core_budget(state)?;
-            let base_state_gen = state.generation;
-            let target_state_gen = base_state_gen.saturating_add(1);
-            let mut touched_groups: BTreeMap<String, CoreTxGroupTarget> = BTreeMap::new();
-            for pw in &planned_writes {
+    /// Execute Phases 1–5 (burned-spool absorption, `core-tx.enc`, per-group files, `.pending.enc`
+    /// unlink, `index.enc`, `mls-state.enc`, commitment pins, and spool cleanup) for a pre-planned
+    /// [`PersistPlan`] under `.bba-mls-state.lock`.
+    ///
+    /// Returns the result alongside every group ID whose Phase-2 file write succeeded so the
+    /// caller clears those dirty flags on `MlsAgentClient` even after a partial failure.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "coordinates crash-safe cross-file write ordering across core-tx.enc, per-group files, index.enc, and mls-state.enc"
+    )]
+    pub fn commit_planned_writes(
+        &self,
+        state: &mut LocalMlsStateV2,
+        index: &mut ChannelGroupIndexFileV1,
+        index_dirty: &mut bool,
+        plan: PersistPlan,
+        unlink_pending_for: &[String],
+        passphrase: &[u8],
+        now_ms: u64,
+        lock: &MlsStateLock,
+    ) -> (Result<(), MlsStateError>, Vec<Vec<u8>>) {
+        let mut cleared_dirty_gids: Vec<Vec<u8>> = Vec::new();
+        let res = (|| -> Result<(), MlsStateError> {
+            self.ensure_not_poisoned()?;
+            let PersistPlan {
+                planned_writes,
+                core_snapshot,
+            } = plan;
+            // Decode raw full-group snapshots inside the worker BEFORE any disk mutation so
+            // ratchet-tree deserialization stays off the async runtime while preserving fail-closed
+            // validation prior to Phase 1.
+            let mut resolved_writes: Vec<ResolvedGroupWrite> =
+                Vec::with_capacity(planned_writes.len());
+            for pw in planned_writes {
                 match pw {
                     PlannedGroupWrite::SecretsOverlay {
                         canon,
+                        gid,
                         file,
                         next_ratchet,
-                        ..
                     } => {
-                        touched_groups.insert(
-                            canon.clone(),
-                            CoreTxGroupTarget {
-                                mls_epoch: file.mls_epoch,
-                                state_generation: file.state_generation,
-                                ratchet_generation: *next_ratchet,
-                            },
-                        );
+                        resolved_writes.push(ResolvedGroupWrite::SecretsOverlay {
+                            canon,
+                            gid,
+                            file,
+                            next_ratchet,
+                        });
                     }
-                    PlannedGroupWrite::FullGroup {
+                    PlannedGroupWrite::FullGroupRaw {
                         canon,
+                        gid,
+                        snap,
                         next_state_gen,
-                        live_epoch,
-                        ..
                     } => {
-                        touched_groups.insert(
-                            canon.clone(),
-                            CoreTxGroupTarget {
-                                mls_epoch: *live_epoch,
-                                state_generation: *next_state_gen,
-                                ratchet_generation: 0,
-                            },
-                        );
-                    }
-                }
-            }
-            let mut staged_next_state = state.clone();
-            staged_next_state.generation = target_state_gen;
-            staged_next_state.group_index_generation = target_idx_gen;
-            let tx = CoreStateTxFileV1 {
-                schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
-                agent_id: self.agent_id.clone(),
-                device_id: self.device_id.clone(),
-                trusted_origin: self.trusted_origin.clone(),
-                base_state_generation: base_state_gen,
-                target_state_generation: target_state_gen,
-                base_group_index_generation: state.group_index_generation,
-                target_group_index_generation: target_idx_gen,
-                touched_groups,
-                next_state: staged_next_state,
-            };
-            // Poison this session BEFORE writing `core-tx.enc` so any failure across Phases 1–5
-            // (including a failed directory `fsync` after rename) forbids every subsequent write
-            // attempt in the same process until a clean reopen recovers `core-tx.enc`.
-            self.core_tx_poisoned.store(true, Ordering::Release);
-            self.write_core_tx_file(&tx)?;
-        }
-
-        // Phase 2: Write planned `.secrets.enc` / `<grp>.enc` files and update in-memory `index`.
-        for pw in planned_writes {
-            match pw {
-                PlannedGroupWrite::SecretsOverlay {
-                    canon,
-                    gid,
-                    file,
-                    next_ratchet,
-                } => {
-                    self.write_group_secrets_file(&canon, &file)?;
-                    if let Some(slot) = index.groups.get_mut(&canon) {
-                        slot.ratchet_generation = next_ratchet;
-                        slot.updated_at_ms = now_ms;
-                    }
-                    *index_dirty = true;
-                    mls.clear_group_dirty_keys(&gid)
-                        .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
-                }
-                PlannedGroupWrite::FullGroup {
-                    canon,
-                    gid,
-                    file,
-                    next_state_gen,
-                    live_epoch,
-                    live_active,
-                } => {
-                    self.write_group_state_file(&canon, &file)?;
-                    // Unlink any stale `.secrets.enc` AFTER `<grp>.enc` atomically advances.
-                    let secrets_path = self.device_dir.join(format!("{canon}.secrets.enc"));
-                    let _ = unlink_regular_file_if_exists(
-                        &self.device_dir,
-                        &secrets_path,
-                        "stale mls group secrets",
-                    )?;
-                    index.groups.insert(
-                        canon,
-                        ChannelGroupIndexEntry {
-                            group_id: gid.clone(),
+                        let Some((live_epoch, live_active)) =
+                            MlsAgentClient::inspect_persisted_group_epoch_and_active(&snap)
+                                .map_err(|e| {
+                                    MlsStateError::new(ErrorCode::InternalError, e.to_string())
+                                })?
+                        else {
+                            continue;
+                        };
+                        let group_file = ChannelGroupStateFileV1 {
+                            schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
+                            agent_id: self.agent_id.clone(),
+                            device_id: self.device_id.clone(),
+                            trusted_origin: self.trusted_origin.clone(),
+                            group_id_typed: canon.clone(),
                             mls_epoch: live_epoch,
                             state_generation: next_state_gen,
-                            ratchet_generation: 0,
                             is_active: live_active,
-                            forgetting: false,
                             updated_at_ms: now_ms,
-                        },
-                    );
-                    *index_dirty = true;
-                    mls.clear_group_dirty_keys(&gid)
-                        .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
+                            group: PersistedMlsGroupState {
+                                group_id: snap.group_id.clone(),
+                                entries: snap.entries.clone(),
+                            },
+                        };
+                        resolved_writes.push(ResolvedGroupWrite::FullGroup {
+                            canon,
+                            gid,
+                            file: group_file,
+                            next_state_gen,
+                            live_epoch,
+                            live_active,
+                        });
+                    }
                 }
             }
-        }
+            self.write_latest_pins_if_dirty(state)?;
 
-        // Phase 3: Unlink completed `.pending.enc` files AFTER `<grp>.enc` advanced and BEFORE
-        // index/state.
-        for chn_id in unlink_pending_for {
-            self.unlink_pending_commit_inner(chn_id)?;
-        }
-
-        // Phase 4: Persist `index.enc` BEFORE `mls-state.enc`.
-        let prev_state_idx_gen = state.group_index_generation;
-        if *index_dirty {
-            index.group_index_generation = target_idx_gen;
-            self.write_index_file(index)?;
-            state.group_index_generation = target_idx_gen;
-            *index_dirty = false;
-        }
-
-        // Phase 5: Persist `mls-state.enc` LAST, then unlink the now-committed `core-tx.enc` and
-        // clear the session-poison latch ONLY after both succeed. Revert in-memory
-        // `state.group_index_generation` on failure so in-memory metadata never drifts ahead of
-        // durable `mls-state.enc`.
-        if let Err(err) = save_mls_state_core_locked(&self.mls_state_path, passphrase, state, lock)
-        {
-            state.group_index_generation = prev_state_idx_gen;
-            return Err(err);
-        }
-        if index_will_advance {
-            let _ = self.unlink_core_tx_file()?;
-            self.core_tx_poisoned.store(false, Ordering::Release);
-        }
-        if state.commitment_cache_pins.dirty {
-            self.write_commitment_pins(&state.commitment_cache_pins)?;
-            state.commitment_cache_pins.dirty = false;
-        }
-        if !absorbed_watch_spool.is_empty() {
-            super::burned_spool::remove_burned_watch_spool_entries_both(
+            // Absorb any lock-independent burned-watch spool entries into `state` (strictly within
+            // kept-set limits, never evicting live irreplaceable rows) AND materialize every live
+            // ciphertext-only staged burned row (`hgy-inbox-burned*` and `hgy-watch-burned`) for
+            // groups about to advance on disk, reading the pre-advance `<grp>.enc` + `<grp>.secrets.enc`
+            // files strictly BEFORE `core-tx.enc` staging and Phase 2 key retirement so neither ratchet
+            // advancement (>5 generations) nor epoch transitions can ever strand an undelivered burned
+            // message. If an advancing group still has an unabsorbed live current-epoch spool entry
+            // blocked by kept-set capacity, restore `state` and refuse advancement before touching disk.
+            let known_channels: BTreeSet<String> = index
+                .groups
+                .iter()
+                .filter(|(_, e)| !e.forgetting)
+                .map(|(chn, _)| chn.clone())
+                .collect();
+            let spool_exists_pre = std::fs::symlink_metadata(
+                super::burned_spool::burned_watch_spool_path(&self.mls_state_path),
+            )
+            .is_ok();
+            let pre_absorb_pending = if spool_exists_pre {
+                Some((
+                    state.pending_undecrypted_messages.clone(),
+                    state.pending_forward_distance_msg_ids.clone(),
+                ))
+            } else {
+                None
+            };
+            let absorbed_watch_spool = super::burned_spool::absorb_burned_watch_spool_into_state(
                 &self.mls_state_path,
                 passphrase,
                 &self.agent_id,
                 &self.device_id,
                 &self.trusted_origin,
-                &absorbed_watch_spool.watch_event_ids,
-                &absorbed_watch_spool.filtered_event_ids,
+                state,
+                &known_channels,
                 now_ms,
-                None,
             );
+            for pw in &resolved_writes {
+                let (canon, pw_gid, pw_epoch) = match pw {
+                    ResolvedGroupWrite::SecretsOverlay {
+                        canon, gid, file, ..
+                    } => (canon.as_str(), gid.as_slice(), file.mls_epoch),
+                    ResolvedGroupWrite::FullGroup {
+                        canon,
+                        gid,
+                        live_epoch,
+                        ..
+                    } => (canon.as_str(), gid.as_slice(), *live_epoch),
+                };
+                let pre_group_file = match self.read_group_state_file_raw(canon) {
+                    Ok(Some(ContainerOpenOutcome::Ok(gf))) => Some(gf),
+                    _ => None,
+                };
+                let (check_gid, check_epoch) = match pre_group_file.as_ref() {
+                    Some(gf) => (gf.group.group_id.as_slice(), gf.mls_epoch),
+                    None => (pw_gid, pw_epoch),
+                };
+                if absorbed_watch_spool.has_overflow_for_group_epoch(canon, check_gid, check_epoch)
+                {
+                    if let Some((prev_pending, prev_fd)) = pre_absorb_pending {
+                        state.pending_undecrypted_messages = prev_pending;
+                        state.pending_forward_distance_msg_ids = prev_fd;
+                    }
+                    return Err(super::burned_spool::no_room_for_waiting_messages(canon));
+                }
+                if !super::burned_spool::has_ciphertext_only_staged_burned_for_channel(
+                    state, canon, now_ms,
+                ) {
+                    continue;
+                }
+                let Some(group_file) = pre_group_file else {
+                    continue;
+                };
+                let Ok((_, overlay, _)) = self.resolve_secrets_overlay(canon, &group_file) else {
+                    continue;
+                };
+                let snap = PersistedMlsGroupSnapshot {
+                    group_id: group_file.group.group_id.clone(),
+                    entries: group_file.group.entries.clone(),
+                };
+                let overlay_ref = overlay.as_ref().map(|(k, v)| (k.as_slice(), v.as_slice()));
+                let _ = super::burned_spool::materialize_staged_burned_rows_from_snapshot(
+                    state,
+                    canon,
+                    group_file.mls_epoch,
+                    &snap,
+                    overlay_ref,
+                    now_ms,
+                );
+            }
+
+            state.apply_core_snapshot(&core_snapshot);
+            let index_will_advance = *index_dirty || !resolved_writes.is_empty();
+            let target_idx_gen = if index_will_advance {
+                index
+                    .group_index_generation
+                    .max(state.group_index_generation)
+                    .saturating_add(1)
+            } else {
+                state.group_index_generation
+            };
+
+            // Phase 1: Stage recoverable sealed `core-tx.enc` BEFORE advancing any `.secrets.enc`,
+            // `<grp>.enc`, or `index.enc` so an interruption before `mls-state.enc` commits can finish
+            // atomically on reopen without losing cached decrypted plaintexts or watermarks.
+            if index_will_advance {
+                let _ = trim_state_for_core_budget(state)?;
+                let base_state_gen = state.generation;
+                let target_state_gen = base_state_gen.saturating_add(1);
+                let mut touched_groups: BTreeMap<String, CoreTxGroupTarget> = BTreeMap::new();
+                for pw in &resolved_writes {
+                    match pw {
+                        ResolvedGroupWrite::SecretsOverlay {
+                            canon,
+                            file,
+                            next_ratchet,
+                            ..
+                        } => {
+                            touched_groups.insert(
+                                canon.clone(),
+                                CoreTxGroupTarget {
+                                    mls_epoch: file.mls_epoch,
+                                    state_generation: file.state_generation,
+                                    ratchet_generation: *next_ratchet,
+                                },
+                            );
+                        }
+                        ResolvedGroupWrite::FullGroup {
+                            canon,
+                            next_state_gen,
+                            live_epoch,
+                            ..
+                        } => {
+                            touched_groups.insert(
+                                canon.clone(),
+                                CoreTxGroupTarget {
+                                    mls_epoch: *live_epoch,
+                                    state_generation: *next_state_gen,
+                                    ratchet_generation: 0,
+                                },
+                            );
+                        }
+                    }
+                }
+                let mut staged_next_state = state.clone();
+                staged_next_state.generation = target_state_gen;
+                staged_next_state.group_index_generation = target_idx_gen;
+                let tx = CoreStateTxFileV1 {
+                    schema_version: EXTERNAL_GROUP_STORE_SCHEMA_VERSION,
+                    agent_id: self.agent_id.clone(),
+                    device_id: self.device_id.clone(),
+                    trusted_origin: self.trusted_origin.clone(),
+                    base_state_generation: base_state_gen,
+                    target_state_generation: target_state_gen,
+                    base_group_index_generation: state.group_index_generation,
+                    target_group_index_generation: target_idx_gen,
+                    touched_groups,
+                    next_state: staged_next_state,
+                };
+                // Poison this session BEFORE writing `core-tx.enc` so any failure across Phases 1–5
+                // (including a failed directory `fsync` after rename) forbids every subsequent write
+                // attempt in the same process until a clean reopen recovers `core-tx.enc`.
+                self.core_tx_poisoned.store(true, Ordering::Release);
+                self.write_core_tx_file(&tx)?;
+            }
+
+            // Phase 2: Write planned `.secrets.enc` / `<grp>.enc` files and update in-memory `index`.
+            for pw in resolved_writes {
+                match pw {
+                    ResolvedGroupWrite::SecretsOverlay {
+                        canon,
+                        gid,
+                        file,
+                        next_ratchet,
+                    } => {
+                        self.write_group_secrets_file(&canon, &file)?;
+                        if let Some(slot) = index.groups.get_mut(&canon) {
+                            slot.ratchet_generation = next_ratchet;
+                            slot.updated_at_ms = now_ms;
+                        }
+                        *index_dirty = true;
+                        cleared_dirty_gids.push(gid);
+                    }
+                    ResolvedGroupWrite::FullGroup {
+                        canon,
+                        gid,
+                        file,
+                        next_state_gen,
+                        live_epoch,
+                        live_active,
+                    } => {
+                        self.write_group_state_file(&canon, &file)?;
+                        // Unlink any stale `.secrets.enc` AFTER `<grp>.enc` atomically advances.
+                        let secrets_path = self.device_dir.join(format!("{canon}.secrets.enc"));
+                        let _ = unlink_regular_file_if_exists(
+                            &self.device_dir,
+                            &secrets_path,
+                            "stale mls group secrets",
+                        )?;
+                        index.groups.insert(
+                            canon,
+                            ChannelGroupIndexEntry {
+                                group_id: gid.clone(),
+                                mls_epoch: live_epoch,
+                                state_generation: next_state_gen,
+                                ratchet_generation: 0,
+                                is_active: live_active,
+                                forgetting: false,
+                                updated_at_ms: now_ms,
+                            },
+                        );
+                        *index_dirty = true;
+                        cleared_dirty_gids.push(gid);
+                    }
+                }
+            }
+
+            // Phase 3: Unlink completed `.pending.enc` files AFTER `<grp>.enc` advanced and BEFORE
+            // index/state.
+            for chn_id in unlink_pending_for {
+                self.unlink_pending_commit_inner(chn_id)?;
+            }
+
+            // Phase 4: Persist `index.enc` BEFORE `mls-state.enc`.
+            let prev_state_idx_gen = state.group_index_generation;
+            if *index_dirty {
+                index.group_index_generation = target_idx_gen;
+                self.write_index_file(index)?;
+                state.group_index_generation = target_idx_gen;
+                *index_dirty = false;
+            }
+
+            // Phase 5: Persist `mls-state.enc` LAST, then unlink the now-committed `core-tx.enc` and
+            // clear the session-poison latch ONLY after both succeed. Revert in-memory
+            // `state.group_index_generation` on failure so in-memory metadata never drifts ahead of
+            // durable `mls-state.enc`.
+            if let Err(err) =
+                save_mls_state_core_locked(&self.mls_state_path, passphrase, state, lock)
+            {
+                state.group_index_generation = prev_state_idx_gen;
+                return Err(err);
+            }
+            if index_will_advance {
+                let _ = self.unlink_core_tx_file()?;
+                self.core_tx_poisoned.store(false, Ordering::Release);
+            }
+            if state.commitment_cache_pins.dirty {
+                self.write_commitment_pins(&state.commitment_cache_pins)?;
+                state.commitment_cache_pins.dirty = false;
+            }
+            if !absorbed_watch_spool.is_empty() {
+                super::burned_spool::remove_burned_watch_spool_entries_both(
+                    &self.mls_state_path,
+                    passphrase,
+                    &self.agent_id,
+                    &self.device_id,
+                    &self.trusted_origin,
+                    &absorbed_watch_spool.watch_event_ids,
+                    &absorbed_watch_spool.filtered_event_ids,
+                    now_ms,
+                    None,
+                );
+            }
+            Ok(())
+        })();
+        (res, cleared_dirty_gids)
+    }
+
+    /// Persist dirty loaded groups (using the `<grp>.secrets.enc` fast path when strictly
+    /// `MessageSecrets` mutated and full `<grp>.enc` + `.secrets.enc` unlink otherwise), unlink
+    /// any completed `.pending.enc` files, write `index.enc` BEFORE `mls-state.enc`, and persist
+    /// `mls-state.enc` LAST — guarded by a recoverable sealed `<dev_id>/core-tx.enc` transaction
+    /// staged BEFORE any external group/index file advances and unlinked AFTER `mls-state.enc`
+    /// commits so crashes between `.secrets.enc`/`index.enc` and `mls-state.enc` never lose
+    /// cached decrypted ordinary messages or `unfiltered_read_watermarks`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "coordinates crash-safe cross-file write ordering across core-tx.enc, per-group files, index.enc, and mls-state.enc"
+    )]
+    pub fn persist_dirty_groups_and_state(
+        &self,
+        state: &mut LocalMlsStateV2,
+        index: &mut ChannelGroupIndexFileV1,
+        index_dirty: &mut bool,
+        mls: &MlsAgentClient,
+        channel_group_ids: &BTreeMap<String, Vec<u8>>,
+        unlink_pending_for: &[String],
+        passphrase: &[u8],
+        now_ms: u64,
+        lock: &MlsStateLock,
+    ) -> Result<(), MlsStateError> {
+        let plan = self.plan_dirty_group_writes(index, mls, channel_group_ids, now_ms)?;
+        let (res, cleared_dirty_gids) = self.commit_planned_writes(
+            state,
+            index,
+            index_dirty,
+            plan,
+            unlink_pending_for,
+            passphrase,
+            now_ms,
+            lock,
+        );
+        for gid in cleared_dirty_gids {
+            if let Err(err) = mls.clear_group_dirty_keys(&gid)
+                && res.is_ok()
+            {
+                return Err(MlsStateError::new(
+                    ErrorCode::InternalError,
+                    err.to_string(),
+                ));
+            }
         }
-        Ok(())
+        res
     }
 
     /// Evict a finalized group's in-memory OpenMLS provider strictly when `index` already tracks

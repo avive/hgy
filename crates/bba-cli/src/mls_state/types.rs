@@ -737,7 +737,7 @@ pub struct IrreplaceablePendingUsage {
 /// `external_store_key`.
 ///
 /// Positional-safe for Postcard encoding (zero `skip_serializing_if`).
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct LocalMlsStateV2 {
     pub schema_version: u16,
     pub agent_id: String,
@@ -938,7 +938,7 @@ pub struct ChannelGroupIndexEntry {
 /// group pruning across up to `~100,000` groups and DM backing groups.
 ///
 /// Positional-safe for Postcard encoding (zero `skip_serializing_if`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelGroupIndexFileV1 {
     pub schema_version: u16,
     pub agent_id: String,

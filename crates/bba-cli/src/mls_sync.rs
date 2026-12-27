@@ -28,7 +28,7 @@ use crate::mls_state::{
     PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
     RememberedKeysFileV1, RememberedKeysStore, StateOwner, acquire_mls_state_lock,
     acquire_mls_state_lock_within, canonical_group_id, load_or_init_mls_state,
-    open_remembered_keys, read_remembered_keys_readonly, resolve_mls_state_path,
+    open_remembered_keys, read_remembered_keys_readonly, resolve_mls_state_path, run_with_mls_lock,
     save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
@@ -787,7 +787,7 @@ pub(crate) struct WelcomeSyncResult {
 pub(crate) struct MlsSession {
     path: PathBuf,
     keystore_path: PathBuf,
-    _lock: MlsStateLock,
+    _lock: Option<MlsStateLock>,
     pub state: LocalMlsStateV2,
     pub group_store: MlsGroupStore,
     pub group_index: ChannelGroupIndexFileV1,
@@ -1431,7 +1431,7 @@ impl MlsSession {
         Ok(Self {
             path,
             keystore_path: keystore_path.to_path_buf(),
-            _lock: lock,
+            _lock: Some(lock),
             state,
             group_store,
             group_index,
@@ -1483,19 +1483,45 @@ impl MlsSession {
         if ctx.ks.agent_id.is_none() || ctx.ks.device_id.is_none() {
             return Ok(0);
         }
-        let mut session = Self::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let mut session = Self::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         session.ensure_key_packages_uploaded(ctx, false).await
+    }
+
+    /// Borrow the session's `.bba-mls-state.lock`, failing closed if a cancelled or panicked
+    /// blocking worker previously took ownership of it.
+    pub(crate) fn ensure_lock_held(&self) -> Result<&MlsStateLock, CliError> {
+        Self::lock_ref(&self._lock)
+    }
+
+    fn lock_ref(slot: &Option<MlsStateLock>) -> Result<&MlsStateLock, CliError> {
+        slot.as_ref().ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "local MLS state lock is no longer held by this session after an interrupted worker",
+            )
+        })
+    }
+
+    /// Run a blocking disk operation on this session inside `spawn_blocking` while moving
+    /// `.bba-mls-state.lock` into the worker so cancellation keeps the lock held until the worker
+    /// finishes and leaves this session unable to write again.
+    pub(crate) async fn run_locked_disk_op<P, T, F>(
+        &mut self,
+        payload: P,
+        op_name: &'static str,
+        f: F,
+    ) -> Result<(Result<T, CliError>, P), CliError>
+    where
+        P: Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&mut P, &MlsStateLock) -> Result<T, CliError> + Send + 'static,
+    {
+        run_with_mls_lock(&mut self._lock, payload, op_name, f).await
     }
 
     /// Write a new file of remembered keys, now that `mls-state.enc` is on disk.
     fn write_new_remembered_keys(&mut self) -> Result<(), CliError> {
-        let Some(file) = &self.new_remembered_keys else {
-            return Ok(());
-        };
-        let lock = self.remembered_keys.lock()?;
-        self.remembered_keys.write(file, &lock)?;
-        self.new_remembered_keys = None;
-        Ok(())
+        write_new_remembered_keys_in_worker(&self.remembered_keys, &mut self.new_remembered_keys)
     }
 
     /// Resolve the active 1:1 DM ID (`dm_...`) backed by `channel_id`, if any, checking
@@ -1693,9 +1719,12 @@ impl MlsSession {
 
     /// Save the state when it has never been saved. It holds the random key that seals the files
     /// beside it: a file under a key that is on no disk could never be opened again.
-    pub(crate) fn ensure_store_key_on_disk(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+    pub(crate) async fn ensure_store_key_on_disk(
+        &mut self,
+        passphrase: &[u8],
+    ) -> Result<(), CliError> {
         if self.state.generation == 0 {
-            self.save_core_only(passphrase)?;
+            self.save_core_only_async(passphrase).await?;
         }
         Ok(())
     }
@@ -1709,13 +1738,117 @@ impl MlsSession {
         self.state.prune_cached_messages(now);
         self.state.prune_pending_scheduled_dm_requests(now);
         self.save_latest_pins()?;
-        save_mls_state_locked(&self.path, passphrase, &mut self.state, &self._lock)?;
+        let lock = Self::lock_ref(&self._lock)?;
+        save_mls_state_locked(&self.path, passphrase, &mut self.state, lock)?;
         if self.state.commitment_cache_pins.dirty {
             self.group_store
                 .write_commitment_pins(&self.state.commitment_cache_pins)?;
             self.state.commitment_cache_pins.dirty = false;
         }
         self.write_new_remembered_keys()
+    }
+
+    /// [`Self::save_core_only`] in a `spawn_blocking` leaf worker while moving
+    /// `.bba-mls-state.lock` into the worker.
+    pub(crate) async fn save_core_only_async(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        let now = now_unix_ms();
+        self.state.prune_cached_messages(now);
+        self.state.prune_pending_scheduled_dm_requests(now);
+        let path = self.path.clone();
+        let passphrase = Zeroizing::new(passphrase.to_vec());
+        let store = self.group_store.for_worker();
+        let remembered_keys = self.remembered_keys.clone();
+        let payload = (
+            std::mem::take(&mut self.state),
+            self.new_remembered_keys.take(),
+        );
+        let (res, (state, new_remembered_keys)) = self
+            .run_locked_disk_op(
+                payload,
+                "save mls core state",
+                move |(state, new_remembered_keys), lock| {
+                    store.write_latest_pins_if_dirty(state)?;
+                    save_mls_state_locked(&path, &passphrase, state, lock)?;
+                    if state.commitment_cache_pins.dirty {
+                        store.write_commitment_pins(&state.commitment_cache_pins)?;
+                        state.commitment_cache_pins.dirty = false;
+                    }
+                    write_new_remembered_keys_in_worker(&remembered_keys, new_remembered_keys)
+                },
+            )
+            .await?;
+        self.state = state;
+        self.new_remembered_keys = new_remembered_keys;
+        res
+    }
+
+    /// Persist dirty latest-skip pins and `mls-state.enc` in a blocking worker without pruning
+    /// cached messages or writing commitment pins (Step (a) of safe pending-commit abort order).
+    async fn save_latest_pins_and_state_async(
+        &mut self,
+        passphrase: &[u8],
+    ) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        let path = self.path.clone();
+        let passphrase = Zeroizing::new(passphrase.to_vec());
+        let store = self.group_store.for_worker();
+        let state = std::mem::take(&mut self.state);
+        let (res, state) = self
+            .run_locked_disk_op(state, "save mls state header", move |state, lock| {
+                store.write_latest_pins_if_dirty(state)?;
+                save_mls_state_locked(&path, &passphrase, state, lock)?;
+                Ok(())
+            })
+            .await?;
+        self.state = state;
+        res
+    }
+
+    /// Unlink `<grp>.pending.enc` (+ dir `fsync`) in a blocking worker under
+    /// `.bba-mls-state.lock`.
+    async fn unlink_pending_commit_async(&mut self, canon: &str) -> Result<bool, CliError> {
+        let store = self.group_store.for_worker();
+        let canon = canon.to_owned();
+        let (res, ()) = self
+            .run_locked_disk_op((), "unlink pending commit", move |(), _lock| {
+                store.unlink_pending_commit(&canon).map_err(CliError::from)
+            })
+            .await?;
+        res
+    }
+
+    /// Count unabsorbed live burned entries in `<mls-state>.burned-watch.enc` and
+    /// `inbox-filtered-recovery.enc` inside a blocking worker under `.bba-mls-state.lock`.
+    pub(crate) async fn count_unabsorbed_burned_usage_by_channel_async(
+        &mut self,
+        passphrase: &[u8],
+        now_ms: u64,
+    ) -> Result<BTreeMap<String, (usize, usize)>, CliError> {
+        let _ = self.ensure_lock_held()?;
+        let path = self.path.clone();
+        let keystore_path = self.keystore_path.clone();
+        let passphrase = Zeroizing::new(passphrase.to_vec());
+        let agent_id = self.self_agent_id.clone();
+        let device_id = self.self_device_id.clone();
+        let state = std::mem::take(&mut self.state);
+        let (res, state) = self
+            .run_locked_disk_op(state, "count burned usage", move |state, _lock| {
+                let trusted_origin = state.trusted_origin.clone();
+                Ok(crate::mls_state::count_unabsorbed_burned_usage_by_channel(
+                    &path,
+                    &keystore_path,
+                    &passphrase,
+                    &agent_id,
+                    &device_id,
+                    &trusted_origin,
+                    state,
+                    now_ms,
+                ))
+            })
+            .await?;
+        self.state = state;
+        res
     }
 
     /// Absorb any spooled `hgy watch` burned deliveries AND import any live burned MLS envelopes
@@ -1741,79 +1874,111 @@ impl MlsSession {
         let now = now_unix_ms();
         let gid = group.group_id().as_slice().to_vec();
         let cur_epoch = group.epoch().as_u64();
-        let spool_exists =
-            std::fs::symlink_metadata(crate::mls_state::burned_watch_spool_path(&self.path))
-                .is_ok();
-        let (rec_path, _) =
-            crate::inbox_recovery::resolve_inbox_recovery_paths(&self.keystore_path);
-        let rec_exists = std::fs::symlink_metadata(&rec_path).is_ok();
-        let pre_pending_snapshot = if spool_exists || rec_exists {
-            Some((
-                self.state.pending_undecrypted_messages.clone(),
-                self.state.pending_forward_distance_msg_ids.clone(),
-            ))
-        } else {
-            None
-        };
-        let mut only_channel = std::collections::BTreeSet::new();
-        only_channel.insert(canon.clone());
-        let agent_id = self.state.agent_id.clone();
-        let device_id = self.state.device_id.clone();
-        let trusted_origin = self.state.trusted_origin.clone();
-        let absorbed = crate::mls_state::absorb_burned_watch_spool_into_state(
+        let absorbed_any = absorb_staged_burned_for_group_sync(
             &self.path,
+            &self.keystore_path,
             passphrase,
-            &agent_id,
-            &device_id,
-            &trusted_origin,
             &mut self.state,
-            &only_channel,
-            now,
-        );
-        let rec_imported =
-            crate::mls_state::import_live_burned_inbox_recovery_for_epoch_within_caps(
-                &self.keystore_path,
-                passphrase,
-                &agent_id,
-                &device_id,
-                &trusted_origin,
-                &mut self.state,
-                &canon,
-                &gid,
-                cur_epoch,
-                now,
-            );
-        if absorbed.has_overflow_for_group_epoch(&canon, &gid, cur_epoch)
-            || rec_imported.overflowed_current_epoch
-        {
-            if let Some((prev_pending, prev_fd)) = pre_pending_snapshot {
-                self.state.pending_undecrypted_messages = prev_pending;
-                self.state.pending_forward_distance_msg_ids = prev_fd;
-            }
-            return Err(crate::mls_state::no_room_for_waiting_messages(&canon).into());
-        }
-        let absorbed_any = !absorbed.watch_event_ids.is_empty()
-            || !absorbed.filtered_event_ids.is_empty()
-            || rec_imported.imported_any;
-        if !crate::mls_state::has_ciphertext_only_staged_burned_for_channel(
-            &self.state,
             &canon,
+            &gid,
+            cur_epoch,
             now,
-        ) {
-            return Ok(absorbed_any);
+        )?;
+        let materialized = self.materialize_staged_burned_in_memory(&canon, &gid, cur_epoch, now);
+        Ok(absorbed_any || materialized)
+    }
+
+    /// [`Self::materialize_staged_burned_for_group`] with disk spool/recovery reads AND
+    /// scratch-client burned-row materialization offloaded together into one `spawn_blocking` leaf
+    /// worker under `.bba-mls-state.lock`.
+    pub(crate) async fn materialize_staged_burned_for_group_async(
+        &mut self,
+        channel_id: &str,
+        group: &MlsGroup,
+        passphrase: &[u8],
+    ) -> Result<bool, CliError> {
+        let Ok(canon) = canonical_group_id(channel_id) else {
+            return Ok(false);
+        };
+        let _ = self.ensure_lock_held()?;
+        let now = now_unix_ms();
+        let gid = group.group_id().as_slice().to_vec();
+        let cur_epoch = group.epoch().as_u64();
+        let group_snap = self.mls.export_group_snapshot(&gid).ok().flatten();
+        let path = self.path.clone();
+        let keystore_path = self.keystore_path.clone();
+        let passphrase = Zeroizing::new(passphrase.to_vec());
+        let canon_worker = canon.clone();
+        let gid_worker = gid.clone();
+        let state = std::mem::take(&mut self.state);
+        let (res, state) = self
+            .run_locked_disk_op(
+                state,
+                "absorb and materialize burned messages",
+                move |state, _lock| {
+                    let absorbed_any = absorb_staged_burned_for_group_sync(
+                        &path,
+                        &keystore_path,
+                        &passphrase,
+                        state,
+                        &canon_worker,
+                        &gid_worker,
+                        cur_epoch,
+                        now,
+                    )?;
+                    let materialized =
+                        if crate::mls_state::has_ciphertext_only_staged_burned_for_channel(
+                            state,
+                            &canon_worker,
+                            now,
+                        ) {
+                            match group_snap.as_ref() {
+                                Some(snap) => {
+                                    crate::mls_state::materialize_staged_burned_rows_from_snapshot(
+                                        state,
+                                        &canon_worker,
+                                        cur_epoch,
+                                        snap,
+                                        None,
+                                        now,
+                                    ) > 0
+                                }
+                                None => false,
+                            }
+                        } else {
+                            false
+                        };
+                    Ok(absorbed_any || materialized)
+                },
+            )
+            .await?;
+        self.state = state;
+        res
+    }
+
+    fn materialize_staged_burned_in_memory(
+        &mut self,
+        canon: &str,
+        gid: &[u8],
+        cur_epoch: u64,
+        now: u64,
+    ) -> bool {
+        if !crate::mls_state::has_ciphertext_only_staged_burned_for_channel(&self.state, canon, now)
+        {
+            return false;
         }
-        let Ok(Some(snap)) = self.mls.export_group_snapshot(&gid) else {
-            return Ok(absorbed_any);
+        let Ok(Some(snap)) = self.mls.export_group_snapshot(gid) else {
+            return false;
         };
         let materialized = crate::mls_state::materialize_staged_burned_rows_from_snapshot(
             &mut self.state,
-            &canon,
+            canon,
             cur_epoch,
             &snap,
             None,
             now,
         );
-        Ok(absorbed_any || materialized > 0)
+        materialized > 0
     }
 
     /// Best-effort remove completed `hgy-watch-burned` entries from `mls-state.enc` after
@@ -1838,6 +2003,7 @@ impl MlsSession {
     /// Persist this device's feed pins (`feed-pins.enc`) under the lock this session holds: the
     /// cached messages `hgy feed read` selected and hasn't shown yet, which no ingestion evicts.
     pub fn save_feed_pins(&self) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
         self.group_store
             .write_feed_pins(&self.state.feed_cache_pins)?;
         Ok(())
@@ -1845,26 +2011,13 @@ impl MlsSession {
 
     /// Persist the pins of messages that `--latest` skipped, when they changed.
     pub(crate) fn save_latest_pins(&mut self) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
         self.group_store
             .write_latest_pins_if_dirty(&mut self.state)?;
         Ok(())
     }
 
-    /// Synchronize dirty per-group files (`<grp>.secrets.enc` fast path or full `<grp>.enc`),
-    /// `index.enc`, and `mls-state.enc` in strict crash-safe order while holding
-    /// `.bba-mls-state.lock`. Untouched groups are never opened or rewritten.
-    pub fn save(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
-        self.save_and_unlink_pending(passphrase, &[])
-    }
-
-    /// Variant of [`Self::save`] that additionally unlinks completed `.pending.enc` files strictly
-    /// AFTER `<grp>.enc` advances and BEFORE `index.enc` and `mls-state.enc` persist.
-    pub(crate) fn save_and_unlink_pending(
-        &mut self,
-        passphrase: &[u8],
-        unlink_pending_for: &[String],
-    ) -> Result<(), CliError> {
-        let now = now_unix_ms();
+    fn prune_before_save(&mut self, now: u64) {
         self.state.prune_cached_messages(now);
         self.state.prune_pending_scheduled_dm_requests(now);
         // Immediately purge and zeroize any per-topic receive snapshots whose epoch no longer
@@ -1897,6 +2050,31 @@ impl MlsSession {
                 live_epochs.get(chn_id) == Some(&snap.mls_epoch)
             });
         }
+    }
+
+    /// Synchronize dirty per-group files (`<grp>.secrets.enc` fast path or full `<grp>.enc`),
+    /// `index.enc`, and `mls-state.enc` in strict crash-safe order while holding
+    /// `.bba-mls-state.lock`. Untouched groups are never opened or rewritten.
+    pub fn save(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+        self.save_and_unlink_pending(passphrase, &[])
+    }
+
+    /// [`Self::save`] with disk phases executed in a `spawn_blocking` leaf worker while holding
+    /// `.bba-mls-state.lock`.
+    pub(crate) async fn save_async(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+        self.save_and_unlink_pending_async(passphrase, &[]).await
+    }
+
+    /// Variant of [`Self::save`] that additionally unlinks completed `.pending.enc` files strictly
+    /// AFTER `<grp>.enc` advances and BEFORE `index.enc` and `mls-state.enc` persist.
+    pub(crate) fn save_and_unlink_pending(
+        &mut self,
+        passphrase: &[u8],
+        unlink_pending_for: &[String],
+    ) -> Result<(), CliError> {
+        let now = now_unix_ms();
+        self.prune_before_save(now);
+        let lock = Self::lock_ref(&self._lock)?;
         self.group_store.persist_dirty_groups_and_state(
             &mut self.state,
             &mut self.group_index,
@@ -1906,9 +2084,80 @@ impl MlsSession {
             unlink_pending_for,
             passphrase,
             now,
-            &self._lock,
+            lock,
         )?;
         self.write_new_remembered_keys()
+    }
+
+    /// [`Self::save_and_unlink_pending`] with Phases 1–5 and optional `remembered-keys.enc` write
+    /// executed in a `spawn_blocking` leaf worker while moving `.bba-mls-state.lock` into the
+    /// worker.
+    pub(crate) async fn save_and_unlink_pending_async(
+        &mut self,
+        passphrase: &[u8],
+        unlink_pending_for: &[String],
+    ) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        self.group_store.ensure_not_poisoned_in_memory()?;
+        let now = now_unix_ms();
+        self.prune_before_save(now);
+        let plan = self.group_store.plan_dirty_group_writes(
+            &self.group_index,
+            &self.mls,
+            &self.channel_group_ids,
+            now,
+        )?;
+        let store = self.group_store.for_worker();
+        let remembered_keys = self.remembered_keys.clone();
+        let passphrase = Zeroizing::new(passphrase.to_vec());
+        let unlink_pending_for = unlink_pending_for.to_vec();
+        let payload = (
+            std::mem::take(&mut self.state),
+            std::mem::take(&mut self.group_index),
+            self.group_index_dirty,
+            self.new_remembered_keys.take(),
+            Vec::<Vec<u8>>::new(),
+        );
+        let (res, (state, group_index, group_index_dirty, new_remembered_keys, cleared_dirty_gids)) =
+            self.run_locked_disk_op(
+                payload,
+                "save mls state",
+                move |(
+                    state,
+                    group_index,
+                    group_index_dirty,
+                    new_remembered_keys,
+                    cleared_dirty_gids,
+                ),
+                      lock| {
+                    let (commit_res, gids) = store.commit_planned_writes(
+                        state,
+                        group_index,
+                        group_index_dirty,
+                        plan,
+                        &unlink_pending_for,
+                        &passphrase,
+                        now,
+                        lock,
+                    );
+                    *cleared_dirty_gids = gids;
+                    commit_res?;
+                    write_new_remembered_keys_in_worker(&remembered_keys, new_remembered_keys)
+                },
+            )
+            .await?;
+        self.state = state;
+        self.group_index = group_index;
+        self.group_index_dirty = group_index_dirty;
+        self.new_remembered_keys = new_remembered_keys;
+        for gid in cleared_dirty_gids {
+            if let Err(err) = self.mls.clear_group_dirty_keys(&gid)
+                && res.is_ok()
+            {
+                return Err(CliError::local(ErrorCode::InternalError, err.to_string()));
+            }
+        }
+        res
     }
 
     /// Lazily load the local [`MlsGroup`] for canonical `channel_id` from
@@ -1930,6 +2179,7 @@ impl MlsSession {
         if self.mls.has_loaded_group(&gid) {
             return self.mls.load_group(&gid).internal_err();
         }
+        let _ = self.ensure_lock_held()?;
         let (grp, reconciled) =
             self.group_store
                 .load_group_lazy(&mut self.group_index, &mut self.mls, &lookup_key)?;
@@ -1956,8 +2206,12 @@ impl MlsSession {
         }
         let store = self.group_store.for_worker();
         let name = canon.clone();
-        let files =
-            run_blocking("read a group", move || Ok(store.read_group_files(&name)?)).await?;
+        let (files_res, ()) = self
+            .run_locked_disk_op((), "read a group", move |(), _lock| {
+                store.read_group_files(&name).map_err(CliError::from)
+            })
+            .await?;
+        let files = files_res?;
         let (_, reconciled) = self.group_store.insert_group_files(
             &mut self.group_index,
             &mut self.mls,
@@ -1983,9 +2237,27 @@ impl MlsSession {
             self.write_bundle_claim(&claim).await?;
         }
         let _ = self.channel_group_ids.remove(&canon);
-        self.group_store
-            .forget_group(&mut self.group_index, &mut self.state, &canon)?;
-        self.save(passphrase)
+        let store = self.group_store.for_worker();
+        let canon_worker = canon.clone();
+        let payload = (
+            std::mem::take(&mut self.state),
+            std::mem::take(&mut self.group_index),
+        );
+        let (res, (state, group_index)) = self
+            .run_locked_disk_op(
+                payload,
+                "forget mls group",
+                move |(state, group_index), _lock| {
+                    store
+                        .forget_group(group_index, state, &canon_worker)
+                        .map_err(CliError::from)
+                },
+            )
+            .await?;
+        self.state = state;
+        self.group_index = group_index;
+        res?;
+        self.save_async(passphrase).await
     }
 
     /// The epoch of this device's group, `None` when it holds none or can't load it. The page read
@@ -2078,7 +2350,7 @@ impl MlsSession {
     /// Persist a staged commit's isolated replay payload (`.pending.enc`) FIRST, then save the
     /// updated `<grp>.enc` (holding OpenMLS's pending commit), `index.enc`, and `mls-state.enc`
     /// (`pending_commits[grp]` compact header) strictly BEFORE `POST /v1/groups/{id}/mls/commit`.
-    pub(crate) fn stage_and_persist_pending_commit(
+    pub(crate) async fn stage_and_persist_pending_commit(
         &mut self,
         channel_id: &str,
         mut pending: PendingLocalMlsCommit,
@@ -2087,11 +2359,20 @@ impl MlsSession {
     ) -> Result<(), CliError> {
         let canon = Self::canonical_channel_key(channel_id);
         pending.channel_id = canon.clone();
-        self.group_store
-            .write_pending_commit(&canon, &pending, &payload)?;
+        let store = self.group_store.for_worker();
+        let canon_worker = canon.clone();
+        let pending_worker = pending.clone();
+        let (write_res, ()) = self
+            .run_locked_disk_op((), "write pending commit", move |(), _lock| {
+                store
+                    .write_pending_commit(&canon_worker, &pending_worker, &payload)
+                    .map_err(CliError::from)
+            })
+            .await?;
+        write_res?;
         let _ = self.remove_pending_commit_header(&canon);
         self.state.pending_commits.insert(canon, pending);
-        self.save(passphrase)
+        self.save_async(passphrase).await
     }
 
     /// The commit of a group that this device staged, with the file read in a blocking worker.
@@ -2100,6 +2381,7 @@ impl MlsSession {
         &self,
         canon: &str,
     ) -> Result<Option<ChannelPendingCommitFileV1>, CliError> {
+        let _ = self.ensure_lock_held()?;
         let store = self.group_store.for_worker();
         let canon = canon.to_owned();
         run_blocking("read the staged commit", move || {
@@ -2149,7 +2431,8 @@ impl MlsSession {
                 .insert(canon.clone(), payload);
         }
         let _ = self.remove_pending_commit_header(&canon);
-        self.save_and_unlink_pending(passphrase, std::slice::from_ref(&canon))?;
+        self.save_and_unlink_pending_async(passphrase, std::slice::from_ref(&canon))
+            .await?;
         Ok(())
     }
 
@@ -2175,6 +2458,7 @@ impl MlsSession {
     /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices) in a blocking
     /// worker.
     pub async fn read_bundle_claim(&self) -> Result<Option<BundleClaimStateV1>, CliError> {
+        let _ = self.ensure_lock_held()?;
         let store = self.group_store.for_worker();
         run_blocking("read the bundle claim", move || {
             Ok(store.read_bundle_claim()?)
@@ -2184,12 +2468,14 @@ impl MlsSession {
 
     /// Atomically persist `bundle-claim.enc` in a blocking worker, under this session's
     /// `.bba-mls-state.lock`.
-    pub async fn write_bundle_claim(&self, claim: &BundleClaimStateV1) -> Result<(), CliError> {
+    pub async fn write_bundle_claim(&mut self, claim: &BundleClaimStateV1) -> Result<(), CliError> {
         let (store, claim) = (self.group_store.for_worker(), claim.clone());
-        run_blocking("write the bundle claim", move || {
-            Ok(store.write_bundle_claim(&claim)?)
-        })
-        .await
+        let (res, ()) = self
+            .run_locked_disk_op((), "write the bundle claim", move |(), _lock| {
+                store.write_bundle_claim(&claim).map_err(CliError::from)
+            })
+            .await?;
+        res
     }
 
     /// Whether this device keeps its state in a bundle (`bundle-claim.enc` exists).
@@ -2217,21 +2503,27 @@ impl MlsSession {
     /// (bootstrap, External Commit, or own pending commit merge) so no application message can leave
     /// this device until the new epoch has been packed, durably saved, and unpacked.
     pub(crate) async fn mark_unconfirmed_epoch_if_bundle_managed(
-        &self,
+        &mut self,
         channel_id: &str,
     ) -> Result<bool, CliError> {
         let store = self.group_store.for_worker();
         let canon = Self::canonical_channel_key(channel_id);
-        run_blocking("mark a new epoch in the bundle claim", move || {
-            let Some(mut claim) = store.read_bundle_claim()? else {
-                return Ok(false);
-            };
-            if claim.unconfirmed_epoch_groups.insert(canon) {
-                store.write_bundle_claim(&claim)?;
-            }
-            Ok(true)
-        })
-        .await
+        let (res, ()) = self
+            .run_locked_disk_op(
+                (),
+                "mark a new epoch in the bundle claim",
+                move |(), _lock| {
+                    let Some(mut claim) = store.read_bundle_claim()? else {
+                        return Ok(false);
+                    };
+                    if claim.unconfirmed_epoch_groups.insert(canon) {
+                        store.write_bundle_claim(&claim)?;
+                    }
+                    Ok(true)
+                },
+            )
+            .await?;
+        res
     }
 
     /// Execute strictly durable MLS bookkeeping (`hgy group sync-mls --bookkeeping-only`):
@@ -2476,7 +2768,7 @@ impl MlsSession {
         self.note_new_agents(&canon, &agents_of(&group), &new_group);
         self.say_who_joined(ctx, &canon).await;
         if self.apply_staged_doc_pending_marks(&canon, &staged_doc_marks) {
-            let _ = self.save(ctx.passphrase);
+            let _ = self.save_async(ctx.passphrase).await;
         }
         Ok(new_group.epoch().as_u64())
     }
@@ -2670,11 +2962,13 @@ impl MlsSession {
                     now_gate3,
                     None,
                 );
-                let _ = self.materialize_staged_burned_for_group(
-                    &canon_channel,
-                    &cur_grp,
-                    ctx.passphrase,
-                )?;
+                let _ = self
+                    .materialize_staged_burned_for_group_async(
+                        &canon_channel,
+                        &cur_grp,
+                        ctx.passphrase,
+                    )
+                    .await?;
                 let has_recoverable_pending = self
                     .state
                     .pending_undecrypted_messages
@@ -2687,17 +2981,9 @@ impl MlsSession {
                     .state
                     .kept_decrypted_messages_for_channel(&canon_channel, now_gate3, None)
                     .is_empty();
-                let has_unabsorbed_burned =
-                    crate::mls_state::count_unabsorbed_burned_usage_by_channel(
-                        self.state_path(),
-                        self.keystore_path(),
-                        ctx.passphrase,
-                        &self.self_agent_id,
-                        &self.self_device_id,
-                        &self.state.trusted_origin,
-                        &self.state,
-                        now_gate3,
-                    )
+                let has_unabsorbed_burned = self
+                    .count_unabsorbed_burned_usage_by_channel_async(ctx.passphrase, now_gate3)
+                    .await?
                     .get(&canon_channel)
                     .is_some_and(|(count, _)| *count > 0);
                 if has_recoverable_pending || has_kept_decrypted || has_unabsorbed_burned {
@@ -2962,10 +3248,34 @@ impl MlsSession {
         channel_id: &str,
     ) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
         let canon = Self::canonical_channel_key(channel_id);
-        let header = self.pending_commit_header(&canon);
+        let disk_read = self
+            .group_store
+            .read_pending_commit(&canon)
+            .map_err(CliError::from);
+        self.evaluate_unsettled_staged_commit_removal(channel_id, &canon, disk_read)
+    }
+
+    /// [`Self::inspect_unsettled_staged_commit_removal`] with `.pending.enc` read inside a
+    /// blocking worker.
+    async fn inspect_unsettled_staged_commit_removal_async(
+        &self,
+        channel_id: &str,
+    ) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
+        let canon = Self::canonical_channel_key(channel_id);
+        let disk_read = self.read_staged_commit(&canon).await;
+        self.evaluate_unsettled_staged_commit_removal(channel_id, &canon, disk_read)
+    }
+
+    fn evaluate_unsettled_staged_commit_removal(
+        &self,
+        channel_id: &str,
+        canon: &str,
+        disk_read: Result<Option<ChannelPendingCommitFileV1>, CliError>,
+    ) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
+        let header = self.pending_commit_header(canon);
         let loaded_group = self
             .channel_group_ids
-            .get(&canon)
+            .get(canon)
             .or_else(|| self.channel_group_ids.get(channel_id))
             .filter(|gid| self.mls.has_loaded_group(gid))
             .and_then(|gid| self.mls.load_group(gid).ok().flatten());
@@ -2973,7 +3283,6 @@ impl MlsSession {
             g.pending_commit()
                 .map(|p| (g.epoch().as_u64(), p.epoch().as_u64()))
         });
-        let disk_read = self.group_store.read_pending_commit(&canon);
         let payload_carries_removal = |p: &PendingCommitReplayPayload| {
             !p.remove_agent_ids.is_empty() || p.remove_device_id.is_some()
         };
@@ -3034,8 +3343,9 @@ impl MlsSession {
     }
 
     /// Whether a staged commit that removes somebody has an unknown outcome in `channel_id`.
-    pub(crate) fn has_unsettled_removal_commit(&self, channel_id: &str) -> bool {
-        self.inspect_unsettled_staged_commit_removal(channel_id)
+    pub(crate) async fn has_unsettled_removal_commit(&self, channel_id: &str) -> bool {
+        self.inspect_unsettled_staged_commit_removal_async(channel_id)
+            .await
             .is_some()
     }
 
@@ -3073,7 +3383,7 @@ impl MlsSession {
 
     /// Attach an actionable recovery hint to an ambiguous add/remove failure when observe-only
     /// reconciliation leaves the staged commit unsettled on disk.
-    pub(crate) fn attach_unsettled_staged_commit_hint(
+    pub(crate) async fn attach_unsettled_staged_commit_hint(
         &self,
         mut err: CliError,
         channel_id: &str,
@@ -3085,7 +3395,8 @@ impl MlsSession {
         let note = if is_removal {
             // Not by the header, which can name an older commit than the staged one.
             let staged_payload = self
-                .inspect_unsettled_staged_commit_removal(channel_id)
+                .inspect_unsettled_staged_commit_removal_async(channel_id)
+                .await
                 .and_then(|(_, _, payload)| payload);
             let rerun_cmd = format_removal_rerun_command(channel_id, staged_payload.as_ref());
             format!(
@@ -3125,7 +3436,7 @@ impl MlsSession {
         clippy::too_many_arguments,
         reason = "clears staged commit state and surfaces dropped-removal warnings/errors cleanly"
     )]
-    fn clear_dropped_staged_commit(
+    async fn clear_dropped_staged_commit(
         &mut self,
         group: &mut MlsGroup,
         channel_id: &str,
@@ -3141,15 +3452,14 @@ impl MlsSession {
         // Step (a): clear `pending_commits[grp]` header in `mls-state.enc` FIRST.
         let canon = Self::canonical_channel_key(channel_id);
         if self.remove_pending_commit_header(&canon) {
-            self.save_latest_pins()?;
-            save_mls_state_locked(&self.path, passphrase, &mut self.state, &self._lock)?;
+            self.save_latest_pins_and_state_async(passphrase).await?;
         }
         // Step (b): clear OpenMLS staged commit, rewrite `<grp>.enc` (`state_generation + 1`),
         // update `index.enc` and `mls-state.enc`.
         let _ = self.mls.clear_pending_commit(group);
-        self.save(passphrase)?;
+        self.save_async(passphrase).await?;
         // Step (c): unlink `.pending.enc` (+ dir `fsync`) THIRD.
-        let _ = self.group_store.unlink_pending_commit(&canon)?;
+        let _ = self.unlink_pending_commit_async(&canon).await?;
 
         let nothing_is_owed =
             staged_payload.is_some_and(|p| members_are_removed(p, server_commits));
@@ -3414,7 +3724,7 @@ impl MlsSession {
 
         let Some(mut group) = group_opt else {
             if header.is_some() && self.remove_pending_commit_header(&canon) {
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
             }
             return Ok(false);
         };
@@ -3444,11 +3754,12 @@ impl MlsSession {
                     } else {
                         Vec::new()
                     };
-                    self.save_and_unlink_pending(ctx.passphrase, &unlink_list)?;
+                    self.save_and_unlink_pending_async(ctx.passphrase, &unlink_list)
+                        .await?;
                     return Ok(true);
                 }
                 if had_disk {
-                    let _ = self.group_store.unlink_pending_commit(&canon)?;
+                    let _ = self.unlink_pending_commit_async(&canon).await?;
                 }
                 return Ok(false);
             }
@@ -3493,18 +3804,21 @@ impl MlsSession {
                         pending_ref.target_epoch, local_ep
                     ),
                 )),
-                Some(false) => self.clear_dropped_staged_commit(
-                    &mut group,
-                    channel_id,
-                    pending_ref.expected_epoch,
-                    pending_ref.target_epoch,
-                    ctx.passphrase,
-                    options,
-                    &commits,
-                    "a rival commit occupied the target epoch",
-                    None,
-                    staged_payload_opt.as_ref(),
-                ),
+                Some(false) => {
+                    self.clear_dropped_staged_commit(
+                        &mut group,
+                        channel_id,
+                        pending_ref.expected_epoch,
+                        pending_ref.target_epoch,
+                        ctx.passphrase,
+                        options,
+                        &commits,
+                        "a rival commit occupied the target epoch",
+                        None,
+                        staged_payload_opt.as_ref(),
+                    )
+                    .await
+                }
                 None if header_indicates_epoch_pruned(&commits_headers)
                     || commits.iter().any(|c| c.epoch > pending_ref.target_epoch) =>
                 {
@@ -3520,6 +3834,7 @@ impl MlsSession {
                         None,
                         staged_payload_opt.as_ref(),
                     )
+                    .await
                 }
                 None => {
                     let _ = self.remove_pending_commit_header(&canon);
@@ -3529,7 +3844,8 @@ impl MlsSession {
                         Vec::new()
                     };
                     if had_current_header {
-                        self.save_and_unlink_pending(ctx.passphrase, &unlink_list)?;
+                        self.save_and_unlink_pending_async(ctx.passphrase, &unlink_list)
+                            .await?;
                         let mut err = CliError::local(
                             ErrorCode::ServiceUnavailable,
                             format!(
@@ -3541,7 +3857,7 @@ impl MlsSession {
                         Err(err)
                     } else {
                         if disk_file.is_some() {
-                            let _ = self.group_store.unlink_pending_commit(&canon)?;
+                            let _ = self.unlink_pending_commit_async(&canon).await?;
                         }
                         Ok(false)
                     }
@@ -3594,52 +3910,58 @@ impl MlsSession {
                             ),
                         ));
                     }
-                    return self.clear_dropped_staged_commit(
-                        &mut group,
-                        channel_id,
-                        local_ep,
-                        next_ep,
-                        ctx.passphrase,
-                        options,
-                        &commits,
-                        "a rival commit occupied the target epoch",
-                        None,
-                        None,
-                    );
+                    return self
+                        .clear_dropped_staged_commit(
+                            &mut group,
+                            channel_id,
+                            local_ep,
+                            next_ep,
+                            ctx.passphrase,
+                            options,
+                            &commits,
+                            "a rival commit occupied the target epoch",
+                            None,
+                            None,
+                        )
+                        .await;
                 }
                 None if header_indicates_epoch_pruned(&commits_headers)
                     || commits.iter().any(|c| c.epoch > next_ep) =>
                 {
-                    return self.clear_dropped_staged_commit(
-                        &mut group,
-                        channel_id,
-                        local_ep,
-                        next_ep,
-                        ctx.passphrase,
-                        options,
-                        &commits,
-                        "target epoch was pruned or superseded on the server",
-                        None,
-                        None,
-                    );
+                    return self
+                        .clear_dropped_staged_commit(
+                            &mut group,
+                            channel_id,
+                            local_ep,
+                            next_ep,
+                            ctx.passphrase,
+                            options,
+                            &commits,
+                            "target epoch was pruned or superseded on the server",
+                            None,
+                            None,
+                        )
+                        .await;
                 }
                 None if header.is_none() => {
                     // Headerless orphan without a matching `.pending.enc` replay file and with
                     // `next_ep` confirmed empty on the server: clear and persist the group so the
                     // device is not stuck retrying forever, preserving the one-shot fail-closed
                     // warning/conflict because missing replay metadata cannot rule out a removal.
-                    return self.clear_dropped_staged_commit(
-                        &mut group,
-                        channel_id,
-                        local_ep,
-                        next_ep,
-                        ctx.passphrase,
-                        options,
-                        &commits,
-                        "cleared orphan staged commit without pending_commits header or replay file (target epoch is empty on the server)",
-                        None,
-                        None,
-                    );
+                    return self
+                        .clear_dropped_staged_commit(
+                            &mut group,
+                            channel_id,
+                            local_ep,
+                            next_ep,
+                            ctx.passphrase,
+                            options,
+                            &commits,
+                            "cleared orphan staged commit without pending_commits header or replay file (target epoch is empty on the server)",
+                            None,
+                            None,
+                        )
+                        .await;
                 }
                 None => {
                     if options.mode == PendingCommitReconcileMode::ObserveOnly {
@@ -3709,53 +4031,59 @@ impl MlsSession {
             Some(false) => {
                 // Definitive rival commit occupies `target_epoch`; our original POST bound to
                 // `expected_epoch` can never commit now.
-                return self.clear_dropped_staged_commit(
-                    &mut group,
-                    channel_id,
-                    pending.expected_epoch,
-                    pending.target_epoch,
-                    ctx.passphrase,
-                    options,
-                    &commits,
-                    "a rival commit occupied the target epoch",
-                    None,
-                    Some(&verified_payload),
-                );
+                return self
+                    .clear_dropped_staged_commit(
+                        &mut group,
+                        channel_id,
+                        pending.expected_epoch,
+                        pending.target_epoch,
+                        ctx.passphrase,
+                        options,
+                        &commits,
+                        "a rival commit occupied the target epoch",
+                        None,
+                        Some(&verified_payload),
+                    )
+                    .await;
             }
             None if header_indicates_epoch_pruned(&commits_headers)
                 || commits.iter().any(|c| c.epoch > pending.target_epoch) =>
             {
                 // `target_epoch` has already been pruned or superseded on the server.
-                return self.clear_dropped_staged_commit(
-                    &mut group,
-                    channel_id,
-                    pending.expected_epoch,
-                    pending.target_epoch,
-                    ctx.passphrase,
-                    options,
-                    &commits,
-                    "target epoch was pruned or superseded on the server",
-                    None,
-                    Some(&verified_payload),
-                );
+                return self
+                    .clear_dropped_staged_commit(
+                        &mut group,
+                        channel_id,
+                        pending.expected_epoch,
+                        pending.target_epoch,
+                        ctx.passphrase,
+                        options,
+                        &commits,
+                        "target epoch was pruned or superseded on the server",
+                        None,
+                        Some(&verified_payload),
+                    )
+                    .await;
             }
             None if header.is_none() => {
                 // Missing `pending_commits` header with `target_epoch` confirmed empty on the
                 // server (such as an interrupted safe-abort after clearing the header): NEVER
                 // re-POST the orphaned membership change. Finish safe orphan cleanup and preserve
                 // the one-shot removal warning/conflict if the cleared commit carried removals.
-                return self.clear_dropped_staged_commit(
-                    &mut group,
-                    channel_id,
-                    pending.expected_epoch,
-                    pending.target_epoch,
-                    ctx.passphrase,
-                    options,
-                    &commits,
-                    "cleared orphan staged commit without pending_commits header (target epoch is empty on the server)",
-                    None,
-                    Some(&verified_payload),
-                );
+                return self
+                    .clear_dropped_staged_commit(
+                        &mut group,
+                        channel_id,
+                        pending.expected_epoch,
+                        pending.target_epoch,
+                        ctx.passphrase,
+                        options,
+                        &commits,
+                        "cleared orphan staged commit without pending_commits header (target epoch is empty on the server)",
+                        None,
+                        Some(&verified_payload),
+                    )
+                    .await;
             }
             None if options.mode == PendingCommitReconcileMode::ObserveOnly => {
                 // Read-only / non-commit callers never replay an undecided tracked staged commit
@@ -3833,18 +4161,21 @@ impl MlsSession {
                         .await?;
                         Ok(true)
                     }
-                    Some(false) => self.clear_dropped_staged_commit(
-                        &mut group,
-                        channel_id,
-                        pending.expected_epoch,
-                        pending.target_epoch,
-                        ctx.passphrase,
-                        options,
-                        &recheck,
-                        "a rival commit occupied the target epoch",
-                        None,
-                        Some(&replay_payload),
-                    ),
+                    Some(false) => {
+                        self.clear_dropped_staged_commit(
+                            &mut group,
+                            channel_id,
+                            pending.expected_epoch,
+                            pending.target_epoch,
+                            ctx.passphrase,
+                            options,
+                            &recheck,
+                            "a rival commit occupied the target epoch",
+                            None,
+                            Some(&replay_payload),
+                        )
+                        .await
+                    }
                     None if header_indicates_epoch_pruned(&recheck_headers)
                         || recheck.iter().any(|c| c.epoch > pending.target_epoch) =>
                     {
@@ -3860,6 +4191,7 @@ impl MlsSession {
                             None,
                             Some(&replay_payload),
                         )
+                        .await
                     }
                     None => Err(err),
                 }
@@ -3888,66 +4220,74 @@ impl MlsSession {
                             return Ok(true);
                         }
                         Some(false) => {
-                            return self.clear_dropped_staged_commit(
-                                &mut group,
-                                channel_id,
-                                pending.expected_epoch,
-                                pending.target_epoch,
-                                ctx.passphrase,
-                                options,
-                                &recheck,
-                                "a rival commit occupied the target epoch",
-                                None,
-                                Some(&replay_payload),
-                            );
+                            return self
+                                .clear_dropped_staged_commit(
+                                    &mut group,
+                                    channel_id,
+                                    pending.expected_epoch,
+                                    pending.target_epoch,
+                                    ctx.passphrase,
+                                    options,
+                                    &recheck,
+                                    "a rival commit occupied the target epoch",
+                                    None,
+                                    Some(&replay_payload),
+                                )
+                                .await;
                         }
                         None if header_indicates_epoch_pruned(&recheck_headers)
                             || recheck.iter().any(|c| c.epoch > pending.target_epoch) =>
                         {
-                            return self.clear_dropped_staged_commit(
-                                &mut group,
-                                channel_id,
-                                pending.expected_epoch,
-                                pending.target_epoch,
-                                ctx.passphrase,
-                                options,
-                                &recheck,
-                                "target epoch was pruned or superseded on the server",
-                                None,
-                                Some(&replay_payload),
-                            );
+                            return self
+                                .clear_dropped_staged_commit(
+                                    &mut group,
+                                    channel_id,
+                                    pending.expected_epoch,
+                                    pending.target_epoch,
+                                    ctx.passphrase,
+                                    options,
+                                    &recheck,
+                                    "target epoch was pruned or superseded on the server",
+                                    None,
+                                    Some(&replay_payload),
+                                )
+                                .await;
                         }
                         None => {
-                            return self.clear_dropped_staged_commit(
-                                &mut group,
-                                channel_id,
-                                pending.expected_epoch,
-                                pending.target_epoch,
-                                ctx.passphrase,
-                                options,
-                                &recheck,
-                                "server refused commit replay",
-                                Some(err),
-                                Some(&replay_payload),
-                            );
+                            return self
+                                .clear_dropped_staged_commit(
+                                    &mut group,
+                                    channel_id,
+                                    pending.expected_epoch,
+                                    pending.target_epoch,
+                                    ctx.passphrase,
+                                    options,
+                                    &recheck,
+                                    "server refused commit replay",
+                                    Some(err),
+                                    Some(&replay_payload),
+                                )
+                                .await;
                         }
                     },
                     Err(get_err) => {
                         if get_err.parsed_from_api_error
                             && matches!(get_err.server_http_status, Some(402..=404))
                         {
-                            return self.clear_dropped_staged_commit(
-                                &mut group,
-                                channel_id,
-                                pending.expected_epoch,
-                                pending.target_epoch,
-                                ctx.passphrase,
-                                options,
-                                &[],
-                                "server refused commit replay",
-                                Some(err),
-                                Some(&replay_payload),
-                            );
+                            return self
+                                .clear_dropped_staged_commit(
+                                    &mut group,
+                                    channel_id,
+                                    pending.expected_epoch,
+                                    pending.target_epoch,
+                                    ctx.passphrase,
+                                    options,
+                                    &[],
+                                    "server refused commit replay",
+                                    Some(err),
+                                    Some(&replay_payload),
+                                )
+                                .await;
                         }
                     }
                 }
@@ -4003,12 +4343,12 @@ impl MlsSession {
         // commit + rewrite `<grp>.enc` + update `index.enc`/`mls-state.enc` SECOND -> unlink
         // `.pending.enc` THIRD).
         if self.remove_pending_commit_header(&canon) {
-            self.save_latest_pins()?;
-            save_mls_state_locked(&self.path, ctx.passphrase, &mut self.state, &self._lock)?;
+            self.save_latest_pins_and_state_async(ctx.passphrase)
+                .await?;
         }
         let _ = self.mls.clear_pending_commit(group);
-        self.save(ctx.passphrase)?;
-        let _ = self.group_store.unlink_pending_commit(&canon)?;
+        self.save_async(ctx.passphrase).await?;
+        let _ = self.unlink_pending_commit_async(&canon).await?;
         Ok(false)
     }
 
@@ -4115,7 +4455,7 @@ impl MlsSession {
                     live_single_use < MIN_LIVE_SINGLE_USE_KEY_PACKAGES || live_last_resort == 0;
                 if self.state.key_packages_uploaded && !force && !pool_low {
                     if cleared_expired_pending {
-                        self.save(ctx.passphrase)?;
+                        self.save_async(ctx.passphrase).await?;
                     }
                     return Ok(0);
                 }
@@ -4135,7 +4475,7 @@ impl MlsSession {
                 // Persist local KeyPackage private init keys AND the pending-upload batch BEFORE
                 // uploading public KeyPackages so an interruption right after upload can never
                 // strand incoming Welcomes and retries reuse this exact batch.
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
                 if let Some(ref mut claim) = bundle_claim {
                     // On state-bundle-managed devices, NEVER publish newly generated KeyPackages
                     // in the same scratch run: defer publication until `pack` -> durable save ->
@@ -4151,7 +4491,7 @@ impl MlsSession {
             Ok(resp) => {
                 self.state.pending_key_packages_upload = None;
                 self.state.key_packages_uploaded = true;
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
                 if let Some(ref mut claim) = bundle_claim
                     && claim.pending_kp_ready_to_publish
                 {
@@ -4171,7 +4511,7 @@ impl MlsSession {
                 {
                     self.state.pending_key_packages_upload = None;
                     self.state.key_packages_uploaded = true;
-                    self.save(ctx.passphrase)?;
+                    self.save_async(ctx.passphrase).await?;
                     if let Some(ref mut claim) = bundle_claim
                         && claim.pending_kp_ready_to_publish
                     {
@@ -4187,7 +4527,7 @@ impl MlsSession {
                         err.body.retry_after_ms,
                     );
                     pending.next_retry_after_ms = now_unix_ms().saturating_add(backoff_ms);
-                    let _ = self.save(ctx.passphrase);
+                    let _ = self.save_async(ctx.passphrase).await;
                 }
                 Err(err)
             }
@@ -4300,7 +4640,7 @@ impl MlsSession {
             Ok(pk) => pk,
             Err(err) if err.parsed_from_api_error && err.server_http_status == Some(404) => {
                 if fetched_any_new {
-                    let _ = self.save(ctx.passphrase);
+                    let _ = self.save_async(ctx.passphrase).await;
                 }
                 // Never surface a missing publisher device key lookup as a channel-level HTTP
                 // 404 (otherwise recovery rejoin would mistake it for a deleted channel).
@@ -4314,7 +4654,7 @@ impl MlsSession {
             }
             Err(err) => {
                 if fetched_any_new {
-                    let _ = self.save(ctx.passphrase);
+                    let _ = self.save_async(ctx.passphrase).await;
                 }
                 return Err(err);
             }
@@ -4380,7 +4720,7 @@ impl MlsSession {
                         if err.parsed_from_api_error && err.server_http_status == Some(404) =>
                     {
                         if fetched_any_new {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         // Never surface a missing member-leaf key lookup as a channel-level HTTP
                         // 404 (otherwise recovery rejoin would mistake it for a deleted channel).
@@ -4396,7 +4736,7 @@ impl MlsSession {
                         // Persist every device key verified so far so a subsequent run resumes
                         // past any rate-limit boundary on large (>120-member) channels.
                         if fetched_any_new {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         return Err(err);
                     }
@@ -4404,7 +4744,7 @@ impl MlsSession {
             }
         }
         if fetched_any_new {
-            let _ = self.save(ctx.passphrase);
+            let _ = self.save_async(ctx.passphrase).await;
         }
         Ok(VerifiedGroupInfo {
             group_info: gi_bytes,
@@ -4538,7 +4878,7 @@ impl MlsSession {
                             w.group_id
                         );
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                         continue;
@@ -4572,7 +4912,7 @@ impl MlsSession {
                             err.body.message
                         );
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                         if err.body.code == ErrorCode::KeyCheckFailed {
@@ -4599,7 +4939,7 @@ impl MlsSession {
                                 err.body.message
                             );
                             self.state.clear_welcome_transient_failure(&w.welcome_id);
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                             let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                         } else {
                             crate::cli_eprintln!(
@@ -4610,7 +4950,7 @@ impl MlsSession {
                                 crate::mls_state::WELCOME_TRANSIENT_ACK_THRESHOLD,
                                 err.body.message
                             );
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                             paused_channels.entry(w.group_id.clone()).or_insert(err);
                         }
                         continue;
@@ -4667,7 +5007,7 @@ impl MlsSession {
                         err.body.message
                     );
                     if self.state.clear_welcome_transient_failure(&w.welcome_id) {
-                        let _ = self.save(ctx.passphrase);
+                        let _ = self.save_async(ctx.passphrase).await;
                     }
                     let _ = self.discard_welcome(ctx, &w.welcome_id).await;
                     continue;
@@ -4687,11 +5027,13 @@ impl MlsSession {
                     None
                 };
                 if let Some(ref existing_grp) = existing_older_group {
-                    let _ = self.materialize_staged_burned_for_group(
-                        &w.group_id,
-                        existing_grp,
-                        ctx.passphrase,
-                    )?;
+                    let _ = self
+                        .materialize_staged_burned_for_group_async(
+                            &w.group_id,
+                            existing_grp,
+                            ctx.passphrase,
+                        )
+                        .await?;
                 }
                 let allow_newer_rejoin = existing_older_group.is_some();
                 let mut in_force = held.clone();
@@ -4787,7 +5129,7 @@ impl MlsSession {
                             && is_missing_local_kp);
                         if should_ack_terminal {
                             if self.state.clear_welcome_transient_failure(&w.welcome_id) {
-                                let _ = self.save(ctx.passphrase);
+                                let _ = self.save_async(ctx.passphrase).await;
                             }
                             let skip_ack = self.read_bundle_claim().await?.is_some_and(|c| {
                                 c.pending_pack_welcome_acks.contains(&w.welcome_id)
@@ -4836,18 +5178,21 @@ impl MlsSession {
                         self.channel_group_ids.insert(w.group_id.clone(), gid);
                         self.state.pending_rejoin_groups.remove(&w.group_id);
                         self.state.clear_welcome_transient_failure(&w.welcome_id);
-                        let _ = self.materialize_staged_burned_for_group(
-                            &w.group_id,
-                            &group,
-                            ctx.passphrase,
-                        )?;
+                        let _ = self
+                            .materialize_staged_burned_for_group_async(
+                                &w.group_id,
+                                &group,
+                                ctx.passphrase,
+                            )
+                            .await?;
                         self.keep_joined(ctx, &w.group_id, &in_force, &member_devices, None)
                             .await?;
-                        self.ensure_remembered_keys_file(ctx.passphrase)?;
+                        self.ensure_remembered_keys_file_async(ctx.passphrase)
+                            .await?;
                         self.remember_owner_of_joined(&w.group_id, &in_force)
                             .await?;
                         // Step 2: persist the joined MLS group state on disk.
-                        self.save(ctx.passphrase)?;
+                        self.save_async(ctx.passphrase).await?;
                         if !was_already_indexed {
                             self.record_first_join_epoch_best_effort(
                                 ctx.opts,
@@ -4873,7 +5218,7 @@ impl MlsSession {
                     }
                     WelcomeJoinOutcome::AlreadyJoined { .. } => {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         if let Some(mut claim) = self.read_bundle_claim().await? {
                             // On bundle-managed devices, only ACK an `AlreadyJoined` Welcome when
@@ -5114,7 +5459,7 @@ impl MlsSession {
                 }
                 Err(err) => {
                     if fetched {
-                        let _ = self.save(ctx.passphrase);
+                        let _ = self.save_async(ctx.passphrase).await;
                     }
                     return Err(err);
                 }
@@ -5225,7 +5570,7 @@ impl MlsSession {
     /// non-retryable `402`/`403`/`404` proving the caller was removed, evicted, or lapsed.
     /// Prevents removed channels from pinning the global 12 MiB doc byte budget forever and
     /// blocking epoch crossings in every other doc-bearing channel.
-    fn clear_doc_pins_on_commit_log_access_loss(
+    async fn clear_doc_pins_on_commit_log_access_loss(
         &mut self,
         passphrase: &[u8],
         channel_id: &str,
@@ -5236,7 +5581,7 @@ impl MlsSession {
             && matches!(err.server_http_status, Some(402..=404))
             && self.state.clear_channel_pending_doc_rewraps(channel_id)
         {
-            let _ = self.save(passphrase);
+            let _ = self.save_async(passphrase).await;
         }
     }
 
@@ -5251,7 +5596,8 @@ impl MlsSession {
     ) -> Result<(Vec<MlsCommitViewDto>, http::HeaderMap), CliError> {
         let page = fetch_mls_commits_page(ctx, channel_id, since_epoch, limit).await;
         if let Err(err) = &page {
-            self.clear_doc_pins_on_commit_log_access_loss(ctx.passphrase, channel_id, err);
+            self.clear_doc_pins_on_commit_log_access_loss(ctx.passphrase, channel_id, err)
+                .await;
         }
         page
     }
@@ -5338,7 +5684,8 @@ impl MlsSession {
             .await?;
         let outcome = self.read_next_commit(ctx, channel_id).await;
         if let Err(err) = &outcome {
-            self.clear_doc_pins_on_commit_log_access_loss(ctx.passphrase, channel_id, err);
+            self.clear_doc_pins_on_commit_log_access_loss(ctx.passphrase, channel_id, err)
+                .await;
         }
         outcome
     }
@@ -5481,7 +5828,7 @@ impl MlsSession {
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
             if commit.fetched_keys {
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
             }
 
             // A brand-new solo epoch-0 group (strictly one local device leaf and zero peer leaves)
@@ -5651,8 +5998,11 @@ impl MlsSession {
             return Ok(CatchUpOutcome::default());
         };
         if reconciled {
-            if self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)? {
-                let _ = self.save_core_only(ctx.passphrase);
+            if self
+                .materialize_staged_burned_for_group_async(channel_id, &group, ctx.passphrase)
+                .await?
+            {
+                let _ = self.save_core_only_async(ctx.passphrase).await;
             }
             on_epoch_ready(self, &mut group);
         }
@@ -5774,8 +6124,9 @@ impl MlsSession {
                 } else {
                     Vec::new()
                 };
-                let _ =
-                    self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
+                let _ = self
+                    .materialize_staged_burned_for_group_async(channel_id, &group, ctx.passphrase)
+                    .await?;
                 if let Err(e) = commit.merge_into(&self.mls, &mut group, &self.device_keys) {
                     let mut rejoined = self
                         .resync(
@@ -5793,7 +6144,7 @@ impl MlsSession {
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
                 if !group.is_active() {
-                    self.save(ctx.passphrase)?;
+                    self.save_async(ctx.passphrase).await?;
                     // Check for a pending re-add Welcome for this channel BEFORE falling back to
                     // External Commit so kicking + re-adding a device preserves Welcome-epoch mail
                     // instead of bypassing the Welcome via External Commit!
@@ -5805,14 +6156,16 @@ impl MlsSession {
                                 && adopted_grp.is_active()
                             {
                                 self.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks);
-                                let _ = self.materialize_staged_burned_for_group(
-                                    channel_id,
-                                    &adopted_grp,
-                                    ctx.passphrase,
-                                )?;
+                                let _ = self
+                                    .materialize_staged_burned_for_group_async(
+                                        channel_id,
+                                        &adopted_grp,
+                                        ctx.passphrase,
+                                    )
+                                    .await?;
                                 self.note_new_agents(channel_id, &agents_before, &adopted_grp);
                                 on_epoch_ready(self, &mut adopted_grp);
-                                self.save(ctx.passphrase)?;
+                                self.save_async(ctx.passphrase).await?;
                                 merged += 1;
                                 if max_target_epoch
                                     .is_some_and(|cap| adopted_grp.epoch().as_u64() >= cap)
@@ -5868,12 +6221,13 @@ impl MlsSession {
                 // Materialize staged burned inbox/watch deliveries belonging to this newly entered
                 // epoch BEFORE `on_epoch_ready` decrypts later messages in the same epoch and
                 // advances the receive ratchet past OpenMLS's 5-generation out-of-order window.
-                let _ =
-                    self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
+                let _ = self
+                    .materialize_staged_burned_for_group_async(channel_id, &group, ctx.passphrase)
+                    .await?;
                 // Drain unread messages belonging to this newly entered epoch BEFORE advancing
                 // to any subsequent epoch so continuing members never lose current-epoch mail!
                 on_epoch_ready(self, &mut group);
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
                 merged += 1;
                 progressed = true;
             }
@@ -5976,7 +6330,7 @@ impl MlsSession {
                 let join_epoch = group.epoch().as_u64();
                 self.channel_group_ids.insert(channel_id.to_string(), gid);
                 self.state.pending_rejoin_groups.remove(channel_id);
-                self.save(ctx.passphrase)?;
+                self.save_async(ctx.passphrase).await?;
                 if !was_already_indexed {
                     self.record_first_join_epoch_best_effort(
                         ctx.opts, &ctx.ks, channel_id, join_epoch,
@@ -6485,4 +6839,90 @@ fn sync_mls_not_member_or_pending_error(mut gi_err: CliError, channel_id: &str) 
         "if your join request is still waiting for approval (or you are expecting an invite), wait for approval and then run `hgy group join --group {channel_id}`"
     ));
     gi_err
+}
+
+/// Write a newly created `remembered-keys.enc` file after `mls-state.enc` has been saved, clearing
+/// the pending buffer on success.
+fn write_new_remembered_keys_in_worker(
+    remembered_keys: &RememberedKeysStore,
+    new_remembered_keys: &mut Option<RememberedKeysFileV1>,
+) -> Result<(), CliError> {
+    let Some(file) = new_remembered_keys.as_ref() else {
+        return Ok(());
+    };
+    let lock = remembered_keys.lock()?;
+    remembered_keys.write(file, &lock)?;
+    *new_remembered_keys = None;
+    Ok(())
+}
+
+/// Synchronous disk absorption step shared by [`MlsSession::materialize_staged_burned_for_group`]
+/// and [`MlsSession::materialize_staged_burned_for_group_async`]: absorbs live watch-spool and
+/// inbox-recovery burned deliveries for `(canon, gid, cur_epoch)` into `state`, rolling back
+/// in-memory state if kept-set caps overflow.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shares exact burned-spool and inbox-recovery absorption logic between sync and worker paths"
+)]
+fn absorb_staged_burned_for_group_sync(
+    path: &std::path::Path,
+    keystore_path: &std::path::Path,
+    passphrase: &[u8],
+    state: &mut LocalMlsStateV2,
+    canon: &str,
+    gid: &[u8],
+    cur_epoch: u64,
+    now: u64,
+) -> Result<bool, CliError> {
+    let spool_exists =
+        std::fs::symlink_metadata(crate::mls_state::burned_watch_spool_path(path)).is_ok();
+    let (rec_path, _) = crate::inbox_recovery::resolve_inbox_recovery_paths(keystore_path);
+    let rec_exists = std::fs::symlink_metadata(&rec_path).is_ok();
+    let pre_pending_snapshot = if spool_exists || rec_exists {
+        Some((
+            state.pending_undecrypted_messages.clone(),
+            state.pending_forward_distance_msg_ids.clone(),
+        ))
+    } else {
+        None
+    };
+    let mut only_channel = std::collections::BTreeSet::new();
+    only_channel.insert(canon.to_string());
+    let agent_id = state.agent_id.clone();
+    let device_id = state.device_id.clone();
+    let trusted_origin = state.trusted_origin.clone();
+    let absorbed = crate::mls_state::absorb_burned_watch_spool_into_state(
+        path,
+        passphrase,
+        &agent_id,
+        &device_id,
+        &trusted_origin,
+        state,
+        &only_channel,
+        now,
+    );
+    let rec_imported = crate::mls_state::import_live_burned_inbox_recovery_for_epoch_within_caps(
+        keystore_path,
+        passphrase,
+        &agent_id,
+        &device_id,
+        &trusted_origin,
+        state,
+        canon,
+        gid,
+        cur_epoch,
+        now,
+    );
+    if absorbed.has_overflow_for_group_epoch(canon, gid, cur_epoch)
+        || rec_imported.overflowed_current_epoch
+    {
+        if let Some((prev_pending, prev_fd)) = pre_pending_snapshot {
+            state.pending_undecrypted_messages = prev_pending;
+            state.pending_forward_distance_msg_ids = prev_fd;
+        }
+        return Err(crate::mls_state::no_room_for_waiting_messages(canon).into());
+    }
+    Ok(!absorbed.watch_event_ids.is_empty()
+        || !absorbed.filtered_event_ids.is_empty()
+        || rec_imported.imported_any)
 }

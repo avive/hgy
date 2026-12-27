@@ -939,7 +939,7 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<bool, CliError> {
         self.require_not_stopped(channel_id).await?;
-        self.lend_remembered_keys(ctx)?;
+        self.lend_remembered_keys_async(ctx).await?;
         if check_open_invite(ctx, channel_id, InviteUse::Join).await?
             == InviteState::NothingToAccept
         {
@@ -1201,7 +1201,7 @@ impl MlsSession {
                         Some(join_epoch),
                     )
                     .await?;
-                    self.save(ctx.passphrase)?;
+                    self.save_async(ctx.passphrase).await?;
                     if let Some(link) = &proven_link {
                         let store = self.group_store.remembered_keys();
                         link.remember_owner(store).await?;
@@ -1441,7 +1441,8 @@ impl MlsSession {
                 pending_header,
                 replay_payload,
                 ctx.passphrase,
-            )?;
+            )
+            .await?;
 
             let req = MlsCommitRequestDto {
                 expected_epoch,
@@ -1522,7 +1523,7 @@ impl MlsSession {
                             )
                         })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
@@ -1566,7 +1567,7 @@ impl MlsSession {
                         .await?
                     {
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
@@ -1608,7 +1609,7 @@ impl MlsSession {
                             )
                         })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
@@ -1627,7 +1628,9 @@ impl MlsSession {
                             rewrap_error: rewrap_error.map(Box::new),
                         });
                     }
-                    return Err(self.attach_unsettled_staged_commit_hint(err, channel_id, false));
+                    return Err(self
+                        .attach_unsettled_staged_commit_hint(err, channel_id, false)
+                        .await);
                 }
             }
         }
@@ -2530,7 +2533,8 @@ impl MlsSession {
                 pending_header,
                 replay_payload,
                 ctx.passphrase,
-            )?;
+            )
+            .await?;
             let req = MlsCommitRequestDto {
                 expected_epoch,
                 new_active_device_leaves: new_leaves,
@@ -2617,7 +2621,7 @@ impl MlsSession {
                             )
                         })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let (rewrapped, rewrap_err) = self
                             .apply_post_remove_living_doc_rewraps(
@@ -2678,7 +2682,7 @@ impl MlsSession {
                         .await?
                     {
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
-                            let _ = self.save(ctx.passphrase);
+                            let _ = self.save_async(ctx.passphrase).await;
                         }
                         let (rewrapped, rewrap_err) = self
                             .apply_post_remove_living_doc_rewraps(
@@ -2724,7 +2728,7 @@ impl MlsSession {
                             if self
                                 .apply_staged_doc_pending_marks(channel_id, &staged_pending_marks)
                             {
-                                let _ = self.save(ctx.passphrase);
+                                let _ = self.save_async(ctx.passphrase).await;
                             }
                             let (rewrapped, rewrap_err) = self
                                 .apply_post_remove_living_doc_rewraps(
@@ -2752,7 +2756,9 @@ impl MlsSession {
                         }
                         Ok(false) | Err(_) => {}
                     }
-                    let err = self.attach_unsettled_staged_commit_hint(err, channel_id, true);
+                    let err = self
+                        .attach_unsettled_staged_commit_hint(err, channel_id, true)
+                        .await;
                     return Err(hook_breaker.attach_skipped_capture_hint(err));
                 }
             }

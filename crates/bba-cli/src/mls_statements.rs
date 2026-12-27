@@ -343,6 +343,7 @@ impl MlsSession {
         channel_id: &str,
         work: impl FnOnce(&GroupStatementsStore, &str) -> Result<T, CliError> + Send + 'static,
     ) -> Result<T, CliError> {
+        let _ = self.ensure_lock_held()?;
         let store = self.group_store.group_statements();
         let channel_id = channel_id.to_owned();
         run_blocking("group statements", move || work(&store, &channel_id)).await
@@ -363,17 +364,21 @@ impl MlsSession {
         channel_id: &str,
         change: impl FnOnce(&mut GroupStatementsRecord) + Send + 'static,
     ) -> Result<(), CliError> {
-        self.ensure_store_key_on_disk(passphrase)?;
-        self.in_statements_store(channel_id, move |store, channel_id| {
-            let kept = record_in(store, channel_id)?;
-            let mut next = kept.clone();
-            change(&mut next);
-            if next != kept {
-                store.write(channel_id, &next)?;
-            }
-            Ok(())
-        })
-        .await
+        self.ensure_store_key_on_disk(passphrase).await?;
+        let store = self.group_store.group_statements();
+        let channel_id = channel_id.to_owned();
+        let (res, ()) = self
+            .run_locked_disk_op((), "group statements", move |(), _lock| {
+                let kept = record_in(&store, &channel_id)?;
+                let mut next = kept.clone();
+                change(&mut next);
+                if next != kept {
+                    store.write(&channel_id, &next)?;
+                }
+                Ok(())
+            })
+            .await?;
+        res
     }
 
     /// Remember what this device signed and the server took, until a commit carries it.

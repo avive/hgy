@@ -1908,6 +1908,23 @@ impl MlsAgentClient {
         Ok(Some(group))
     }
 
+    /// Derive `(mls_epoch, is_active)` from an exported [`PersistedMlsGroupSnapshot`] inside an
+    /// ephemeral [`BbaMlsStorage`] without initializing a new crypto provider or mutating live
+    /// group storage (for blocking save workers so full-group ratchet-tree decoding never runs on
+    /// an async worker thread).
+    pub fn inspect_persisted_group_epoch_and_active(
+        snapshot: &PersistedMlsGroupSnapshot,
+    ) -> Result<Option<(u64, bool)>, CryptoError> {
+        let storage = BbaMlsStorage::from_entries(snapshot.entries.clone());
+        let gid = GroupId::from_slice(&snapshot.group_id);
+        let Some(group) = MlsGroup::load(&storage, &gid)
+            .map_err(|e| CryptoError::Mls(format!("load persisted MlsGroup failed: {e:?}")))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((group.epoch().as_u64(), group.is_active())))
+    }
+
     /// Return the current MLS epoch of a persisted per-group provider without deserializing the
     /// full ratchet tree.
     pub fn group_epoch(&self, group_id: &[u8]) -> Result<Option<u64>, CryptoError> {

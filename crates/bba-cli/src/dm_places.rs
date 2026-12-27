@@ -121,7 +121,7 @@ impl MlsSession {
         shown: Vec<ShownDm>,
     ) -> Result<Vec<PlaceConflict>, CliError> {
         if self.new_remembered_keys.is_some() {
-            self.save_core_only(passphrase)?;
+            self.save_core_only_async(passphrase).await?;
         }
         remember_in(self.remembered_keys.clone(), self.self_agent_raw, shown).await
     }

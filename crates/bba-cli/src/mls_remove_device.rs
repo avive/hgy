@@ -59,7 +59,8 @@ impl MlsSession {
         let request =
             Self::build_replay_commit_request(&ctx.ks, channel_id, expected_epoch, &payload)?;
         // The commit is on disk before it is sent, so a lost answer never strands this device.
-        self.stage_and_persist_pending_commit(channel_id, header, payload, ctx.passphrase)?;
+        self.stage_and_persist_pending_commit(channel_id, header, payload, ctx.passphrase)
+            .await?;
         let path = format!("/v1/groups/{}/mls/commit", percent_encode(channel_id));
         let Err(refused) = ctx.post_json::<_, GroupDto>(&path, &request).await else {
             // On an error the commit stays staged, and the next send or read moves on.
@@ -112,13 +113,13 @@ impl MlsSession {
         channel_id: &str,
         next_read_cmd: &str,
     ) -> Result<(), CliError> {
-        if !self.has_unsettled_removal_commit(channel_id) {
+        if !self.has_unsettled_removal_commit(channel_id).await {
             return Ok(());
         }
         if self.has_state_bundle().await? {
             self.reconcile_staged_removal(ctx, channel_id, PendingCommitReconcileMode::ObserveOnly)
                 .await?;
-            if !self.has_unsettled_removal_commit(channel_id) {
+            if !self.has_unsettled_removal_commit(channel_id).await {
                 return Ok(());
             }
             self.claim_device_state_generation_for_write(ctx, Some(channel_id), next_read_cmd)
@@ -147,7 +148,9 @@ impl MlsSession {
             .await
         {
             Ok(_) => Ok(()),
-            Err(err) => Err(self.attach_unsettled_staged_commit_hint(err, channel_id, true)),
+            Err(err) => Err(self
+                .attach_unsettled_staged_commit_hint(err, channel_id, true)
+                .await),
         }
     }
 }

@@ -76,6 +76,43 @@ pub struct MlsStateLock {
     _file: File,
 }
 
+/// Runs blocking disk work for an open MLS session while moving `.bba-mls-state.lock` into the
+/// `spawn_blocking` worker and restoring it only when the worker completes normally.
+///
+/// If the awaiting future is cancelled before the worker returns, the worker still owns
+/// [`MlsStateLock`] until its disk operation finishes and `*lock_slot` stays `None` so every later
+/// call on the session fails closed instead of writing without `.bba-mls-state.lock`. If the
+/// worker panics, `spawn_blocking` catches the unwind, releases the OS lock, and leaves
+/// `*lock_slot` as `None` so later calls fail closed as well.
+pub async fn run_with_mls_lock<P, T, F>(
+    lock_slot: &mut Option<MlsStateLock>,
+    mut payload: P,
+    op_name: &'static str,
+    f: F,
+) -> Result<(Result<T, crate::CliError>, P), crate::CliError>
+where
+    P: Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(&mut P, &MlsStateLock) -> Result<T, crate::CliError> + Send + 'static,
+{
+    let lock = lock_slot.take().ok_or_else(|| {
+        crate::CliError::local(
+            ErrorCode::InternalError,
+            format!(
+                "local MLS session lock is unavailable during {op_name} after an interrupted or failed worker; refusing to write without .bba-mls-state.lock — reopen hgy"
+            ),
+        )
+    })?;
+    let (res, returned_payload, returned_lock) =
+        crate::blocking_io::run_blocking(op_name, move || {
+            let res = f(&mut payload, &lock);
+            Ok((res, payload, lock))
+        })
+        .await?;
+    *lock_slot = Some(returned_lock);
+    Ok((res, returned_payload))
+}
+
 #[cfg(unix)]
 pub(crate) fn apply_safe_secret_open_flags(opts: &mut OpenOptions) {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -458,14 +495,18 @@ impl LocalMlsStateV2 {
 
     /// Capture the core non-group state of `client` (signing identity, unconsumed KeyPackages, and
     /// Welcome receipts) into `self` prior to saving `mls-state.enc`.
-    pub fn sync_core_from_client(&mut self, client: &MlsAgentClient) -> Result<(), MlsStateError> {
-        let snap = client
-            .export_client_core_snapshot()
-            .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
+    pub fn apply_core_snapshot(&mut self, snap: &PersistedMlsClientSnapshot) {
         self.sig_keys_bytes = snap.sig_keys_bytes.clone();
         self.credential_identity_bytes = snap.credential_identity_bytes.clone();
         self.default_storage_entries = snap.default_storage_entries.clone();
         self.welcome_receipts = snap.welcome_receipts.clone();
+    }
+
+    pub fn sync_core_from_client(&mut self, client: &MlsAgentClient) -> Result<(), MlsStateError> {
+        let snap = client
+            .export_client_core_snapshot()
+            .map_err(|e| MlsStateError::new(ErrorCode::InternalError, e.to_string()))?;
+        self.apply_core_snapshot(&snap);
         Ok(())
     }
 }

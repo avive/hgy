@@ -229,24 +229,30 @@ impl MlsSession {
             let joined = self
                 .replace_group_by_external_commit(ctx, channel_id, &marks, ExternalJoin::default())
                 .await?;
-            joined.map_err(|err| {
-                // The words, the reason and the hint of a refused key check stay as they are, and so
-                // do those of an agent that waits for its place in the group.
-                if matches!(
-                    err.body.code,
-                    ErrorCode::KeyCheckFailed | ErrorCode::OperationPending
-                ) {
-                    return err;
+            match joined {
+                Ok(group) => Ok(group),
+                Err(err) => {
+                    // The words, the reason and the hint of a refused key check stay as they are,
+                    // and so do those of an agent that waits for its place in the group.
+                    if matches!(
+                        err.body.code,
+                        ErrorCode::KeyCheckFailed | ErrorCode::OperationPending
+                    ) {
+                        return Err(err);
+                    }
+                    if matches!(reason, ResyncReason::LeafRemoved { .. })
+                        && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::NotFound)
+                        && self.state.clear_channel_pending_doc_rewraps(channel_id)
+                    {
+                        let _ = self.save_async(ctx.passphrase).await;
+                    }
+                    let cause = format_external_commit_resync_failure(&err);
+                    Err(CliError::local(
+                        err.body.code,
+                        reason.failure(channel_id, &cause),
+                    ))
                 }
-                if matches!(reason, ResyncReason::LeafRemoved { .. })
-                    && matches!(err.body.code, ErrorCode::Forbidden | ErrorCode::NotFound)
-                    && self.state.clear_channel_pending_doc_rewraps(channel_id)
-                {
-                    let _ = self.save(ctx.passphrase);
-                }
-                let cause = format_external_commit_resync_failure(&err);
-                CliError::local(err.body.code, reason.failure(channel_id, &cause))
-            })
+            }
         })
     }
 
@@ -289,8 +295,9 @@ impl MlsSession {
         if let Ok(Some(old)) = self.load_channel_group(channel_id) {
             agents_before = Some(agents_of(&old));
             if old.is_active() {
-                let _ =
-                    self.materialize_staged_burned_for_group(channel_id, &old, ctx.passphrase)?;
+                let _ = self
+                    .materialize_staged_burned_for_group_async(channel_id, &old, ctx.passphrase)
+                    .await?;
             }
         }
         // Boxed: the future of the join is large, and `group join` and `social stream join` would hold
@@ -303,10 +310,11 @@ impl MlsSession {
             self.note_new_agents(channel_id, &before, &group);
             self.say_who_joined(ctx, channel_id).await;
         }
-        let decrypted =
-            self.materialize_staged_burned_for_group(channel_id, &group, ctx.passphrase)?;
+        let decrypted = self
+            .materialize_staged_burned_for_group_async(channel_id, &group, ctx.passphrase)
+            .await?;
         if self.apply_staged_doc_pending_marks(channel_id, marks) || decrypted {
-            let _ = self.save(ctx.passphrase);
+            let _ = self.save_async(ctx.passphrase).await;
         }
         Ok(Ok(group))
     }

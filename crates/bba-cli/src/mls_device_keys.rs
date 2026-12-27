@@ -50,9 +50,31 @@ impl MlsSession {
         Ok(())
     }
 
+    /// [`Self::ensure_remembered_keys_file`] with the core save offloaded to a blocking worker.
+    pub(crate) async fn ensure_remembered_keys_file_async(
+        &mut self,
+        passphrase: &[u8],
+    ) -> Result<(), CliError> {
+        if self.new_remembered_keys.is_some() {
+            self.save_core_only_async(passphrase).await?;
+        }
+        Ok(())
+    }
+
     /// Give the command this session's file of remembered keys, before a check that opens it.
     pub(crate) fn lend_remembered_keys(&mut self, ctx: &mut Ctx<'_>) -> Result<(), CliError> {
         self.ensure_remembered_keys_file(ctx.passphrase)?;
+        ctx.use_remembered_keys(self.remembered_keys.clone());
+        Ok(())
+    }
+
+    /// [`Self::lend_remembered_keys`] with the core save offloaded to a blocking worker.
+    pub(crate) async fn lend_remembered_keys_async(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), CliError> {
+        self.ensure_remembered_keys_file_async(ctx.passphrase)
+            .await?;
         ctx.use_remembered_keys(self.remembered_keys.clone());
         Ok(())
     }
@@ -63,7 +85,11 @@ impl MlsSession {
             return;
         }
         ctx.own_devices_checked = true;
-        if self.ensure_remembered_keys_file(ctx.passphrase).is_ok() {
+        if self
+            .ensure_remembered_keys_file_async(ctx.passphrase)
+            .await
+            .is_ok()
+        {
             own_devices::check(ctx, &self.remembered_keys, self.own_device()).await;
         }
     }
@@ -79,7 +105,8 @@ impl MlsSession {
         answers: Vec<KeysAnswer>,
         route: &str,
     ) -> Result<bool, CliError> {
-        self.ensure_remembered_keys_file(ctx.passphrase)?;
+        self.ensure_remembered_keys_file_async(ctx.passphrase)
+            .await?;
         let own = self.own_device();
         let judged = judge_and_remember(&self.remembered_keys, own, answers).await?;
         let mut any_new = false;

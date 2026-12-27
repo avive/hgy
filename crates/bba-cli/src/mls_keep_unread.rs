@@ -208,7 +208,7 @@ impl MlsSession {
         err: &CliError,
     ) -> Result<(), CliError> {
         self.epoch_leave.pending.push(channel_id.to_string());
-        self.save(ctx.passphrase)?;
+        self.save_async(ctx.passphrase).await?;
         let (target, read) = self.unread_target(ctx, channel_id).await;
         crate::cli_eprintln!(
             "hgy mls: hg accepted the change to {target}, but this device could not save its unread messages first ({}); it moves on when you run `{read}`",
@@ -231,7 +231,9 @@ impl MlsSession {
         }
         let canon = Self::canonical_channel_key(channel_id);
         let epoch = group.epoch().as_u64();
-        let _ = self.materialize_staged_burned_for_group(&canon, group, ctx.passphrase)?;
+        let _ = self
+            .materialize_staged_burned_for_group_async(&canon, group, ctx.passphrase)
+            .await?;
         let given_up_before = self.epoch_leave.given_up;
         let mut kept = 0usize;
         let mut released: Vec<String> = Vec::new();
@@ -400,7 +402,8 @@ impl MlsSession {
         });
         rows.sort_by_key(|row| event_raw(&row.msg_id).unwrap_or(0));
         if rows.is_empty() {
-            self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)?;
+            self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)
+                .await?;
             return Ok(0);
         }
 
@@ -414,7 +417,7 @@ impl MlsSession {
             stored_timer = true;
         }
         if stored_timer {
-            self.save_core_only(ctx.passphrase)?;
+            self.save_core_only_async(ctx.passphrase).await?;
         }
 
         let mut dm_id_raw = None;
@@ -501,9 +504,10 @@ impl MlsSession {
             }
         }
         // The texts reach the disk before the group's own state, whose keys are now spent.
-        self.save_core_only(ctx.passphrase)?;
-        self.save(ctx.passphrase)?;
-        self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)?;
+        self.save_core_only_async(ctx.passphrase).await?;
+        self.save_async(ctx.passphrase).await?;
+        self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)
+            .await?;
         self.check_group_by_writers(ctx.passphrase, canon, &opened.take())
             .await?;
         Ok(kept)
@@ -511,7 +515,7 @@ impl MlsSession {
 
     /// Everything up to `last_raw` was fetched on this device. A read starts from the last
     /// acknowledged message, so this marks nothing as read.
-    fn mark_fetched(
+    async fn mark_fetched(
         &mut self,
         canon: &str,
         epoch: u64,
@@ -523,7 +527,7 @@ impl MlsSession {
                 .state
                 .record_unfiltered_read_watermark(canon, epoch, last_raw)
         {
-            self.save_core_only(passphrase)?;
+            self.save_core_only_async(passphrase).await?;
         }
         Ok(())
     }
