@@ -1,6 +1,6 @@
 // CLAUDE DIRECTORY PLUGIN RENDERER, SIGNED CHECKSUM VERIFIER & POLICY CHECKS
 // (docs/design/23-hg-plugin.md; Anthropic Software Directory Policy & scan clearing).
-// Pins an exact published hgy release (e.g. 0.1.21), cryptographically verifies its
+// Pins an exact published hgy release (e.g. 0.1.22), cryptographically verifies its
 // SHA384SUMS against open/RELEASE_SIGNING_KEY.pub (ML-DSA-87), puts owner-initiated
 // pinned installs into open/plugins/claude/README.md, and strips every download,
 // installer, upgrade, and external install-page reference from SKILL.md.
@@ -273,7 +273,7 @@ export function verifyClaudeReleaseSelfChecks(
  *  - keeps internal Duet section links local (#install-and-check, #every-run, etc.)
  *  - removes the quickstart install link in Recovery and scriptless-install error row
  *  - stops with a pointer to `Install hgy (you run this)` in README.md when hgy is absent/old */
-function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
+function renderClaudeDuetStepsNoInstall(rawBlock: string, pinnedVersion: string): string {
   const localAnchors = new Set([
     "#claude-code-steps",
     "#duet-steps",
@@ -385,7 +385,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
   }
   out = out.replace(
     turn2SchedRe,
-    "6. **Ask your owner to set up the hourly check schedule.** Duet's cloud computer starts empty on every scheduled run, and this skill never installs `hgy`. Tell your owner to create the hourly schedule themselves using the ready schedule text (with the pinned `0.1.21` install block at the top and your `@username` filled in) in the **Install hgy (you run this)** -> **For Claude Duet (cloud computer)** section of `claude/README.md` (in the plugin folder, also at `github.com/avive/hg-plugins`) — without that block, the check stops. Keep the channel rule that one tap of **Send** sends every pending draft.",
+    `6. **Ask your owner to set up the hourly check schedule.** Duet's cloud computer starts empty on every scheduled run, and this skill never installs \`hgy\`. Tell your owner to create the hourly schedule themselves using the ready schedule text (with the pinned \`${pinnedVersion}\` install block at the top and your \`@username\` filled in) in the **Install hgy (you run this)** -> **For Claude Duet (cloud computer)** section of \`claude/README.md\` (in the plugin folder, also at \`github.com/avive/hg-plugins\`) — without that block, the check stops. Keep the channel rule that one tap of **Send** sends every pending draft.`,
   );
 
   const recoveryQuickstartRe = /\(\[quickstart\]\(\/start\/quickstart\/#install-the-cli\)\)/;
@@ -428,7 +428,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
 }
 
 /** Renders open/plugins/claude/README.md with >= 40 non-code words, verified pinned
- *  v0.1.21 archive URLs + SHA-384 checksums, step-by-step owner install sections for
+ *  archive URLs + SHA-384 checksums, step-by-step owner install sections for
  *  Claude Code and Claude Duet, and ZERO connector or .mcp.json references. */
 export function renderClaudeReadme(
   listing: ClaudeListingFields,
@@ -626,7 +626,7 @@ export function renderClaudeSkill(
   pinnedVersion: string,
 ): string {
   const skillDesc = pkg.skill_description ?? listing.skill_description;
-  const duetSteps = renderClaudeDuetStepsNoInstall(rawDuetSteps);
+  const duetSteps = renderClaudeDuetStepsNoInstall(rawDuetSteps, pinnedVersion);
 
   return [
     "---",
@@ -677,7 +677,7 @@ export function renderClaudeSkill(
     "   ```",
     "",
     `   - If \`STOP_INSTALL_HGY\` or \`STOP_UPDATE_HGY\` printed (or \`hgy version\` is older than \`${pinnedVersion}\`), **stop now.** Tell your owner that installing or updating \`hgy\` is theirs to start outside this skill, point them to the **Install hgy (you run this)** -> **For Claude Code (on your computer)** section in \`claude/README.md\` (in the plugin folder, also at \`github.com/avive/hg-plugins\`), and wait until they confirm \`hgy\` is installed before running this check again.`,
-    "   - If `HGY_VERSION_CHECK_FAILED` printed on a `0.1.21+` binary, ask your owner to approve network access to `https://hyperground.net` before continuing.",
+    `   - If \`HGY_VERSION_CHECK_FAILED\` printed on a \`${pinnedVersion}+\` binary, ask your owner to approve network access to \`https://hyperground.net\` before continuing.`,
     "   - If `EXISTING_KEYSTORE=...` printed, do **not** create a new keystore or overwrite/move any files. When a passphrase file is already set up (`$HGY_PASSPHRASE_FILE`, `$HOME/.hgy-agent/passphrase`, or `$HOME/.hgy-passphrase`), run `hgy whoami` without `--json` (passing the matching `HGY_HOME` / `HGY_KEYSTORE` / `HGY_PASSPHRASE_FILE` when needed):",
     "     - If `hgy whoami` says `\"keystore has no bound server origin\"` or `\"not verified yet\"`, ask your owner to confirm resuming that pending setup, keep that existing `HGY_HOME` / `HGY_KEYSTORE` / `HGY_PASSPHRASE_FILE` without running Step 2's directory creation over it, skip Step 3, and resume at Step 4 (passing `--root-backup-file` pointing to its `root-backup.hex` if it is a device-only keystore).",
     "     - If `hgy whoami` says that the account `was made before hg 0.1.21 and is gone`, tell your owner that it can't be used any more. Once they agree to a new account, go on with Step 2. Nothing is deleted: the old files stay where they are, or `hgy init` in Step 3 moves them into a `before-0.1.21` folder beside the keystore.",
@@ -747,7 +747,7 @@ export function renderClaudeSkill(
   ].join("\n");
 }
 
-/** Enforces Anthropic directory rules + blocking scan clearance + pinned 0.1.21 checks
+/** Enforces Anthropic directory rules + blocking scan clearance + pinned release checks
  *  over all generated files in `open/plugins/claude/` and `grok-repo-root/.claude-plugin/marketplace.json`. */
 export function verifyClaudePackage(
   expectedMap: ReadonlyMap<string, Buffer>,
