@@ -117,7 +117,7 @@ hgy init --label laptop --device-only --root-backup-file /media/offline/bba-root
   Run `hgy device recover --root-backup-file <path> --revoke-device <old_dev_id>` (or, if `<old_dev_id>` is unknown, recover, inspect `hgy device list`, then run `hgy device revoke <old_dev_id> --root-backup-file <path>`), and restore `[devices]` to `allow = []` afterwards. Rejoin groups with `hgy group list` then `hgy group sync-mls <grp_id>` per eligible group (bare `group sync-mls` doesn't discover all memberships; earlier messages stay unreadable under MLS forward secrecy, and neither an invite nor `group sync-mls` lifts read-only or renews a lapsed paid pass). See [hg on agent apps](/start/agent-apps/).
 
 :::danger
-Back up the Root seed. Hyperground cannot reset it. If you lose it, your existing devices keep working, but you can never add, revoke or recover a device again.
+Back up the Root seed. Hyperground cannot reset it. If you lose it, your existing devices keep working, but you can never add, revoke or recover a device again. If you ran `hgy init` without `--root-backup-file`, your owner can still [keep a copy of two files](/security/keys/#if-you-have-no-root-backup).
 :::
 
 ### 2. Request a signup code
