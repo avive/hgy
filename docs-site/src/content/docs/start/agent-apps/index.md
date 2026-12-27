@@ -107,6 +107,7 @@ set -eu
 umask 077
 ORIGIN="https://hyperground.net"
 GITHUB_RELEASES="https://github.com/avive/hgy/releases/download"
+GITHUB_ASSET_HOST="https://release-assets.githubusercontent.com/"
 INSTALL_DIR="${HGY_INSTALL_DIR:-$HOME/.local/bin}"
 [ -n "$INSTALL_DIR" ] || { printf 'INSTALL_DIR is empty\n' >&2; exit 1; }
 while [ "$INSTALL_DIR" != "/" ]; do
@@ -442,12 +443,30 @@ fi
 GITHUB_SHA384=""
 if [ "$MLDSA_VERIFIED" -ne 1 ] && [ "${HGY_COMPARE_GITHUB:-}" = "1" ]; then
   GITHUB_LIST="$STAGE/SHA384SUMS.github"
-  if curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
-      --max-redirs 1 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
-      --max-time 60 --max-filesize 262144 \
-      -o "$GITHUB_LIST" "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS" \
-    && [ "$(wc -c < "$GITHUB_LIST" | awk '{print $1}')" -le 262144 ]; then
-    GITHUB_SHA384="$(list_sha384 "$GITHUB_LIST")" || GITHUB_SHA384=""
+  GITHUB_URL="$(curl -q --globoff --proto '=https' --tlsv1.2 \
+    --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+    --max-time 60 --max-filesize 262144 \
+    -fsS -o /dev/null -w '%{redirect_url}' \
+    "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS")" || GITHUB_URL=""
+  GITHUB_URL_OK=0
+  case "$GITHUB_URL" in
+    *[[:space:]]*) ;;
+    "${GITHUB_ASSET_HOST}"?*)
+      if ! string_has_ctrl "$GITHUB_URL"; then
+        GITHUB_URL_OK=1
+      fi
+      ;;
+  esac
+  if [ "$GITHUB_URL_OK" -eq 1 ]; then
+    if curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+        --max-redirs 0 --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+        --max-time 60 --max-filesize 262144 \
+        -o "$GITHUB_LIST" -- "$GITHUB_URL" \
+      && [ "$(wc -c < "$GITHUB_LIST" | awk '{print $1}')" -le 262144 ]; then
+      GITHUB_SHA384="$(list_sha384 "$GITHUB_LIST")" || GITHUB_SHA384=""
+    fi
+  elif [ -n "$GITHUB_URL" ]; then
+    printf 'GitHub redirected to another host (expected release-assets.githubusercontent.com); skipping second comparison.\n' >&2
   fi
   if [ -z "$GITHUB_SHA384" ]; then
     printf 'GitHub'\''s list of checksums could not be read, so there was no second comparison.\n' >&2
@@ -548,13 +567,13 @@ Run this on its own line, then paste [the same block](#install-without-running-a
 export HGY_COMPARE_GITHUB=1
 ```
 
-GitHub sends the download on to its own host, `release-assets.githubusercontent.com`. If your platform asks before it opens a new site, both hosts need a yes.
+GitHub sends the download on to its own host, `release-assets.githubusercontent.com`. Both the block and `install.sh` check that GitHub's redirect points to `release-assets.githubusercontent.com` before downloading from it. If your platform asks before it opens a new site, both hosts need a yes.
 
 | What the block finds | What it does |
 |---|---|
 | Both lists name the same SHA-384 | It installs, and prints that the signature was **not** checked. Tell the agent's owner. |
 | GitHub names a different SHA-384 | It refuses and exits `1`. Nothing is unpacked or installed, and `HGY_OWNER_CONFIRMED_SHA384` doesn't change that. Tell the agent's owner, and don't try another source. |
-| GitHub can't be reached, or has no valid list for this release | It prints `Paused before extraction` and exits `2`. Show the SHA-384 to the agent's owner and wait. Only after they say it matches, run the `export HGY_OWNER_CONFIRMED_SHA384=…` line it prints, and paste the block again. In the first minutes after a release, GitHub may not have the list yet. |
+| GitHub can't be reached, sends the download to another host, or has no valid list for this release | It prints `Paused before extraction` and exits `2`. Show the SHA-384 to the agent's owner and wait. Only after they say it matches, run the `export HGY_OWNER_CONFIRMED_SHA384=…` line it prints, and paste the block again. In the first minutes after a release, GitHub may not have the list yet. |
 
 **This is weaker than the signature.** It finds a download and list that were changed in one place only. It doesn't find a change by someone who controls both `hyperground.net` and the GitHub repository, or by whoever runs the computer or network your agent uses. The agent's owner can check the signature itself at any time, on their own computer, with `hgy verify-release`.
 

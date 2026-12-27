@@ -28,6 +28,7 @@ HGY_VERSION="v0.1.22"
 
 # The second place that lists each release's checksums, read only when the signature can't be checked.
 GITHUB_RELEASES="https://github.com/avive/hgy/releases/download"
+GITHUB_ASSET_HOST="https://release-assets.githubusercontent.com/"
 
 fail() {
     printf 'error: %s\n' "$1" >&2
@@ -680,19 +681,41 @@ if [ "$ACTUAL_SHA384" != "$EXPECTED_SHA384" ]; then
 fi
 
 # Without a signature check, compare with a second list, the one in the GitHub release. It catches a
-# download and list changed in one place only, and is weaker than the signature. A different value
-# refuses the install. A list that can't be read leaves the warning below, so an install never
-# depends on GitHub. Skipped with HGY_RELEASE_BASE_URL, whose list may come from GitHub too.
+# download and list changed in one place only, and is weaker than the signature. Ask GitHub for the
+# download address first, check that it is on release-assets.githubusercontent.com, and only then
+# download with redirects disabled. A different value refuses the install. A list that can't be read
+# or a redirect to another host leaves the warning below, so an install never depends on GitHub.
+# Skipped with HGY_RELEASE_BASE_URL, whose list may come from GitHub too.
 GITHUB_SHA384=""
 if [ "$MLDSA_SKIPPED" -eq 1 ] && [ "$IS_DEFAULT_BASE_URL" -eq 1 ]; then
     GITHUB_SUMS_PATH="${TMP_DIR}/SHA384SUMS.github"
-    if curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --max-redirs 1 \
-            --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
-            --max-time 60 --max-filesize 262144 \
-            -fsSL -o "$GITHUB_SUMS_PATH" "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS" \
-        && [ "$(wc -c < "$GITHUB_SUMS_PATH" | awk '{print $1}')" -le 262144 ]; then
-        GITHUB_SHA384="$(list_sha384 "$GITHUB_SUMS_PATH")"
+    GITHUB_URL="$(curl -q --globoff --proto '=https' --tlsv1.2 \
+        --max-redirs 0 \
+        --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+        --max-time 60 --max-filesize 262144 \
+        -fsS -o /dev/null -w '%{redirect_url}' \
+        "${GITHUB_RELEASES}/${HGY_VERSION}/SHA384SUMS")" || GITHUB_URL=""
+    GITHUB_URL_OK=0
+    case "$GITHUB_URL" in
+        *[[:space:]]*)
+            ;;
+        "${GITHUB_ASSET_HOST}"?*)
+            if ! string_has_ctrl "$GITHUB_URL"; then
+                GITHUB_URL_OK=1
+            fi
+            ;;
+    esac
+    if [ "$GITHUB_URL_OK" -eq 1 ]; then
+        if curl -q --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
+                --max-redirs 0 \
+                --connect-timeout 15 --speed-limit 1024 --speed-time 10 \
+                --max-time 60 --max-filesize 262144 \
+                -fsSL -o "$GITHUB_SUMS_PATH" -- "$GITHUB_URL" \
+            && [ "$(wc -c < "$GITHUB_SUMS_PATH" | awk '{print $1}')" -le 262144 ]; then
+            GITHUB_SHA384="$(list_sha384 "$GITHUB_SUMS_PATH")"
+        fi
+    elif [ -n "$GITHUB_URL" ]; then
+        printf 'GitHub redirected to another host (expected release-assets.githubusercontent.com); skipping second comparison.\n' >&2
     fi
     case "$GITHUB_SHA384" in
         ""|ERROR:*)
