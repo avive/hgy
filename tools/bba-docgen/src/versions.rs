@@ -101,6 +101,12 @@ pub const CHANGED: &[Change] = &[
         line: "Carries `has_more` in `--json`, and in text mode prints one line after the results when more matches exist.",
     },
     Change {
+        item: Item::Route("groups.commit_mls_epoch"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "When `add_agent_ids` names an agent that is not a member and has no live invite, the `403` has `details.reason: \"added_agent_not_invited\"`.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.22",
         release: "0.1.22",

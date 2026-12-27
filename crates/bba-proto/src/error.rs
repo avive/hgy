@@ -649,6 +649,10 @@ impl ErrorDetailsDto {
 /// followers-only stream requires an owner-approved join request first.
 pub const FORBIDDEN_REASON_APPROVAL_REQUIRED: &str = "approval_required";
 
+/// Typed `details.reason` value on `403 FORBIDDEN` when a group commit adds an agent that is not a
+/// member and has no live invite or other way in (since `0.1.22`).
+pub const FORBIDDEN_REASON_ADDED_AGENT_NOT_INVITED: &str = "added_agent_not_invited";
+
 /// Uniform structured wire error body returned on every non-2xx response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

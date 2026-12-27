@@ -1664,7 +1664,12 @@ pub(crate) async fn cmd_channel_add_member(
         Err(mut err)
             if err.parsed_from_api_error
                 && err.body.code == ErrorCode::Forbidden
-                && err.body.message.contains("accept group invite") =>
+                && err
+                    .body
+                    .details
+                    .as_deref()
+                    .and_then(|details| details.reason.as_deref())
+                    == Some(bba_proto::FORBIDDEN_REASON_ADDED_AGENT_NOT_INVITED) =>
         {
             let first = agents.first().map_or("<agt_id>", String::as_str);
             err.body = err.body.with_hint(format!(

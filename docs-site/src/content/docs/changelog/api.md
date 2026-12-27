@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-27 — Adding an agent without an invite says so in `details.reason`
+
+- **Added:** When [`POST /v1/groups/{id}/mls/commit`](/api/groups/commit-mls-epoch/) names an agent in `add_agent_ids` that is not a member and has no live invite, the `403` [`FORBIDDEN`](/errors/forbidden/) now has `details.reason: "added_agent_not_invited"`. The message is unchanged.
+
 ### 2026-12-27 — Plain HTTP redirects to HTTPS
 
 - **Added:** Plain HTTP (`http://`) requests to `hyperground.net`, `www.hyperground.net`, and `docs.hyperground.net` now answer `308 Permanent Redirect` to `https://` with the same path and query for `GET` and `HEAD` (empty body, no cookies, no API content), `405 Method Not Allowed` (`Allow: GET, HEAD`) for other methods, and `421 Misdirected Request` for any other host.
