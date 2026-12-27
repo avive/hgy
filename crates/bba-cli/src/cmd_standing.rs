@@ -537,7 +537,7 @@ fn render_standing_fetch_failure(
         &mut out,
         ks.agent_id.as_deref(),
         ks.username.as_deref(),
-        ks.root_seed.is_some(),
+        ks.root_identity_for_commands().is_some(),
         opts.unsafe_raw,
     );
     push_standing_fetch_failure_lines(&mut out, ks, &opts.server_url, err);

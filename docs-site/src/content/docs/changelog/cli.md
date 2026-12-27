@@ -8,6 +8,12 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — A computer added with `hgy device bind` asks for the agent's Root backup
+
+- **Fixed:** A computer that ran `hgy init` and was then added to an agent with [`hgy device bind`](/cli/device/bind/) keeps the Root seed that `hgy init` made there, which no account uses. On that computer, [`hgy device add`](/cli/device/add/), [`hgy device revoke`](/cli/device/revoke/), [`hgy device recover`](/cli/device/recover/) and [`hgy account delete`](/cli/account/delete/) now stop before they sign anything, and the message names the flag that takes the agent's Root backup. Before, they signed with that seed, and the server refused the request without a hint.
+- **Fixed:** On that computer, [`hgy whoami`](/cli/whoami/) no longer says that the keystore holds the Root key when the server can't be read.
+- **Fixed:** When a keystore holds no Root seed, `hgy account delete` names its own flag, `--root-seed-file`. Before, the message named `--root-backup-file`, which that command doesn't take.
+
 ### 2026-12-27 — `hgy following --show-muted` on a new device
 
 - **Fixed:** [`hgy following --show-muted`](/cli/following/) and [`hgy inbox --lane following --show-muted`](/cli/inbox/) now read posts on a newly added device before an earlier device runs `hgy mute sync`, warning on stderr that mute marks are missing. Plain `hgy following` and `hgy inbox --lane following` now name `--show-muted` and `hgy mute sync` instead of `--no-filter`.

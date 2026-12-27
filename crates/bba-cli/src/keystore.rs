@@ -869,6 +869,19 @@ impl LocalKeystoreState {
             .filter(|root| root.public_key_bytes() == kept)
     }
 
+    /// The Root key that a command may sign with from this keystore, when it holds the seed. A
+    /// keystore that names an agent signs only with that agent's Root key. One that names none yet
+    /// holds the Root that `hgy init` made for it, which is the Root of the account that it signs
+    /// up, or of one whose answer to `hgy verify` was lost.
+    #[must_use]
+    pub fn root_identity_for_commands(&self) -> Option<RootIdentity> {
+        if self.agent_id.is_some() {
+            self.agent_root_identity()
+        } else {
+            self.root_identity().ok()
+        }
+    }
+
     pub fn device_signer(&self) -> Result<RootIdentity, String> {
         self.device.signing_identity().map_err(|e| e.to_string())
     }

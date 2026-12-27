@@ -9,14 +9,13 @@
 //! - Selected-path, owner-verified local wipe (`hgy account delete --wipe-local`, delegated to
 //!   [`crate::cmd_account_wipe`])
 
-use crate::client::{
-    ApiRequest, BbaHttpClient, CliError, CliResultExt as _, NoticePendingDeletionContext,
-};
+use crate::client::{ApiRequest, BbaHttpClient, CliError, NoticePendingDeletionContext};
 use crate::cmd_account_wipe::cmd_account_delete_wipe_local;
 use crate::ctx::Ctx;
 use crate::hooks_config::AccountLifecycleAction;
 use crate::hooks_runtime::{enforce_account_lifecycle_floor, enforce_pre_delete_hook};
-use crate::keystore::{LocalKeystoreState, load_keystore, read_key_hex_file};
+use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::root_key_for_command::{RootSeedFlag, root_key_for_command};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, parse_arg_err,
     print_json, require_passphrase, sanitize_pure_text, scan_outbound_dlp, sign_request_with_root,
@@ -36,7 +35,7 @@ use http::{Method, StatusCode};
 use std::fs::File;
 use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use zeroize::{Zeroize as _, Zeroizing};
+use zeroize::Zeroizing;
 
 const MAX_EMAIL_FILE_BYTES: u64 = 512;
 
@@ -44,23 +43,7 @@ pub(crate) fn load_root_identity_for_account(
     ks: Option<&LocalKeystoreState>,
     root_seed_file: Option<&Path>,
 ) -> Result<RootIdentity, CliError> {
-    match root_seed_file {
-        Some(path) => {
-            let seed = read_key_hex_file(path, "root seed file").map_err(bad_input)?;
-            let mut raw_seed = *seed;
-            let res = RootIdentity::from_seed(raw_seed);
-            raw_seed.zeroize();
-            res.internal_err()
-        }
-        None => ks
-            .ok_or_else(|| {
-                bad_input(
-                    "--root-seed-file <0600-path> is required when no local keystore holds the Root seed",
-                )
-            })?
-            .root_identity()
-            .map_err(keystore_err),
-    }
+    root_key_for_command(ks, root_seed_file, RootSeedFlag::RootSeedFile)
 }
 
 pub(crate) fn normalize_confirm_username(raw: &str) -> Result<String, CliError> {

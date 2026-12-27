@@ -18,9 +18,10 @@ use crate::hooks_config::DeviceLifecycleAction;
 use crate::hooks_runtime::enforce_device_lifecycle_floor;
 use crate::keystore::{
     CreateKeystoreError, LocalKeystoreState, create_keystore_new, load_keystore,
-    normalize_server_origin, read_key_hex_file, read_passphrase_fd, read_passphrase_file,
-    save_keystore, update_keystore,
+    normalize_server_origin, read_passphrase_fd, read_passphrase_file, save_keystore,
+    update_keystore,
 };
+use crate::root_key_for_command::{RootSeedFlag, root_key_for_command};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
     next_parse, next_str, parse_arg_err, print_json, require_passphrase, sanitize_pure_text,
@@ -40,7 +41,7 @@ use bba_proto::{
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 fn sha384_hex(data: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -114,23 +115,7 @@ pub(crate) fn load_root_identity(
     ks: Option<&LocalKeystoreState>,
     root_backup_file: Option<&Path>,
 ) -> Result<RootIdentity, CliError> {
-    match root_backup_file {
-        Some(path) => {
-            let seed = read_key_hex_file(path, "offline root backup file").map_err(bad_input)?;
-            let mut raw_seed = *seed;
-            let res = RootIdentity::from_seed(raw_seed);
-            raw_seed.zeroize();
-            res.internal_err()
-        }
-        None => ks
-            .ok_or_else(|| {
-                bad_input(
-                    "--root-backup-file <0600-path> is required when no local keystore holds the Root seed",
-                )
-            })?
-            .root_identity()
-            .map_err(keystore_err),
-    }
+    root_key_for_command(ks, root_backup_file, RootSeedFlag::RootBackupFile)
 }
 
 /// `hgy device add` in text mode: one answer in one fence, as `hgy device list` prints a device,

@@ -149,6 +149,7 @@ pub mod payment_commitment_cli;
 mod personal_state_slot;
 mod private_file;
 pub(crate) mod quarantine_retire;
+mod root_key_for_command;
 pub mod screened_message;
 pub mod secret_file;
 mod sender_statement;
