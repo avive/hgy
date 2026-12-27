@@ -59,6 +59,18 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group members"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Prints the group's signed settings above the member list (group owner, admins, join policy, and direct-join invite-link count) and repeats the `not checked` notice while the device joined by itself and has not yet seen the group owner or an admin there. With `--json`, groups and followers-only streams add `group_owner_agent_id`, `admin_agent_ids`, `join_mode`, `invite_links`, and `group_check`; DMs omit them.",
+    },
+    Change {
+        item: Item::Command("inbox"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`--ack` also accepts `inbox/<lane>` alongside `lane:<lane>`, and `--unread` prints the runnable `ack: hgy inbox --ack <target> --through <evt_id>` line beneath each item with an event cutoff (with `ack_target` and `ack_command` in `--json`). `--unread --ack` keeps acknowledged waiting join requests on your own followers-only stream across later scans.",
+    },
+    Change {
         item: Item::Route("search.search_public"),
         version: "0.1.22",
         release: "0.1.22",

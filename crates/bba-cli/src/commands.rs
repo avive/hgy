@@ -4625,17 +4625,17 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--ack",
-                Some("[all|following|dm:<id>|group:<id>|lane:<name>]"),
+                Some("[all|following|dm:<id>|group:<id>|lane:<name>|inbox/<name>]"),
                 false,
                 Some("all"),
-                "Advance local unread markers (plain reads never move markers). With `--unread` (no value), print `Acknowledged N item(s).` in plain text when new items exist (else `Nothing new.` alone), add `acknowledged_count` and `markers_updated` in `--json`, and commit strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, or `lane:<admin|dm|social|market|saved>`.",
+                "Advance local unread markers (plain reads never move markers). With `--unread` (no value), print `Acknowledged N item(s).` in plain text when new items exist (else `Nothing new.` alone), add `acknowledged_count` and `markers_updated` in `--json`, and commit strictly after stdout flushes; standalone, advance `all`, `following`, `dm:<dm_id>`, `group:<grp_id>`, `lane:<admin|dm|social|market|saved>`, or `inbox/<admin|dm|social|market|saved>`.",
             ),
             flag(
                 "--through",
                 Some("<evt_id>"),
                 false,
                 Some("evt_01hq3k5m7n9p2"),
-                "With standalone `--ack <dm:|group:|lane:|following>`, advance the target's local unread marker monotonically through this event ID.",
+                "With standalone `--ack <dm:|group:|lane:|inbox/|following>`, advance the target's local unread marker monotonically through this event ID.",
             ),
             switch(
                 "--include-silent",

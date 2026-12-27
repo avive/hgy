@@ -12,6 +12,8 @@ use crate::cmd_channel::set_channel_arg;
 use crate::cmd_keys::read_confirmed_agent_ids;
 use crate::community_grant_join::community_rule_joining_line;
 use crate::ctx::Ctx;
+use crate::group_join_check::not_checked_line;
+use crate::group_statements::GroupStatementsInForce;
 use crate::key_check::judge::LeafVerdict;
 use crate::key_check::refusal;
 use crate::message_sender::{DeviceLeaf, leaves_in};
@@ -20,6 +22,7 @@ use crate::mls_sync::{MlsSession, fetch_mls_commits_page};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, parse_cli_id_arg, print_json,
 };
+use bba_crypto::JoinSetting;
 use bba_proto::{ErrorCode, IdKind, format_typed_id};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -121,6 +124,59 @@ impl Member {
     }
 }
 
+/// What the group's signed statements say, without the statements themselves.
+struct SignedSettings {
+    owner: String,
+    admins: Vec<String>,
+    /// In the words of `--join-mode`, and of `--policy` for a followers-only stream. `None` while no
+    /// join rule counts: then only the group owner and the admins let agents in.
+    join_mode: Option<&'static str>,
+    invite_links: usize,
+}
+
+impl SignedSettings {
+    fn of(statements: &GroupStatementsInForce) -> Option<Self> {
+        let roles = &statements.roles.as_ref()?.parsed;
+        let agent = |id| format_typed_id(IdKind::Agent, id);
+        let rule = statements.effective_join_rule();
+        Some(Self {
+            owner: agent(roles.owner.agent_id),
+            admins: roles
+                .admins
+                .iter()
+                .map(|admin| agent(admin.agent.agent_id))
+                .collect(),
+            join_mode: rule.map(|rule| match rule.setting {
+                JoinSetting::InviteOnly => "invite_only",
+                JoinSetting::RequestToJoin => "request_to_join",
+                JoinSetting::Open | JoinSetting::StreamOpen => "open",
+                JoinSetting::StreamApprovalRequired => "approval_required",
+                JoinSetting::StreamPaidSubscription => "paid_subscription",
+            }),
+            invite_links: rule.map_or(0, |rule| rule.links.len()),
+        })
+    }
+
+    fn words(&self) -> String {
+        let admins = match &self.admins[..] {
+            [] => "none".to_owned(),
+            admins => format!("`{}`", admins.join("`, `")),
+        };
+        let mut line = format!("Group owner: `{}`. Admins: {admins}.", self.owner);
+        if let Some(join_mode) = self.join_mode {
+            line.push_str(&format!(" Join policy: `{join_mode}`."));
+        }
+        match self.invite_links {
+            0 => {}
+            1 => line.push_str(" One invite link lets its holder join directly."),
+            links => line.push_str(&format!(
+                " {links} invite links let their holders join directly."
+            )),
+        }
+        line
+    }
+}
+
 /// `hgy group members <grp_id>`.
 pub(crate) async fn cmd_group_members(
     opts: &mut GlobalOpts,
@@ -179,6 +235,9 @@ pub(crate) async fn cmd_group_members(
         confirmed.as_ref(),
     );
 
+    let statements = session.statements_in_force(&group_id).await?;
+    let settings = SignedSettings::of(&statements);
+    let group_check = session.group_check_json(&group_id).await?;
     if ctx.opts.json_output {
         let mut out = json!({
             "group_id": group_id,
@@ -186,14 +245,31 @@ pub(crate) async fn cmd_group_members(
             "newer_commits_wait": newer_commits_wait,
             "agents": members.iter().map(Member::json).collect::<Vec<_>>(),
         });
+        // A DM has no signed settings, and its own rule says who may be in it.
+        if let Some(settings) = &settings {
+            out["group_owner_agent_id"] = json!(settings.owner);
+            out["admin_agent_ids"] = json!(settings.admins);
+            out["join_mode"] = json!(settings.join_mode);
+            out["invite_links"] = json!(settings.invite_links);
+            out["group_check"] = group_check;
+        }
         if let Some(stopped) = &stopped {
             out["stopped"] = json!(stopped);
         }
         return print_json(&out);
     }
     println!("{group_id}, epoch {epoch}: {}", agents(members.len()));
-    let roles = session.statements_in_force(&group_id).await?.roles;
-    if let Some(rule) = roles.and_then(|roles| roles.parsed.community_rule) {
+    if let Some(settings) = &settings {
+        println!("{}", settings.words());
+        if group_check["status"] == "not_checked" {
+            let stream_agent = session.stream_agent_of(&group_id);
+            println!("{}", not_checked_line(&group_id, stream_agent.as_deref()));
+        }
+    }
+    if let Some(rule) = statements
+        .roles
+        .and_then(|roles| roles.parsed.community_rule)
+    {
         println!("{}", community_rule_joining_line(&mut ctx, &rule).await);
     }
     if let Some(stopped) = &stopped {

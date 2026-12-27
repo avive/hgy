@@ -396,17 +396,22 @@ pub(crate) struct JoinedByItself<'a> {
     pub(crate) by_hand: bool,
 }
 
+/// The sentence for a group that is not checked on this device.
+pub(crate) fn not_checked_line(channel_id: &str, stream_agent: Option<&str>) -> String {
+    match stream_agent {
+        Some(agent) => format!(
+            "This device joined the followers-only stream of `{agent}` by itself. It has not yet seen `{agent}` there."
+        ),
+        None => format!(
+            "This device joined `{channel_id}` by itself. It has not yet seen the group owner or an admin there."
+        ),
+    }
+}
+
 impl JoinedByItself<'_> {
     pub(crate) fn print(&self) {
         let id = self.channel_id;
-        let mut line = match self.stream_agent {
-            Some(agent) => format!(
-                "This device joined the followers-only stream of `{agent}` by itself. It has not yet seen `{agent}` there."
-            ),
-            None => format!(
-                "This device joined `{id}` by itself. It has not yet seen the group owner or an admin there."
-            ),
-        };
+        let mut line = not_checked_line(id, self.stream_agent);
         match self.new_here {
             // It has accounted for each of them.
             Some(_) if !self.by_hand => {}
