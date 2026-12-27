@@ -182,7 +182,7 @@ pub(crate) enum InviteState {
 /// that it names. An invite that isn't good is an error, and nothing is accepted.
 ///
 /// A command with an open session lends its file of remembered keys first
-/// (`MlsSession::lend_remembered_keys`).
+/// (`MlsSession::lend_remembered_keys_async`).
 pub(crate) async fn check_open_invite(
     ctx: &mut Ctx<'_>,
     channel_id: &str,

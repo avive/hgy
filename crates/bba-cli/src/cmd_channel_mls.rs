@@ -1247,7 +1247,7 @@ pub(crate) async fn cmd_channel_sync_mls(
             .ensure_key_packages_uploaded(&mut ctx, upload_key_packages)
             .await?;
         let welcome_res = session.sync_welcomes_detailed(&mut ctx, None).await?;
-        session.group_store.ensure_not_poisoned()?;
+        session.ensure_not_poisoned_async().await?;
         let synced_welcomes = welcome_res.adopted;
         let stopped_early = welcome_res.stopped_early;
         let paused_welcome_channels = welcome_res.paused_channels;
@@ -1274,7 +1274,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         // agent asks for that group.
         let has_bundle = session.has_state_bundle().await?;
         for chn in known_channels {
-            session.group_store.ensure_not_poisoned()?;
+            session.ensure_not_poisoned_async().await?;
             let allow_external_commit =
                 !stopped_early && !paused_welcome_channels.contains_key(&chn);
             let pending_commit = if has_bundle {
@@ -1391,7 +1391,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         let mut rejoined_groups: Vec<String> = Vec::new();
         let mut skipped_prior_groups: Vec<SyncChannelFailure> = Vec::new();
         for chn in prior_to_rejoin {
-            session.group_store.ensure_not_poisoned()?;
+            session.ensure_not_poisoned_async().await?;
             if session.channel_group_ids.contains_key(&chn) {
                 session.state.pending_rejoin_groups.remove(&chn);
                 if let Err(err) = session.save_async(ctx.passphrase).await {

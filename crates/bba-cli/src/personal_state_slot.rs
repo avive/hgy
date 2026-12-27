@@ -136,7 +136,7 @@ pub(crate) fn tell_once_not_signed(slot: &'static str) {
 /// the writer's keys can't be read now.
 ///
 /// It can open this device's file of remembered keys. So a caller with an open MLS session first calls
-/// [`crate::mls_sync::MlsSession::ensure_remembered_keys_file`].
+/// [`crate::mls_sync::MlsSession::ensure_remembered_keys_file_async`].
 pub(crate) async fn open_slot(
     ctx: &mut Ctx<'_>,
     signers: &mut Signers,

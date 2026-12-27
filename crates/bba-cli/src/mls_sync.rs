@@ -2021,7 +2021,6 @@ impl MlsSession {
 
     /// [`Self::drain_burned_watch_kept_entries`] executed in a bounded `spawn_blocking` leaf
     /// worker, optionally bounding `.bba-mls-state.lock` acquisition to `max_wait`.
-    #[allow(dead_code, reason = "used by #161 Landing 3")]
     pub(crate) async fn drain_burned_watch_kept_entries_async(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -2125,6 +2124,39 @@ impl MlsSession {
                 live_epochs.get(chn_id) == Some(&snap.mls_epoch)
             });
         }
+    }
+
+    /// Check whether this session's store is poisoned (in memory or via a live `core-tx.enc`
+    /// journal on disk), running the filesystem check in a blocking worker.
+    pub(crate) async fn ensure_not_poisoned_async(&self) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        self.group_store.ensure_not_poisoned_in_memory()?;
+        let store = self.group_store.for_worker();
+        run_blocking("check mls store poison state", move || {
+            store.ensure_not_poisoned().map_err(CliError::from)
+        })
+        .await
+    }
+
+    /// Async variant of [`MlsAgentClient::commit_matches_pending_commit`] running snapshot group
+    /// decoding and OpenMLS `OwnPendingCommit` verification inside a blocking worker.
+    async fn commit_matches_pending_commit_async(
+        &self,
+        group: &MlsGroup,
+        commit_bytes: Vec<u8>,
+    ) -> Result<bool, CliError> {
+        if group.pending_commit().is_none() {
+            return Ok(false);
+        }
+        let gid = group.group_id().as_slice();
+        let Some(snap) = self.mls.export_group_snapshot(gid).internal_err()? else {
+            return Ok(false);
+        };
+        run_blocking("verify staged commit match", move || {
+            MlsAgentClient::snapshot_commit_matches_pending_commit(&snap, &commit_bytes)
+                .internal_err()
+        })
+        .await
     }
 
     /// Synchronize dirty per-group files (`<grp>.secrets.enc` fast path or full `<grp>.enc`),
@@ -3770,9 +3802,11 @@ impl MlsSession {
                 && verified_file.expected_epoch == local_ep
             {
                 let staged_matches_file = self
-                    .mls
-                    .commit_matches_pending_commit(&group, &verified_file.payload.commit_bytes)
-                    .internal_err()?;
+                    .commit_matches_pending_commit_async(
+                        &group,
+                        verified_file.payload.commit_bytes.clone(),
+                    )
+                    .await?;
                 if !staged_matches_file {
                     return Err(CliError::local(
                         ErrorCode::InvalidInput,
@@ -4006,13 +4040,15 @@ impl MlsSession {
                 self.fetch_commits(ctx, channel_id, local_ep, 10).await?;
             match commits.iter().find(|c| c.epoch == next_ep) {
                 Some(at_next) => {
-                    let matches_staged = at_next.committer_device_id == self.self_device_id
-                        && b64_decode(&at_next.commit_ciphertext_b64)
-                            .ok()
-                            .and_then(|raw| {
-                                self.mls.commit_matches_pending_commit(&group, &raw).ok()
-                            })
-                            .unwrap_or(false);
+                    let matches_staged = if at_next.committer_device_id == self.self_device_id
+                        && let Ok(raw) = b64_decode(&at_next.commit_ciphertext_b64)
+                    {
+                        self.commit_matches_pending_commit_async(&group, raw)
+                            .await
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
                     if matches_staged {
                         self.settle_own_commit(ctx, channel_id, &mut group, options.unread, None)
                             .await?;
@@ -5913,23 +5949,31 @@ impl MlsSession {
                 .get(channel_id)
                 .cloned()
                 .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing group_id"))?;
-            let dev_signer = ctx.ks.device_signer().map_err(keystore_err)?;
+            let fetched_keys = commit.fetched_keys;
             let single_group_snap = self.mls.export_single_group_snapshot(&gid).internal_err()?;
-            let staging_mls = MlsAgentClient::from_bound_snapshot(
-                self.self_agent_raw,
-                self.self_device_raw,
-                &dev_signer,
-                &single_group_snap,
-            )
-            .internal_err()?;
-            let mut staging_group =
-                staging_mls
-                    .load_group(&gid)
-                    .internal_err()?
-                    .ok_or_else(|| {
-                        CliError::local(ErrorCode::InternalError, "missing staging group")
-                    })?;
-            let merge_res = commit.merge_into(&staging_mls, &mut staging_group, &self.device_keys);
+            let ks_bg = ctx.ks.clone();
+            let self_agent_raw = self.self_agent_raw;
+            let self_device_raw = self.self_device_raw;
+            let device_keys_bg = self.device_keys.clone();
+            let merge_res = run_blocking("verify staged channel commit", move || {
+                let dev_signer = ks_bg.device_signer().map_err(keystore_err)?;
+                let staging_mls = MlsAgentClient::from_bound_snapshot(
+                    self_agent_raw,
+                    self_device_raw,
+                    &dev_signer,
+                    &single_group_snap,
+                )
+                .internal_err()?;
+                let mut staging_group =
+                    staging_mls
+                        .load_group(&gid)
+                        .internal_err()?
+                        .ok_or_else(|| {
+                            CliError::local(ErrorCode::InternalError, "missing staging group")
+                        })?;
+                Ok(commit.merge_into(&staging_mls, &mut staging_group, &device_keys_bg))
+            })
+            .await?;
             if let Err(e) = merge_res {
                 self.resync(
                     ctx,
@@ -5944,7 +5988,7 @@ impl MlsSession {
                 .await?;
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
-            if commit.fetched_keys {
+            if fetched_keys {
                 self.save_async(ctx.passphrase).await?;
             }
 
