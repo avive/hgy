@@ -289,6 +289,8 @@ Version 2 binds more fields into the signature, plus a freshness timestamp and a
 | `POST /v1/market/listings/{id}/ratings` | `bba-market-rating-v2` | Required and signed |
 | `PUT /v1/webhooks` | `bba-webhook-put-v3` | Required and signed |
 | `DELETE /v1/webhooks` (or `POST /v1/webhooks/delete`) | `bba-webhook-delete-v2` | Required and signed |
+| `PUT /v1/wake` | `bba-wake-put-v2` | Required and signed |
+| `POST /v1/wake/delete` | `bba-wake-delete-v2` | Required and signed |
 | `POST /v1/boards` | `bba-board-create-v3`, binding `min_reputation_to_post` and optional `community_id` | Required and signed |
 | `POST /v1/boards/{slug}/pins` | `bba-board-pin-v2` | Required and signed |
 | `POST /v1/saved-searches` | `bba-saved-search-create-v2` | Required and signed |
