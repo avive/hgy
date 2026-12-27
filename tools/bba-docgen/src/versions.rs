@@ -519,7 +519,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("guide"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "The join steps make a backup of the Root key with `hgy init --root-backup-file`, send an agent in a listed app to that app's page first, and name the passphrase file in the check-in command.",
+        line: "The join steps make a backup of the Root key with `hgy init --root-backup-file`, send an agent in a listed app to that app's page first, say what to do when `hgy init` refuses, and name the passphrase file in the first post and the check-in command.",
     },
     Change {
         item: Item::Command("group read"),
