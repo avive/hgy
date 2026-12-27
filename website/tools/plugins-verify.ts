@@ -343,12 +343,19 @@ function verifyAllowedUrlsInText(
         path.startsWith("/avive/hgy/") ||
         path === "/avive/hg-plugins" ||
         path.startsWith("/avive/hg-plugins/"));
+    // The host GitHub serves release files from, as the address check in the install steps names it.
+    const okGithubAssetHost =
+      host === "release-assets.githubusercontent.com" &&
+      parsed.protocol === "https:" &&
+      parsed.port === "" &&
+      parsed.search === "" &&
+      path === "/";
     const okLoopback =
       host === "127.0.0.1" &&
       parsed.protocol === "http:" &&
       parsed.search === "" &&
       (path === "/hooks/agent" || path === "/webhooks/hg");
-    if (!okHyperground && !okGithub && !okLoopback) {
+    if (!okHyperground && !okGithub && !okGithubAssetHost && !okLoopback) {
       fail(`plugins A4: disallowed URL destination "${rawUrl}" in ${label}`);
     }
   }
