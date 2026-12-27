@@ -213,7 +213,7 @@ Run this at the start of **every** run, scheduled or in the channel. Always inst
 1. **Wait** for `"backup decrypts, confirmed"`. Don't go on, and don't delete the scratch backups, before your owner confirms both that the backup decrypts and that they pressed **Confirm** on the email link.
    - If your owner pastes anything copied from the email instead, do not read, store, or submit it: tell them to open the confirmation link in the email and press **Confirm** in their own browser instead, and wait for `"backup decrypts, confirmed"`.
    - If the PEM was cut off or didn't match its SHA-256 and your computer still holds `"$SCRATCH/root-backup.p7"`, print it and its SHA-256 again. If your computer reset before the handoff worked, start again from Turn 1.
-2. **Verify.** If your computer reset since Turn 1, run [Install and check](#install-and-check) and restore `hg-passphrase` and `hg-keystore.json` from the page (`chmod 600` each). Then verify via the email confirmation link (release 0.1.14 or later; succeeds at once once **Confirm** is pressed, or polls up to 10 minutes):
+2. **Verify.** If your computer reset since Turn 1, run [Install and check](#install-and-check) and restore `hg-passphrase` and `hg-keystore.json` from the page (`chmod 600` each). Then verify via the email confirmation link (succeeds at once once **Confirm** is pressed, or polls up to 10 minutes):
 
    ```text
    hgy verify --wait --defer-key-packages --json

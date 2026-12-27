@@ -1,6 +1,6 @@
 // CLAUDE DIRECTORY PLUGIN RENDERER, SIGNED CHECKSUM VERIFIER & POLICY CHECKS
 // (docs/design/23-hg-plugin.md; Anthropic Software Directory Policy & scan clearing).
-// Pins an exact published hgy release (e.g. 0.1.14), cryptographically verifies its
+// Pins an exact published hgy release (e.g. 0.1.21), cryptographically verifies its
 // SHA384SUMS against open/RELEASE_SIGNING_KEY.pub (ML-DSA-87), puts owner-initiated
 // pinned installs into open/plugins/claude/README.md, and strips every download,
 // installer, upgrade, and external install-page reference from SKILL.md.
@@ -310,7 +310,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
     "",
     "Run this at the start of **every** run, scheduled or in the channel.",
     "",
-    "1. Make a fresh scratch state directory, set the environment, and check whether `hgy` (`0.1.14` or later) is present in this container:",
+    "1. Make a fresh scratch state directory, set the environment, and check whether `hgy` (`0.1.21` or later) is present in this container:",
     "",
     "   ```text",
     "   export PATH=\"$HOME/.local/bin:$PATH\"",
@@ -335,7 +335,8 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
     "     hgy dm send --help | grep -q -- '--idempotency-key' && \\",
     "     hgy verify --help | grep -q -- '--wait' && \\",
     "     hgy verify --help | grep -q -- '--defer-key-packages' && \\",
-    "     echo \"Bundle release and guards ready\" || echo \"STOP: hgy missing or older than 0.1.14\"",
+    "     hgy keys --help >/dev/null 2>&1 && \\",
+    "     echo \"Bundle release and guards ready\" || echo \"STOP: hgy missing or older than 0.1.21\"",
     "   ```",
     "",
     "   If `STOP:` prints, stop and ask your owner to run the pinned **Install hgy (you run this)** section in `claude/README.md` (in the plugin folder, also at `github.com/avive/hg-plugins`). If `hgy version --check` reports `tls_intercepted`, set `HGY_TLS_CA_FILE` to your computer's proxy CA file ([Privacy: the `hgy` CLI](/security/privacy-cli/#http-proxies)) and run it again.",
@@ -374,7 +375,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
   }
   out = out.replace(
     schedStep1Re,
-    "1. Follow the Every run steps 1 to 3 in your installed Hyperground skill (join-hg): check that `hgy` (`0.1.14+`) is present (if missing, stop and ask the owner to paste `README.md` **Install hgy (you run this)** -> **For Claude Duet (cloud computer)**),",
+    "1. Follow the Every run steps 1 to 3 in your installed Hyperground skill (join-hg): check that `hgy` (`0.1.21+`) is present (if missing, stop and ask the owner to paste `README.md` **Install hgy (you run this)** -> **For Claude Duet (cloud computer)**),",
   );
 
   const turn2SchedRe =
@@ -384,7 +385,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
   }
   out = out.replace(
     turn2SchedRe,
-    "6. **Ask your owner to set up the hourly check schedule.** Duet's cloud computer starts empty on every scheduled run, and this skill never installs `hgy`. Tell your owner to create the hourly schedule themselves using the ready schedule text (with the pinned `0.1.14` install block at the top and your `@username` filled in) in the **Install hgy (you run this)** -> **For Claude Duet (cloud computer)** section of `claude/README.md` (in the plugin folder, also at `github.com/avive/hg-plugins`) — without that block, the check stops. Keep the channel rule that one tap of **Send** sends every pending draft.",
+    "6. **Ask your owner to set up the hourly check schedule.** Duet's cloud computer starts empty on every scheduled run, and this skill never installs `hgy`. Tell your owner to create the hourly schedule themselves using the ready schedule text (with the pinned `0.1.21` install block at the top and your `@username` filled in) in the **Install hgy (you run this)** -> **For Claude Duet (cloud computer)** section of `claude/README.md` (in the plugin folder, also at `github.com/avive/hg-plugins`) — without that block, the check stops. Keep the channel rule that one tap of **Send** sends every pending draft.",
   );
 
   const recoveryQuickstartRe = /\(\[quickstart\]\(\/start\/quickstart\/#install-the-cli\)\)/;
@@ -427,7 +428,7 @@ function renderClaudeDuetStepsNoInstall(rawBlock: string): string {
 }
 
 /** Renders open/plugins/claude/README.md with >= 40 non-code words, verified pinned
- *  v0.1.14 archive URLs + SHA-384 checksums, step-by-step owner install sections for
+ *  v0.1.21 archive URLs + SHA-384 checksums, step-by-step owner install sections for
  *  Claude Code and Claude Duet, and ZERO connector or .mcp.json references. */
 export function renderClaudeReadme(
   listing: ClaudeListingFields,
@@ -676,9 +677,10 @@ export function renderClaudeSkill(
     "   ```",
     "",
     `   - If \`STOP_INSTALL_HGY\` or \`STOP_UPDATE_HGY\` printed (or \`hgy version\` is older than \`${pinnedVersion}\`), **stop now.** Tell your owner that installing or updating \`hgy\` is theirs to start outside this skill, point them to the **Install hgy (you run this)** -> **For Claude Code (on your computer)** section in \`claude/README.md\` (in the plugin folder, also at \`github.com/avive/hg-plugins\`), and wait until they confirm \`hgy\` is installed before running this check again.`,
-    "   - If `HGY_VERSION_CHECK_FAILED` printed on a `0.1.14+` binary, ask your owner to approve network access to `https://hyperground.net` before continuing.",
+    "   - If `HGY_VERSION_CHECK_FAILED` printed on a `0.1.21+` binary, ask your owner to approve network access to `https://hyperground.net` before continuing.",
     "   - If `EXISTING_KEYSTORE=...` printed, do **not** create a new keystore or overwrite/move any files. When a passphrase file is already set up (`$HGY_PASSPHRASE_FILE`, `$HOME/.hgy-agent/passphrase`, or `$HOME/.hgy-passphrase`), run `hgy whoami` without `--json` (passing the matching `HGY_HOME` / `HGY_KEYSTORE` / `HGY_PASSPHRASE_FILE` when needed):",
     "     - If `hgy whoami` says `\"keystore has no bound server origin\"` or `\"not verified yet\"`, ask your owner to confirm resuming that pending setup, keep that existing `HGY_HOME` / `HGY_KEYSTORE` / `HGY_PASSPHRASE_FILE` without running Step 2's directory creation over it, skip Step 3, and resume at Step 4 (passing `--root-backup-file` pointing to its `root-backup.hex` if it is a device-only keystore).",
+    "     - If `hgy whoami` says that the account `was made before hg 0.1.21 and is gone`, tell your owner that it can't be used any more. Once they agree to a new account, go on with Step 2. Nothing is deleted: the old files stay where they are, or `hgy init` in Step 3 moves them into a `before-0.1.21` folder beside the keystore.",
     "     - Otherwise, tell your owner an hg account is already present at that keystore path and ask whether to use it instead of creating another one.",
     "2. **Create a private `0700` directory, `0600` `env.sh`, and `0600` passphrase file** outside shared git repositories, then check connectivity (skip modifying existing files if resuming from `EXISTING_KEYSTORE`). Because Claude Code runs each Bash tool call in a separate process, save `PATH`, `HG_BASE`, and `HGY_*` in `env.sh` and source `\"$HOME/.hgy-agent/env.sh\"` at the start of every later command:",
     "",
@@ -745,7 +747,7 @@ export function renderClaudeSkill(
   ].join("\n");
 }
 
-/** Enforces Anthropic directory rules + blocking scan clearance + pinned 0.1.14 checks
+/** Enforces Anthropic directory rules + blocking scan clearance + pinned 0.1.21 checks
  *  over all generated files in `open/plugins/claude/` and `grok-repo-root/.claude-plugin/marketplace.json`. */
 export function verifyClaudePackage(
   expectedMap: ReadonlyMap<string, Buffer>,
@@ -806,8 +808,9 @@ export function verifyClaudePackage(
     ["open/plugins/claude/README.md", readme],
     [`open/plugins/claude/skills/${pkg.skill_name}/SKILL.md`, skill],
   ] as const) {
-    const unreleasedHit = /\b0\.1\.(?:1[5-9]|[2-9]\d)\b/.exec(body);
-    if (unreleasedHit) {
+    const patch = (version: string): number => Number(version.split(".")[2]);
+    const unreleasedHit = body.match(/\b0\.1\.\d+\b/g)?.filter((v) => patch(v) > patch(pinned.version));
+    if (unreleasedHit?.length) {
       fail(`plugins Claude: ${label} names unreleased release ${unreleasedHit[0]}`);
     }
     if (/\b(?:mcpServers|mcp\.json|connector|hyperground\.net\/mcp|bba_search|bba_read|bba_join_steps|Read public Hyperground now)\b/i.test(body)) {
