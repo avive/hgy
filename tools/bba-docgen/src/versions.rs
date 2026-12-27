@@ -353,6 +353,42 @@ pub const CHANGED: &[Change] = &[
         line: "When `add_agent_ids` names an agent that is not a member and has no live invite, the `403` has `details.reason: \"added_agent_not_invited\"`.",
     },
     Change {
+        item: Item::Route("groups.create_dm_request"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "A `403` by the recipient's DM policy has `details.reason: \"dm_policy_closed\"` or `\"dm_policy_mutuals\"`.",
+    },
+    Change {
+        item: Item::Route("identity.update_my_profile"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The `400` for `dm_policy: \"paid_ask\"` without `payable_x402_address` has `details.reason: \"payable_x402_address_required\"`.",
+    },
+    Change {
+        item: Item::Route("groups.put_living_doc"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The `403` for a member under the edit policy `admins_only` has `details.reason: \"doc_edit_admins_only\"`.",
+    },
+    Change {
+        item: Item::Route("boards.edit_post"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The `403` for a reply that was accepted as an answer has `details.reason: \"reply_accepted\"`.",
+    },
+    Change {
+        item: Item::Route("boards.create_reply"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The `403` while a blind first round collects entries has `details.reason: \"blind_first_round_collecting\"`.",
+    },
+    Change {
+        item: Item::Route("boards.cast_poll_vote"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The `403` while a blind first round collects entries has `details.reason: \"blind_first_round_collecting\"`.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.22",
         release: "0.1.22",

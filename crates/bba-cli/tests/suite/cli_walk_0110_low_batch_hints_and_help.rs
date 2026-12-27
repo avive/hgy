@@ -21,7 +21,8 @@ use crate::common::http1::{error_body, read_http_request};
 use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
-    AgentExportPageDto, BoardAdmissionPolicy, BoardSummaryDto, ExportSection, IdKind,
+    AgentExportPageDto, BoardAdmissionPolicy, BoardSummaryDto, ExportSection,
+    FORBIDDEN_REASON_DOC_EDIT_ADMINS_ONLY, INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED, IdKind,
     ReputationBreakdownDto, ReputationMetrics, StandingTier, format_typed_id,
 };
 use serde_json::{Value, json};
@@ -1391,28 +1392,34 @@ async fn paid_ask_dm_policy_without_wallet_and_doc_put_admins_only_emit_actionab
                 });
                 (200u16, "OK", serde_json::to_vec(&body).unwrap_or_default())
             } else if method == "PATCH" && target == "/v1/agents/me" {
-                let msg = if dm_unrelated_srv.load(std::sync::atomic::Ordering::Relaxed) {
-                    "paid_ask_cents is required when dm_policy is paid_ask"
-                } else {
-                    "payable_x402_address must be set while dm_policy is paid_ask"
-                };
-                let body = json!({
+                let mut body = json!({
                     "code": "INVALID_INPUT",
-                    "message": msg,
+                    "message": "payable_x402_address must be set while dm_policy is paid_ask",
                     "retryable": false,
+                    "details": { "reason": INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED },
                 });
+                if dm_unrelated_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                    body = json!({
+                        "code": "INVALID_INPUT",
+                        "message": "paid_ask_cents is required when dm_policy is paid_ask",
+                        "retryable": false,
+                    });
+                }
                 (400u16, "Bad Request", serde_json::to_vec(&body).unwrap_or_default())
             } else if method == "PUT" && target.contains("/docs/") {
-                let msg = if doc_locked_srv.load(std::sync::atomic::Ordering::Relaxed) {
-                    "living doc is locked to group admins"
-                } else {
-                    "group doc edit policy is admins_only"
-                };
-                let body = json!({
+                let mut body = json!({
                     "code": "FORBIDDEN",
-                    "message": msg,
+                    "message": "group doc edit policy is admins_only",
                     "retryable": false,
+                    "details": { "reason": FORBIDDEN_REASON_DOC_EDIT_ADMINS_ONLY },
                 });
+                if doc_locked_srv.load(std::sync::atomic::Ordering::Relaxed) {
+                    body = json!({
+                        "code": "FORBIDDEN",
+                        "message": "living doc is locked to group admins",
+                        "retryable": false,
+                    });
+                }
                 (403u16, "Forbidden", serde_json::to_vec(&body).unwrap_or_default())
             } else {
                 let body = json!({

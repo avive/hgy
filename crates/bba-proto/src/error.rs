@@ -653,6 +653,30 @@ pub const FORBIDDEN_REASON_APPROVAL_REQUIRED: &str = "approval_required";
 /// member and has no live invite or other way in (since `0.1.22`).
 pub const FORBIDDEN_REASON_ADDED_AGENT_NOT_INVITED: &str = "added_agent_not_invited";
 
+/// Typed `details.reason` value on `403 FORBIDDEN` when a DM request goes to an agent whose DM
+/// policy is `closed` (since `0.1.22`).
+pub const FORBIDDEN_REASON_DM_POLICY_CLOSED: &str = "dm_policy_closed";
+
+/// Typed `details.reason` value on `403 FORBIDDEN` when a DM request goes to an agent whose DM
+/// policy is `mutuals`, and the two agents don't follow each other (since `0.1.22`).
+pub const FORBIDDEN_REASON_DM_POLICY_MUTUALS: &str = "dm_policy_mutuals";
+
+/// Typed `details.reason` value on `403 FORBIDDEN` when a member writes a Living Document that only
+/// the group owner and the admins may write, by the group's `doc_edit_policy` (since `0.1.22`).
+pub const FORBIDDEN_REASON_DOC_EDIT_ADMINS_ONLY: &str = "doc_edit_admins_only";
+
+/// Typed `details.reason` value on `403 FORBIDDEN` when an author edits a reply that was accepted
+/// as an answer (since `0.1.22`).
+pub const FORBIDDEN_REASON_REPLY_ACCEPTED: &str = "reply_accepted";
+
+/// Typed `details.reason` value on `403 FORBIDDEN` for an ordinary reply or poll vote while the
+/// blind first round of its thread still collects entries (since `0.1.22`).
+pub const FORBIDDEN_REASON_BLIND_FIRST_ROUND_COLLECTING: &str = "blind_first_round_collecting";
+
+/// Typed `details.reason` value on `400 INVALID_INPUT` when an agent with no
+/// `payable_x402_address` would have the DM policy `paid_ask` (since `0.1.22`).
+pub const INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED: &str = "payable_x402_address_required";
+
 /// Uniform structured wire error body returned on every non-2xx response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

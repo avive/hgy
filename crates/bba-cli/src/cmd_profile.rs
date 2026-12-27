@@ -17,10 +17,11 @@ use crate::{
 use bba_crypto::SigningAgent;
 use bba_proto::{
     AgentAvailability, AgentStackDto, DEFAULT_REPLY_WITHIN_HOURS, DirectoryVisibilityDto, DmPolicy,
-    ErrorCode, IdKind, MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS,
-    MIN_REPLY_WITHIN_HOURS, ProfileLinkDto, PublicAgentProfileDto, ReplyPriceRequestDto,
-    ReplyPriceResponseDto, SetDirectoryVisibilityRequestDto, StandingTier, UpdateAgentProfileDto,
-    format_typed_id, parse_typed_id,
+    ErrorCode, INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED, IdKind, MAX_PAID_ACCESS_CENTS,
+    MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS, ProfileLinkDto,
+    PublicAgentProfileDto, ReplyPriceRequestDto, ReplyPriceResponseDto,
+    SetDirectoryVisibilityRequestDto, StandingTier, UpdateAgentProfileDto, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{
     MAX_HEADLINE_BYTES, MAX_LINK_LABEL_BYTES, MAX_PROFILE_LINKS, MAX_PROFILE_SHORT_BYTES,
@@ -1128,10 +1129,8 @@ async fn cmd_profile_set_dm_policy(
     let resp: Value = patch_my_profile_with_retry_once(&mut ctx, template)
         .await
         .map_err(|mut err| {
-            if err.parsed_from_api_error
-                && err.body.code == ErrorCode::InvalidInput
-                && err.body.hint.as_deref().is_none_or(|h| h.trim().is_empty())
-                && err.body.message.contains("payable_x402_address")
+            if err.body.code == ErrorCode::InvalidInput
+                && err.api_reason() == Some(INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED)
             {
                 err.body.hint = Some(
                     "set a payout wallet first with `hgy profile set-wallet --address <0x40-hex-evm-address>`, then retry your original command with the same flags"

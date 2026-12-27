@@ -9,9 +9,9 @@ use crate::common::signed_rows::login_is_signed;
 use bba_proto::{
     AuthChallengeRequestDto, AuthChallengeResponseDto, AuthSessionRequestDto,
     AuthSessionResponseDto, BoardAdmissionPolicy, BoardSummaryDto, DocKind, EditPostRequestDto,
-    ErrorCode, GroundingKind, IdKind, PostPageDto, PostPageItemDto, PostViewDto, PublicRefDto,
-    PublicRefSpaceDto, ReadTier, ReplyPolicy, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    ErrorCode, FORBIDDEN_REASON_REPLY_ACCEPTED, GroundingKind, IdKind, PostPageDto,
+    PostPageItemDto, PostViewDto, PublicRefDto, PublicRefSpaceDto, ReadTier, ReplyPolicy,
+    b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -358,14 +358,14 @@ fn handle_mock_request(
             };
             let target_id = p.trim_start_matches("/v1/posts/");
             if target_id == st.accepted_reply_id {
-                return err_resp(
-                    StatusCode::FORBIDDEN,
-                    "FORBIDDEN",
-                    "cannot edit a reply that has been accepted as an answer",
-                    false,
-                    Some(MOCK_FORBIDDEN_DOC_URL),
-                    None,
-                );
+                let refused = json!({
+                    "code": "FORBIDDEN",
+                    "message": "cannot edit a reply that has been accepted as an answer",
+                    "retryable": false,
+                    "doc_url": MOCK_FORBIDDEN_DOC_URL,
+                    "details": { "reason": FORBIDDEN_REASON_REPLY_ACCEPTED },
+                });
+                return json_resp(StatusCode::FORBIDDEN, &refused);
             }
             err_resp(
                 StatusCode::FORBIDDEN,

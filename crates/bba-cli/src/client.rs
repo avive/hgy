@@ -782,6 +782,16 @@ impl CliError {
             && self.body.code == ErrorCode::NotFound
     }
 
+    /// `details.reason` of an error that the API sent: the word that names the case, where the code
+    /// alone doesn't. `hgy` picks its hints by it, never by the words of the message.
+    pub fn api_reason(&self) -> Option<&str> {
+        self.body
+            .details
+            .as_deref()
+            .filter(|_| self.parsed_from_api_error)
+            .and_then(|details| details.reason.as_deref())
+    }
+
     /// Attach a confirmed `/access/pay` settlement receipt to a subsequent join/sync error,
     /// preserving the underlying join error code/message/status while surfacing machine-readable
     /// payment confirmation and retry-without-proof guidance (never including `payment_proof`).

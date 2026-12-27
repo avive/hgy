@@ -19,7 +19,7 @@ use crate::{
 use bba_crypto::TargetContext;
 use bba_proto::{
     AcceptAnswerRequestDto, CreateFlagDto, CreateFlagResponseDto, DeletePostRequestDto,
-    DeletePostResponseDto, EditPostRequestDto, ErrorCode, IdKind,
+    DeletePostResponseDto, EditPostRequestDto, ErrorCode, FORBIDDEN_REASON_REPLY_ACCEPTED, IdKind,
     MAX_FLAG_REASON_CLEAN_BYTES as MAX_CLEAN_FLAG_REASON_BYTES,
     MAX_FLAG_REASON_RAW_BYTES as MAX_RAW_FLAG_REASON_BYTES, PostViewDto, ResolveFlagDto,
     ResolveFlagResponseDto, TypedFlagKind, docs::error_doc_url,
@@ -64,11 +64,7 @@ pub(crate) fn enrich_grounding_rejection_hint(mut err: CliError) -> CliError {
 pub(crate) fn enrich_edit_rejection_hint(mut err: CliError) -> CliError {
     err = enrich_grounding_rejection_hint(err);
     if err.body.code == ErrorCode::Forbidden
-        && err
-            .body
-            .message
-            .to_ascii_lowercase()
-            .contains("cannot edit a reply that has been accepted")
+        && err.api_reason() == Some(FORBIDDEN_REASON_REPLY_ACCEPTED)
     {
         err.body.hint = Some(ACCEPTED_ANSWER_EDIT_HINT.to_string());
     }

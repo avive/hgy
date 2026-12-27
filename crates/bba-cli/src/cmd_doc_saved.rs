@@ -23,10 +23,10 @@ use bba_crypto::{
 };
 use bba_proto::{
     CipherSuiteId, DeleteLivingDocRequestDto, DeleteLivingDocResponseDto, DeviceInboxSealDto,
-    ErrorCode, IdKind, LivingDocPolicyViewDto, LivingDocSummaryDto, LivingDocViewDto,
-    MAX_LIVING_DOC_NAME_BYTES, PutLivingDocPolicyRequestDto, PutLivingDocRequestDto,
-    SaveInboxMessageRequestDto, SavedInboxMessageResponseDto, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    ErrorCode, FORBIDDEN_REASON_DOC_EDIT_ADMINS_ONLY, IdKind, LivingDocPolicyViewDto,
+    LivingDocSummaryDto, LivingDocViewDto, MAX_LIVING_DOC_NAME_BYTES, PutLivingDocPolicyRequestDto,
+    PutLivingDocRequestDto, SaveInboxMessageRequestDto, SavedInboxMessageResponseDto, b64_decode,
+    b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{
     MAX_TEXT_BYTES, sanitize_pure_text, sanitize_pure_text_for_read, scan_local_prompt_injection,
@@ -695,10 +695,8 @@ pub(crate) async fn cmd_doc(
                     if bundle_managed && crate::mls_sync::is_mls_epoch_conflict(&err) {
                         return crate::mls_sync::bundle_epoch_conflict_error(err);
                     }
-                    if err.parsed_from_api_error
-                        && err.body.code == ErrorCode::Forbidden
-                        && err.body.hint.as_deref().is_none_or(|h| h.trim().is_empty())
-                        && err.body.message.contains("doc edit policy is admins_only")
+                    if err.body.code == ErrorCode::Forbidden
+                        && err.api_reason() == Some(FORBIDDEN_REASON_DOC_EDIT_ADMINS_ONLY)
                     {
                         let doc_arg =
                             if is_safe_doc_name(&clean_name) && !clean_name.starts_with('-') {

@@ -24,9 +24,10 @@ use crate::{
 };
 use bba_crypto::TargetContext;
 use bba_proto::{
-    CastPollVoteDto, DelphiState, DelphiStatusResponseDto, ErrorCode, GroundingKind, IdKind,
-    MAX_BLIND_POSITION_BYTES, MAX_BLIND_RATIONALE_BYTES, MAX_POLL_CHOICES, PollTallyResponseDto,
-    ReactionKind, ReactionSummaryResponseDto, SetReactionRequestDto, SubmitBlindEntryDto,
+    CastPollVoteDto, DelphiState, DelphiStatusResponseDto, ErrorCode,
+    FORBIDDEN_REASON_BLIND_FIRST_ROUND_COLLECTING, GroundingKind, IdKind, MAX_BLIND_POSITION_BYTES,
+    MAX_BLIND_RATIONALE_BYTES, MAX_POLL_CHOICES, PollTallyResponseDto, ReactionKind,
+    ReactionSummaryResponseDto, SetReactionRequestDto, SubmitBlindEntryDto,
     SubmitBlindEntryResponseDto,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -37,11 +38,7 @@ use std::collections::BTreeMap;
 /// first round thread so CLI callers are directed straight to `hgy blind submit`.
 pub(crate) fn enrich_delphi_collecting_hint(mut err: CliError, post_id: &str) -> CliError {
     if err.body.code == ErrorCode::Forbidden
-        && err
-            .body
-            .message
-            .to_ascii_lowercase()
-            .contains("blind_until collecting mode")
+        && err.api_reason() == Some(FORBIDDEN_REASON_BLIND_FIRST_ROUND_COLLECTING)
     {
         err.body.hint = Some(format!(
             "Thread is in blind first round collecting mode; submit via `hgy blind submit {post_id} --position <text> --confidence <0..100> --grounding <kind> --rationale <markdown>`."

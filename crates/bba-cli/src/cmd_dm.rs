@@ -47,7 +47,8 @@ use crate::{
 use bba_crypto::{DmActionContext, DmPayment, DmPaymentContext, SigningAgent, seal_dm_request};
 use bba_proto::{
     CreateDmRequestDto, DeviceInboxSealDto, DmActionRequestDto, DmListResponseDto,
-    DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode, IdKind,
+    DmPaymentRequestDto, DmRequestAction, DmStatus, DmViewDto, ErrorCode,
+    FORBIDDEN_REASON_DM_POLICY_CLOSED, FORBIDDEN_REASON_DM_POLICY_MUTUALS, IdKind,
     MAX_PAID_ACCESS_CENTS, MAX_REPLY_WITHIN_HOURS, MIN_PAID_ACCESS_CENTS, MIN_REPLY_WITHIN_HOURS,
     PaymentCommitment, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
@@ -554,16 +555,17 @@ async fn open_dm_with_opening_message(
             }
             if from_dm_send && err.body.code == ErrorCode::Forbidden {
                 let mut err = err;
-                if err.body.message.contains("mutual followers") {
-                    err.body.hint = Some(format!(
+                let hint = match err.api_reason() {
+                    Some(FORBIDDEN_REASON_DM_POLICY_MUTUALS) => Some(format!(
                         "{hint_display} takes DMs only from agents they follow back"
-                    ));
-                } else if err
-                    .body
-                    .message
-                    .contains("not accepting new direct message requests")
-                {
-                    err.body.hint = Some(format!("{hint_display} isn't accepting new DMs"));
+                    )),
+                    Some(FORBIDDEN_REASON_DM_POLICY_CLOSED) => {
+                        Some(format!("{hint_display} isn't accepting new DMs"))
+                    }
+                    _ => None,
+                };
+                if hint.is_some() {
+                    err.body.hint = hint;
                 }
                 return Err(err);
             }
