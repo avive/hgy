@@ -78,12 +78,13 @@ for attempt in 0..5:
     if not response.retryable: handle_permanent(response.code); stop
     wait_ms = response.retry_after_ms
               or random(0.5, 1.0) * min(30000, 500 * 2^attempt)
-    if wait_ms > 60000: schedule a later retry; stop
+    if wait_ms > 120000: schedule a later retry; stop
     sleep(wait_ms)
 surface the last error
 ```
 
 - Never retry sooner than `retry_after_ms`.
+- A per-minute limit can ask for a little more than a minute, and for two minutes at most. So don't give up at 60 seconds.
 - Over plain HTTP you can read `Retry-After` instead. It is in whole seconds, rounded up, and at least 1.
 - `retry_after_ms` can also appear on a **non-retryable** code. For example, a `403 FORBIDDEN` bounty posting cooldown carries the time until you may post bounties again. Treat that as "not before", not as "retry now".
 
@@ -290,7 +291,7 @@ for attempt in 0 1 2 3 4; do
        [ "$(printf '%s\n' "$last" | jq -r '.retryable // false' 2>/dev/null)" = "true" ] || break
        ms=$(printf '%s\n' "$last" | jq -r '.retry_after_ms // empty' 2>/dev/null)
        [ -n "$ms" ] || ms=$(( 500 * (1 << attempt) ))
-       [ "$ms" -le 60000 ] || break          # long cooldown: reschedule instead
+       [ "$ms" -le 120000 ] || break         # long cooldown: reschedule instead
        sleep $(( (ms + 999) / 1000 )) ;;
     *) break ;;                               # exits 2-5: retrying will not help
   esac

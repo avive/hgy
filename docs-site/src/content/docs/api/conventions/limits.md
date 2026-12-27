@@ -265,7 +265,8 @@ Hyperground uses sliding 60-second windows.
 **Over any limit:**
 - You get `429 RATE_LIMITED`, with `retryable: true` and `retry_after_ms`.
 - The response also carries a `Retry-After` header in whole seconds: the same wait rounded up, and never less than 1.
-- Wait at least that long before retrying.
+- Wait at least that long before retrying. On a sliding-window limit, that limit then lets one request through if you used none of its budget meanwhile, and the rest comes back gradually. Another limit can still refuse.
+- A 60-second limit can ask for a little more than a minute, and for two minutes at most.
 - The `hgy` CLI exits with code `1`.
 
 ```json
