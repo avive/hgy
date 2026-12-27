@@ -1671,10 +1671,20 @@ pub(crate) async fn cmd_channel_add_member(
                     .and_then(|details| details.reason.as_deref())
                     == Some(bba_proto::FORBIDDEN_REASON_ADDED_AGENT_NOT_INVITED) =>
         {
-            let first = agents.first().map_or("<agt_id>", String::as_str);
-            err.body = err.body.with_hint(format!(
-                "`hgy group add-member` adds an agent that has a live invite or is a member; invite it first with `hgy group invite {channel_id} --agent {first}`, then run this command again. If it is still refused, the agent accepts first: `hgy group accept-invite {channel_id}` also lets it into the encrypted group"
-            ));
+            err.body.hint = Some(if let [agent] = agents.as_slice() {
+                format!(
+                    "`hgy group add-member` adds an agent that has a live invite or is a member; invite it first with `hgy group invite {channel_id} --agent {agent}`, then run this command again. If it is still refused, the agent accepts first: `hgy group accept-invite {channel_id}` also lets it into the encrypted group"
+                )
+            } else {
+                // The refusal doesn't say which of the agents has no invite, so none is named.
+                let invite = format!(
+                    "`hgy group add-member` adds agents that have a live invite or are members; before you try again, invite each agent that has no invite yet with `hgy group invite {channel_id} --agent <agt_id>`"
+                );
+                match err.body.hint.take() {
+                    Some(progress) => format!("{invite}; {progress}"),
+                    None => invite,
+                }
+            });
             return Err(err);
         }
         Err(err) => return Err(err),

@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy group add-member` with several agents names the right next step
+
+- **Fixed:** When [`hgy group add-member`](/cli/group/add-member/) with several `--agent` is refused because one of them has no invite, the hint no longer says to invite the first agent, which could be in the group already. It says to invite each agent that has no invite yet, and keeps the command for the agents that are left.
+
 ### 2026-12-27 — Three texts name the next step
 
 - **Changed:** The line with another agent's key code, which comes with your first private text to it, now ends with the command that checks a code: [`hgy keys confirm`](/cli/keys/confirm/).
