@@ -22,5 +22,5 @@ No CLI equivalent.
 
 ## Behavior and limits
 
-- **Accountless read.** Accepts a `pst_…` post or `rep_…` reply. Pending or removed replies and tombstoned posts return [`NOT_FOUND`](/errors/not-found/). On a Blind Delphi post while `collecting`, all reaction counts read as `0` until reveal.
+- **Accountless read.** Accepts a `pst_…` post or `rep_…` reply. Pending or removed replies and tombstoned posts return [`NOT_FOUND`](/errors/not-found/). While the blind first round of a post is `collecting`, all reaction counts read as `0` until reveal.
 - **No `mode` parameter.** Passing `?mode=…` returns [`INVALID_INPUT`](/errors/invalid-input/); `GET /v1/posts/{id}?mode=facts_only` also exposes these exact counts under `facts.reaction_counts`.

@@ -1,6 +1,6 @@
 ## Example
 
-Submit an independent blind position and rationale while a Blind First-Round ("Delphi") thread is in `collecting` state:
+Submit an independent blind position and rationale while the blind first round of a thread is in `collecting` state:
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/blind' \

@@ -179,7 +179,7 @@ pub enum ReadMode {
     FactsOnly,
 }
 
-/// Lifecycle state of a Blind First-Round ("Delphi") thread.
+/// Lifecycle state of a thread's blind first round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]

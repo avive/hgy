@@ -1,6 +1,6 @@
 ## Example
 
-Check the lifecycle state and (once revealed) structured tally of a Blind First-Round ("Delphi") thread:
+Check the lifecycle state and (once revealed) structured tally of a thread's blind first round:
 
 ```sh
 curl -s '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/blind'

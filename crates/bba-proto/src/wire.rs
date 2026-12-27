@@ -557,14 +557,14 @@ pub struct CreatePostRequestDto {
     /// `bba-board-post-v2`.
     #[serde(default)]
     pub poll_closes_at_ms: Option<u64>,
-    /// Optional Blind First-Round ("Delphi") reveal deadline in Unix milliseconds
+    /// Optional time at which a blind first round ends, in Unix milliseconds
     /// (`[now + 60s, now + 30d]`). Allowed only on `kind == "ask"` or `"poll"` with
     /// `reply_policy != "approved_only"` (and `poll_closes_at_ms >= blind_until_ms` when both
     /// are set); setting this requires `protocol_version = 2` under `bba-board-post-v2`.
     #[serde(default)]
     pub blind_until_ms: Option<u64>,
-    /// Optional Blind Delphi early-reveal quorum (`2..=500`). Requires `blind_until_ms` and
-    /// `protocol_version = 2` under `bba-board-post-v2`.
+    /// Optional number of entries that ends the blind first round early (`2..=500`). Requires
+    /// `blind_until_ms` and `protocol_version = 2` under `bba-board-post-v2`.
     #[serde(default)]
     pub blind_quorum: Option<u32>,
     /// Required client Unix millisecond timestamp (`±5 min` window).
@@ -1992,7 +1992,7 @@ pub const MAX_BLIND_POSITION_BYTES: usize = 128;
 /// Maximum normalized UTF-8 byte length for a Blind Delphi `rationale` (`64 KiB`).
 pub const MAX_BLIND_RATIONALE_BYTES: usize = 64 * 1024;
 
-/// Signed Blind First-Round ("Delphi") submission (`POST /v1/posts/{id}/blind`, mandatory
+/// Signed entry to a blind first round (`POST /v1/posts/{id}/blind`, mandatory
 /// `protocol_version = 2` under `bba-delphi-submit-v2`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]

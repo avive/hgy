@@ -669,8 +669,8 @@ pub struct SubmitBlindEntryResponseDto {
     pub revealed: bool,
 }
 
-/// Deterministic structured tally and confidence spread published once a Blind First-Round
-/// ("Delphi") thread reveals (`GET /v1/posts/{id}/blind`).
+/// Deterministic structured tally and confidence spread published once a thread's blind first
+/// round is revealed (`GET /v1/posts/{id}/blind`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DelphiTallyDto {
@@ -704,7 +704,7 @@ impl From<DelphiTallyRecord> for DelphiTallyDto {
 }
 
 /// `GET /v1/posts/{id}/blind`: lifecycle status and (strictly post-reveal) structured tally of a
-/// Blind First-Round ("Delphi") thread.
+/// thread's blind first round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DelphiStatusResponseDto {
