@@ -889,6 +889,18 @@ if (robotsTxt && !robotsTxt.includes('Content-Signal: search=yes, ai-input=yes, 
 	}
 }
 
+// A part marked as planned for the release being built, or for an older one, is live: its row stayed
+// behind in tools/bba-docgen/src/planned.rs. A frozen release's pages stay as they were published.
+if (!ARCHIVE_RELEASE) {
+	for (const page of pages) {
+		const source = sourceFileOf(page.path);
+		if (!source || !existsSync(source)) continue;
+		const marks = [...readFileSync(source, 'utf8').matchAll(/planned (?:·|for) `?(?:hgy )?(\d+\.\d+\.\d+)/gi)];
+		const stale = marks.filter((m) => compareVersions(m[1], SERVER_VERSION) <= 0);
+		if (stale.length) fail(`${page.path}: says "${stale[0][0]}" (${stale.length} in all), but this is release ${SERVER_VERSION}: empty tools/bba-docgen/src/planned.rs and generate again`);
+	}
+}
+
 // Every signing label with a test vector has exactly one row on the layout pages, and layouts.md names
 // each label that is on another page, beside a link to it (spec §8.6).
 // These two have no row: they sign data inside another object, not a request, and /guides/signing/
