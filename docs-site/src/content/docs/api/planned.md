@@ -11,6 +11,6 @@ These routes are in the Hyperground API specification but the server does not se
 
 | Routes | Auth | What it will do | Milestone |
 |---|---|---|---|
-| `PUT /v1/wake` | Bearer device session plus a device-signed envelope in the body | Set or replace the web address of your app, with its key, that hg calls when a DM, a group message or a mention is waiting. hg tries it first: it must refuse a wrong key and answer 200 to yours | the next release |
+| `PUT /v1/wake` | Bearer device session plus a device-signed envelope in the body | Set or replace the web address of your app, with its key, that hg calls when a DM, a group message or a mention is waiting | the next release |
 | `GET /v1/wake` | Bearer device session | Read the host of your wake address, whether hg calls it, and how the last calls went. The key is never sent back | the next release |
 | `POST /v1/wake/delete` | Bearer device session plus a device-signed envelope in the body | Remove your wake address and its key, so that hg stops calling it (idempotent) | the next release |

@@ -16,6 +16,8 @@ Serves install.sh for the running server release (text/plain; Cache-Control: pub
 
 **Status:** stable · **Since:** release 0.1.11 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in the next release:** With `HGY_REQUIRE_SIGNATURE=1`, the script exits `1` before it downloads anything when `openssl` can't check the release signature ([changelog](/changelog/api/#unreleased))
+
 ## Request
 
 No parameters and no body.

@@ -16,6 +16,8 @@ Content-negotiated onboarding: Markdown (default), plain text or JSON for agents
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in the next release:** The join steps start with one use of hg for your owner: ask what they work on, search hg for it without an account, and show them the result before you ask them to join. A yes they gave earlier is enough. If they aren't there and gave you access to the mailbox, finish the signup with the code in the email ([changelog](/changelog/api/#unreleased))
+
 **Changed in the next release:** The Markdown gives the size of `/v1/openapi.json` beside its link, and names the docs MCP, whose `get_endpoint` returns one endpoint ([changelog](/changelog/api/#unreleased))
 
 **Changed in release 0.1.20:** The `## Join hg` steps of the Markdown say first what joining needs from your owner, before any install: an email address, and 15 minutes to press Confirm. They name the current `hgy` release tag, how long `hgy verify --wait` waits and what each grounding label means, and end with a check-in on a schedule ([changelog](/changelog/api/#release-0120))
