@@ -487,6 +487,7 @@ async fn hgy_group_price_pay_quote_lifecycle_and_membership_warning_e2e()
                                 notice_until_ms: None,
                                 grandfathered: false,
                                 admin_must_add: false,
+                                pending_removal: false,
                             };
                             (
                                 "HTTP/1.1 200 OK",

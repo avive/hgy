@@ -13,8 +13,9 @@
 
 use crate::CmdArgRef::*;
 use crate::admin_must_add::{
-    WayIn, add_command, after_payment, explained, say_it_in_the_quote, waiting_pass,
-    with_a_waiting_pass,
+    NON_LEAVER_PENDING_REMOVAL, WayIn, add_command, after_payment, explained, is_former_member,
+    leaver_pending_removal_text, pending_removal_text, say_it_in_the_quote, sync_mls_command,
+    waiting_pass, with_a_waiting_pass,
 };
 use crate::cli_app::sign_request_with_device;
 use crate::client::{
@@ -435,6 +436,10 @@ fn admin_must_add(membership: &Value) -> bool {
     membership.get("admin_must_add").and_then(Value::as_bool) == Some(true)
 }
 
+fn pending_removal(membership: &Value) -> bool {
+    membership.get("pending_removal").and_then(Value::as_bool) == Some(true)
+}
+
 /// `membership` when it is that of a group that the agent has a pass for and isn't in.
 fn outside_with_a_pass(
     place_kind: AccessPlaceKind,
@@ -525,6 +530,9 @@ fn format_membership_plain(
     }
     if admin_must_add(val) {
         line.push_str(", admin_must_add=true");
+    }
+    if pending_removal(val) {
+        line.push_str(", pending_removal=true");
     }
     if let Some(until) = val.get("notice_until_ms").and_then(Value::as_u64) {
         line.push_str(&format!(
@@ -977,24 +985,51 @@ pub(crate) async fn cmd_access_pay(
         route_collection(place_kind),
         percent_encode(&resp.target_id)
     );
+    enum PostPayFollowUp {
+        /// A waiting pass (`expires_at_ms` absent), including `AfterAnAdd` and `AfterKeyRemoval`.
+        Waiting(WayIn),
+        /// A former member whose timed subscription already runs (`expires_at_ms` set) while its
+        /// old keys wait to be removed.
+        LeaverPendingRemoval,
+        /// A non-leaver pending removal (community ban or stream eviction): text prints the one
+        /// sentence and JSON adds no command or hint fields.
+        NonLeaverPendingRemoval,
+    }
     let way_in = |admin_must_add: bool| match (admin_must_add, link) {
         (true, _) => WayIn::AfterAnAdd,
         (false, Some(_)) => WayIn::ByLink,
         (false, None) => WayIn::ByItself,
     };
-    // The membership doesn't look at a link, so with one only the quote says who lets the agent in.
-    let enters_by = |membership: &Value| {
-        let waiting = outside_with_a_pass(place_kind, membership)?;
-        Some(way_in(
-            quote.admin_must_add || (link.is_none() && waiting.admin_must_add),
-        ))
+    // One decision for both text and `--json`: check pending removal before filtering on pass
+    // expiry so a leaver with running paid time still gets its follow-up, while non-leavers get no
+    // command. The membership doesn't look at a link, so with one only the quote says who lets the
+    // agent in.
+    let follow_up_from_membership = |membership: &Value| -> Option<PostPayFollowUp> {
+        if place_kind != AccessPlaceKind::Group {
+            return None;
+        }
+        let dto = GroupMembershipDto::deserialize(membership).ok()?;
+        if dto.pending_removal {
+            if !is_former_member(&dto) {
+                return Some(PostPayFollowUp::NonLeaverPendingRemoval);
+            }
+            return Some(if waiting_pass(&dto).is_some() {
+                PostPayFollowUp::Waiting(WayIn::AfterKeyRemoval)
+            } else {
+                PostPayFollowUp::LeaverPendingRemoval
+            });
+        }
+        waiting_pass(&dto)?;
+        Some(PostPayFollowUp::Waiting(way_in(
+            quote.admin_must_add || (link.is_none() && dto.admin_must_add),
+        )))
     };
     // Without an answer to that read, what the quote and the payment said still holds. Paid time that
     // runs already is that of an agent that is in.
     let is_outside = resp.expires_at_ms.is_none()
         && (quote.admin_must_add || quote.admission == AccessAdmissionKind::First);
-    let mut next_step =
-        (place_kind == AccessPlaceKind::Group && is_outside).then(|| way_in(quote.admin_must_add));
+    let mut follow_up = (place_kind == AccessPlaceKind::Group && is_outside)
+        .then(|| PostPayFollowUp::Waiting(way_in(quote.admin_must_add)));
     if !opts.json_output {
         match resp.expires_at_ms {
             Some(exp) => println!(
@@ -1014,7 +1049,7 @@ pub(crate) async fn cmd_access_pay(
         let _ = std::io::stdout().flush();
         match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => {
-                next_step = enters_by(&mem);
+                follow_up = follow_up_from_membership(&mem);
                 println!(
                     "{}",
                     format_membership_plain(place_kind, &mem, quote.target_slug.as_deref())
@@ -1028,11 +1063,23 @@ pub(crate) async fn cmd_access_pay(
                 );
             }
         }
-        if let Some(way_in) = next_step {
-            println!(
-                "{}",
-                after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await
-            );
+        match follow_up {
+            Some(PostPayFollowUp::Waiting(way_in)) => {
+                println!(
+                    "{}",
+                    after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await
+                );
+            }
+            Some(PostPayFollowUp::LeaverPendingRemoval) => {
+                println!(
+                    "{}",
+                    leaver_pending_removal_text(&mut ctx, &resp.target_id).await
+                );
+            }
+            Some(PostPayFollowUp::NonLeaverPendingRemoval) => {
+                println!("{NON_LEAVER_PENDING_REMOVAL}");
+            }
+            None => {}
         }
     } else {
         // Surface payment receipt confirmation on stderr before the follow-up `/membership`
@@ -1045,7 +1092,7 @@ pub(crate) async fn cmd_access_pay(
         crate::stderr_out::flush();
         match fetch_framed_membership_value(&mut ctx, place_kind, &membership_path).await {
             Ok(mem) => {
-                next_step = enters_by(&mem);
+                follow_up = follow_up_from_membership(&mem);
                 if let Some(obj) = out.as_object_mut() {
                     obj.insert("membership".into(), mem);
                 }
@@ -1058,20 +1105,40 @@ pub(crate) async fn cmd_access_pay(
                 );
             }
         }
-        if let Some(way_in) = next_step
-            && let Some(obj) = out.as_object_mut()
-        {
-            let hint = after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await;
-            obj.insert("hint".into(), json!(hint));
-            if way_in == WayIn::AfterAnAdd {
-                obj.insert("admin_must_add".into(), json!(true));
-                obj.insert(
-                    "admin_command".into(),
-                    json!(add_command(&ctx, &resp.target_id)),
-                );
+        if let Some(obj) = out.as_object_mut() {
+            match follow_up {
+                Some(PostPayFollowUp::Waiting(way_in)) => {
+                    let hint = after_payment(&mut ctx, &resp.target_id, resp.mode, way_in).await;
+                    obj.insert("hint".into(), json!(hint));
+                    if way_in == WayIn::AfterAnAdd {
+                        obj.insert("admin_must_add".into(), json!(true));
+                        obj.insert(
+                            "admin_command".into(),
+                            json!(add_command(&ctx, &resp.target_id)),
+                        );
+                    } else if way_in == WayIn::AfterKeyRemoval {
+                        obj.insert("pending_removal".into(), json!(true));
+                        obj.insert(
+                            "admin_command".into(),
+                            json!(sync_mls_command(&resp.target_id)),
+                        );
+                    }
+                    let next_command = way_in.command(&resp.target_id);
+                    obj.insert("next_command".into(), json!(next_command));
+                }
+                Some(PostPayFollowUp::LeaverPendingRemoval) => {
+                    let hint = leaver_pending_removal_text(&mut ctx, &resp.target_id).await;
+                    obj.insert("hint".into(), json!(hint));
+                    obj.insert("pending_removal".into(), json!(true));
+                    obj.insert(
+                        "admin_command".into(),
+                        json!(sync_mls_command(&resp.target_id)),
+                    );
+                    let next_command = WayIn::AfterKeyRemoval.command(&resp.target_id);
+                    obj.insert("next_command".into(), json!(next_command));
+                }
+                Some(PostPayFollowUp::NonLeaverPendingRemoval) | None => {}
             }
-            let next_command = way_in.command(&resp.target_id);
-            obj.insert("next_command".into(), json!(next_command));
         }
         crate::print_json(&out)?;
     }
@@ -1185,6 +1252,11 @@ pub(crate) async fn cmd_access_membership(
             if let Some(text) = with_a_waiting_pass(&mut ctx, &target_seg, &waiting, way_in).await {
                 println!("{text}");
             }
+        } else if place_kind == AccessPlaceKind::Group
+            && let Ok(dto) = GroupMembershipDto::deserialize(&val)
+            && let Some(text) = pending_removal_text(&mut ctx, &target_seg, &dto).await
+        {
+            println!("{text}");
         }
     }
     Ok(())

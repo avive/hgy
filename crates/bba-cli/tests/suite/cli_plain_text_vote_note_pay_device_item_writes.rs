@@ -377,6 +377,7 @@ async fn vote_note_pay_device_and_item_writes_emit_plain_text_and_neutralize_hos
         notice_until_ms: None,
         grandfathered: false,
         admin_must_add: false,
+        pending_removal: false,
     };
 
     let srv_clean_pass = clean_pass_dto.clone();

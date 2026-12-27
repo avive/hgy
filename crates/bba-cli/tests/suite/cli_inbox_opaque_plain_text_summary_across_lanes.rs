@@ -908,6 +908,7 @@ async fn inbox_plain_text_preserves_mls_envelopes_and_summarizes_non_mls_opaque_
         notice_until_ms: None,
         grandfathered: false,
         admin_must_add: false,
+        pending_removal: false,
     };
     let payment_response_b64 = b64_encode(br#"{"settled":true,"tx":"0xabc123payhash"}"#);
     let update_group_response = UpdateGroupResponseDto {
@@ -1771,6 +1772,7 @@ async fn h28_unsynced_mls_burned_hostile_ids_and_group_update_validation()
             notice_until_ms: None,
             grandfathered: false,
             admin_must_add: false,
+            pending_removal: false,
         },
         payment_response_b64: String::new(),
         update_group_response: UpdateGroupResponseDto {

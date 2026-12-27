@@ -430,6 +430,7 @@ async fn living_doc_auto_reseal_on_read_write_inbox_and_multimember_safety_e2e()
                                     notice_until_ms: None,
                                     grandfathered: false,
                                     admin_must_add: false,
+                                    pending_removal: false,
                                 },
                             ),
                             ("GET", "mls/member-keys") => err_r(

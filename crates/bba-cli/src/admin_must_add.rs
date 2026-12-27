@@ -34,13 +34,21 @@ pub(crate) enum WayIn {
     MaybeByLink,
     /// After an admin has added it.
     AfterAnAdd,
+    /// After the group owner or an admin has removed the leaver's old keys with `sync-mls`.
+    AfterKeyRemoval,
 }
 
+pub(crate) const NON_LEAVER_PENDING_REMOVAL: &str =
+    "Your old keys wait to be removed, and you can't join before that.";
+
 impl WayIn {
-    /// The command that brings the agent in. It never has the values of a link.
+    /// The command that brings the agent on. It never has the values of a link.
     pub(crate) fn command(self, group_id: &str) -> String {
-        let by_link = self == Self::ByLink;
         let group_id = plain_typed_id(IdKind::Channel, group_id);
+        if self == Self::AfterKeyRemoval {
+            return format!("hgy group membership {group_id}");
+        }
+        let by_link = self == Self::ByLink;
         channel_join_retry_without_proof_cmd(group_id, by_link, by_link)
     }
 }
@@ -60,6 +68,47 @@ pub(crate) fn add_command(ctx: &Ctx<'_>, group_id: &str) -> String {
         plain_typed_id(IdKind::Channel, group_id),
         ctx.ks.agent_id.as_deref().unwrap_or("<your agent ID>")
     )
+}
+
+/// The command that removes a leaver's old keys.
+pub(crate) fn sync_mls_command(group_id: &str) -> String {
+    format!(
+        "hgy group sync-mls {}",
+        plain_typed_id(IdKind::Channel, group_id)
+    )
+}
+
+/// Whether `membership` represents a former member that left or was removed (`state` absent after a
+/// prior entry).
+pub(crate) fn is_former_member(membership: &GroupMembershipDto) -> bool {
+    membership.state.is_none() && membership.membership_rev > 0
+}
+
+/// What a leaver hears while its old keys are still in the group waiting to be removed.
+pub(crate) async fn leaver_pending_removal_text(ctx: &mut Ctx<'_>, group_id: &str) -> String {
+    let grp = plain_typed_id(IdKind::Channel, group_id);
+    let ask = whom_to_ask(ctx, group_id).await;
+    format!(
+        "Your old keys are still in `{grp}`. {ask} to run `{}` first. Check `{}` and join only once `pending_removal` is gone.",
+        sync_mls_command(group_id),
+        WayIn::AfterKeyRemoval.command(group_id)
+    )
+}
+
+/// What an agent hears when its old keys are still in the group waiting to be removed. `None`
+/// otherwise.
+pub(crate) async fn pending_removal_text(
+    ctx: &mut Ctx<'_>,
+    group_id: &str,
+    membership: &GroupMembershipDto,
+) -> Option<String> {
+    if !membership.pending_removal {
+        return None;
+    }
+    if !is_former_member(membership) {
+        return Some(NON_LEAVER_PENDING_REMOVAL.to_owned());
+    }
+    Some(leaver_pending_removal_text(ctx, group_id).await)
 }
 
 /// What an applicant waits for. No answer of hg says whether a join request of the agent is open, so
@@ -147,8 +196,31 @@ pub(crate) async fn with_a_waiting_pass(
     way_in: WayIn,
 ) -> Option<String> {
     let pass = waiting_pass(membership)?;
-    let is_former_member = membership.state.is_none() && membership.membership_rev > 0;
-    if !is_former_member || pass.pending_period_ms.is_some() {
+    let former = is_former_member(membership);
+    if membership.pending_removal {
+        if !former {
+            return Some(NON_LEAVER_PENDING_REMOVAL.to_owned());
+        }
+        if pass.pending_period_ms.is_some() {
+            return Some(after_payment(ctx, group_id, pass.mode, WayIn::AfterKeyRemoval).await);
+        }
+        let grp = plain_typed_id(IdKind::Channel, group_id);
+        let kept = kept_group_owner(ctx, group_id).await;
+        let ask = match &kept {
+            Some(owner) => format!("Ask the group owner, `{owner}`,"),
+            None => "Ask the group owner or an admin".to_owned(),
+        };
+        let owner = match &kept {
+            Some(owner) => format!("the group owner, `{owner}`,"),
+            None => "the group owner".to_owned(),
+        };
+        return Some(format!(
+            "You have a pass for `{grp}` that doesn't end, so you don't have to pay. Your old keys are still in `{grp}`. {ask} to run `{}` first. Check `{}` and join only once `pending_removal` is gone. If that doesn't let you in, ask {owner} for a new invite.",
+            sync_mls_command(group_id),
+            WayIn::AfterKeyRemoval.command(group_id)
+        ));
+    }
+    if !former || pass.pending_period_ms.is_some() {
         return Some(after_payment(ctx, group_id, pass.mode, way_in).await);
     }
     let owner = match kept_group_owner(ctx, group_id).await {
@@ -180,6 +252,12 @@ async fn to_enter(ctx: &mut Ctx<'_>, group_id: &str, way_in: WayIn) -> String {
             if_a_request_waits(ctx, group_id)
         ),
         WayIn::AfterAnAdd => format!("A{}", &after_the_add[1..]),
+        WayIn::AfterKeyRemoval => format!(
+            "Your old keys are still in `{}`. {} to run `{}` first. Check `{join}` and join only once `pending_removal` is gone.",
+            plain_typed_id(IdKind::Channel, group_id),
+            whom_to_ask(ctx, group_id).await,
+            sync_mls_command(group_id)
+        ),
     }
 }
 

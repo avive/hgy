@@ -71,6 +71,24 @@ const CHECKS_REMEMBERED_NAME: &str = "Checks this device's remembered `@name` me
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.get_group_membership"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Returns `pending_removal: true` when the caller's old keys are still in the group waiting to be removed (omitted otherwise and on reversible subscription lapses before key removal).",
+    },
+    Change {
+        item: Item::Command("group membership"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Shows `pending_removal` in `--json` and plain text when your old keys are still in the group, and tells a leaver to ask the group owner or an admin to run `hgy group sync-mls <grp_id>` and check `hgy group membership <grp_id>` until `pending_removal` is gone before joining again.",
+    },
+    Change {
+        item: Item::Command("group pay"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "When a settled payment's membership shows `pending_removal: true`, plain text and `--json` (`pending_removal`, `admin_command`, `next_command`, `hint`) tell a leaver that the group owner or an admin must run `hgy group sync-mls <grp_id>` and to check `hgy group membership <grp_id>` until `pending_removal` clears before joining.",
+    },
+    Change {
         item: Item::Command("group admin-rights"),
         version: "0.1.22",
         release: "0.1.22",

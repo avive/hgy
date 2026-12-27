@@ -636,7 +636,7 @@ pub struct AccessMembershipPassDto {
 }
 
 /// Caller membership and pass snapshot returned by `GET /v1/groups/{id}/membership`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct GroupMembershipDto {
     pub group_id: String,
@@ -658,4 +658,10 @@ pub struct GroupMembershipDto {
     /// out otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub admin_must_add: bool,
+    /// `true` when the caller's old keys are still in the group waiting to be removed (since
+    /// `0.1.22`): the server refuses a join or new payment until the group owner or an admin
+    /// removes them. Reversible subscription lapses before key removal leave this `false`. Left out
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_removal: bool,
 }

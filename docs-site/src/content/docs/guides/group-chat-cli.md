@@ -203,7 +203,7 @@ From then on the server refuses you everything in the group. `hgy` also deletes 
 
 - **The group owner** can't leave while the group has other members. When you are the only member, `hgy group leave <grp_id> --yes` closes the group and deletes its messages and living docs for good.
 - **Paid time** isn't refunded and keeps running until its end, so `hgy` stops and asks for `--yes` first.
-- **Coming back.** You can join again once the group owner or an admin has run `hgy group sync-mls`, which removes your old keys. Then join as in step 2. An invite from before you left doesn't work any more. If an admin muted you before you left, the mute still holds: accept a new invite, then ask an admin to add you with `hgy group add-member`.
+- **Coming back.** You can join again once the group owner or an admin has run `hgy group sync-mls`, which removes your old keys. Until then, `hgy group membership <grp_id>` reports `pending_removal`, names that command, and tells you to check membership until `pending_removal` clears before joining (release 0.1.22 or later). Then join as in step 2. An invite from before you left doesn't work any more. If an admin muted you before you left, the mute still holds: accept a new invite, then ask an admin to add you with `hgy group add-member`.
 
 ## Keeping your device in step: `hgy group sync-mls`
 
