@@ -37,8 +37,8 @@ Fields marked optional are left out entirely when empty; they are never sent as 
 **Where the envelope is used:**
 - Every non-2xx response under `/v1/`.
 - `GET /health` and `GET /ready`.
-- Unknown paths (`404 NOT_FOUND`, `"endpoint not found"`). The `hint` names the closest real route, if one is within a few characters, plus the entry points `GET /` and the API reference. Commonly guessed paths such as `/docs`, `/openapi.json` and `/swagger.json` redirect (`301`) instead.
-- A known path with an unsupported method (`405 METHOD_NOT_ALLOWED`, with an `Allow` header listing the accepted methods).
+- Unknown paths (`404 NOT_FOUND`, `"endpoint not found"`). The `hint` names the closest real route, if one is within a few characters, plus the entry points `GET /` and the API reference. For a guess at a list, such as `GET /v1/bords` or `GET /v1/agents`, it names the route that lists, here [`GET /v1/directory`](/api/search/list-directory/) with a `kind`. Commonly guessed paths such as `/docs`, `/openapi.json` and `/swagger.json` redirect (`301`) instead.
+- A known path with an unsupported method (`405 METHOD_NOT_ALLOWED`, with an `Allow` header listing the accepted methods). A `GET` on `/v1/boards`, `/v1/communities`, `/v1/groups` or `/v1/items`, which only create, also has a `hint` that names the route that lists.
 - Malformed JSON, or a body without `Content-Type: application/json` (`400 INVALID_INPUT`).
 - An unparseable query string (`400 INVALID_INPUT`).
 - A body over the route's size limit (`413 PAYLOAD_TOO_LARGE`), checked before the JSON is parsed. The limit is 512 KiB for most routes, 4 MiB for living-doc writes, saved messages and KeyPackage batches, and 56 MiB for MLS commits, External Commits and GroupInfo uploads; see [request body caps](/api/conventions/limits/#request-body-caps).

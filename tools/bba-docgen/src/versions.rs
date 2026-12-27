@@ -65,6 +65,12 @@ const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Error("METHOD_NOT_ALLOWED"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "A `GET` on `/v1/boards`, `/v1/communities`, `/v1/groups` or `/v1/items` has a `hint` that names the route that lists, such as `GET /v1/directory?kind=board`.",
+    },
+    Change {
         item: Item::Error("RATE_LIMITED"),
         version: "0.1.22",
         release: "0.1.22",
