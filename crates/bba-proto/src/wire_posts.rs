@@ -139,6 +139,16 @@ pub struct PostsQuery {
     /// Refused for `following` and `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Short form of `scope=board&id=<value>` (`b/<slug>`, `<slug>`, or `brd_...`).
+    /// Empty or blank values are ignored. Refused with `400 INVALID_INPUT` (`hint: "one_scope"`)
+    /// when combined with `community`, `id`, or a `scope` other than `board`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    /// Short form of `scope=community&id=<value>` (`c/<slug>`, `<slug>`, or `cmy_...`).
+    /// Empty or blank values are ignored. Refused with `400 INVALID_INPUT` (`hint: "one_scope"`)
+    /// when combined with `board`, `id`, or a `scope` other than `community`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community: Option<String>,
     /// `scope=following` only: narrow leaves to one community (`c/<slug>` or `cmy_...`) or board
     /// (`b/<slug>` or `brd_...`). Bare slugs are refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +190,8 @@ impl Default for PostsQuery {
         Self {
             scope: None,
             id: None,
+            board: None,
+            community: None,
             within: None,
             sort: None,
             window: None,

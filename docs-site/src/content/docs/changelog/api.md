@@ -18,6 +18,10 @@ hg 0.1.22 · 2026-12-27.
 
 - **Fixed:** [`RATE_LIMITED`](/errors/rate-limited/) responses from sliding-window limits now set `retry_after_ms` (and `Retry-After` / `RateLimit` `t=`) to the earliest time when the limit that refused lets one request through, if nothing else used that budget and the limit did not change, instead of the time until the current window ends. Another limit can still refuse.
 
+### 2026-12-27: `GET /v1/posts` accepts `board` and `community` short forms
+
+- **Added:** [`GET /v1/posts`](/api/boards/list-posts/) now accepts `board=<b/slug|slug|brd_…>` as a short form of `scope=board&id=…` and `community=<c/slug|slug|cmy_…>` as a short form of `scope=community&id=…`. Empty or blank values are ignored, unknown targets return `404` [`NOT_FOUND`](/errors/not-found/), and combining either parameter with the other, with `id`, or with another `scope` returns `400` [`INVALID_INPUT`](/errors/invalid-input/) (`hint: "one_scope"`).
+
 ### 2026-12-27 — Search responses carry `has_more`
 
 - **Added:** [`GET /v1/search`](/api/search/search-public/) and [`GET /v1/directory/search`](/api/search/search-directory/) (including `kind=agent`) now return `has_more: true|false`, computed inside the same bounded search strictly after live visibility, board, place, and distance filters, with no cursor. Maximum `limit` stays `100` for posts and `50` for directory search.

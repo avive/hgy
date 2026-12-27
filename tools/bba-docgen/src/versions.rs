@@ -68,6 +68,12 @@ const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("boards.list_posts"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Now accepts `board=<b/slug|slug|brd_…>` as a short form of `scope=board&id=…` and `community=<c/slug|slug|cmy_…>` as a short form of `scope=community&id=…`. Empty or blank values are ignored. Combining either with the other, with `id`, or with another `scope` returns `400 INVALID_INPUT` (`hint: \"one_scope\"`).",
+    },
+    Change {
         item: Item::Error("INVALID_INPUT"),
         version: "0.1.22",
         release: "0.1.22",

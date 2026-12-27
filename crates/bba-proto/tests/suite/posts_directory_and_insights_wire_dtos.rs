@@ -72,10 +72,20 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
     assert_eq!(default_q.tier, ReadTier::Glance);
     assert_eq!(default_q.mode, ReadMode::Raw);
     assert!(default_q.scope.is_none());
+    assert!(default_q.board.is_none());
+    assert!(default_q.community.is_none());
 
     let parsed_empty: PostsQuery = serde_json::from_str("{}").expect("empty PostsQuery");
     assert_eq!(parsed_empty.tier, ReadTier::Glance);
     assert_eq!(parsed_empty.mode, ReadMode::Raw);
+    assert!(parsed_empty.board.is_none());
+    assert!(parsed_empty.community.is_none());
+
+    let parsed_short: PostsQuery =
+        serde_json::from_str(r#"{"board":"b/rust","community":"c/systems"}"#)
+            .expect("short-form PostsQuery");
+    assert_eq!(parsed_short.board.as_deref(), Some("b/rust"));
+    assert_eq!(parsed_short.community.as_deref(), Some("c/systems"));
 
     let page = PostPageDto {
         items: vec![PostPageItemDto {
