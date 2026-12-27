@@ -1218,6 +1218,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             json!(item.needs_reply_reason.as_str()),
         );
         obj.insert("next_command".into(), json!(item.next_command));
+        if item.count_may_include_filtered {
+            obj.insert("count_may_include_filtered".into(), json!(true));
+        }
         if let Some(ack) = AckTargetRef::from_needs_reply_kind(&item.kind, &item.id) {
             ack.insert_json_fields(&mut obj, item.latest_event_id.as_deref());
         }
@@ -1409,6 +1412,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
             obj.insert("next_command".into(), json!(l.next_command));
+            if l.count_may_include_filtered {
+                obj.insert("count_may_include_filtered".into(), json!(true));
+            }
             AckTargetRef::Lane(&l.lane).insert_json_fields(&mut obj, l.latest_event_id.as_deref());
             Value::Object(obj)
         })
@@ -1636,6 +1642,9 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
             }
             h.lit(" | ").usize(item.unread_count).lit(" unread");
+            if item.count_may_include_filtered {
+                h.lit(", may include muted or filtered items");
+            }
             if let Some(ref latest) = item.latest_event_id {
                 h.lit(" (latest ")
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)
@@ -1750,6 +1759,9 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 .lit(" | ")
                 .usize(l.unread_count)
                 .lit(" unread");
+            if l.count_may_include_filtered {
+                h.lit(", may include muted or filtered items");
+            }
             if let Some(ref latest) = l.latest_event_id {
                 h.lit(" (latest ")
                     .id(IdKind::Event, PeerFieldLabel::Id, latest)

@@ -287,7 +287,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("inbox"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "`--ack` also accepts `inbox/<lane>` alongside `lane:<lane>`, and `--unread` prints the runnable `ack: hgy inbox --ack <target> --through <evt_id>` line beneath each item with an event cutoff (with `ack_target` and `ack_command` in `--json`). `--unread --ack` keeps acknowledged waiting join requests on your own followers-only stream across later scans. `on_group_member_joined` alerts for community-rule joins render as `by a badge`, `as staff`, or `as community member` instead of `open group`.",
+        line: "`--ack` also accepts `inbox/<lane>` alongside `lane:<lane>`, and `--unread` prints the runnable `ack: hgy inbox --ack <target> --through <evt_id>` line beneath each item with an event cutoff (with `ack_target` and `ack_command` in `--json`). When local mutes or the Quality Filter are active on `social` or `market`, default `--unread` appends `, may include muted or filtered items` to that lane's line and adds `count_may_include_filtered: true` in `--json`; when a default single-lane `hgy inbox --lane social|market` filters every item, stderr notes that filtered items may count as unread and to run `hgy inbox --unread` and check the reported lane before using its acknowledgment command. `--unread --ack` keeps acknowledged waiting join requests on your own followers-only stream across later scans. `on_group_member_joined` alerts for community-rule joins render as `by a badge`, `as staff`, or `as community member` instead of `open group`.",
     },
     Change {
         item: Item::Route("search.search_public"),

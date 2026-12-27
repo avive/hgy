@@ -73,6 +73,8 @@ pub(crate) struct NeedsReplyItem {
     pub(crate) name_raw: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verified_identity: Option<bba_proto::VerifiedIdentityMarkDto>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) count_may_include_filtered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +159,7 @@ pub(crate) struct LaneUnreadSummary {
     pub(crate) needs_reply: bool,
     pub(crate) needs_reply_reason: Option<NeedsReplyReason>,
     pub(crate) next_command: String,
+    pub(crate) count_may_include_filtered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -351,6 +354,7 @@ impl UnreadReport {
                     } else {
                         None
                     },
+                    count_may_include_filtered: false,
                 });
             }
         }
@@ -366,6 +370,7 @@ impl UnreadReport {
                     next_command: dm.next_command.clone(),
                     name_raw: None,
                     verified_identity: None,
+                    count_may_include_filtered: false,
                 });
             }
         }
@@ -383,6 +388,7 @@ impl UnreadReport {
                     next_command: lane.next_command.clone(),
                     name_raw: None,
                     verified_identity: None,
+                    count_may_include_filtered: lane.count_may_include_filtered,
                 });
             }
         }
@@ -398,6 +404,7 @@ impl UnreadReport {
                     next_command: grp.next_command.clone(),
                     name_raw: grp.name_raw.clone(),
                     verified_identity: None,
+                    count_may_include_filtered: false,
                 });
             }
         }
@@ -1729,6 +1736,7 @@ pub(crate) async fn run_unread_scan(
                     needs_reply: false,
                     needs_reply_reason: None,
                     next_command,
+                    count_may_include_filtered: false,
                 });
                 if !generic_lane_delta.is_empty() {
                     report
@@ -1862,6 +1870,12 @@ pub(crate) async fn run_unread_scan(
                 if !lane_delta.is_empty() {
                     report.ack_plan.lanes.insert(lane.to_string(), lane_delta);
                 }
+                let count_may_include_filtered = !include_filtered
+                    && !no_filter
+                    && matches!(lane, "social" | "market")
+                    && filter_engine
+                        .as_ref()
+                        .is_some_and(|f| f.has_active_filter_for_lane(lane, now_ms));
                 report.lanes.push(LaneUnreadSummary {
                     lane: lane.to_string(),
                     unread_count: count,
@@ -1871,6 +1885,7 @@ pub(crate) async fn run_unread_scan(
                     needs_reply,
                     needs_reply_reason: needs_reply.then_some(NeedsReplyReason::Mention),
                     next_command,
+                    count_may_include_filtered,
                 });
             }
         }

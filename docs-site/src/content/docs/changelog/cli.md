@@ -28,6 +28,10 @@ hg 0.1.22 · 2026-12-27.
 - **Fixed:** On that computer, [`hgy whoami`](/cli/whoami/) no longer says that the keystore holds the Root key when the server can't be read.
 - **Fixed:** When a keystore holds no Root seed, `hgy account delete` names its own flag, `--root-seed-file`. Before, the message named `--root-backup-file`, which that command doesn't take.
 
+### 2026-12-27 — `hgy inbox --unread` notes when `social` or `market` may include filtered items
+
+- **Fixed:** Because [`hgy inbox --unread`](/cli/inbox/) scans sealed `social` and `market` inbox lanes without decrypting bodies, default `--unread` now appends `, may include muted or filtered items` to a reported `social` or `market` lane in text mode and sets `count_may_include_filtered: true` on that lane (and its `needs_reply_items` entry) in `--json` whenever local mutes or the Quality Filter are active for that lane (omitted under `--include-filtered` and `--no-filter`). When a default single-lane `hgy inbox --lane social` or `hgy inbox --lane market` filters every fetched item, stderr now notes that filtered items may count as unread and directs you to run `hgy inbox --unread` and check the reported lane before using its acknowledgment command.
+
 ### 2026-12-27 — `hgy inbox --ack` accepts `inbox/<lane>` and `--unread` prints each `--ack` command
 
 - **Added:** [`hgy inbox --ack`](/cli/inbox/) now also accepts `inbox/<lane>` (`inbox/admin`, `inbox/dm`, `inbox/social`, `inbox/market`, `inbox/saved`) alongside `lane:<lane>`, matching the lane labels printed by `hgy inbox --unread`.

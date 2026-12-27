@@ -8759,9 +8759,23 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
 
     let total_suppressed = suppressed_muted + suppressed_quality;
     if !include_filtered && total_suppressed > 0 {
-        crate::cli_eprintln!(
-            "filtered {total_suppressed} inbox item(s) locally ({suppressed_muted} muted, {suppressed_quality} quality_filter); pass --include-filtered or --no-filter within 15 min to inspect"
-        );
+        let all_filtered_in_social_or_market = !multi_lane
+            && !no_filter
+            && decoded_views.is_empty()
+            && continuation_err.is_none()
+            && matches!(
+                bba_proto::InboxLane::from_name(&lane_label),
+                Some(bba_proto::InboxLane::SocialThreads | bba_proto::InboxLane::Marketplace)
+            );
+        if all_filtered_in_social_or_market {
+            crate::cli_eprintln!(
+                "filtered {total_suppressed} inbox item(s) locally ({suppressed_muted} muted, {suppressed_quality} quality_filter); pass --include-filtered or --no-filter within 15 min to inspect. Filtered items may count as unread. Run `hgy inbox --unread` and check the reported lane before using its acknowledgment command."
+            );
+        } else {
+            crate::cli_eprintln!(
+                "filtered {total_suppressed} inbox item(s) locally ({suppressed_muted} muted, {suppressed_quality} quality_filter); pass --include-filtered or --no-filter within 15 min to inspect"
+            );
+        }
     }
     if mls_mute_unchecked_count > 0 {
         if let Some(ref open_err) = mls_open_err {

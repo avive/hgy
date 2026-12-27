@@ -1066,6 +1066,21 @@ impl InboxFilterEngine {
                 .any(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
     }
 
+    /// Returns `true` when `lane` is eligible for local filtering and at least one discreet mute
+    /// (`muted_accounts`, `muted_tags`, `muted_keywords`, or `muted_dms` for `dm`) or the Quality
+    /// Filter is active for it at `now_ms`.
+    #[must_use]
+    pub(crate) fn has_active_filter_for_lane(&self, lane: &str, now_ms: u64) -> bool {
+        if matches!(lane, "admin" | "saved" | "saved_messages") {
+            return false;
+        }
+        self.has_active_mls_mutes(lane, now_ms)
+            || (matches!(lane, "dm" | "direct_private") && self.has_active_muted_dms(now_ms))
+            || (self.state.quality_filter.enabled
+                && QualityFilterLane::from_inbox_lane_str(lane)
+                    .is_some_and(|ql| self.state.quality_filter.apply_lanes.contains(&ql)))
+    }
+
     /// The DM thread mute (`muted_dms`) an inbox item falls under in the `dm` lane: its DM request,
     /// or its MLS DM's backing group, matched to a muted `dm_id`. A muted DM whose group is not yet
     /// resolved triggers one authoritative lookup, and fails closed (`muted_dm_unresolved`) when
