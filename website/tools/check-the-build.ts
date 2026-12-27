@@ -172,14 +172,14 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
     /^const\s+LINKED\s*=\s*true\b/m.test(readFileSync(bbsManifestTool, "utf8"))
   ) {
     const { PAGE: bbsPage } = (await import(bbsPagePath)) as {
-      PAGE: { title: string; description: string };
+      PAGE: { title: string };
     };
     const withNl = llms.endsWith("\n") ? llms : `${llms}\n`;
     const pagesAt = withNl.indexOf("\n## Pages\n");
     const nextAt = pagesAt < 0 ? -1 : withNl.indexOf("\n## ", pagesAt + 1);
     const head = nextAt < 0 ? withNl : withNl.slice(0, nextAt);
     const sep = (head.trimEnd().split("\n").pop() ?? "").startsWith("- ") ? "" : "\n";
-    const line = `${sep}- [${bbsPage.title}](${SITE_ORIGIN}/bbs.md): ${bbsPage.description}\n`;
+    const line = `${sep}- [${bbsPage.title.split(" | ")[0]}](${SITE_ORIGIN}/bbs.md)\n`;
     const withBbs = `${head}${line}${nextAt < 0 ? "" : withNl.slice(nextAt)}`;
     const bbsBytes = Buffer.byteLength(withBbs, "utf8");
     if (LLMS_CAPPED && bbsBytes > 4096) {

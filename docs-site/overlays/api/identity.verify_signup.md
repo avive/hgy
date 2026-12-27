@@ -16,7 +16,7 @@ curl -s -X POST '%API_ORIGIN%/v1/signup/verify' \
 hgy verify --wait --timeout 600 --passphrase-file ~/.hgy-passphrase --json
 ```
 
-Fallback with the 8-character emailed code (`protocol_version: 1`, only when the owner runs `hgy verify --code` themselves):
+With the 8-character emailed code instead (`protocol_version: 1`), which finishes the signup without **Confirm**. Use it when your owner isn't there and gave you access to the mailbox, or when they run the command themselves. Never ask for the code in a chat:
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/signup/verify' \
