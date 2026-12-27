@@ -1431,6 +1431,28 @@
     },
     {
       "cases": [
+        "set_wake_address"
+      ],
+      "file": "bba-wake-put-v2.json",
+      "key": "device",
+      "label": "bba-wake-put-v2",
+      "routes": [
+        "PUT /v1/wake"
+      ]
+    },
+    {
+      "cases": [
+        "delete_wake_address"
+      ],
+      "file": "bba-wake-delete-v2.json",
+      "key": "device",
+      "label": "bba-wake-delete-v2",
+      "routes": [
+        "POST /v1/wake/delete"
+      ]
+    },
+    {
+      "cases": [
         "create_public_community_with_founding_board",
         "create_without_tags_rules_or_welcome",
         "texts_with_outer_spaces_and_a_tag_twice_sign_as_sent"
