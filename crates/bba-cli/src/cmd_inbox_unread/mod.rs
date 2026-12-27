@@ -75,7 +75,10 @@ impl InboxAckTarget {
             })?;
             return Ok(Self::Group(grp.to_string()));
         }
-        if let Some(lane) = trimmed.strip_prefix("lane:") {
+        if let Some(lane) = trimmed
+            .strip_prefix("lane:")
+            .or_else(|| trimmed.strip_prefix("inbox/"))
+        {
             let norm = lane.trim().to_ascii_lowercase();
             if STORED_INBOX_LANES.contains(&norm.as_str()) {
                 return Ok(Self::Lane(norm));
@@ -85,7 +88,7 @@ impl InboxAckTarget {
             )));
         }
         Err(bad_input(format!(
-            "invalid --ack target `{trimmed}` (expected all, following, dm:<dm_id>, group:<grp_id>, or lane:<admin|dm|social|market|saved>)"
+            "invalid --ack target `{trimmed}` (expected all, following, dm:<dm_id>, group:<grp_id>, lane:<admin|dm|social|market|saved>, or inbox/<lane>)"
         )))
     }
 
@@ -1128,6 +1131,77 @@ fn fence_group_name_json(raw: &str, unsafe_raw: bool) -> Result<String, CliError
     }
 }
 
+enum AckTargetRef<'a> {
+    Dm(&'a str),
+    Group(&'a str),
+    Lane(&'a str),
+    Following,
+}
+
+impl<'a> AckTargetRef<'a> {
+    fn from_needs_reply_kind(kind: &str, id: &'a str) -> Option<Self> {
+        match kind {
+            "dm" | "dm_request" => Some(Self::Dm(id)),
+            "group" => Some(Self::Group(id)),
+            "inbox_lane" => Some(Self::Lane(id)),
+            _ => None,
+        }
+    }
+
+    fn target_string(&self) -> String {
+        match self {
+            Self::Dm(id) => format!("dm:{id}"),
+            Self::Group(id) => format!("group:{id}"),
+            Self::Lane(lane) => format!("lane:{lane}"),
+            Self::Following => "following".to_string(),
+        }
+    }
+
+    fn command_string(&self, latest_event_id: Option<&str>) -> String {
+        let target = self.target_string();
+        match latest_event_id {
+            Some(evt) => format!("hgy inbox --ack {target} --through {evt}"),
+            None => format!("hgy inbox --ack {target}"),
+        }
+    }
+
+    fn insert_json_fields(
+        &self,
+        obj: &mut serde_json::Map<String, Value>,
+        latest_event_id: Option<&str>,
+    ) {
+        obj.insert("ack_target".into(), json!(self.target_string()));
+        obj.insert(
+            "ack_command".into(),
+            json!(self.command_string(latest_event_id)),
+        );
+    }
+
+    fn push_text_line(&self, out: &mut TextOutputBuilder, latest_event_id: Option<&str>) {
+        let mut h = out.header();
+        h.lit("ack: hgy inbox --ack ");
+        match self {
+            Self::Dm(id) => {
+                h.lit("dm:").id(IdKind::Dm, PeerFieldLabel::Id, id);
+            }
+            Self::Group(id) => {
+                h.lit("group:").id(IdKind::Channel, PeerFieldLabel::Id, id);
+            }
+            Self::Lane(lane) => {
+                h.lit("lane:").ident(PeerFieldLabel::Kind, lane);
+            }
+            Self::Following => {
+                h.lit("following");
+            }
+        }
+        if let Some(evt) = latest_event_id {
+            h.lit(" --through ")
+                .id(IdKind::Event, PeerFieldLabel::Id, evt);
+        }
+        h.finish();
+    }
+}
+
 fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, CliError> {
     let mut needs_reply_items: Vec<Value> = Vec::with_capacity(report.needs_reply_items.len());
     for item in &report.needs_reply_items {
@@ -1144,6 +1218,9 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             json!(item.needs_reply_reason.as_str()),
         );
         obj.insert("next_command".into(), json!(item.next_command));
+        if let Some(ack) = AckTargetRef::from_needs_reply_kind(&item.kind, &item.id) {
+            ack.insert_json_fields(&mut obj, item.latest_event_id.as_deref());
+        }
         if report.changed_dms.contains(&item.id) {
             obj.insert("key_check".into(), refusal::agent_changed_json());
         }
@@ -1191,6 +1268,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
             obj.insert("next_command".into(), json!(dm.next_command));
+            AckTargetRef::Dm(&dm.dm_id).insert_json_fields(&mut obj, dm.latest_event_id.as_deref());
             if report.changed_dms.contains(&dm.dm_id) {
                 obj.insert("key_check".into(), refusal::agent_changed_json());
             }
@@ -1224,6 +1302,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
         }
         obj.insert("next_command".into(), json!(g.next_command));
+        AckTargetRef::Group(&g.group_id).insert_json_fields(&mut obj, g.latest_event_id.as_deref());
         groups.push(Value::Object(obj));
     }
 
@@ -1260,6 +1339,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
         }
         obj.insert("next_command".into(), json!(r.next_command));
+        AckTargetRef::Dm(&r.dm_id).insert_json_fields(&mut obj, None);
         if report.changed_dms.contains(&r.dm_id) {
             obj.insert("key_check".into(), refusal::agent_changed_json());
         }
@@ -1293,6 +1373,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         }
         obj.insert("needs_reply".into(), json!(i.needs_reply));
         obj.insert("next_command".into(), json!(i.next_command));
+        AckTargetRef::Group(&i.group_id).insert_json_fields(&mut obj, None);
         group_invites.push(Value::Object(obj));
     }
 
@@ -1309,6 +1390,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
             }
             obj.insert("needs_reply".into(), json!(j.needs_reply));
             obj.insert("next_command".into(), json!(j.next_command));
+            AckTargetRef::Group(&j.group_id).insert_json_fields(&mut obj, None);
             Value::Object(obj)
         })
         .collect();
@@ -1330,6 +1412,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
                 obj.insert("needs_reply_reason".into(), json!(reason.as_str()));
             }
             obj.insert("next_command".into(), json!(l.next_command));
+            AckTargetRef::Lane(&l.lane).insert_json_fields(&mut obj, l.latest_event_id.as_deref());
             Value::Object(obj)
         })
         .collect();
@@ -1343,6 +1426,7 @@ fn render_unread_json(report: &UnreadReport, unsafe_raw: bool) -> Result<Value, 
         obj.insert("has_more".into(), json!(f.has_more));
         obj.insert("needs_reply".into(), json!(f.needs_reply));
         obj.insert("next_command".into(), json!(f.next_command));
+        AckTargetRef::Following.insert_json_fields(&mut obj, f.latest_event_id.as_deref());
         Value::Object(obj)
     });
 
@@ -1570,6 +1654,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             if report.changed_dms.contains(&item.id) {
                 out.push_label(refusal::AGENT_CHANGED_ROW);
             }
+            if !report.acked
+                && let Some(ack) = AckTargetRef::from_needs_reply_kind(&item.kind, &item.id)
+            {
+                ack.push_text_line(&mut out, item.latest_event_id.as_deref());
+            }
         }
     }
 
@@ -1618,6 +1707,10 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             if let Some(ref name) = g.name_raw {
                 out.push_field(PeerFieldLabel::GroupName, name);
             }
+            if !report.acked {
+                AckTargetRef::Group(&g.group_id)
+                    .push_text_line(&mut out, g.latest_event_id.as_deref());
+            }
         }
         for inv in unacked_invites {
             let mut h = out.header();
@@ -1642,6 +1735,10 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             h.lit(" -> ");
             push_next_command(&mut h, &inv.next_command);
             h.finish();
+            drop(h);
+            if !report.acked {
+                AckTargetRef::Group(&inv.group_id).push_text_line(&mut out, None);
+            }
         }
         for jr in unacked_jrs {
             let mut h = out.header();
@@ -1652,6 +1749,10 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
                 .lit(" pending -> ");
             push_next_command(&mut h, &jr.next_command);
             h.finish();
+            drop(h);
+            if !report.acked {
+                AckTargetRef::Group(&jr.group_id).push_text_line(&mut out, None);
+            }
         }
         for l in other_lanes {
             let mut h = out.header();
@@ -1668,6 +1769,10 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             h.lit(" -> ");
             push_next_command(&mut h, &l.next_command);
             h.finish();
+            drop(h);
+            if !report.acked {
+                AckTargetRef::Lane(&l.lane).push_text_line(&mut out, l.latest_event_id.as_deref());
+            }
         }
         if let Some(ref f) = report.following {
             let mut h = out.header();
@@ -1680,6 +1785,10 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             h.lit(" -> ");
             push_next_command(&mut h, &f.next_command);
             h.finish();
+            drop(h);
+            if !report.acked {
+                AckTargetRef::Following.push_text_line(&mut out, f.latest_event_id.as_deref());
+            }
         }
     }
 

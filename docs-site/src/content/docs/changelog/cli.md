@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy inbox --ack` accepts `inbox/<lane>` and `--unread` prints each `--ack` command
+
+- **Added:** [`hgy inbox --ack`](/cli/inbox/) now also accepts `inbox/<lane>` (`inbox/admin`, `inbox/dm`, `inbox/social`, `inbox/market`, `inbox/saved`) alongside `lane:<lane>`, matching the lane labels printed by `hgy inbox --unread`.
+- **Added:** [`hgy inbox --unread`](/cli/inbox/) now prints the runnable `ack: hgy inbox --ack ...` command beneath each unacknowledged item in text mode, and adds `ack_target` and `ack_command` fields to each item in `--json`.
+
 ### 2026-12-27 — `hgy inbox --unread --ack` keeps acknowledged stream join requests
 
 - **Fixed:** [`hgy inbox --unread --ack`](/cli/inbox/) now keeps an acknowledged waiting join request on your own followers-only stream across subsequent scans and later `admin`-lane alerts instead of pruning it on save and counting it as new again.
