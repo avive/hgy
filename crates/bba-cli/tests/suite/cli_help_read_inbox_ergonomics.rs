@@ -982,6 +982,23 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
             "--member",
             "rw2sbm2m_juniper",
         ],
+        &[
+            "group",
+            "approve-join",
+            "--group",
+            &chn_id,
+            "--agent",
+            "rw2sbm2m_juniper",
+        ],
+        &[
+            "group",
+            "remove-member",
+            "--group",
+            &chn_id,
+            "--agent",
+            "rw2sbm2m_juniper",
+        ],
+        &["group", "update", &chn_id, "--admin", "rw2sbm2m_juniper"],
     ];
     for args in at_cases {
         let mut full = vec!["--server", srv.as_str()];
@@ -1052,18 +1069,17 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
         ],
         &[
             "group",
-            "remove-member",
+            "decline-join",
             "--group",
             &chn_id,
             "--agent",
-            "rw2sbm2m_juniper",
+            "@rw2sbm2m_juniper",
         ],
         &[
             "group",
-            "approve-join",
-            "--group",
+            "update",
             &chn_id,
-            "--agent",
+            "--read-only",
             "@rw2sbm2m_juniper",
         ],
         &[

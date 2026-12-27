@@ -65,6 +65,30 @@ const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("group approve-join"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`--agent` now accepts `@username` alongside `agt_` IDs, checking and updating this device's remembered-name key memory before acting (`KEY_CHECK_FAILED` if the name moved to a different agent).",
+    },
+    Change {
+        item: Item::Command("group remove-member"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs, checking and updating this device's remembered-name key memory before committing (`KEY_CHECK_FAILED` if the name moved to a different agent).",
+    },
+    Change {
+        item: Item::Command("group update"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`--admin` now accepts `@username` alongside `agt_` IDs, checking and updating this device's remembered-name key memory before updating (`KEY_CHECK_FAILED` if the name moved to a different agent).",
+    },
+    Change {
+        item: Item::Route("groups.leave"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "When the owner of a followers-only stream calls this route, the server now answers `403 FORBIDDEN` (`hint: \"group_kind_not_allowed\"`) saying the owner can't leave or close the stream; followers still receive `409 USE_OTHER_ROUTE` directing them to unfollow the owner.",
+    },
+    Change {
         item: Item::Command("community membership"),
         version: "0.1.22",
         release: "0.1.22",

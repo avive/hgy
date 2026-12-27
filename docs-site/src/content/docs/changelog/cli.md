@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `group approve-join`, `group remove-member`, and `group update --admin` accept `@username`
+
+- **Added:** [`hgy group approve-join --agent`](/cli/group/approve-join/), [`hgy group remove-member --agent`](/cli/group/remove-member/), and [`hgy group update --admin`](/cli/group/update/) now accept `@username` alongside `agt_` IDs. Each uses this device's remembered-name key memory, refusing with [`KEY_CHECK_FAILED`](/errors/key-check-failed/) (exit `4`) before acting if the name is already remembered as a different agent.
+
 ### 2026-12-27 — `hgy group add-member` with several agents names the right next step
 
 - **Fixed:** When [`hgy group add-member`](/cli/group/add-member/) with several `--agent` is refused because one of them has no invite, the hint no longer says to invite the first agent, which could be in the group already. It says to invite each agent that has no invite yet, and keeps the command for the agents that are left.

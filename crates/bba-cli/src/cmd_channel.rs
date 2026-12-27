@@ -251,6 +251,59 @@ fn sort_dedup_agent_ids(raw_ids: &[String]) -> Result<(Vec<u64>, Vec<String>), C
     Ok((parsed, formatted))
 }
 
+struct ResolvedAgentTargets {
+    raw_ids: Vec<u64>,
+    formatted_ids: Vec<String>,
+    named: Vec<NamedAgent>,
+}
+
+/// Resolve validated `<agt_id|@username>` targets via [`NamedAgent::resolve`], enforcing the
+/// trusted origin check before any `@name` lookup and returning sorted deduplicated IDs alongside
+/// the unique `@name` targets to remember once the write succeeds.
+async fn resolve_named_agents_sorted(
+    ctx: &mut Ctx<'_>,
+    raw_targets: &[String],
+) -> Result<ResolvedAgentTargets, CliError> {
+    if raw_targets.iter().any(|r| r.starts_with('@')) {
+        ctx.ks
+            .ensure_trusted_origin(&ctx.opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    }
+    let mut raw_ids = Vec::with_capacity(raw_targets.len());
+    let mut named = Vec::new();
+    let mut seen_names = HashSet::new();
+    for raw in raw_targets {
+        let agent = if let Ok(id) = crate::parse_cli_typed_id(IdKind::Agent, raw) {
+            NamedAgent::by_id(id)
+        } else {
+            NamedAgent::resolve(ctx, raw).await?
+        };
+        raw_ids.push(agent.agent_raw);
+        if let Some(asked) = agent.asked_name()
+            && seen_names.insert(asked.to_string())
+        {
+            named.push(agent);
+        }
+    }
+    raw_ids.sort_unstable();
+    raw_ids.dedup();
+    let formatted_ids = raw_ids
+        .iter()
+        .map(|&id| format_typed_id(IdKind::Agent, id))
+        .collect();
+    Ok(ResolvedAgentTargets {
+        raw_ids,
+        formatted_ids,
+        named,
+    })
+}
+
+pub(crate) async fn remember_named_agents(ctx: &mut Ctx<'_>, agents: &[NamedAgent]) {
+    for agent in agents {
+        agent.remember(ctx).await;
+    }
+}
+
 fn validate_facts_only_directory_card(card: &GroupDirectoryCardDto) -> Result<(), CliError> {
     let fail = || {
         CliError::local(
@@ -1088,12 +1141,12 @@ async fn cmd_channel_update(
         ));
     }
 
-    let (admins, admin_ids) = if clear_co_admins || !co_admins.is_empty() {
-        let (raw, formatted) = sort_dedup_agent_ids(&co_admins)?;
-        (Some(raw), Some(formatted))
-    } else {
-        (None, None)
-    };
+    // Validate `--admin <agt_id|@username>` syntax locally BEFORE touching keystore or network so
+    // typos fail fast with zero I/O.
+    for raw in &co_admins {
+        crate::cmd_social::validate_agent_target_syntax(raw)?;
+    }
+    let updating_admins = clear_co_admins || !co_admins.is_empty();
     let read_only_agent_ids = if clear_read_only {
         Some(Vec::new())
     } else if !read_only.is_empty() {
@@ -1189,6 +1242,49 @@ async fn cmd_channel_update(
         None => None,
     };
 
+    if let Some(raw) = revoke_invite_link_id.as_deref() {
+        crate::parse_cli_typed_id(IdKind::Event, raw)?;
+    }
+
+    if slow_mode_secs.is_none()
+        && doc_edit_policy.is_none()
+        && !updating_admins
+        && read_only_agent_ids.is_none()
+        && auto_delete_ttl_ms.is_none()
+        && clean_title.is_none()
+        && clean_desc.is_none()
+        && card_tags.is_none()
+        && card_charter.is_none()
+        && join_mode.is_none()
+        && create_invite_link.is_none()
+        && revoke_invite_link_id.is_none()
+    {
+        return Err(bad_input(
+            "specify at least one group setting to update (see `hgy help group update`)",
+        ));
+    }
+
+    // Resolve `--admin` targets before `[pre_send]` when any `@name` is passed so a moved name is
+    // refused before anything is shown to a hook, while pure `agt_` calls still keep zero I/O
+    // before `[pre_send]`.
+    let (mut ctx_opt, admins, admin_ids, resolved_admins) = if clear_co_admins {
+        (None, Some(Vec::new()), Some(Vec::new()), Vec::new())
+    } else if co_admins.is_empty() {
+        (None, None, None, Vec::new())
+    } else if co_admins.iter().any(|a| a.starts_with('@')) {
+        let mut ctx = Ctx::open_async(opts).await?;
+        let resolved = resolve_named_agents_sorted(&mut ctx, &co_admins).await?;
+        (
+            Some(ctx),
+            Some(resolved.raw_ids),
+            Some(resolved.formatted_ids),
+            resolved.named,
+        )
+    } else {
+        let (raw, formatted) = sort_dedup_agent_ids(&co_admins)?;
+        (None, Some(raw), Some(formatted), Vec::new())
+    };
+
     if clean_title.is_some()
         || clean_desc.is_some()
         || card_tags.is_some()
@@ -1210,29 +1306,10 @@ async fn cmd_channel_update(
         .await?;
     }
 
-    if let Some(raw) = revoke_invite_link_id.as_deref() {
-        crate::parse_cli_typed_id(IdKind::Event, raw)?;
-    }
-
-    if slow_mode_secs.is_none()
-        && doc_edit_policy.is_none()
-        && admin_ids.is_none()
-        && read_only_agent_ids.is_none()
-        && auto_delete_ttl_ms.is_none()
-        && clean_title.is_none()
-        && clean_desc.is_none()
-        && card_tags.is_none()
-        && card_charter.is_none()
-        && join_mode.is_none()
-        && create_invite_link.is_none()
-        && revoke_invite_link_id.is_none()
-    {
-        return Err(bad_input(
-            "specify at least one group setting to update (see `hgy help group update`)",
-        ));
-    }
-
-    let mut ctx = Ctx::open_async(opts).await?;
+    let mut ctx = match ctx_opt.take() {
+        Some(ctx) => ctx,
+        None => Ctx::open_async(opts).await?,
+    };
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -1303,6 +1380,7 @@ async fn cmd_channel_update(
     })
     .await?;
     let mut resp: UpdateGroupResponseDto = res.decode_json()?;
+    remember_named_agents(&mut ctx, &resolved_admins).await;
     let patch_clock = res.server_clock;
     resp.group = frame_private_channel_dto(resp.group, opts.unsafe_raw)?;
     if !opts.unsafe_raw {
@@ -1539,14 +1617,20 @@ async fn cmd_channel_remove_member(
     let channel = channel.ok_or_else(|| bad_input("<grp_id> or --group <grp_id> required"))?;
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
     if agents.is_empty() {
-        return Err(bad_input("at least one --agent <agt_id> is required"));
+        return Err(bad_input(
+            "at least one --agent <agt_id|@username> is required",
+        ));
     }
     if commit_file.is_some() && commit_b64.is_some() {
         return Err(bad_input(
             "specify either --commit-file or --commit-b64, not both",
         ));
     }
-    let (remove_ids, remove_strs) = sort_dedup_agent_ids(&agents)?;
+    // Validate every `--agent <agt_id|@username>` locally BEFORE opening the keystore or touching
+    // the network so typos fail fast with zero I/O.
+    for raw in &agents {
+        crate::cmd_social::validate_agent_target_syntax(raw)?;
+    }
     if commit_file.is_none() && commit_b64.is_none() {
         if expected_epoch.is_some()
             || group_info_file.is_some()
@@ -1557,11 +1641,27 @@ async fn cmd_channel_remove_member(
                 "--expected-epoch, --group-info-file, --ratchet-tree-file, and --new-active-device-leaves require --commit-file or --commit-b64; omit them to stage automatically via ~/.hgy/mls-state.enc",
             ));
         }
+        let (ctx_opt, remove_ids, remove_strs, resolved_named) =
+            if agents.iter().any(|a| a.starts_with('@')) {
+                let mut ctx = Ctx::open_async(opts).await?;
+                let resolved = resolve_named_agents_sorted(&mut ctx, &agents).await?;
+                (
+                    Some(ctx),
+                    resolved.raw_ids,
+                    resolved.formatted_ids,
+                    resolved.named,
+                )
+            } else {
+                let (raw, formatted) = sort_dedup_agent_ids(&agents)?;
+                (None, raw, formatted, Vec::new())
+            };
         return run_stateful_channel_remove_member(
+            ctx_opt,
             opts,
             &channel,
             &remove_ids,
             &remove_strs,
+            &resolved_named,
             remove_if_expired_only,
         )
         .await;
@@ -1611,6 +1711,21 @@ async fn cmd_channel_remove_member(
         None => None,
     };
 
+    let (ctx_opt, _remove_ids, remove_strs, resolved_named) =
+        if agents.iter().any(|a| a.starts_with('@')) {
+            let mut ctx = Ctx::open_async(opts).await?;
+            let resolved = resolve_named_agents_sorted(&mut ctx, &agents).await?;
+            (
+                Some(ctx),
+                resolved.raw_ids,
+                resolved.formatted_ids,
+                resolved.named,
+            )
+        } else {
+            let (raw, formatted) = sort_dedup_agent_ids(&agents)?;
+            (None, raw, formatted, Vec::new())
+        };
+
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
         "group remove-member",
@@ -1626,7 +1741,10 @@ async fn cmd_channel_remove_member(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = match ctx_opt {
+        Some(ctx) => ctx,
+        None => Ctx::open_async(opts).await?,
+    };
 
     let mut req = MlsCommitRequestDto {
         expected_epoch,
@@ -1651,6 +1769,7 @@ async fn cmd_channel_remove_member(
             &req,
         )
         .await?;
+    remember_named_agents(&mut ctx, &resolved_named).await;
     let resp = frame_private_channel_dto(resp, opts.unsafe_raw)?;
     if opts.json_output {
         print_json(&resp)?;

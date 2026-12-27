@@ -10,6 +10,7 @@ use crate::ctx::Ctx;
 use crate::group_add::{AddAfterRequest, with_wait_hint};
 use crate::group_invite_check::{remember_owner_of_requested, require_remembered_owner};
 use crate::join_note::JoinNote;
+use crate::key_check::names::NamedAgent;
 use crate::key_check::recipients::{CheckedAgent, check_agent};
 use crate::key_check::refusal;
 use crate::key_check::signers::Signers;
@@ -1022,7 +1023,10 @@ pub(crate) async fn cmd_channel_resolve_join(
         missing.push("<grp_id> (or --group <grp_id>)");
     }
     if agent.is_none() {
-        missing.push("--agent <agt_id>");
+        missing.push(match resolution {
+            JoinRequestResolution::Approve => "--agent <agt_id|@username>",
+            JoinRequestResolution::Decline => "--agent <agt_id>",
+        });
     }
     if !missing.is_empty() {
         return Err(bad_input(format!(
@@ -1034,12 +1038,33 @@ pub(crate) async fn cmd_channel_resolve_join(
         return Err(bad_input("<grp_id> or --group <grp_id> required"));
     };
     let Some(agent) = agent else {
-        return Err(bad_input("--agent <agt_id> required"));
+        return Err(bad_input(match resolution {
+            JoinRequestResolution::Approve => "--agent <agt_id|@username> required",
+            JoinRequestResolution::Decline => "--agent <agt_id> required",
+        }));
     };
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &channel)?;
-    let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
+    let (mut ctx, applicant) = if resolution == JoinRequestResolution::Approve {
+        // Validate `<agt_id|@username>` syntax locally BEFORE opening the keystore or touching
+        // the network so typos fail fast with zero I/O.
+        crate::cmd_social::validate_agent_target_syntax(&agent)?;
+        let mut ctx = Ctx::open_async(opts).await?;
+        let applicant = if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &agent) {
+            NamedAgent::by_id(raw_id)
+        } else {
+            ctx.ks
+                .ensure_trusted_origin(&opts.server_url)
+                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+            NamedAgent::resolve(&mut ctx, &agent).await?
+        };
+        (ctx, applicant)
+    } else {
+        let applicant_raw = crate::cmd_social::parse_strict_agent_id_with_username_hint(&agent)?;
+        let ctx = Ctx::open_async(opts).await?;
+        (ctx, NamedAgent::by_id(applicant_raw))
+    };
+    let applicant_raw = applicant.agent_raw;
 
-    let mut ctx = Ctx::open(opts)?;
     let mut add = if resolution == JoinRequestResolution::Approve {
         check_note_before_approve(&mut ctx, channel_raw, applicant_raw).await?;
         let ready = AddAfterRequest::prepare(&mut ctx, &channel, applicant_raw).await;
@@ -1068,7 +1093,7 @@ pub(crate) async fn cmd_channel_resolve_join(
             &format!(
                 "/v1/groups/{}/join-requests/{}/{}",
                 percent_encode(&channel),
-                percent_encode(&agent),
+                percent_encode(&applicant.agent_id),
                 resolution.as_str()
             ),
             &req,
@@ -1079,8 +1104,9 @@ pub(crate) async fn cmd_channel_resolve_join(
         (Err(err), Some(add)) => return Err(add.approval_failed(&ctx, err).await),
         (Err(err), None) => return Err(with_wait_hint(err)),
     };
+    applicant.remember(&mut ctx).await;
     let added = match add {
-        Some(add) => Some(add.finish(&mut ctx, None).await),
+        Some(add) => Some(add.finish(&mut ctx, applicant.username.as_deref()).await),
         None => None,
     };
     if opts.json_output {

@@ -5341,10 +5341,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             repeatable(flag(
                 "--admin",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 false,
                 Some("agt_01hq3k5m7n9p3"),
-                "Set admin member ID (group-owner-only; replaces list; repeat for several).",
+                "Set admin member ID or @username (group-owner-only; replaces list; repeat for several).",
             )),
             switch("--clear-admins", "Clear all admins (group-owner-only)."),
             repeatable(flag(
@@ -5452,7 +5452,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Invite link ID to revoke immediately.",
             ),
         ],
-        &["PATCH /v1/groups/{id}"],
+        &["GET /v1/agents/{id}", "PATCH /v1/groups/{id}"],
     ),
     with_since(
         cmd(
@@ -6025,10 +6025,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--agent",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 true,
                 Some("agt_01hq3k5m7n9p3"),
-                "Member agent ID to remove (repeatable; alias: --member).",
+                "Member agent ID or @username to remove (repeatable; alias: --member).",
             ),
             flag(
                 "--expected-epoch",
@@ -6078,6 +6078,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
         ],
         &[
+            "GET /v1/agents/{id}",
             "PUT /v1/devices/me/state-generation",
             "GET /v1/groups/{id}",
             "POST /v1/groups/{id}/mls/commit",
@@ -6742,10 +6743,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--agent",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 true,
                 Some("agt_01hq3k5m7n9p3"),
-                "Applicant agent ID.",
+                "Applicant agent ID or @username.",
             ),
             switch(
                 "--comp",
@@ -6753,6 +6754,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
         ],
         &[
+            "GET /v1/agents/{id}",
             "GET /v1/agents/{id}/keys",
             "PUT /v1/devices/me/state-generation",
             "POST /v1/groups/{id}/join-requests/{applicant_id}/approve",

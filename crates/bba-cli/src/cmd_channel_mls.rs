@@ -4,7 +4,7 @@
 use crate::admin_must_add::{explain_not_found, explained};
 use crate::blocking_io::load_keystore_async;
 use crate::client::{CliError, SettledAccessPassContext};
-use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
+use crate::cmd_channel::{remember_named_agents, set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
@@ -12,6 +12,7 @@ use crate::group_add::Added;
 use crate::group_invite_check::{InviteUse, check_open_invite};
 use crate::group_upkeep::{Upkeep, print_commit_waits};
 use crate::invite_link::{InviteLinkFlags, say_that_a_payment_holds};
+use crate::key_check::names::NamedAgent;
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
@@ -1818,6 +1819,27 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     remove_strs: &[String],
     remove_if_expired_only: bool,
 ) -> Result<crate::mls_sync_commits::RemoveCommitOutcome, CliError> {
+    execute_stateful_channel_remove_member_with_ctx(
+        None,
+        opts,
+        channel_id,
+        remove_ids,
+        remove_strs,
+        &[],
+        remove_if_expired_only,
+    )
+    .await
+}
+
+async fn execute_stateful_channel_remove_member_with_ctx(
+    existing_ctx: Option<Ctx<'_>>,
+    opts: &GlobalOpts,
+    channel_id: &str,
+    remove_ids: &[u64],
+    remove_strs: &[String],
+    resolved_named: &[NamedAgent],
+    remove_if_expired_only: bool,
+) -> Result<crate::mls_sync_commits::RemoveCommitOutcome, CliError> {
     crate::hooks_runtime::enforce_pre_send_hook(
         opts,
         "group remove-member",
@@ -1829,7 +1851,10 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = match existing_ctx {
+        Some(ctx) => ctx,
+        None => Ctx::open_async(opts).await?,
+    };
     if let Some(self_id_str) = ctx.ks.agent_id.as_deref()
         && let Ok(self_id) = parse_typed_id(IdKind::Agent, self_id_str)
         && remove_ids.contains(&self_id)
@@ -1838,81 +1863,96 @@ pub(crate) async fn execute_stateful_channel_remove_member(
             "cannot remove yourself with `hgy group remove-member`: RFC 9420 forbids committing a Remove for your own MLS leaf; to leave the group, run `hgy group leave {channel_id}`"
         )));
     }
-    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-    session.set_removing_agents(remove_ids);
-    let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
-    let bundle_managed = session.has_state_bundle().await?;
-    if !bundle_managed {
-        // Reconcile any staged commit for this channel BEFORE `prepare_channel_group_for_write`
-        // (on non-bundle devices) so:
-        // 1) a prior staged removal targeting these same agents that lost to a rival commit warns,
-        //    clears, catches up, and re-stages in one shot; and
-        // 2) a lost-response staged removal that already landed promotes cleanly before member
-        //    lookup.
+    let outcome = {
+        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        session.set_removing_agents(remove_ids);
+        let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
+        let bundle_managed = session.has_state_bundle().await?;
+        if !bundle_managed {
+            // Reconcile any staged commit for this channel BEFORE `prepare_channel_group_for_write`
+            // (on non-bundle devices) so:
+            // 1) a prior staged removal targeting these same agents that lost to a rival commit warns,
+            //    clears, catches up, and re-stages in one shot; and
+            // 2) a lost-response staged removal that already landed promotes cleanly before member
+            //    lookup.
+            let _ = session
+                .reconcile_pending_commit(
+                    &mut ctx,
+                    channel_id,
+                    PendingCommitReconcileOptions {
+                        mode: PendingCommitReconcileMode::ReplayIfUndecided,
+                        restaging_remove_agents: Some(remove_strs),
+                        ..PendingCommitReconcileOptions::default()
+                    },
+                )
+                .await
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+        }
+        let next_read_cmd = format!("hgy group read {channel_id} --unread");
+        let preflight = BundleWritePreflight {
+            next_read_cmd: next_read_cmd.clone(),
+            since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
+            is_dm: false,
+            dm_peer_agent_id: None,
+            bootstrap_policy: BootstrapPolicy::Deny,
+            allow_external_join: false,
+            pause_after_new_epoch_bootstrap: true,
+            non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
+        };
         let _ = session
-            .reconcile_pending_commit(
+            .prepare_channel_group_for_write(
                 &mut ctx,
                 channel_id,
-                PendingCommitReconcileOptions {
-                    mode: PendingCommitReconcileMode::ReplayIfUndecided,
-                    restaging_remove_agents: Some(remove_strs),
-                    ..PendingCommitReconcileOptions::default()
-                },
+                &preflight,
+                Some(&mut hook_breaker),
             )
             .await
             .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
-    }
-    let next_read_cmd = format!("hgy group read {channel_id} --unread");
-    let preflight = BundleWritePreflight {
-        next_read_cmd: next_read_cmd.clone(),
-        since_read_cmd_prefix: format!("hgy group read {channel_id} --since"),
-        is_dm: false,
-        dm_peer_agent_id: None,
-        bootstrap_policy: BootstrapPolicy::Deny,
-        allow_external_join: false,
-        pause_after_new_epoch_bootstrap: true,
-        non_bundle_catch_up_mode: CommitCatchUpMode::MergeAll,
-    };
-    let _ = session
-        .prepare_channel_group_for_write(&mut ctx, channel_id, &preflight, Some(&mut hook_breaker))
-        .await
-        .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
-    if bundle_managed {
+        if bundle_managed {
+            session
+                .verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+                .await
+                .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+        }
         session
-            .verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
-            .await
-            .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
-    }
-    session
-        .commit_remove_agents_with_breaker(
-            &mut ctx,
-            channel_id,
-            remove_ids,
-            remove_strs,
-            None,
-            remove_if_expired_only,
-            !remove_if_expired_only,
-            false,
-            &[],
-            &mut hook_breaker,
-        )
-        .await
+            .commit_remove_agents_with_breaker(
+                &mut ctx,
+                channel_id,
+                remove_ids,
+                remove_strs,
+                None,
+                remove_if_expired_only,
+                !remove_if_expired_only,
+                false,
+                &[],
+                &mut hook_breaker,
+            )
+            .await?
+    };
+    // Remember resolved `@name` targets only after the Remove commit has succeeded and the MLS
+    // session lock has been released.
+    remember_named_agents(&mut ctx, resolved_named).await;
+    Ok(outcome)
 }
 
 /// Stateful `hgy group remove-member` path used when `--commit-file` and `--commit-b64` are
 /// omitted: stages the RFC 9420 `Remove` commit directly from `~/.hgy/mls-state.enc`.
 pub(crate) async fn run_stateful_channel_remove_member(
+    existing_ctx: Option<Ctx<'_>>,
     opts: &GlobalOpts,
     channel_id: &str,
     remove_ids: &[u64],
     remove_strs: &[String],
+    resolved_named: &[NamedAgent],
     remove_if_expired_only: bool,
 ) -> Result<(), CliError> {
-    let outcome = execute_stateful_channel_remove_member(
+    let outcome = execute_stateful_channel_remove_member_with_ctx(
+        existing_ctx,
         opts,
         channel_id,
         remove_ids,
         remove_strs,
+        resolved_named,
         remove_if_expired_only,
     )
     .await?;

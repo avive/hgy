@@ -89,7 +89,7 @@ pub(crate) fn validate_agent_target_syntax(raw: &str) -> Result<(), CliError> {
 }
 
 /// Parse a strict `agt_...` ID on commands that do not accept `@username` directly (such as
-/// `hgy group add-member --agent` or `hgy group approve-join --agent`), attaching a local
+/// `hgy group add-member --agent` or `hgy group decline-join --agent`), attaching a local
 /// `hgy profile show` lookup hint when given `@username` or a bare username without any known
 /// `IdKind` prefix.
 /// Omits the literal handle from the hint whenever the input or its lowercased form would trip
