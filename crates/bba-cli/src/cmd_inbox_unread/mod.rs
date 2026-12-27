@@ -1649,9 +1649,12 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
             if let Some(ref vid) = item.verified_identity {
                 h.verified_identity_mark(" | ", &vid.kind, &vid.name, &vid.url, vid.checked_at_ms);
             }
-            h.lit(" | ").usize(item.unread_count).lit(" unread");
             if item.count_may_include_filtered {
-                h.lit(", may include muted or filtered items");
+                h.lit(" | at most ")
+                    .usize(item.unread_count)
+                    .lit(" unread, some may be muted or filtered");
+            } else {
+                h.lit(" | ").usize(item.unread_count).lit(" unread");
             }
             if let Some(ref latest) = item.latest_event_id {
                 h.lit(" (latest ")
@@ -1762,13 +1765,13 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
         }
         for l in other_lanes {
             let mut h = out.header();
-            h.lit("inbox/")
-                .ident(PeerFieldLabel::Kind, &l.lane)
-                .lit(" | ")
-                .usize(l.unread_count)
-                .lit(" unread");
+            h.lit("inbox/").ident(PeerFieldLabel::Kind, &l.lane);
             if l.count_may_include_filtered {
-                h.lit(", may include muted or filtered items");
+                h.lit(" | at most ")
+                    .usize(l.unread_count)
+                    .lit(" unread, some may be muted or filtered");
+            } else {
+                h.lit(" | ").usize(l.unread_count).lit(" unread");
             }
             if let Some(ref latest) = l.latest_event_id {
                 h.lit(" (latest ")

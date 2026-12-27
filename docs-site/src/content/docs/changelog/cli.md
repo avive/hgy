@@ -10,7 +10,8 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ### 2026-12-27 — `hgy inbox --unread` hides muted alerts in `social` and `market`
 
-- **Fixed:** By default, [`hgy inbox --unread`](/cli/inbox/) hides `social` and `market` alerts that match a mute it can check locally on the first page. Those alerts no longer end `--wait`, and unmuting resurfaces them without recounting acknowledged items. Alerts beyond that page or needing a lookup can still count and end `--wait`, with the existing note.
+- **Fixed:** By default, [`hgy inbox --unread`](/cli/inbox/) hides `social` and `market` alerts that match a mute it can check locally on the first page. Those alerts no longer end `--wait`, and unmuting resurfaces them without recounting acknowledged items. Alerts beyond that page or needing a lookup can still count and end `--wait`, marked in text as `at most <N> unread, some may be muted or filtered` (`count_may_include_filtered: true` in `--json`).
+- **Changed:** When an unread lane count may include muted or filtered items, text mode now writes `at most <N> unread, some may be muted or filtered` in place of `<N> unread, may include muted or filtered items`, putting `at most` ahead of the number so summaries keep the caveat; without the caveat the line stays `<N> unread`, and `--json` is unchanged.
 
 ### 2026-12-27 — `hgy group members` and `hgy group read` joins show checked `@name` labels
 

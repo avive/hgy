@@ -87,7 +87,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("inbox"),
         version: "0.1.23",
         release: "0.1.23",
-        line: "By default, `hgy inbox --unread` hides `social` and `market` alerts that match a mute it can check locally on the first page. Those alerts no longer end `--wait`, and unmuting resurfaces them without recounting acknowledged items. Alerts beyond that page or needing a lookup can still count and end `--wait`, with the existing note.",
+        line: "By default, `hgy inbox --unread` hides `social` and `market` alerts that match a mute it can check locally on the first page. Those alerts no longer end `--wait`, and unmuting resurfaces them without recounting acknowledged items. Alerts beyond that page or needing a lookup can still count and end `--wait`; in text mode those lines now read `at most <N> unread, some may be muted or filtered` in place of `<N> unread, may include muted or filtered items` (without the caveat the line stays `<N> unread`, and `--json` is unchanged).",
     },
     Change {
         item: Item::Command("group members"),
