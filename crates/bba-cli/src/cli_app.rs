@@ -314,7 +314,15 @@ pub async fn run_watch_with_clock_and_shutdown(
 /// Production CLI entry point reading process arguments and environment variables and enforcing
 /// [`FloorPaths::production()`] (never injectable via process environment).
 pub async fn run_from_env() -> ExitCode {
-    match run().await {
+    crate::stdout_out::reset_process_state();
+    let result = match run().await {
+        Ok(()) => match crate::stdout_out::finish_stdout() {
+            None => Ok(()),
+            Some(err) => Err(err),
+        },
+        Err(err) => Err(err),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             if err.suppresses_stderr_json() {
@@ -342,6 +350,7 @@ pub async fn run_with_args_and_floor_paths(
     floor_paths: FloorPaths,
 ) -> Result<(), CliError> {
     let raw_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    crate::stdout_out::reset_process_state();
     crate::stderr_out::set_json_mode(false);
     crate::version_skew::reset_process_state();
     let classification = classify_top_level_invocation(&raw_args);
@@ -381,11 +390,17 @@ pub async fn run_with_args_and_floor_paths(
         unsafe_raw: false,
     };
     match Box::pin(run_parsed(&mut opts, raw_args)).await {
-        Ok(true) => Ok(()),
+        Ok(true) => match crate::stdout_out::finish_stdout() {
+            None => Ok(()),
+            Some(err) => Err(err),
+        },
         Ok(false) => {
             ensure_no_floor_warning_for_init(&opts, matched_spec);
             opts.emit_no_owner_floor_warning_once();
-            Ok(())
+            match crate::stdout_out::finish_stdout() {
+                None => Ok(()),
+                Some(err) => Err(err),
+            }
         }
         Err(mut err) => {
             if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {

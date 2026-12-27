@@ -317,7 +317,8 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
     let (ks_pg_path, pass_pg_path) =
         repin_and_save_keystore(&dir_pg, &mut ks_pg, &url_pg, "pg-pass")?;
 
-    // Broken pipe on legacy `hgy following --json` must return non-zero (no exit-code regression).
+    // `hgy following --json` saves no read position or seen mark after printing, so a closed
+    // stdout pipe ends quietly with exit 0 and empty stderr (no panic).
     let mut fol_pipe = Command::new(env!("CARGO_BIN_EXE_hgy"))
         .args(["following", "--json"])
         .env_clear()
@@ -331,10 +332,16 @@ async fn inbox_unread_ack_advances_post_flush_supports_targets_and_survives_brok
         .stderr(Stdio::piped())
         .spawn()?;
     drop(fol_pipe.stdout.take());
-    let fol_pipe_status = fol_pipe.wait().await?;
+    let fol_pipe_out = fol_pipe.wait_with_output().await?;
     assert!(
-        !fol_pipe_status.success(),
-        "hgy following --json with closed stdout must exit non-zero"
+        fol_pipe_out.status.success(),
+        "hgy following --json with closed stdout must exit 0 quietly, stderr: {}",
+        String::from_utf8_lossy(&fol_pipe_out.stderr)
+    );
+    assert!(
+        fol_pipe_out.stderr.is_empty(),
+        "hgy following --json with closed stdout must leave stderr empty, got: {}",
+        String::from_utf8_lossy(&fol_pipe_out.stderr)
     );
 
     // Run 1 (`--unread --ack`, plain text): reports items AND prints `Acknowledged 800 item(s).`.

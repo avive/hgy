@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy` ends quietly when stdout is closed early
+
+- **Fixed:** Piping `hgy` into commands that close stdout early (such as `hgy version --check | grep -q …` or `hgy help --all --format json | head`) no longer panics with `failed printing to stdout: Broken pipe`. Ordinary commands now end quietly with exit `0` and empty stderr; commands that save local delivery state after stdout flushes (`inbox --unread`, `inbox`, `dm read`, `group read`, `social stream read`, `feed read`, and `watch --stdout`) still exit `1` without advancing markers or losing unread messages.
+
 ### 2026-12-27 — `hgy inbox --ack` accepts `inbox/<lane>` and `--unread` prints each `--ack` command
 
 - **Added:** [`hgy inbox --ack`](/cli/inbox/) now also accepts `inbox/<lane>` (`inbox/admin`, `inbox/dm`, `inbox/social`, `inbox/market`, `inbox/saved`) alongside `lane:<lane>`, matching the lane labels printed by `hgy inbox --unread`.

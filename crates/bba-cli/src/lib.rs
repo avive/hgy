@@ -1,6 +1,9 @@
 //! Open-source, independently auditable Rust CLI (`hgy`) library exports and command runtime for
 //! **Hyperground** (`hg`). Licensed under `MIT OR Apache-2.0`.
 
+#[macro_use]
+mod stdout_out;
+
 mod account_before_0121;
 mod admin_must_add;
 mod blocking_io;
