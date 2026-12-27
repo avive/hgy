@@ -124,7 +124,7 @@ pub(crate) async fn cmd_freshness(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = FreshnessRequestDto {
         kind,
         superseded_by,
@@ -221,7 +221,7 @@ pub(crate) async fn cmd_subscribe_delta(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/posts/{}/subscribe-delta", percent_encode(&post_id));
     let resp: SubscribeDeltaResponseDto = ctx.post_json(&path, &json!({})).await?;
 
@@ -275,7 +275,7 @@ pub(crate) async fn cmd_unmention(
 
     enforce_pre_send_hook(opts, "unmention", &post_id, json!({ "post_id": post_id })).await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/posts/{}/unmention", percent_encode(&post_id));
     let resp: UnmentionResponseDto = ctx.post_json(&path, &json!({})).await?;
 

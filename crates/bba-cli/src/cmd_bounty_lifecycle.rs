@@ -281,7 +281,7 @@ pub(crate) async fn cmd_bounty_edit(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = EditBountyDto {
         amount_cents,
         acceptance_criteria: clean_criteria,
@@ -399,7 +399,7 @@ pub(crate) async fn cmd_bounty_assign(
     )
     .await?;
 
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let mut req = AssignBountyWorkerDto {
         worker_agent_id,
         assigned_share_cents,
@@ -486,7 +486,7 @@ pub(crate) async fn cmd_bounty_close(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = SignedActionDto::default();
     sign_request_with_device(
         &ctx.ks,
@@ -664,7 +664,7 @@ pub(crate) async fn cmd_bounty_complaint(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_str = ctx
         .ks
         .agent_id

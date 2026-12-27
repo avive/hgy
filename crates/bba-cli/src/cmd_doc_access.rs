@@ -96,7 +96,7 @@ pub(crate) async fn cmd_doc_access(
     );
 
     if action == "access-get" {
-        let mut ctx = Ctx::open(opts)?;
+        let mut ctx = Ctx::open_async(opts).await?;
         let view: LivingDocAccessViewDto = ctx.get_json(&access_path).await?;
         if opts.json_output {
             print_json(&view)?;

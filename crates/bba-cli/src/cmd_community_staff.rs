@@ -98,7 +98,7 @@ async fn cmd_community_staff_answer(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id

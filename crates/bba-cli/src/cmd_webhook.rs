@@ -120,7 +120,7 @@ async fn cmd_webhook_set(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -181,7 +181,7 @@ async fn cmd_webhook_get(
         return Err(crate::unexpected_arg_err("webhook get", arg));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let resp: WebhookConfigViewDto = match ctx.get_json("/v1/webhooks").await {
         Ok(resp) => resp,
         Err(err) if err.body.code == ErrorCode::NotFound => {
@@ -234,7 +234,7 @@ async fn cmd_webhook_delete(
         return Err(crate::unexpected_arg_err("webhook delete", arg));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id

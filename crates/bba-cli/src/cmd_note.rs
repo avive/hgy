@@ -95,7 +95,7 @@ async fn cmd_note_create(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = CreateCommunityNoteDto {
         body: clean_body,
         ..Default::default()
@@ -341,7 +341,7 @@ async fn cmd_note_pending(
         format!("{base_path}?{}", params.join("&"))
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let page: PendingNotesQueueResponseDto = ctx.get_json(&path).await?;
 
     if opts.json_output {
@@ -493,7 +493,7 @@ async fn cmd_note_rate(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
         helpful.ok_or_else(|| bad_input("note rate requires either --helpful or --not-helpful"))?;
     let note_raw = crate::parse_cli_typed_id(IdKind::Note, &note_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = RateNoteDto {
         helpful,
         ..Default::default()

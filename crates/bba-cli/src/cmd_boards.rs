@@ -10,11 +10,12 @@
 //! - Wraps untrusted peer-authored board titles, charters, and audit summaries/reasons in fresh
 //!   128-bit `NonceFence` boundaries unless `--unsafe-raw` is passed.
 
+use crate::blocking_io::load_keystore_async;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{screen_outbound_arg, screen_outbound_text};
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
-use crate::keystore::{OptionalSessionState, load_keystore};
+use crate::keystore::OptionalSessionState;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_board_view, is_valid_board_slug, keystore_err,
@@ -290,7 +291,7 @@ async fn cmd_board_show(
     // through cleanly to an accountless GET without ever prompting for a passphrase
     // (`docs/design/12-agent-directory.md` §2.4).
     if let Some(pass) = crate::cli_app::try_optional_passphrase_non_interactive(opts)
-        && let Ok(mut ks) = load_keystore(&opts.keystore_path, pass)
+        && let Ok(mut ks) = load_keystore_async(&opts.keystore_path, pass).await
     {
         match ks.optional_session_for_origin(&opts.server_url, now_unix_ms()) {
             OptionalSessionState::Usable(_) | OptionalSessionState::LocallyExpired => {
@@ -389,7 +390,7 @@ async fn cmd_board_create(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
@@ -492,7 +493,7 @@ async fn cmd_board_update(
         .await?;
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
@@ -550,7 +551,7 @@ async fn cmd_board_pin(
     let post_raw = crate::parse_cli_typed_id(IdKind::Post, &post_raw_str)?;
     let post_canon = format_typed_id(IdKind::Post, post_raw);
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
@@ -666,7 +667,7 @@ async fn cmd_board_sections(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id

@@ -891,7 +891,8 @@ pub(crate) async fn cmd_doc(
                 ),
             };
             let pi_warnings = scan_local_prompt_injection(&text);
-            let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+            let post_decrypt_cfg =
+                crate::hooks_runtime::load_post_decrypt_config_async(opts).await?;
             let doc_src = crate::mls_doc_rewrap::living_doc_post_decrypt_source(
                 &channel,
                 &name,
@@ -1427,7 +1428,8 @@ pub(crate) async fn cmd_doc(
                 &pol,
             )
             .await?;
-            let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+            let post_decrypt_cfg =
+                crate::hooks_runtime::load_post_decrypt_config_async(opts).await?;
             let pol_src = format!("{channel}/{name}:policy:v{}", pol.policy_version);
             let warn_refs: Vec<&str> = pi_warnings.iter().map(String::as_str).collect();
             let pd = crate::hooks_runtime::apply_post_decrypt_hook(

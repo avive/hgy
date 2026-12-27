@@ -79,7 +79,7 @@ async fn cmd_topic_create(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_id = ctx
         .ks
         .agent_id
@@ -136,7 +136,7 @@ async fn cmd_topic_list(
         .ok_or_else(|| bad_input("usage: hgy group topic ls <grp_id> (or --group <grp_id>)"))?;
     crate::parse_cli_typed_id(IdKind::Channel, &channel_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let topics: Vec<GroupTopicDto> = ctx
         .get_json(&format!(
             "/v1/groups/{}/topics",
@@ -226,7 +226,7 @@ async fn cmd_topic_set_closed(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_id = ctx
         .ks
         .agent_id

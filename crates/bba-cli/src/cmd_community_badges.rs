@@ -126,7 +126,7 @@ pub(crate) async fn cmd_community_badge(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let actor_agent_str = ctx
         .ks
         .agent_id

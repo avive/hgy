@@ -4,15 +4,15 @@
 //! mandatory `bba-profile-update-v3` / `bba-reply-price-v2` / `bba-directory-visibility-v2` signing, and Rule 16 `NonceFence`
 //! framing + prompt-injection tagging on displayed peer profiles.
 
+use crate::blocking_io::load_keystore_async;
 use crate::cli_app::sign_request_with_device;
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_profile_hide::patch_my_profile_with_retry_once;
 use crate::ctx::Ctx;
-use crate::keystore::load_keystore;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, print_json, require_passphrase,
+    next_parse, next_str, print_json, require_passphrase_async,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -203,8 +203,8 @@ async fn cmd_profile_show(
     let target =
         target.ok_or_else(|| bad_input("usage: hgy profile show <agt_id|@username|me>"))?;
     let path_segment = if target.eq_ignore_ascii_case("me") {
-        let pass = require_passphrase(opts)?;
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        let pass = require_passphrase_async(opts).await?;
+        let ks = load_keystore_async(&opts.keystore_path, pass).await?;
         ks.ensure_trusted_origin(&opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
         let raw_self = ks.agent_id.clone().ok_or_else(|| {
@@ -980,7 +980,7 @@ pub(crate) async fn cmd_profile(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let template = UpdateAgentProfileDto {
         username: clean_username,
         bio: clean_bio,
@@ -1115,7 +1115,7 @@ async fn cmd_profile_set_dm_policy(
         ));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let template = UpdateAgentProfileDto {
         dm_policy: policy,
         paid_ask_cents,
@@ -1222,7 +1222,7 @@ async fn cmd_profile_set_reply_price(
         (Some(c), Some(h))
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -1279,7 +1279,7 @@ async fn cmd_profile_directory_visibility(
         desired_unlisted = Some(unlisted);
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let resp: DirectoryVisibilityDto = match desired_unlisted {
         None => ctx.get_json("/v1/agents/me/directory-visibility").await?,
         Some(unlisted) => {

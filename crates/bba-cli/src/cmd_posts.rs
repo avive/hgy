@@ -4,14 +4,14 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
+use crate::blocking_io::load_keystore_async;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{format_agent_lookup_path_segment, screen_outbound_arg};
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
-use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, bad_input, frame_post_view, is_valid_board_slug, keystore_err, next_str,
-    optional_passphrase, parse_read_mode, unexpected_arg_err, validate_facts_only_view,
+    GlobalOpts, bad_input, frame_post_view, is_valid_board_slug, next_str, optional_passphrase,
+    parse_read_mode, unexpected_arg_err, validate_facts_only_view,
 };
 use bba_proto::{ErrorCode, IdKind, PostPageDto, PostPageItemDto, ReadTier};
 use bba_safety::normalize_single_tag;
@@ -486,7 +486,7 @@ async fn fetch_public_posts_page(
             if !opts.keystore_path.exists() {
                 return Err(err);
             }
-            let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            let mut ks = load_keystore_async(&opts.keystore_path, pass).await?;
             client
                 .authed_get_json::<PostPageDto>(path, &mut ks, &opts.keystore_path, pass)
                 .await

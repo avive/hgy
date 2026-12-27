@@ -71,7 +71,7 @@ pub(crate) async fn cmd_community_audit(
     };
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut path = format!("/v1/communities/{}/audit", percent_encode(&community_ref));
     let mut params = Vec::new();
     if let Some(ref s) = space_norm {

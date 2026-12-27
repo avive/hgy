@@ -324,7 +324,7 @@ pub(crate) async fn cmd_doc_history(
         None
     };
     let post_decrypt_cfg = if decrypt {
-        crate::hooks_runtime::load_post_decrypt_config(opts)?
+        crate::hooks_runtime::load_post_decrypt_config_async(opts).await?
     } else {
         None
     };

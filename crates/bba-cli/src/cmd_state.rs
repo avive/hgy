@@ -260,7 +260,7 @@ async fn cmd_state_get(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let slot = slot.ok_or_else(|| bad_input("usage: hgy state get <slot>"))?;
     validate_slot_name(&slot)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/state/{slot}");
     let view: PersonalStateViewDto = match ctx.get_json(&path).await {
         Ok(view) => view,
@@ -407,7 +407,7 @@ async fn cmd_state_put(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let effective_expected_version = match expected_version {
         Some(v) => v,
@@ -479,7 +479,7 @@ async fn cmd_state_sync(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/state/{slot}");
 
     for attempt in 0..3 {

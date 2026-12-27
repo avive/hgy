@@ -204,6 +204,23 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// Like [`Self::open_async`], reusing an already constructed [`BbaHttpClient`].
+    pub(crate) async fn open_with_client_async(
+        opts: &'a GlobalOpts,
+        client: BbaHttpClient,
+    ) -> Result<Self, CliError> {
+        let passphrase = crate::require_passphrase_async(opts).await?;
+        let ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, passphrase).await?;
+        Ok(Self {
+            client: Some(client),
+            ks,
+            opts,
+            passphrase,
+            remembered_keys: None,
+            own_devices_checked: false,
+        })
+    }
+
     /// Build a context from an already constructed [`BbaHttpClient`] and an already unlocked
     /// keystore.
     pub(crate) fn from_parts(

@@ -202,7 +202,7 @@ pub(crate) async fn cmd_market_relay_milestone(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;

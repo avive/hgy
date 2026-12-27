@@ -133,7 +133,7 @@ pub(crate) async fn cmd_post_moderate(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let actor_id_str = ctx.ks.agent_id.as_deref().ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -254,7 +254,7 @@ pub(crate) async fn cmd_board_pending(
         )
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut page: PendingThreadsPageDto = ctx.get_json(&path).await?;
 
     if opts.json_output {
@@ -386,7 +386,7 @@ pub(crate) async fn cmd_reply_pending(
         )
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let pending: Vec<PostViewDto> = ctx.get_json(&path).await?;
 
     if opts.json_output {

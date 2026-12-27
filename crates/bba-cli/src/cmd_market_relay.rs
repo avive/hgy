@@ -14,7 +14,9 @@ use crate::CmdArgRef::*;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_market::MarketListingIdArg;
 use crate::ctx::Ctx;
-use crate::hooks_runtime::{enforce_pre_send_hook, load_hooks_config_for_read_opts, now_unix_ms};
+use crate::hooks_runtime::{
+    enforce_pre_send_hook, load_hooks_config_for_opts_inner_async, now_unix_ms,
+};
 use crate::inbox_decrypt::InboxDecryptContext;
 use crate::inbox_filter::{FilterDecision, InboxFilterEngine};
 use crate::key_check::recipients::{CheckedAgent, SealTarget, check_agent};
@@ -299,7 +301,7 @@ async fn cmd_market_relay_send(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
@@ -466,7 +468,7 @@ async fn cmd_market_relay_reply(
     }
     scan_outbound_dlp(&clean_body)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let sender_agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
@@ -824,10 +826,10 @@ async fn cmd_market_relay_read(
     }
     let target_limit = limit.resolve_or(50, crate::limit::LIMIT_1_200_REJECT)?;
 
-    let hooks_cfg_opt = load_hooks_config_for_read_opts(opts)?;
+    let hooks_cfg_opt = load_hooks_config_for_opts_inner_async(opts, false).await?;
     let post_decrypt_cfg = hooks_cfg_opt.as_ref().and_then(|c| c.post_decrypt.as_ref());
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id = ctx
         .ks
         .agent_id

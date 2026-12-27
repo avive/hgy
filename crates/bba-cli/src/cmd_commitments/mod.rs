@@ -189,7 +189,7 @@ async fn cmd_commitments_list(
         })
         .transpose()?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&ctx.opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -199,7 +199,7 @@ async fn cmd_commitments_list(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let self_device_id = ctx.ks.device_id.clone().unwrap_or_default();
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config_async(ctx.opts).await?;
 
     let now_ms = now_unix_ms();
     let now_secs = now_ms / 1_000;

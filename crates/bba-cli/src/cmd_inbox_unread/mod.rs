@@ -20,7 +20,7 @@ use crate::key_check::places::ShownDm;
 use crate::key_check::refusal;
 use crate::keystore::LocalKeystoreState;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{GlobalOpts, bad_input, require_passphrase};
+use crate::{GlobalOpts, bad_input, require_passphrase_async};
 use bba_proto::{EncryptedGroupMessageViewDto, ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use bba_safety::NonceFence;
 use scan::{
@@ -152,7 +152,7 @@ pub(crate) async fn run_inbox_unread(
             "--include-filtered and --no-filter are mutually exclusive",
         ));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ctx.ks).ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
@@ -832,7 +832,7 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
             )
         })?;
     }
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ks).ok_or_else(|| {
         CliError::local(

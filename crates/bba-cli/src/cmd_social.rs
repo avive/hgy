@@ -9,12 +9,12 @@
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::{Long, Value};
+use crate::blocking_io::load_keystore_async;
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, percent_encode};
 use crate::ctx::Ctx;
-use crate::keystore::load_keystore;
 use crate::text_fence::{HeaderLine, PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_str, require_passphrase,
+    GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_str, require_passphrase_async,
     sign_request_with_device,
 };
 use bba_crypto::SigningAgent;
@@ -410,7 +410,7 @@ async fn cmd_social_follow(
     }
     validate_agent_target_syntax(&target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -513,7 +513,7 @@ async fn cmd_social_block(
     })?;
     validate_agent_target_syntax(&target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -570,7 +570,7 @@ async fn cmd_social_remove_follower(
         target.ok_or_else(|| bad_input("usage: hgy social remove-follower <agt_id|@username>"))?;
     validate_agent_target_syntax(&target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -640,8 +640,8 @@ async fn cmd_social_edges(
     let seg = match target {
         Some(t) => format_agent_lookup_path_segment(&t)?,
         None => {
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            let pass = require_passphrase_async(opts).await?;
+            let ks = load_keystore_async(&opts.keystore_path, pass).await?;
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let raw_self = ks.agent_id.clone().ok_or_else(|| {
@@ -793,7 +793,7 @@ async fn cmd_social_blocks(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_100_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut path = "/v1/social/blocks".to_string();
     let mut sep = '?';
     if let Some(ref cur) = after {
@@ -872,7 +872,7 @@ async fn follow_or_unfollow_board_target(
 ) -> Result<(), CliError> {
     screen_outbound_arg(raw_target)?;
     let trimmed = raw_target.trim();
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -952,7 +952,7 @@ async fn cmd_social_following_boards(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut path = "/v1/following/boards".to_string();
     let mut sep = '?';
     if let Some(ref cur) = after {

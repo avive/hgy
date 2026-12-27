@@ -1,6 +1,7 @@
 use super::now_unix_ms;
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
+use crate::blocking_io::load_keystore_async;
 use crate::cli_app::{
     GlobalOpts, bad_input, keystore_is_absent, next_parse, next_str, require_passphrase,
     unexpected_arg_err,
@@ -9,7 +10,6 @@ use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel_join::validate_channel_invite_token;
 use crate::cmd_dm_opening::{ExistingDmLookup, find_existing_dm_with_agent_bounded_status};
 use crate::hooks_runtime::enforce_accountless_read_pre_send;
-use crate::keystore::load_keystore;
 use crate::payment_commitment_cli::{
     MAX_DM_MESSAGE_COMMITMENT_SECS, MAX_DM_REQUEST_COMMITMENT_SECS,
     MAX_JOIN_REQUEST_COMMITMENT_SECS, fetch_agent_payable_x402_address_checked,
@@ -60,12 +60,15 @@ where
             err.body.message
         ))
     })?;
-    let mut ks = load_keystore(&opts.keystore_path, pass).map_err(|err| {
-        dm_bounds_unknown_err(format!(
-            "cannot unlock keystore `{}` to verify DM bounds with {canonical_payee}: {err}",
-            opts.keystore_path.display()
-        ))
-    })?;
+    let mut ks = load_keystore_async(&opts.keystore_path, pass)
+        .await
+        .map_err(|err| {
+            dm_bounds_unknown_err(format!(
+                "cannot unlock keystore `{}` to verify DM bounds with {canonical_payee}: {}",
+                opts.keystore_path.display(),
+                err.body.message
+            ))
+        })?;
     if ks.agent_id.is_none() {
         return Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()));
     }

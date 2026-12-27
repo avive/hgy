@@ -157,7 +157,7 @@ async fn cmd_mute_account(
     let duration_ms = parse_mute_duration_ms(&duration_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -230,7 +230,7 @@ async fn cmd_mute_keyword(
     let clean_phrase = sanitize_and_validate_keyword(&raw_phrase)?;
     let dedup_lower = clean_phrase.to_lowercase();
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
         let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
@@ -299,7 +299,7 @@ async fn cmd_mute_tag(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Res
     let norm_tag = normalize_single_tag(&raw_tag)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
         let expires_at_ms = duration_ms.map(|d| now.saturating_add(d));
@@ -347,7 +347,7 @@ async fn cmd_mute_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let (state, version) = fetch_slot::<PersonalMutesStateV1>(&mut ctx).await?;
     let (dm_prefs, _) = fetch_slot::<PersonalDmPrefsStateV1>(&mut ctx).await?;
     let now_ms = now_unix_ms();
@@ -445,7 +445,7 @@ async fn cmd_mute_sync(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("mute sync", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (existing_dm_prefs, existing_dm_prefs_ver) =
         fetch_slot::<PersonalDmPrefsStateV1>(&mut ctx).await?;
@@ -532,7 +532,7 @@ async fn cmd_unmute_account(
     let raw_target =
         target.ok_or_else(|| bad_input("usage: hgy unmute account <agt_id|@username>"))?;
     crate::cmd_social::validate_agent_target_syntax(&raw_target)?;
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -586,7 +586,7 @@ async fn cmd_unmute_keyword(
     }
     let lower = clean_phrase.to_lowercase();
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mut removed = false;
     let (_state, version) = mutate_mutes_state(&mut ctx, |s, _| {
@@ -641,7 +641,7 @@ async fn cmd_unmute_tag(
     let norm_tag = normalize_single_tag(&raw_tag)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mut removed = false;
     let (_state, version) = mutate_mutes_state(&mut ctx, |s, _| {
@@ -697,7 +697,7 @@ async fn cmd_inbox_filter_status(
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("inbox filter status", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let (state, version) = fetch_slot::<PersonalMutesStateV1>(&mut ctx).await?;
     let qf = state.quality_filter;
 
@@ -785,7 +785,7 @@ async fn cmd_inbox_filter_set(
         None => None,
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let (updated, version) = mutate_mutes_state(&mut ctx, |s, _| {
         if enable {

@@ -175,7 +175,7 @@ pub(crate) async fn cmd_board_delete(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_raw = require_enrolled_agent_id(&ctx.ks)?;
 
     let board: BoardSummaryDto = ctx
@@ -322,7 +322,7 @@ pub(crate) async fn cmd_board_claim(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_raw = require_enrolled_agent_id(&ctx.ks)?;
 
     let board: BoardSummaryDto = ctx

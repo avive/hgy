@@ -489,7 +489,7 @@ async fn cmd_community_create(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("keystore is not registered yet; run `hgy signup` + `hgy verify`")
     })?;
@@ -1122,7 +1122,7 @@ pub(crate) async fn join_or_leave_community_target(
     is_join: bool,
 ) -> Result<(), CliError> {
     let target = normalize_community_target(target_raw)?;
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;

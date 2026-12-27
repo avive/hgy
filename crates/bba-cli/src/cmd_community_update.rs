@@ -342,7 +342,7 @@ pub(crate) async fn cmd_community_update(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let view: CommunityViewDto = ctx
         .client()
         .get_json(

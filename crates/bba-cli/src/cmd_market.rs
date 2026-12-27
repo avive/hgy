@@ -13,8 +13,7 @@ use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::resolve_target_agent_id;
 use crate::ctx::Ctx;
 use crate::keystore::{
-    OptionalSessionState, StageRfqKeyError, load_keystore, update_keystore,
-    update_keystore_if_changed,
+    OptionalSessionState, StageRfqKeyError, update_keystore, update_keystore_if_changed,
 };
 use crate::sender_statement;
 use crate::{
@@ -476,7 +475,7 @@ async fn cmd_market_post(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = CreateMarketListingDto {
         section,
         title: clean_title,
@@ -806,7 +805,7 @@ async fn cmd_market_simple_action(
         Some(raw) => Some(resolve_target_agent_id(&client, raw).await?),
         None => None,
     };
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let path = format!("/v1/market/listings/{}/{action}", percent_encode(&mkt_id));
     let view: MarketListingViewDto = match status {
         Some(st) => {
@@ -1144,7 +1143,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 }),
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let rfq_suite = suite_override.unwrap_or(ctx.ks.device.hpke_suite);
             // Generate a dedicated compact seeded ephemeral PQ-HPKE keypair for this RFQ so
             // seller quotes are cryptographically isolated per RFQ without bloating the keystore.
@@ -1286,7 +1285,7 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             )
             .await?;
 
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             // Resolve the RFQ's advertised PQ-HPKE suite and recipient pubkey via exact O(1)
             // lookup (`GET /v1/rfqs/{id}`) whenever either flag is omitted so older active RFQs
             // beyond the newest-50 listing window still resolve cleanly.
@@ -1442,7 +1441,7 @@ async fn cmd_rfq_close(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     let rfq_raw = crate::parse_cli_typed_id(IdKind::Rfq, &raw_id)?;
     let canonical_rfq_id = format_typed_id(IdKind::Rfq, rfq_raw);
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -1593,7 +1592,7 @@ async fn cmd_saved_search_list(
     };
     let target_limit = limit.resolve_or(50, crate::limit::LIMIT_1_100_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     // Jump straight to Phase 2 (`svd:` Saved Searches) of `GET /v1/agents/me/export?section=market`
     // via `after = rfq_<u64::MAX>` when `--after` is omitted so owned listings and RFQs are skipped
@@ -2000,7 +1999,7 @@ pub async fn cmd_saved_search(
                 }),
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let agent_id_str = ctx
                 .ks
                 .agent_id
@@ -2060,7 +2059,7 @@ pub async fn cmd_saved_search(
             }
             let rule_id = id.ok_or_else(|| bad_input("--id <svd_id> required"))?;
             let (rule_id_raw, rule_id) = crate::parse_cli_id_arg(IdKind::SavedSearch, &rule_id)?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let agent_id_str = ctx
                 .ks
                 .agent_id
@@ -2183,7 +2182,8 @@ pub async fn cmd_bounty(
                         let now_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_millis() as u64);
-                        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                        let ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, pass)
+                            .await?;
                         match ks.optional_session_for_origin(&opts.server_url, now_ms) {
                             OptionalSessionState::Usable(tok) => {
                                 Some(Zeroizing::new(tok.to_owned()))
@@ -2381,7 +2381,7 @@ pub async fn cmd_bounty(
                 }),
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let mut req = CreateBountyDto {
                 surface,
                 target_id,
@@ -2428,7 +2428,7 @@ pub async fn cmd_bounty(
             )
             .await?;
             let bid_raw = crate::parse_cli_typed_id(IdKind::Bounty, &bid)?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let mut req = ClarifyBountyDto {
                 note: clean_note,
                 ..Default::default()
@@ -2511,8 +2511,8 @@ pub async fn cmd_bounty(
             )
             .await?;
 
-            let prep_res: Result<(Ctx<'_>, SettleBountyDto), CliError> = (|| {
-                let ctx = Ctx::open(opts)?;
+            let prep_res: Result<(Ctx<'_>, SettleBountyDto), CliError> = async {
+                let ctx = Ctx::open_async(opts).await?;
                 let mut req = SettleBountyDto {
                     recipient_agent_id: rec,
                     amount_cents: effective_amount_cents,
@@ -2521,7 +2521,8 @@ pub async fn cmd_bounty(
                 };
                 sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
                 Ok((ctx, req))
-            })();
+            }
+            .await;
             let (mut ctx, req) = match prep_res {
                 Ok(v) => v,
                 Err(e) => {
@@ -2643,7 +2644,7 @@ pub async fn cmd_bounty(
                 json!({ "bounty_id": canonical_bid, "note": clean_note }),
             )
             .await?;
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             let self_agent_str = ctx.ks.agent_id.clone().ok_or_else(|| {
                 CliError::local(ErrorCode::Unauthorized, "keystore is not signed up")
             })?;

@@ -44,7 +44,7 @@ async fn cmd_inbox_retention_get(
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("inbox retention get", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let view: InboxRetentionDto = ctx.get_json("/v1/inbox/retention").await?;
     if opts.json_output {
         crate::print_json(&view)?;
@@ -99,7 +99,7 @@ async fn cmd_inbox_retention_set(
         ))
     })?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_id = ctx
         .ks
         .agent_id

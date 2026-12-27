@@ -543,7 +543,7 @@ async fn cmd_rfq_watch_add(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -631,7 +631,7 @@ async fn cmd_rfq_watch_list(
         format!("/v1/rfq-watches?{}", query.join("&"))
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let resp: RfqWatchListResponseDto = ctx.get_json(&path).await?;
     if opts.json_output {
         crate::print_json(&resp)?;
@@ -702,7 +702,7 @@ async fn cmd_rfq_watch_remove(
     let watch_raw = crate::parse_cli_typed_id(IdKind::SellerRfqWatch, &watch_id)
         .map_err(|_| CliError::local(ErrorCode::InvalidIdPrefix, "expected srq_... watch ID"))?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id

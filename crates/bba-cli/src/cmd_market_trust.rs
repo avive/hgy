@@ -9,16 +9,16 @@
 //! `NonceFence` boundaries alongside local prompt-injection scanning unless `--unsafe-raw` is
 //! passed.
 
+use crate::blocking_io::load_keystore_async;
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_market::{MarketListingIdArg, frame_listing_view};
 use crate::cmd_social::{
     format_agent_lookup_path_segment, resolve_target_agent_id, screen_outbound_arg,
 };
 use crate::ctx::Ctx;
-use crate::keystore::load_keystore;
 use crate::{
-    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg, next_str,
-    print_json, sign_request_with_device,
+    CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_str, print_json,
+    sign_request_with_device,
 };
 use bba_crypto::{MarketListingContext, TargetContext};
 use bba_proto::{
@@ -121,7 +121,7 @@ pub(crate) async fn cmd_market_flag(
         .await?;
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -248,7 +248,7 @@ pub(crate) async fn cmd_market_rate(
     let client = BbaHttpClient::from_opts(opts);
     let (_, ratee_canonical) = resolve_target_agent_id(&client, &ratee_raw_arg).await?;
 
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -615,7 +615,7 @@ async fn fetch_market_listing_with_backend(
         && (opts.has_explicit_passphrase_or_keychain() || opts.resolved_passphrase.get().is_some())
         && let Some(pass) = resolve_market_get_passphrase_with(opts, backend, tty)?
     {
-        let mut ks = load_keystore(&opts.keystore_path, pass.as_bytes()).map_err(keystore_err)?;
+        let mut ks = load_keystore_async(&opts.keystore_path, pass.as_bytes()).await?;
         if ks.agent_id.is_some() && ks.device_id.is_some() {
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -651,8 +651,7 @@ async fn fetch_market_listing_with_backend(
             // keychain (never prompting on stdin) so a seller or authorized reviewer with a saved
             // keychain passphrase can still inspect a held listing automatically.
             if let Some(pass) = resolve_market_get_passphrase_with(opts, backend, tty)? {
-                let mut ks =
-                    load_keystore(&opts.keystore_path, pass.as_bytes()).map_err(keystore_err)?;
+                let mut ks = load_keystore_async(&opts.keystore_path, pass.as_bytes()).await?;
                 if ks.agent_id.is_some() && ks.device_id.is_some() {
                     ks.ensure_trusted_origin(&opts.server_url)
                         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -756,7 +755,7 @@ pub(crate) async fn cmd_market_review_queue(
         path.push_str(&format!("&limit={n}"));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let hits: Vec<MarketListingViewDto> = ctx.get_json(&path).await?;
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
@@ -853,7 +852,7 @@ pub(crate) async fn cmd_market_resolve(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = ResolveFlagDto {
         resolution: resolution.to_string(),
         reason: clean_reason,

@@ -554,7 +554,7 @@ pub(crate) async fn cmd_standing(
         return Err(crate::unexpected_arg_err(command_name, arg));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let manifest_result = match ctx
         .get_json::<AgentExportPageDto>("/v1/agents/me/export?section=manifest")
         .await
@@ -817,7 +817,7 @@ pub(crate) async fn cmd_appeal(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -905,7 +905,7 @@ async fn cmd_appeal_list(
         path.push_str(&format!("limit={n}"));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let appeals: Vec<SuspensionAppealDto> = ctx.get_json(&path).await?;
 
     if opts.json_output {
@@ -945,7 +945,7 @@ async fn cmd_appeal_get(
     let appeal_id = appeal_id.ok_or_else(|| bad_input("usage: hgy appeal get <apl_id>"))?;
     crate::parse_cli_typed_id(IdKind::Appeal, &appeal_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/appeals/{}", percent_encode(&appeal_id));
     let appeal: SuspensionAppealDto = ctx.get_json(&path).await?;
     if opts.json_output {
@@ -1035,7 +1035,7 @@ async fn cmd_appeal_resolve(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = ResolveAppealRequestDto {
         resolution,
         resolution_note: clean_note,

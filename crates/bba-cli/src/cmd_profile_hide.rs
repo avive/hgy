@@ -687,7 +687,7 @@ pub(crate) async fn cmd_profile_hide(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
@@ -789,7 +789,7 @@ pub(crate) async fn cmd_profile_unhide(
 ) -> Result<(), CliError> {
     let fields = parse_field_list("profile unhide", opts, parser)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;
@@ -918,7 +918,7 @@ pub(crate) async fn cmd_profile_hidden(
         return Err(unexpected_arg_err("profile hidden", arg));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx.ks.agent_id.clone().ok_or_else(|| {
         keystore_err("missing agent_id in keystore (run `hgy signup` + `hgy verify`)")
     })?;

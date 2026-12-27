@@ -17,6 +17,7 @@ pub(crate) mod deliver;
 pub(crate) mod keys_slot;
 pub(crate) mod staging;
 
+use crate::blocking_io::load_keystore_async;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_item::buyer::{
     ParsedItemBuyArgs, ParsedItemGetArgs, ParsedItemPurchasesArgs, ParsedItemRedeliverArgs,
@@ -41,11 +42,10 @@ use crate::hooks_runtime::{
     extract_confirmed_tx_hash, load_hooks_config_for_read_opts,
     resolve_authoritative_payment_details,
 };
-use crate::keystore::load_keystore;
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_parse, next_str, print_json, require_passphrase, sign_request_with_device,
+    next_parse, next_str, print_json, require_passphrase_async, sign_request_with_device,
     unexpected_arg_err,
 };
 use bba_crypto::{
@@ -366,7 +366,7 @@ pub(crate) async fn cmd_item(
         }
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     // Design Doc 06 §4 *Recovery* & *Slot pruning*: run pending staging recovery (failing closed
     // on foreign origin/agent staging files!) and best-effort slot pruning on every authenticated
@@ -937,8 +937,8 @@ async fn cmd_item_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     let agent_id = match agent_arg {
         Some(raw_agent) => resolve_agent_id_arg(&client, &raw_agent).await?,
         None => {
-            let pass = require_passphrase(opts)?;
-            let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+            let pass = require_passphrase_async(opts).await?;
+            let ks = load_keystore_async(&opts.keystore_path, pass).await?;
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             let raw_self = ks.agent_id.clone().ok_or_else(|| {

@@ -233,7 +233,7 @@ async fn run_community_ban_action(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let actor_agent_str = ctx
         .ks
         .agent_id
@@ -540,7 +540,7 @@ pub(crate) async fn cmd_community_bans(
         )
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut page: CommunityBansPageDto = ctx.get_json(&path).await?;
     if opts.json_output {
         if !opts.unsafe_raw {
@@ -714,7 +714,7 @@ pub(crate) async fn cmd_group_removals(
         )
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let page: GroupRemovalsPageDto = match ctx.get_json(&path).await {
         Ok(page) => page,
         Err(mut err) => {

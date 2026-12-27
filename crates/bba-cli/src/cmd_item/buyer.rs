@@ -16,7 +16,7 @@ use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{
     apply_post_decrypt_hook, check_pre_pay_guardrail, extract_confirmed_tx_hash,
-    load_post_decrypt_config, now_unix_ms, resolve_authoritative_payment_details,
+    load_post_decrypt_config_async, now_unix_ms, resolve_authoritative_payment_details,
 };
 use crate::mls_state::resolve_mls_state_path;
 use crate::{
@@ -640,7 +640,7 @@ pub(super) async fn exec_item_get(
     )?;
 
     let pi_warnings = scan_local_prompt_injection(&sanitized_text);
-    let post_decrypt_cfg = load_post_decrypt_config(opts)?;
+    let post_decrypt_cfg = load_post_decrypt_config_async(opts).await?;
     let fence_source = format!("item:{item_id}");
     let pd_outcome = apply_post_decrypt_hook(
         post_decrypt_cfg.as_ref(),

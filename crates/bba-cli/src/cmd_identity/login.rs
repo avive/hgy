@@ -22,7 +22,7 @@ use crate::stderr_out::{
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
-    require_passphrase, sign_request_with_device, unexpected_arg_err,
+    require_passphrase_async, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::{IdentityAnswerContext, SigningAgent};
 use bba_proto::{
@@ -1588,7 +1588,7 @@ pub(super) async fn cmd_identity_login(
         login_wait_timings(IDENTITY_LOGIN_TTL_MS, IDENTITY_LOGIN_POLL_RETRY_AFTER_MS);
     let mut budget = LoginBudget::from_now(wait_max, test_interval_override);
 
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let mut ctx = if wait {
         if budget.is_exhausted() {
             return Err(budget_timeout_error(pre_link_ctx));
@@ -1596,7 +1596,7 @@ pub(super) async fn cmd_identity_login(
         let ks = load_keystore_within_budget(opts, pass, &budget).await?;
         Ctx::from_keystore(opts, pass, ks)
     } else {
-        Ctx::open(opts)?
+        Ctx::open_async(opts).await?
     };
 
     let agent_id = ctx.ks.agent_id.clone().ok_or_else(|| {
@@ -1823,7 +1823,7 @@ pub(super) async fn cmd_identity_answer(
         login_wait_timings(IDENTITY_LOGIN_TTL_MS, IDENTITY_LOGIN_POLL_RETRY_AFTER_MS);
     let mut budget = LoginBudget::from_now(wait_max, test_interval_override);
 
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     if budget.is_exhausted() {
         return Err(budget_timeout_error(AttemptTimeoutCtx {
             shown_target: None,

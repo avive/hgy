@@ -625,7 +625,7 @@ async fn cmd_poll_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     )
     .await?;
 
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let mut req = CastPollVoteDto {
         choice_index,
         ..Default::default()
@@ -901,7 +901,7 @@ async fn cmd_blind_submit(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = SubmitBlindEntryDto {
         position: clean_position,
         confidence,
@@ -1020,7 +1020,7 @@ pub(crate) async fn cmd_react(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = SetReactionRequestDto {
         reaction,
         ..Default::default()

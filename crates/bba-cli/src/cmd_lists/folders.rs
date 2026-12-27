@@ -180,7 +180,7 @@ async fn cmd_folder_create(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -340,7 +340,7 @@ async fn cmd_folder_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("folder ls", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut resp: ShareableFolderDirectoryResponseDto = ctx.get_json("/v1/folders").await?;
 
     if opts.json_output {
@@ -595,7 +595,7 @@ async fn cmd_folder_update(
         }
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -668,7 +668,7 @@ async fn cmd_folder_delete(
     let target = target.ok_or_else(|| bad_input("usage: hgy folder delete <fld_id>"))?;
     let (folder_raw, folder_canonical) = parse_strict_typed_id(IdKind::Folder, &target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id

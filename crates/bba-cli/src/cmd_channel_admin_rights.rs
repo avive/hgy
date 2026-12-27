@@ -90,7 +90,7 @@ pub(crate) async fn cmd_channel_admin_rights(
 
     // Read-only listing when neither a target agent nor mutation flags were passed.
     if target.is_none() && !saw_rights_flag && !reset {
-        let mut ctx = Ctx::open(opts)?;
+        let mut ctx = Ctx::open_async(opts).await?;
         let resp: GroupAdminRightsResponseDto = ctx.get_json(&path).await?;
         print_group_admin_rights(&resp, opts.json_output)?;
         return Ok(());

@@ -266,7 +266,7 @@ pub(crate) async fn run_following_read(
     opts: &GlobalOpts,
     args: FollowingReadArgs,
 ) -> Result<(), CliError> {
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mutes_state: PersonalMutesStateV1 = match read_slot(&mut ctx, PersonalMutesStateV1::SLOT)
         .await?
@@ -817,7 +817,7 @@ async fn cmd_following_set_source(
     )
     .await?;
 
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let mut saved_entry: Option<QuietSourceEntry> = None;
 
     let (_state, version) = mutate_mutes_state(&mut ctx, |s, now| {
@@ -919,7 +919,7 @@ async fn cmd_following_clear_source(
     )
     .await?;
 
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let mut removed = false;
 
     let (_state, version) = mutate_mutes_state(&mut ctx, |s, _now| {
@@ -969,7 +969,7 @@ async fn cmd_following_prefs(
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(unexpected_arg_err("following prefs", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let (state, version) = fetch_slot::<bba_proto::PersonalMutesStateV1>(&mut ctx).await?;
     let active = state.without_expired(now_unix_ms());
 

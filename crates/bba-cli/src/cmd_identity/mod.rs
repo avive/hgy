@@ -324,7 +324,7 @@ async fn cmd_identity_domain(
     }
     let domain = parse_domain_arg(&raw_domain)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -649,7 +649,7 @@ async fn cmd_identity_list(
         return Err(crate::unexpected_arg_err("identity list", arg));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     if ctx.ks.agent_id.is_none() {
         return Err(CliError::local(
             ErrorCode::Unauthorized,
@@ -787,7 +787,7 @@ async fn cmd_identity_remove(
         ));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;

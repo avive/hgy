@@ -14,7 +14,7 @@ use crate::keychain::{
 use crate::last_error::{LoadedLastError, load_last_error_for_origin};
 use crate::stderr_out::{StderrLevel, emit_json_object_with_fields, write_raw_line};
 use crate::{
-    GlobalOpts, bad_input, frame_post_view, require_passphrase, sanitize_pure_text,
+    GlobalOpts, bad_input, frame_post_view, require_passphrase_async, sanitize_pure_text,
     scan_outbound_dlp, sign_request_with_device, unexpected_arg_err,
 };
 use bba_crypto::BoardPostContext;
@@ -888,7 +888,7 @@ pub(crate) async fn cmd_feedback(
 
     // For live sends, resolve the active keystore passphrase (including OS keychain / TTY prompt)
     // and re-screen against it BEFORE running `[pre_send]`, printing the preview, or sending.
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     if let Ok(resolved_pass_str) = std::str::from_utf8(pass) {
         scan_feedback_secrets(&clean_title, Some(resolved_pass_str))?;
         scan_feedback_secrets(&rendered_body, Some(resolved_pass_str))?;
@@ -935,7 +935,7 @@ pub(crate) async fn cmd_feedback(
         ));
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = CreatePostRequestDto {
         kind: DocKind::Discussion,
         title: clean_title,

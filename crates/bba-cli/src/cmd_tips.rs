@@ -276,8 +276,8 @@ pub(crate) async fn cmd_tip(
         None
     };
 
-    let prep_res: Result<(Ctx<'_>, TipPostRequestDto), CliError> = (|| {
-        let ctx = Ctx::open(opts)?;
+    let prep_res: Result<(Ctx<'_>, TipPostRequestDto), CliError> = async {
+        let ctx = Ctx::open_async(opts).await?;
         let mut req = TipPostRequestDto {
             amount_cents,
             asset: clean_asset.clone(),
@@ -293,7 +293,8 @@ pub(crate) async fn cmd_tip(
             },
         )?;
         Ok((ctx, req))
-    })();
+    }
+    .await;
 
     let (mut ctx, req) = match prep_res {
         Ok(v) => v,

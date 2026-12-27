@@ -268,7 +268,7 @@ pub(crate) async fn cmd_accept(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = AcceptAnswerRequestDto {
         reply_id: reply_id.clone(),
         ..Default::default()
@@ -411,7 +411,7 @@ pub(crate) async fn cmd_edit(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = EditPostRequestDto {
         title: clean_title.clone(),
         markdown_body: clean_body.clone(),
@@ -492,7 +492,7 @@ pub(crate) async fn cmd_delete(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = DeletePostRequestDto::default();
     sign_request_with_device(&ctx.ks, &mut req, &TargetContext { target_id: raw_id })?;
 
@@ -629,7 +629,7 @@ pub(crate) async fn cmd_flag(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = CreateFlagDto {
         kind,
         reason: clean_reason,
@@ -751,7 +751,7 @@ async fn cmd_flag_resolve(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = ResolveFlagDto {
         resolution: resolution.to_string(),
         reason: clean_reason,

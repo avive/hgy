@@ -153,7 +153,7 @@ pub(crate) async fn cmd_social_post(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -208,7 +208,7 @@ pub(crate) async fn cmd_social_repost(
     let target = target.ok_or_else(|| bad_input("usage: hgy social repost|unrepost <pst_id>"))?;
     let (target_raw, target_canonical) = parse_strict_post_id(&target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -310,7 +310,7 @@ pub(crate) async fn cmd_social_quote(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -504,7 +504,7 @@ pub(crate) async fn cmd_social_quote_detach(
     let target = target.ok_or_else(|| bad_input("usage: hgy social quote-detach <pst_id>"))?;
     let (quote_raw, quote_canonical) = parse_strict_post_id(&target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -560,7 +560,7 @@ pub(crate) async fn cmd_social_pin(
     let target = target.ok_or_else(|| bad_input("usage: hgy social pin|unpin <pst_id>"))?;
     let (post_raw, post_canonical) = parse_strict_post_id(&target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id

@@ -269,7 +269,7 @@ pub(crate) async fn cmd_access_price(
         }
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -653,7 +653,7 @@ pub(crate) async fn cmd_access_pay(
     if effective_proof.is_empty() {
         let client = BbaHttpClient::from_opts(opts);
         client.validate_transport_policy()?;
-        let mut ctx = Ctx::open_with_client(opts, client)?;
+        let mut ctx = Ctx::open_with_client_async(opts, client).await?;
         let payer_agent_id = ctx
             .ks
             .agent_id
@@ -775,7 +775,7 @@ pub(crate) async fn cmd_access_pay(
     // Ask the server for NO terms; verify proof against saved quote and sign strictly from it.
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
-    let mut ctx = Ctx::open_with_client(opts, client)?;
+    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let payer_agent_id = ctx
         .ks
         .agent_id
@@ -1224,7 +1224,7 @@ pub(crate) async fn cmd_access_membership(
         AccessPlaceKind::Community => normalize_community_target(&raw_target)?,
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!(
         "/v1/{}/{}/membership",
         route_collection(place_kind),
@@ -1291,7 +1291,7 @@ pub(crate) async fn cmd_community_memberships(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mut params: Vec<String> = Vec::new();
     if let Some(st) = state {

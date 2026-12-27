@@ -20,12 +20,13 @@ pub(crate) use folders::cmd_folder;
 
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
+use crate::blocking_io::load_keystore_async;
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_social::{
     resolve_target_agent_id, screen_outbound_arg, validate_agent_target_syntax,
 };
 use crate::ctx::Ctx;
-use crate::keystore::{LocalKeystoreState, OptionalSessionState, load_keystore};
+use crate::keystore::{LocalKeystoreState, OptionalSessionState};
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
     GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_str, parse_read_mode,
@@ -258,7 +259,7 @@ async fn optional_authed_get_json<T: serde::de::DeserializeOwned>(
         match std::fs::symlink_metadata(&opts.keystore_path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) | Err(_) => {
-                let mut ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+                let mut ks = load_keystore_async(&opts.keystore_path, pass).await?;
                 match ks.optional_session_for_origin(&opts.server_url, now_unix_ms()) {
                     OptionalSessionState::OriginMismatch(msg) => {
                         return Err(CliError::local(ErrorCode::Unauthorized, msg));
@@ -352,7 +353,7 @@ async fn cmd_list_create(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -470,7 +471,7 @@ async fn cmd_list_ls(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     if let Some(arg) = crate::next_cmd_arg(opts, parser)? {
         return Err(crate::unexpected_arg_err("social list ls", arg));
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let resp: NamedListDirectoryResponseDto = ctx.get_json("/v1/social/lists").await?;
 
     if opts.json_output {
@@ -647,7 +648,7 @@ async fn cmd_list_update(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id
@@ -771,7 +772,7 @@ async fn cmd_list_delete(
     let target = target.ok_or_else(|| bad_input("usage: hgy social list delete <lst_id>"))?;
     let (list_raw, list_canonical) = parse_strict_typed_id(IdKind::List, &target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let caller_id_str = ctx
         .ks
         .agent_id

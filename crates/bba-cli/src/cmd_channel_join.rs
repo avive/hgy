@@ -225,7 +225,7 @@ pub(crate) async fn cmd_channel_join_request(
             .set(canonical_origin.clone());
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&ctx.opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -749,7 +749,7 @@ pub(crate) async fn cmd_channel_join_requests(
     }
     let limit = limit.resolve(crate::limit::LIMIT_1_200_CLAMP)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut path = format!("/v1/groups/{}/join-requests", percent_encode(&channel));
     let mut sep = '?';
     if let Some(ref cur) = after {
@@ -760,7 +760,7 @@ pub(crate) async fn cmd_channel_join_requests(
         path.push_str(&format!("{sep}limit={lim}"));
     }
     let resp: GroupJoinRequestsResponseDto = ctx.get_json(&path).await?;
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config_async(ctx.opts).await?;
     // Each opened note, and what the check of its sender says.
     let mut notes = Vec::with_capacity(resp.requests.len());
     let mut signers = Signers::default();

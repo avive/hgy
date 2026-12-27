@@ -492,7 +492,7 @@ pub(crate) async fn cmd_export(
     // Load and validate `[post_decrypt]` hook configuration BEFORE contacting the server or
     // creating any files on disk so a malformed `hooks.toml` never leaves a partial export.
     let post_decrypt_cfg = if decrypt {
-        crate::hooks_runtime::load_post_decrypt_config(opts)?
+        crate::hooks_runtime::load_post_decrypt_config_async(opts).await?
     } else {
         None
     };
@@ -506,7 +506,7 @@ pub(crate) async fn cmd_export(
             .collect()
     };
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id = ctx
         .ks
         .agent_id

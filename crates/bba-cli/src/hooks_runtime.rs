@@ -1840,6 +1840,14 @@ pub fn load_post_decrypt_config(
     Ok(load_hooks_config_for_read_opts(opts)?.and_then(|c| c.post_decrypt))
 }
 
+pub(crate) async fn load_post_decrypt_config_async(
+    opts: &GlobalOpts,
+) -> Result<Option<PostDecryptHookConfig>, CliError> {
+    Ok(load_hooks_config_for_opts_inner_async(opts, false)
+        .await?
+        .and_then(|c| c.post_decrypt))
+}
+
 #[derive(Debug, Clone)]
 pub struct PostDecryptOutcome {
     pub fenced_body: String,
