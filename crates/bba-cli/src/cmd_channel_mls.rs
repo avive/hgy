@@ -29,6 +29,7 @@ use crate::mls_sync::{
 };
 use crate::mls_sync_commits::{
     ExternalJoin, ExternalJoinOutcome, GROUP_INFO_UNATTESTED_HINT, LinkOfPayment,
+    READ_ONLY_RESTRICTED_HINT,
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
@@ -1002,7 +1003,7 @@ fn is_permanent_prior_channel_skip(err: &CliError) -> bool {
         ),
         // A muted/read-only member's rotated device can rejoin once an admin removes the old
         // leaf or lifts the mute; keep pending rather than dropping permanently.
-        ErrorCode::Forbidden => hint != Some("read_only_restricted"),
+        ErrorCode::Forbidden => hint != Some(READ_ONLY_RESTRICTED_HINT),
         _ => false,
     }
 }

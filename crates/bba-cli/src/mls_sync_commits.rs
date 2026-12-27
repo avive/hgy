@@ -49,6 +49,11 @@ use bba_proto::MAX_WELCOMES_PER_COMMIT as MAX_DEVICES_PER_ADD_COMMIT;
 /// once the group owner or an admin publishes one, so a join that meets it can be tried again.
 pub(crate) const GROUP_INFO_UNATTESTED_HINT: &str = "group_info_unattested";
 
+/// Hint of each `403` hg sends when a muted (read-only) member asks for a join or a resync that a
+/// muted member may not make, such as one from a device that is not in the group. It clears once an
+/// admin lifts the mute or removes the member's old leaf.
+pub(crate) const READ_ONLY_RESTRICTED_HINT: &str = "read_only_restricted";
+
 /// Outcome of [`MlsSession::join_via_external_commit_or_adopt_welcome`].
 pub(crate) enum ExternalJoinOutcome {
     /// Joined the group by committing an RFC 9420 External Commit.

@@ -201,14 +201,10 @@ fn clear_provider_not_configured_uncertainty(
         let post_target = match target_hint {
             Some((VerifiedIdentityKind::X, name)) => Some(name),
             Some(_) => None,
-            None if err.body.message.contains("x.com") || err.body.message.contains("`x`") => {
-                Some("<name>")
-            }
-            None => None,
+            // X is the only site with a sign-in, so an attempt whose account isn't known is for X.
+            None => Some("<name>"),
         };
-        if let Some(name) = post_target
-            && !err.body.message.contains("hgy identity post")
-        {
+        if let Some(name) = post_target {
             err.body.message = format!(
                 "{}; verify with `hgy identity post x --account {name}`",
                 err.body.message.trim_end_matches(['.', ';', ' '])

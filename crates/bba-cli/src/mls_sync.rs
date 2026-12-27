@@ -100,21 +100,10 @@ fn header_indicates_epoch_pruned(headers: &http::HeaderMap) -> bool {
 }
 
 pub(crate) fn format_external_commit_resync_failure(rejoin_err: &CliError) -> String {
-    let msg_lower = rejoin_err.body.message.to_ascii_lowercase();
-    let other_known_403 = msg_lower.contains("revok")
-        || msg_lower.contains("evict")
-        || msg_lower.contains("suspend")
-        || msg_lower.contains("invite")
-        || msg_lower.contains("not a member")
-        || msg_lower.contains("removed")
-        || msg_lower.contains("owner approval")
-        || msg_lower.contains("ban")
-        || msg_lower.contains("blocked")
-        || msg_lower.contains("policy")
-        || msg_lower.contains("not allowed")
-        || msg_lower.contains("permission")
-        || msg_lower.contains("admin");
-    if rejoin_err.body.code == ErrorCode::Forbidden && !other_known_403 {
+    if rejoin_err.body.code == ErrorCode::Forbidden
+        && rejoin_err.body.hint.as_deref()
+            == Some(crate::mls_sync_commits::READ_ONLY_RESTRICTED_HINT)
+    {
         format!(
             "{} (if you are currently muted in this group, ask an admin to un-mute you before resyncing)",
             rejoin_err.body.message

@@ -333,14 +333,10 @@ pub(super) async fn cmd_identity_post(
             Err(err) => {
                 let mut err = clear_site_not_enabled_uncertainty(err);
                 if err.is_confirmed_api_not_found() {
-                    if !err.body.message.contains("hgy ")
-                        || !err.body.message.contains("identity post")
-                    {
-                        err.body.message = format!(
-                            "{}; start again with `{start_cmd}` for a new code{omitted_suffix}",
-                            err.body.message.trim_end_matches(['.', ';', ' ']),
-                        );
-                    }
+                    err.body.message = format!(
+                        "{}; start again with `{start_cmd}` for a new code{omitted_suffix}",
+                        err.body.message.trim_end_matches(['.', ';', ' ']),
+                    );
                     if err.body.hint.is_none() {
                         err = err.with_hint(format!(
                             "start again for a new code: {start_cmd}{omitted_suffix}"
