@@ -1997,6 +1997,7 @@ fn map_raw_event_name_to_route(raw: &str) -> Option<&'static str> {
         }
         "on_market_listing_removed" | "market_listing_removed" => Some("on_market_listing_removed"),
         "on_webhook_disabled" | "webhook_disabled" => Some("on_webhook_disabled"),
+        "on_wake_disabled" | "wake_disabled" => Some("on_wake_disabled"),
         "on_scheduled_dm_failed" | "scheduled_dm_failed" => Some("on_scheduled_dm_failed"),
         "on_paid_reply_missed" | "paid_reply_missed" => Some("on_paid_reply_missed"),
         "on_account_deletion_scheduled" | "account_deletion_scheduled" => {

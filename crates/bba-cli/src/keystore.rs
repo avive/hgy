@@ -17,8 +17,8 @@ use bba_crypto::{
     RootIdentity, SealedKeystore, open_keystore, seal_keystore, serde_b64_or_bytes, sha384,
 };
 use bba_proto::{
-    CipherSuiteId, DeviceCertificateDto, IdKind, b64_decode, b64_encode, format_typed_id,
-    parse_typed_id,
+    CipherSuiteId, DeviceCertificateDto, IdKind, MAX_WAKE_KEY_BYTES, MIN_WAKE_KEY_BYTES, WakeKey,
+    b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -30,6 +30,9 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 const MAX_PASSPHRASE_FILE_BYTES: u64 = 4096;
 const MAX_KEY_FILE_BYTES: u64 = 512;
+/// Allow a maximum-length wake key followed by a trailing `\r\n` before dropping trailing line
+/// breaks.
+const MAX_WAKE_KEY_FILE_BYTES: u64 = (MAX_WAKE_KEY_BYTES as u64) + 2;
 pub(crate) const MAX_KEYSTORE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum wall-clock wait when acquiring the sibling keystore advisory OS lock.
 const KEYSTORE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -931,6 +934,29 @@ pub fn read_passphrase_file(path: &Path) -> Result<Zeroizing<String>, String> {
         return Err("passphrase file must not be empty or whitespace-only".into());
     }
     Ok(trimmed)
+}
+
+/// Load a wake address key from a regular `0o600` (or tighter) file, refusing symlinks,
+/// directories/FIFOs, TOCTOU swaps, oversize files, or group/world-readable modes.
+///
+/// Drops trailing `\r`/`\n` line breaks and requires 16 to 512 visible ASCII characters
+/// (`0x21..=0x7E`). Error messages never echo the key bytes.
+pub fn read_wake_key_file(path: &Path) -> Result<WakeKey, String> {
+    let mut bytes = read_regular_secret_bytes(path, MAX_WAKE_KEY_FILE_BYTES, "wake key file")?;
+    let owned = std::mem::take(&mut *bytes);
+    let raw = Zeroizing::new(String::from_utf8(owned).map_err(|e| {
+        let mut bad = e.into_bytes();
+        bad.zeroize();
+        format!("wake key file {} must contain valid UTF-8", path.display())
+    })?);
+    let key = WakeKey::new(raw.trim_end_matches(['\r', '\n']).to_string());
+    if !key.is_well_formed() {
+        return Err(format!(
+            "wake key in {} must be {MIN_WAKE_KEY_BYTES} to {MAX_WAKE_KEY_BYTES} visible ASCII characters (0x21 to 0x7E)",
+            path.display()
+        ));
+    }
+    Ok(key)
 }
 
 /// Load a headless keystore passphrase from an inherited file descriptor (`0` = stdin, or

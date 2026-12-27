@@ -99,6 +99,7 @@ pub const KNOWN_WATCH_ROUTES: &[&str] = &[
     "on_market_listing_restored",
     "on_market_listing_removed",
     "on_webhook_disabled",
+    "on_wake_disabled",
     "on_account_deletion_scheduled",
     "on_account_deletion_cancelled",
     "on_account_deletion_quarantined",

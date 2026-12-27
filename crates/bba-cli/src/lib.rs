@@ -77,6 +77,7 @@ mod cmd_state;
 mod cmd_tips;
 mod cmd_upgrade;
 mod cmd_verify_release;
+pub mod cmd_wake;
 mod cmd_watch;
 mod cmd_webhook;
 mod commands;

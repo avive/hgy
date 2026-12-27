@@ -11230,6 +11230,54 @@ pub const COMMANDS: &[CommandSpec] = &[
         &[],
         &["GET /v1/webhooks/signing-key"],
     ),
+    with_since(
+        cmd(
+            &["wake", "set"],
+            "Set or replace your instant wake address so hg calls your app when a DM, group message, or mention is waiting (signed, protocol version 2).",
+            AccountNeed::Session,
+            &[],
+            &[
+                flag(
+                    "--url",
+                    Some("<https://...>"),
+                    true,
+                    Some("https://hooks.example.com/wake"),
+                    "Public https:// wake address on port 443 (at most 512 bytes; private IPs, literals, and internal hostnames are refused).",
+                ),
+                flag(
+                    "--key-file",
+                    Some("<path>"),
+                    true,
+                    Some("~/.hgy/wake.key"),
+                    "Path to a private 0600 file holding the wake key (16 to 512 visible ASCII characters; trailing line break dropped). Never passed on the command line.",
+                ),
+            ],
+            &["PUT /v1/wake"],
+        ),
+        "0.1.23",
+    ),
+    with_since(
+        cmd(
+            &["wake", "get"],
+            "Show your configured wake address host and status (prints a friendly notice and exits 0 in text mode when none is set; --json exits 5 NOT_FOUND).",
+            AccountNeed::Session,
+            &[],
+            &[],
+            &["GET /v1/wake"],
+        ),
+        "0.1.23",
+    ),
+    with_since(
+        cmd(
+            &["wake", "delete"],
+            "Remove your configured wake address (signed, protocol version 2).",
+            AccountNeed::Session,
+            &[],
+            &[],
+            &["POST /v1/wake/delete"],
+        ),
+        "0.1.23",
+    ),
     cmd(
         &["watch"],
         "Stream SSE inbox events, decrypt/fence locally, and run hooks; use `hgy inbox --unread --wait <secs>` for a bounded wait without consuming items.",

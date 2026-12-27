@@ -35,7 +35,7 @@ use crate::{
     cmd_device, cmd_dm, cmd_doc_saved, cmd_engagement, cmd_export, cmd_feed, cmd_following,
     cmd_inbox_retention, cmd_item, cmd_lists, cmd_market, cmd_mutes, cmd_note, cmd_posts,
     cmd_profile, cmd_reply_mod, cmd_rfq_watch, cmd_social, cmd_standing, cmd_state, cmd_tips,
-    cmd_upgrade, cmd_verify_release, cmd_watch, cmd_webhook, commands, docs_cmd, help,
+    cmd_upgrade, cmd_verify_release, cmd_wake, cmd_watch, cmd_webhook, commands, docs_cmd, help,
     hooks_runtime, inbox_filter, inbox_recovery, mls_sync,
 };
 use bba_crypto::{
@@ -1709,6 +1709,7 @@ fn dispatch_async_subcommand<'a>(
         "saved-search" => box_cmd_future(|| cmd_market::cmd_saved_search(opts, parser)),
         "bounty" => box_cmd_future(|| cmd_market::cmd_bounty(opts, parser)),
         "webhook" => box_cmd_future(|| cmd_webhook::cmd_webhook(opts, parser)),
+        "wake" => box_cmd_future(|| cmd_wake::cmd_wake(opts, parser)),
         "watch" => box_cmd_future(|| cmd_watch::cmd_watch(opts, parser)),
         "hook-test" => box_cmd_future(|| cmd_hook_test(opts, parser)),
         _ => return None,
