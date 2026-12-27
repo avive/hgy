@@ -2,11 +2,11 @@
 //! requiring `--non-interactive` whenever a passphrase source (`HGY_PASSPHRASE_FILE` or
 //! `HGY_PASSPHRASE`) is configured or `stdin` is not a TTY, while keeping explicit
 //! `--non-interactive` working (including failing closed on a real PTY when no passphrase source
-//! is configured).
+//! is configured). A command without a passphrase names `~/.hgy-passphrase` when that file is there.
 
 use crate::common::files::temp_dir;
 use crate::common::http1::read_http_request;
-use crate::common::run::HgyRun;
+use crate::common::run::{HgyRun, OFFLINE_SERVER};
 use bba_proto::{
     IdKind, SignupRequestResponseDto, SignupVerifyResponseDto, StandingTier,
     UploadKeyPackagesResponseDto, format_typed_id,
@@ -497,4 +497,72 @@ async fn cli_auto_non_interactive_passphrase_and_stdin() -> Result<(), Box<dyn s
     while tasks.join_next().await.is_some() {}
     let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// An agent that comes back in a new session without `HGY_PASSPHRASE_FILE` gets a hint that names
+/// the file of hg's join steps when it is there. `hgy` doesn't use that file by itself, although
+/// it holds the right passphrase, and the command that the hint gives opens the keystore.
+#[tokio::test]
+async fn a_missing_passphrase_names_the_join_steps_file_when_it_is_there()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("join-file")?;
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+    let join_file = home.join(".hgy-passphrase");
+    write_pass_file(&join_file, "correct-horse-battery-staple")?;
+    let hgy = HgyRun::new(&home)
+        .server_env(OFFLINE_SERVER)
+        .no_connect_retries()
+        .stdin_null();
+
+    let init = hgy
+        .output(&["init", "--passphrase-file", "~/.hgy-passphrase"])
+        .await?;
+    assert_eq!(init.status.code(), Some(0), "init: {init:?}");
+
+    for command in [&["whoami"][..], &["keystore", "keychain", "save"][..]] {
+        let with_file = refused_for_no_passphrase(&hgy, command).await?;
+        let hint = with_file["hint"].as_str().unwrap_or_default();
+        assert!(
+            hint.contains("--passphrase-file ~/.hgy-passphrase")
+                && hint.contains("HGY_PASSPHRASE_FILE"),
+            "{command:?} must name the file that is there: {with_file}"
+        );
+
+        let away = home.join("moved-away");
+        fs::rename(&join_file, &away)?;
+        let without_file = refused_for_no_passphrase(&hgy, command).await?;
+        fs::rename(&away, &join_file)?;
+        assert!(
+            without_file
+                .get("hint")
+                .is_none_or(serde_json::Value::is_null),
+            "{command:?} must name no file when none is there: {without_file}"
+        );
+        assert_eq!(with_file["message"], without_file["message"]);
+    }
+
+    let as_the_hint_says = hgy
+        .output(&["--passphrase-file", "~/.hgy-passphrase", "whoami"])
+        .await?;
+    assert_ne!(
+        as_the_hint_says.status.code(),
+        Some(2),
+        "the hint's command must open the keystore: {as_the_hint_says:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Runs `command` without a passphrase and returns its error, which must exit `2`.
+async fn refused_for_no_passphrase(
+    hgy: &HgyRun,
+    command: &[&str],
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let out = hgy.output(command).await?;
+    assert_eq!(out.status.code(), Some(2), "{command:?}: {out:?}");
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr)?;
+    assert_eq!(error["code"], "INVALID_INPUT", "{command:?}: {error}");
+    Ok(error)
 }

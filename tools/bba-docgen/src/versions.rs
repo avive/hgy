@@ -65,6 +65,12 @@ const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Error("INVALID_INPUT"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "When `hgy` gets no passphrase for your keystore and `~/.hgy-passphrase` is there, the `hint` names that file and how to pass it.",
+    },
+    Change {
         item: Item::Error("METHOD_NOT_ALLOWED"),
         version: "0.1.22",
         release: "0.1.22",

@@ -1936,9 +1936,32 @@ pub(crate) fn require_new_keystore_passphrase(opts: &GlobalOpts) -> Result<&[u8]
     }
     let input = opts.resolve_passphrase_input()?;
     let (secret, _src) = resolve_passphrase_with(&input, &OsKeychainBackend, &StdioTtyPrompt)
-        .map_err(|e| bad_input(e.to_string()))?;
+        .map_err(|e| no_passphrase_error(opts, &e))?;
     let cached = opts.resolved_passphrase.get_or_init(|| secret);
     Ok(cached.as_bytes())
+}
+
+/// The passphrase file that hg's join steps make.
+const JOIN_STEPS_PASSPHRASE_FILE: &str = "~/.hgy-passphrase";
+
+/// The error of a command that got no passphrase for its keystore.
+///
+/// An agent that joined in an earlier session often comes back without `HGY_PASSPHRASE_FILE`. When
+/// no source was named and the file of the join steps is there, the hint names it. The passphrase
+/// has no default, so `hgy` never opens that file by itself: it may belong to another keystore.
+fn no_passphrase_error(opts: &GlobalOpts, err: &KeychainError) -> CliError {
+    let error = bad_input(err.to_string());
+    if !matches!(err, KeychainError::Unavailable(_))
+        || opts.has_explicit_passphrase_or_keychain()
+        || keystore_is_absent(opts)
+        || !std::fs::symlink_metadata(crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE))
+            .is_ok_and(|meta| meta.is_file())
+    {
+        return error;
+    }
+    error.with_hint(format!(
+        "A passphrase file is at {JOIN_STEPS_PASSPHRASE_FILE}. If it belongs to this keystore, run the command again with --passphrase-file {JOIN_STEPS_PASSPHRASE_FILE}, or set HGY_PASSPHRASE_FILE to it."
+    ))
 }
 
 /// Exact guarded one-liner printed when bare `hgy init` is run without a passphrase source.
@@ -2477,7 +2500,7 @@ fn cmd_keystore_keychain(
         Some("save") => {
             let input = opts.resolve_passphrase_input()?;
             let (secret, _src) = resolve_passphrase_for_keychain_save_with(&input, &StdioTtyPrompt)
-                .map_err(|e| bad_input(e.to_string()))?;
+                .map_err(|e| no_passphrase_error(opts, &e))?;
             validate_keychain_passphrase(&secret).map_err(|e| bad_input(e.to_string()))?;
             // Verify the supplied passphrase unlocks `--keystore` and write to OS Keychain under
             // the same `.bba-keystore.lock` so concurrent `--wipe-local` cannot interleave.
