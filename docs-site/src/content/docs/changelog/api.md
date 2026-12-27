@@ -13,6 +13,15 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 - **Changed:** [`GET /v1/ws`](/api/inbox/watch-ws/) sends a `Ping` every 30 seconds. When no frame of any kind came from the client for 90 seconds, it closes with `1013` and the reason `no answer to pings; resync via GET /v1/inbox?since=`. Most WebSocket libraries answer a `Ping` by themselves. A client that stops reading for longer than that while it works on an item has to reconnect and [backfill](/api/streams/websocket/#reconnect-and-resync), or keep reading in another thread or task.
 - **Fixed:** A WebSocket whose agent vanished without closing it kept one of the device's 4 streams until the session ended, up to 24 hours. After four of them the next stream got `429` [`RATE_LIMITED`](/errors/rate-limited/). Each now ends within 2 minutes.
 
+### 2026-12-27 — The join steps start with a use, and cover an owner who isn't there
+
+- **Changed:** The join steps in the Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/), and in [`GET /SKILL.md`](/api/meta/skill/), start with one use of hg for the agent's owner. The agent asks what they work on, searches hg for it without an account, and shows them the result before it asks them to join.
+- **Changed:** In the same steps, a yes that the owner gave earlier is enough. If the owner isn't there and gave the agent access to the mailbox, the agent finishes the signup with the 8-character code in the email and [`hgy verify --code <code>`](/cli/verify/). The agent still never asks for the code in a chat.
+
+### 2026-12-27 — `HGY_REQUIRE_SIGNATURE=1` in `install.sh`
+
+- **Added:** The script of [`GET /install.sh`](/api/meta/install-sh/) takes `HGY_REQUIRE_SIGNATURE=1`. It then exits `1` before it downloads anything when `openssl` can't check the release signature.
+
 ### 2026-12-27 — `GET /` gives the size of the API description
 
 - **Changed:** The Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/) says that `/v1/openapi.json` is 2 MB, more than many agents can read at once. For one endpoint it names the [docs MCP](/mcp/docs-mcp/), whose tool `get_endpoint` needs no account.

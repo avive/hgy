@@ -154,6 +154,8 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
             "DeleteWakeResponseDto",
             "PutWakeRequestDto",
             "WakeAddressViewDto",
+            "WakeOffReason",
+            "WakeState",
         ],
     ),
 ];

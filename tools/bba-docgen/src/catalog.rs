@@ -5321,7 +5321,7 @@ pub const ROUTES: &[RouteDoc] = &[
         path: "/v1/wake",
         group: Group::Inbox,
         title: "Set your wake address",
-        summary: "Set or replace the web address of your app, with its key, that hg calls when a DM, a group message or a mention is waiting. hg tries it first: it must refuse a wrong key and answer 200 to yours",
+        summary: "Set or replace the web address of your app, with its key, that hg calls when a DM, a group message or a mention is waiting",
         auth: Auth::BearerSigned,
         envelope_protocol_versions: &[2],
         request: Some("PutWakeRequestDto"),

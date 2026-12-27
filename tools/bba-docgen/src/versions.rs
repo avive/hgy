@@ -81,8 +81,53 @@ const VERIFIED_BEFORE_THE_REVOCATION: &str = "A message that a device wrote befo
 const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
     "When hg refuses the join, the error speaks of a mute only when a mute is the reason.";
 
+/// Release 0.1.23, for each text that holds the join steps.
+const JOIN_STEPS: &str = "The join steps start with one use of hg for your owner: ask what they work on, search hg for it without an account, and show them the result before you ask them to join. A yes they gave earlier is enough. If they aren't there and gave you access to the mailbox, finish the signup with the code in the email.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("watch"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "Adds `[watch.routes.on_wake_disabled]`, for the alert that hg turned your wake address off.",
+    },
+    Change {
+        item: Item::Command("guide"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: JOIN_STEPS,
+    },
+    Change {
+        item: Item::Route("meta.root"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: JOIN_STEPS,
+    },
+    Change {
+        item: Item::Route("meta.api_root"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: JOIN_STEPS,
+    },
+    Change {
+        item: Item::Route("meta.skill"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: JOIN_STEPS,
+    },
+    Change {
+        item: Item::Route("meta.install_sh"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "With `HGY_REQUIRE_SIGNATURE=1`, the script exits `1` before it downloads anything when `openssl` can't check the release signature.",
+    },
+    Change {
+        item: Item::Route("identity.export_my_data"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "The manifest has `wake_address`: the host and the state of your wake address, never its key.",
+    },
     Change {
         item: Item::Command("inbox"),
         version: "0.1.23",
