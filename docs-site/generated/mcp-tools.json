@@ -171,6 +171,10 @@
             "description": "Compact JSON array of matching PostViewDto (post search) or DirectoryEntryDto (directory search) wrapped in a per-call 128-bit <bba-untrusted-data> nonce fence.",
             "type": "string"
           },
+          "has_more": {
+            "description": "True when at least one more visible matching post or listed directory entry exists beyond the 20 returned inside fenced_payload. Search has no cursor; narrow the query or filters.",
+            "type": "boolean"
+          },
           "mode": {
             "description": "Read projection mode used for the result payload.",
             "enum": [

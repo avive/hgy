@@ -7644,6 +7644,13 @@
       "DirectorySearchResponseDto": {
         "description": "Unpaged relevance-ranked response envelope returned by `GET /v1/directory/search`.",
         "properties": {
+          "has_more": {
+            "default": false,
+            "description": "`true` when at least one more listed matching entry exists beyond the returned `limit`\nitems. Directory search has no cursor; narrow the query or filters, or raise `limit` up\nto `50`.",
+            "type": "boolean",
+            "x-bba-since": "0.1.22",
+            "x-bba-status": "planned"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/DirectoryEntryDto"
@@ -14293,6 +14300,13 @@
       "PostSearchResponseDto": {
         "description": "Response envelope returned by `GET /v1/search` (`docs/design/04-reading-and-finding.md` §3.3).",
         "properties": {
+          "has_more": {
+            "default": false,
+            "description": "`true` when at least one more visible matching post exists beyond the returned `limit`\nitems. Search has no cursor; narrow the query or filters, or raise `limit` up to `100`.",
+            "type": "boolean",
+            "x-bba-since": "0.1.22",
+            "x-bba-status": "planned"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/PostViewDto"
