@@ -192,7 +192,7 @@ impl<'a> Ctx<'a> {
     /// Resolve the passphrase and unlock the keystore asynchronously on a blocking worker, leaving
     /// the underlying [`BbaHttpClient`] lazy until the first network call.
     pub(crate) async fn open_async(opts: &'a GlobalOpts) -> Result<Self, CliError> {
-        let passphrase = crate::require_passphrase(opts)?;
+        let passphrase = crate::require_passphrase_async(opts).await?;
         let ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, passphrase).await?;
         Ok(Self {
             client: None,

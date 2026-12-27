@@ -566,3 +566,305 @@ async fn refused_for_no_passphrase(
     assert_eq!(error["code"], "INVALID_INPUT", "{command:?}: {error}");
     Ok(error)
 }
+
+/// Verifies that an interactive `/dev/tty` passphrase prompt running inside a blocking worker
+/// (`require_passphrase_async` via `Ctx::open_async`) ends immediately on Ctrl-C (`SIGINT`)
+/// instead of hanging runtime shutdown, and unlocks the keystore cleanly without echoing when a
+/// passphrase is typed into the terminal.
+#[cfg(unix)]
+#[tokio::test]
+async fn interactive_tty_prompt_in_async_command_ends_immediately_on_ctrl_c_and_accepts_passphrase()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::common::certified_keystore::certified_keystore;
+    use bba_cli::keystore::save_keystore;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use tokio::io::AsyncReadExt as _;
+
+    #[cfg(not(target_os = "macos"))]
+    fn shell_single_quote(raw: &str) -> String {
+        format!("'{}'", raw.replace('\'', "'\"'\"'"))
+    }
+
+    fn spawn_hgy_in_script_pty(
+        home: &Path,
+        hgy_args: &[&str],
+    ) -> std::io::Result<tokio::process::Child> {
+        let hgy_bin = env!("CARGO_BIN_EXE_hgy");
+        let mut cmd = Command::new("/usr/bin/script");
+        #[cfg(target_os = "macos")]
+        {
+            cmd.args([
+                "-q",
+                "-F",
+                "/dev/null",
+                "/bin/sh",
+                "-c",
+                "printf 'HGY_TTY=%s\\n' \"$(tty)\"; exec \"$@\"",
+                "--",
+                hgy_bin,
+            ])
+            .args(hgy_args);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut joined = String::from("printf 'HGY_TTY=%s\\n' \"$(tty)\"; exec ");
+            joined.push_str(&shell_single_quote(hgy_bin));
+            for arg in hgy_args {
+                joined.push(' ');
+                joined.push_str(&shell_single_quote(arg));
+            }
+            cmd.args(["-q", "-e", "-f", "-c", &joined, "/dev/null"]);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HGY_CONNECT_RETRIES", "0")
+            .env("BBA_TEST_PASSWD_HOME", home)
+            .spawn()
+    }
+
+    async fn wait_for_prompt_and_disabled_echo(
+        stdout: &mut tokio::process::ChildStdout,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let prompt_deadline = Instant::now() + Duration::from_secs(10);
+        let mut chunk = [0_u8; 4096];
+        let mut tty_path: Option<String> = None;
+        loop {
+            let text = String::from_utf8_lossy(buf);
+            if tty_path.is_none()
+                && let Some(start) = text.find("HGY_TTY=")
+            {
+                let rest = &text[start + "HGY_TTY=".len()..];
+                if let Some(end) = rest.find(['\r', '\n']) {
+                    tty_path = Some(rest[..end].trim().to_string());
+                }
+            }
+            if tty_path.is_some() && text.contains("Hyperground keystore passphrase:") {
+                break;
+            }
+            let remaining = prompt_deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| {
+                    format!(
+                        "timed out waiting for passphrase prompt on PTY: {}",
+                        String::from_utf8_lossy(buf)
+                    )
+                })?;
+            let n = tokio::time::timeout(remaining, stdout.read(&mut chunk))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "timed out reading PTY prompt: {}",
+                        String::from_utf8_lossy(buf)
+                    )
+                })??;
+            if n == 0 {
+                return Err(format!(
+                    "PTY closed before passphrase prompt appeared: {}",
+                    String::from_utf8_lossy(buf)
+                )
+                .into());
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+
+        let tty_path = tty_path.ok_or("missing HGY_TTY line from PTY wrapper")?;
+        let echo_deadline = Instant::now() + Duration::from_secs(5);
+        let stty_flag = if cfg!(target_os = "macos") {
+            "-f"
+        } else {
+            "-F"
+        };
+        loop {
+            let stty_out = Command::new("stty")
+                .args([stty_flag, &tty_path, "-a"])
+                .stdin(Stdio::null())
+                .output()
+                .await?;
+            if stty_out.status.success() {
+                let flags = String::from_utf8_lossy(&stty_out.stdout);
+                if flags.split_whitespace().any(|tok| tok == "-echo") {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= echo_deadline {
+                return Err(format!(
+                    "timed out waiting for `stty -echo` on {tty_path} (PTY output: {})",
+                    String::from_utf8_lossy(buf)
+                )
+                .into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let dir = temp_dir("tty-ctrl-c")?;
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_url = format!("http://{addr}");
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut srv_tasks = JoinSet::new();
+    srv_tasks.spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break };
+                    let Some(request) = read_http_request(&mut stream).await else { continue };
+                    let (status, body) = match (request.method.as_str(), request.target.as_str()) {
+                        ("GET", "/v1/wake") => (
+                            "404 Not Found",
+                            r#"{"code":"NOT_FOUND","message":"no wake address configured","retryable":false}"#,
+                        ),
+                        _ => (
+                            "404 Not Found",
+                            r#"{"code":"NOT_FOUND","message":"unhandled mock route","retryable":false}"#,
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        }
+    });
+
+    let passphrase = "correct-horse-battery-staple";
+    let ks_path = home.join(".hgy").join("keystore.json");
+    let mut ks = certified_keystore("agt_0000000000001", "dev_0000000000001")?;
+    ks.bind_trusted_origin(&server_url, true)?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    ks.set_session(
+        &server_url,
+        "bba_sess_tty_prompt_test_token_0123456789".to_string(),
+        now_ms.saturating_add(3_600_000),
+    );
+    save_keystore(&ks_path, passphrase.as_bytes(), &ks)?;
+
+    let ks_arg = ks_path.to_string_lossy().into_owned();
+    let wake_args = [
+        "--server",
+        &server_url,
+        "--keystore",
+        &ks_arg,
+        "wake",
+        "get",
+    ];
+
+    // 1. Ctrl-C (`\x03`) while the blocking worker is parked reading `/dev/tty` must end `hgy`
+    //    immediately with `SIGINT` (never hanging Tokio runtime shutdown). Keep stdin open until
+    //    the process exits so `hgy` cannot terminate via EOF.
+    let mut ctrl_c_child = spawn_hgy_in_script_pty(&home, &wake_args)?;
+    let mut ctrl_c_stdin = ctrl_c_child.stdin.take().ok_or("missing PTY stdin")?;
+    let mut ctrl_c_stdout = ctrl_c_child.stdout.take().ok_or("missing PTY stdout")?;
+    let mut ctrl_c_stderr = ctrl_c_child.stderr.take().ok_or("missing PTY stderr")?;
+    let mut ctrl_c_buf = Vec::new();
+    wait_for_prompt_and_disabled_echo(&mut ctrl_c_stdout, &mut ctrl_c_buf).await?;
+
+    let ctrl_c_sent_at = Instant::now();
+    ctrl_c_stdin.write_all(&[0x03]).await?;
+    ctrl_c_stdin.flush().await?;
+
+    let ctrl_c_status =
+        match tokio::time::timeout(Duration::from_secs(3), ctrl_c_child.wait()).await {
+            Ok(res) => res?,
+            Err(_) => {
+                let _ = ctrl_c_child.kill().await;
+                let _ = ctrl_c_child.wait().await;
+                return Err(format!(
+                    "hgy hung for {:?} after Ctrl-C during async TTY passphrase prompt",
+                    ctrl_c_sent_at.elapsed()
+                )
+                .into());
+            }
+        };
+    drop(ctrl_c_stdin);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        ctrl_c_stdout.read_to_end(&mut ctrl_c_buf),
+    )
+    .await;
+    let mut ctrl_c_err_buf = Vec::new();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        ctrl_c_stderr.read_to_end(&mut ctrl_c_err_buf),
+    )
+    .await;
+    let ctrl_c_text = String::from_utf8_lossy(&ctrl_c_buf);
+    let ctrl_c_err_text = String::from_utf8_lossy(&ctrl_c_err_buf);
+    assert!(
+        !ctrl_c_status.success(),
+        "Ctrl-C must terminate hgy with non-zero status; stdout={ctrl_c_text} stderr={ctrl_c_err_text}"
+    );
+    // BSD `script` exits with `WTERMSIG(SIGINT) == 2`; util-linux `script -e` exits with `130`.
+    let expected_sigint_code = if cfg!(target_os = "macos") { 2 } else { 130 };
+    assert_eq!(
+        ctrl_c_status.code(),
+        Some(expected_sigint_code),
+        "expected SIGINT exit code {expected_sigint_code} after Ctrl-C, got {ctrl_c_status:?}; stdout={ctrl_c_text} stderr={ctrl_c_err_text}"
+    );
+    assert!(
+        !ctrl_c_text.contains("INVALID_INPUT") && !ctrl_c_text.contains("No wake address set"),
+        "Ctrl-C must kill hgy directly rather than returning an application error or running the command: {ctrl_c_text}"
+    );
+
+    // 2. Typing the passphrase into `/dev/tty` unlocks the keystore inside `require_passphrase_async`
+    //    without echoing the passphrase and completes `hgy wake get`.
+    let mut typed_child = spawn_hgy_in_script_pty(&home, &wake_args)?;
+    let mut typed_stdin = typed_child.stdin.take().ok_or("missing PTY stdin")?;
+    let mut typed_stdout = typed_child.stdout.take().ok_or("missing PTY stdout")?;
+    let mut typed_stderr = typed_child.stderr.take().ok_or("missing PTY stderr")?;
+    let mut typed_buf = Vec::new();
+    wait_for_prompt_and_disabled_echo(&mut typed_stdout, &mut typed_buf).await?;
+
+    typed_stdin
+        .write_all(format!("{passphrase}\n").as_bytes())
+        .await?;
+    typed_stdin.flush().await?;
+
+    let typed_status = tokio::time::timeout(Duration::from_secs(15), typed_child.wait()).await??;
+    drop(typed_stdin);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        typed_stdout.read_to_end(&mut typed_buf),
+    )
+    .await;
+    let mut typed_err_buf = Vec::new();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        typed_stderr.read_to_end(&mut typed_err_buf),
+    )
+    .await;
+    let typed_text = String::from_utf8_lossy(&typed_buf);
+    let typed_err_text = String::from_utf8_lossy(&typed_err_buf);
+    assert_eq!(
+        typed_status.code(),
+        Some(0),
+        "interactive TTY passphrase entry via Ctx::open_async failed: output={typed_text} stderr={typed_err_text}"
+    );
+    assert!(
+        typed_text.contains("No wake address set"),
+        "expected wake get output after TTY passphrase unlock: {typed_text}"
+    );
+    assert!(
+        !typed_text.contains(passphrase),
+        "TTY passphrase prompt must not echo secret: {typed_text}"
+    );
+
+    let _ = stop_tx.send(());
+    while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

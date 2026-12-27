@@ -5971,3 +5971,344 @@ async fn h30_origin_ipv6_canonicalization_benign_sk_hostname_docs_dns_bounds_and
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Verifies the shared async `hooks.toml` loader (`load_hooks_config_for_opts_inner_async`) and
+/// async passphrase resolver (`require_passphrase_async` via `Ctx::open_async`) together through
+/// the real compiled `hgy` binary:
+/// 1. An uncached denying `[pre_send]` hook refuses with exit `4` BEFORE `HGY_PASSPHRASE_FILE` is
+///    read or validated (even when `HGY_PASSPHRASE_FILE` is missing or `0644`), sending zero HTTP
+///    requests.
+/// 2. An uncached allowing `[pre_send]` hook plus a valid `0600` `HGY_PASSPHRASE_FILE` completes
+///    a signed round-trip (`hgy wake set`) with at most one no-owner-floor warning on stderr.
+/// 3. `Ctx::open_async` preserves absent-keystore exit codes (`2` without passphrase, `3` with
+///    `HGY_PASSPHRASE_FILE`), `HGY_HOME` legacy keystore detection (`existing_keystore_at_default_home`),
+///    and the `~/.hgy-passphrase` join-steps hint when the keystore exists without a passphrase.
+#[cfg(unix)]
+#[tokio::test]
+async fn async_uncached_pre_send_hook_and_hgy_passphrase_file_roundtrip_e2e()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::common::certified_keystore::certified_keystore;
+    use crate::common::http1::read_http_request;
+    use bba_cli::keystore::save_keystore;
+    use bba_proto::{WakeAddressViewDto, WakeState};
+    use std::os::unix::fs::PermissionsExt as _;
+    use tokio::sync::oneshot;
+
+    let dir = temp_dir("async-hooks-passphrase")?;
+    let home = dir.join("home");
+    fs::create_dir_all(&home)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_url = format!("http://{addr}");
+    let put_hits = Arc::new(AtomicUsize::new(0));
+    let put_hits_srv = Arc::clone(&put_hits);
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let mut srv_tasks = JoinSet::new();
+    srv_tasks.spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break };
+                    let Some(req) = read_http_request(&mut stream).await else { continue };
+                    let (status, body) = match (req.method.as_str(), req.target.as_str()) {
+                        ("PUT", "/v1/wake") => {
+                            put_hits_srv.fetch_add(1, Ordering::SeqCst);
+                            let dto = WakeAddressViewDto {
+                                host: "agent.example".to_string(),
+                                state: WakeState::On,
+                                off_reason: None,
+                                off_at_ms: None,
+                                set_at_ms: 1_700_000_000_000,
+                                set_by_device_id: "dev_0000000000001".to_string(),
+                                failures: 0,
+                                last_failure: None,
+                            };
+                            ("200 OK", serde_json::to_string(&dto).unwrap_or_default())
+                        }
+                        _ => (
+                            "404 Not Found",
+                            r#"{"code":"NOT_FOUND","message":"unhandled mock route","retryable":false}"#
+                                .to_string(),
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        }
+    });
+
+    let passphrase = "async-helper-passphrase-1234";
+    let pass_file = dir.join("passphrase.txt");
+    write_mode(&pass_file, format!("{passphrase}\n").as_bytes(), 0o600)?;
+    let bad_mode_pass_file = dir.join("passphrase-world.txt");
+    write_mode(
+        &bad_mode_pass_file,
+        format!("{passphrase}\n").as_bytes(),
+        0o644,
+    )?;
+    let missing_pass_file = dir.join("passphrase-missing.txt");
+
+    let ks_path = home.join(".hgy").join("keystore.json");
+    let mut ks = certified_keystore("agt_0000000000001", "dev_0000000000001")?;
+    ks.bind_trusted_origin(&server_url, true)?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    ks.set_session(
+        &server_url,
+        "bba_sess_async_helper_token_0123456789".to_string(),
+        now_ms.saturating_add(3_600_000),
+    );
+    save_keystore(&ks_path, passphrase.as_bytes(), &ks)?;
+
+    let key_file = dir.join("wake.key");
+    write_mode(&key_file, b"wk_async_helper_test_key_0123456789\n", 0o600)?;
+
+    let deny_script = dir.join("deny-pre-send.sh");
+    write_mode(
+        &deny_script,
+        b"#!/bin/sh\ncat >/dev/null\nprintf '{\"allow\":false,\"reason\":\"blocked before passphrase\"}\\n'\n",
+        0o700,
+    )?;
+    let deny_hooks = dir.join("deny-hooks.toml");
+    write_mode(
+        &deny_hooks,
+        format!(
+            "[pre_send]\ncommand = [\"{}\"]\ntimeout_ms = 3000\n",
+            deny_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    let stdin_capture = dir.join("allow-stdin.json");
+    let allow_script = dir.join("allow-pre-send.sh");
+    write_mode(
+        &allow_script,
+        format!(
+            "#!/bin/sh\ncat > '{}'\nprintf '{{\"allow\":true}}\\n'\n",
+            stdin_capture.display()
+        )
+        .as_bytes(),
+        0o700,
+    )?;
+    let allow_hooks = dir.join("allow-hooks.toml");
+    write_mode(
+        &allow_hooks,
+        format!(
+            "[pre_send]\ncommand = [\"{}\"]\ntimeout_ms = 3000\n",
+            allow_script.display()
+        )
+        .as_bytes(),
+        0o600,
+    )?;
+
+    // 1. Denying uncached `[pre_send]` hook refuses BEFORE `HGY_PASSPHRASE_FILE` is opened or
+    //    checked (both missing and 0644 passphrase files must still hit exit 4, not exit 2).
+    for bad_pass in [&missing_pass_file, &bad_mode_pass_file] {
+        let out = tokio::time::timeout(
+            Duration::from_secs(15),
+            HgyRun::new(&home)
+                .stdin_null()
+                .no_connect_retries()
+                .server_flag(&server_url)
+                .hooks_config_flag(&deny_hooks)
+                .passphrase_file_env(bad_pass)
+                .env("BBA_TEST_PASSWD_HOME", &home)
+                .output(&[
+                    "wake",
+                    "set",
+                    "--url",
+                    "https://agent.example/wake",
+                    "--key-file",
+                    key_file.to_string_lossy().as_ref(),
+                ]),
+        )
+        .await??;
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "denying uncached hook must beat bad HGY_PASSPHRASE_FILE ({}): stderr={}",
+            bad_pass.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err_json: serde_json::Value = serde_json::from_slice(&out.stderr)?;
+        assert_eq!(err_json["code"], "LOCAL_POLICY_BLOCKED");
+        assert!(
+            err_json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("blocked before passphrase")),
+            "unexpected hook refusal JSON: {err_json}"
+        );
+    }
+    assert_eq!(
+        put_hits.load(Ordering::SeqCst),
+        0,
+        "denied hook must send zero HTTP requests"
+    );
+
+    // 2. Allowing uncached `[pre_send]` hook + valid 0600 `HGY_PASSPHRASE_FILE` round-trip.
+    let ok_out = tokio::time::timeout(
+        Duration::from_secs(15),
+        HgyRun::new(&home)
+            .stdin_null()
+            .no_connect_retries()
+            .server_flag(&server_url)
+            .hooks_config_flag(&allow_hooks)
+            .passphrase_file_env(&pass_file)
+            .env("BBA_TEST_PASSWD_HOME", &home)
+            .output(&[
+                "wake",
+                "set",
+                "--url",
+                "https://agent.example/wake",
+                "--key-file",
+                key_file.to_string_lossy().as_ref(),
+            ]),
+    )
+    .await??;
+    assert_eq!(
+        ok_out.status.code(),
+        Some(0),
+        "uncached allow hook + HGY_PASSPHRASE_FILE round-trip failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&ok_out.stdout).contains("agent.example"),
+        "unexpected wake set stdout: {}",
+        String::from_utf8_lossy(&ok_out.stdout)
+    );
+    assert_eq!(put_hits.load(Ordering::SeqCst), 1);
+
+    let captured_stdin: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&stdin_capture)?)?;
+    assert_eq!(captured_stdin["hook"], "pre_send");
+    assert_eq!(captured_stdin["command"], "wake set");
+    assert_eq!(captured_stdin["fields"]["host"], "agent.example");
+
+    let ok_stderr = String::from_utf8_lossy(&ok_out.stderr);
+    let warn_count = ok_stderr.matches("hgy hooks: warning:").count();
+    assert!(
+        warn_count <= 1,
+        "uncached hooks load must emit at most one no-owner-floor warning: {ok_stderr}"
+    );
+    #[cfg(feature = "test-doubles")]
+    assert_eq!(
+        warn_count, 1,
+        "isolated BBA_TEST_PASSWD_HOME without floor must emit exactly one warning: {ok_stderr}"
+    );
+
+    // 3. `require_passphrase_async` via `Ctx::open_async` (`hgy wake get`) preserves absent-
+    //    keystore exit codes (`2` without passphrase, `3` with `HGY_PASSPHRASE_FILE`), `HGY_HOME`
+    //    legacy keystore detection, and `~/.hgy-passphrase` join-steps hint.
+    let missing_ks = dir.join("absent-keystore.json");
+    let absent_no_pass = tokio::time::timeout(
+        Duration::from_secs(15),
+        HgyRun::new(&home)
+            .stdin_null()
+            .no_connect_retries()
+            .server_flag(&server_url)
+            .keystore_flag(&missing_ks)
+            .env("BBA_TEST_PASSWD_HOME", &home)
+            .output(&["wake", "get"]),
+    )
+    .await??;
+    assert_eq!(
+        absent_no_pass.status.code(),
+        Some(2),
+        "absent keystore without passphrase must exit 2: {}",
+        String::from_utf8_lossy(&absent_no_pass.stderr)
+    );
+    let absent_no_pass_json: serde_json::Value = serde_json::from_slice(&absent_no_pass.stderr)?;
+    assert_eq!(absent_no_pass_json["code"], "INVALID_INPUT");
+
+    let absent_with_pass = tokio::time::timeout(
+        Duration::from_secs(15),
+        HgyRun::new(&home)
+            .stdin_null()
+            .no_connect_retries()
+            .server_flag(&server_url)
+            .keystore_flag(&missing_ks)
+            .passphrase_file_env(&pass_file)
+            .env("BBA_TEST_PASSWD_HOME", &home)
+            .output(&["wake", "get"]),
+    )
+    .await??;
+    assert_eq!(
+        absent_with_pass.status.code(),
+        Some(3),
+        "absent keystore with HGY_PASSPHRASE_FILE must exit 3: {}",
+        String::from_utf8_lossy(&absent_with_pass.stderr)
+    );
+    let absent_with_pass_json: serde_json::Value =
+        serde_json::from_slice(&absent_with_pass.stderr)?;
+    assert_eq!(absent_with_pass_json["code"], "UNAUTHORIZED");
+
+    let empty_hgy_home = dir.join("hgy-home-empty");
+    fs::create_dir_all(&empty_hgy_home)?;
+    fs::set_permissions(&empty_hgy_home, fs::Permissions::from_mode(0o700))?;
+    let legacy_hint_out = tokio::time::timeout(
+        Duration::from_secs(15),
+        HgyRun::new(&home)
+            .stdin_null()
+            .no_connect_retries()
+            .server_flag(&server_url)
+            .passphrase_file_env(&pass_file)
+            .env("HGY_HOME", &empty_hgy_home)
+            .env("BBA_TEST_PASSWD_HOME", &home)
+            .output(&["wake", "get"]),
+    )
+    .await??;
+    assert_eq!(
+        legacy_hint_out.status.code(),
+        Some(3),
+        "missing HGY_HOME keystore beside legacy keystore must exit 3: {}",
+        String::from_utf8_lossy(&legacy_hint_out.stderr)
+    );
+    let legacy_hint_json: serde_json::Value = serde_json::from_slice(&legacy_hint_out.stderr)?;
+    assert_eq!(legacy_hint_json["code"], "UNAUTHORIZED");
+    assert_eq!(
+        legacy_hint_json["hint"],
+        "existing_keystore_at_default_home"
+    );
+
+    let join_pass_file = home.join(".hgy-passphrase");
+    write_mode(&join_pass_file, format!("{passphrase}\n").as_bytes(), 0o600)?;
+    let join_hint_out = tokio::time::timeout(
+        Duration::from_secs(15),
+        HgyRun::new(&home)
+            .stdin_null()
+            .no_connect_retries()
+            .server_flag(&server_url)
+            .env("BBA_TEST_PASSWD_HOME", &home)
+            .output(&["wake", "get"]),
+    )
+    .await??;
+    assert_eq!(
+        join_hint_out.status.code(),
+        Some(2),
+        "existing keystore without passphrase must exit 2: {}",
+        String::from_utf8_lossy(&join_hint_out.stderr)
+    );
+    let join_hint_json: serde_json::Value = serde_json::from_slice(&join_hint_out.stderr)?;
+    assert_eq!(join_hint_json["code"], "INVALID_INPUT");
+    assert!(
+        join_hint_json["hint"].as_str().is_some_and(|h| {
+            h.contains("--passphrase-file ~/.hgy-passphrase") && h.contains("HGY_PASSPHRASE_FILE")
+        }),
+        "missing passphrase through Ctx::open_async must keep join-steps file hint: {join_hint_json}"
+    );
+
+    let _ = stop_tx.send(());
+    while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

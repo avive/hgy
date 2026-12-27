@@ -112,29 +112,15 @@ impl GlobalOpts {
     /// neither higher-precedence `--passphrase-file` nor `--passphrase-fd` was provided so
     /// unauthenticated commands and explicit CLI overrides are never blocked by a stale env path.
     pub(crate) fn resolve_passphrase_input(&self) -> Result<PassphraseResolutionInput, CliError> {
-        let has_cli_override = self
-            .cli_passphrase_file
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-            || self
-                .cli_passphrase_fd
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-        let env_passphrase_file =
-            if !has_cli_override && let Some(ref path) = self.env_passphrase_file_path {
-                Some(read_passphrase_file(path).map_err(bad_input)?)
-            } else {
-                None
-            };
-        Ok(PassphraseResolutionInput {
-            cli_passphrase_file: self.cli_passphrase_file.clone(),
-            cli_passphrase_fd: self.cli_passphrase_fd.clone(),
-            env_passphrase_file,
-            use_keychain_explicit: self.use_keychain,
-            env_passphrase: self.env_passphrase.clone(),
-            non_interactive: self.is_non_interactive_passphrase_mode(),
-            keystore_path: self.keystore_path.clone(),
-        })
+        resolve_passphrase_input_fields(
+            self.cli_passphrase_file.clone(),
+            self.cli_passphrase_fd.clone(),
+            self.env_passphrase_file_path.as_deref(),
+            self.env_passphrase.clone(),
+            self.use_keychain,
+            self.is_non_interactive_passphrase_mode(),
+            self.keystore_path.clone(),
+        )
     }
 
     /// Returns `true` when passphrase resolution must stay non-interactive without prompting on a
@@ -1818,7 +1804,26 @@ fn nothing_exists_at(path: &Path) -> bool {
 /// sits at the legacy default `~/.hgy/keystore.json`, return that legacy keystore path so `hgy`
 /// guides the agent to move its existing state instead of creating a duplicate identity.
 fn existing_legacy_keystore_when_hgy_home_missing(opts: &GlobalOpts) -> Option<PathBuf> {
-    if opts.explicit_keystore_arg.is_some() {
+    #[cfg(feature = "test-doubles")]
+    let test_passwd_home = opts
+        .floor_paths
+        .passwd_home
+        .as_ref()
+        .and_then(|res| res.as_ref().ok().map(PathBuf::as_path));
+    existing_legacy_keystore_when_hgy_home_missing_from_parts(
+        &opts.keystore_path,
+        opts.explicit_keystore_arg.is_some(),
+        #[cfg(feature = "test-doubles")]
+        test_passwd_home,
+    )
+}
+
+fn existing_legacy_keystore_when_hgy_home_missing_from_parts(
+    keystore_path: &Path,
+    has_explicit_keystore_arg: bool,
+    #[cfg(feature = "test-doubles")] test_passwd_home: Option<&Path>,
+) -> Option<PathBuf> {
+    if has_explicit_keystore_arg {
         return None;
     }
     let has_env_keystore = std::env::var_os("HGY_KEYSTORE")
@@ -1829,7 +1834,7 @@ fn existing_legacy_keystore_when_hgy_home_missing(opts: &GlobalOpts) -> Option<P
     let hgy_home = crate::hooks_config::configured_hgy_home_candidate()
         .ok()
         .flatten()?;
-    if !keystore_is_absent(opts) {
+    if !nothing_exists_at(keystore_path) {
         return None;
     }
     let legacy_home = std::env::var("HOME")
@@ -1839,13 +1844,13 @@ fn existing_legacy_keystore_when_hgy_home_missing(opts: &GlobalOpts) -> Option<P
         .map(PathBuf::from)
         .or_else(|| {
             #[cfg(feature = "test-doubles")]
-            if let Some(Ok(ref p)) = opts.floor_paths.passwd_home {
-                return Some(p.clone());
+            if let Some(p) = test_passwd_home {
+                return Some(p.to_path_buf());
             }
             crate::hooks_config::os_passwd_home_dir()
         })?;
     let legacy_ks = legacy_home.join(".hgy").join("keystore.json");
-    let clean_target: PathBuf = opts.keystore_path.components().collect();
+    let clean_target: PathBuf = keystore_path.components().collect();
     let clean_legacy: PathBuf = legacy_ks.components().collect();
     if clean_target == clean_legacy {
         return None;
@@ -1861,6 +1866,146 @@ fn existing_legacy_keystore_when_hgy_home_missing(opts: &GlobalOpts) -> Option<P
         Some(legacy_ks)
     } else {
         None
+    }
+}
+
+fn resolve_passphrase_input_fields(
+    cli_passphrase_file: Option<Zeroizing<String>>,
+    cli_passphrase_fd: Option<Zeroizing<String>>,
+    env_passphrase_file_path: Option<&Path>,
+    env_passphrase: Option<Zeroizing<String>>,
+    use_keychain: bool,
+    non_interactive: bool,
+    keystore_path: PathBuf,
+) -> Result<PassphraseResolutionInput, CliError> {
+    let has_cli_override = cli_passphrase_file
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || cli_passphrase_fd
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let env_passphrase_file = if !has_cli_override && let Some(path) = env_passphrase_file_path {
+        Some(read_passphrase_file(path).map_err(bad_input)?)
+    } else {
+        None
+    };
+    Ok(PassphraseResolutionInput {
+        cli_passphrase_file,
+        cli_passphrase_fd,
+        env_passphrase_file,
+        use_keychain_explicit: use_keychain,
+        env_passphrase,
+        non_interactive,
+        keystore_path,
+    })
+}
+
+/// Owned snapshot of passphrase-resolution inputs moved into a blocking worker so keystore stat
+/// checks, `HGY_HOME` legacy detection, `HGY_PASSPHRASE_FILE` reads, OS keychain lookups, and
+/// `/dev/tty` prompts never run on Tokio worker threads.
+struct PassphraseResolveSnapshot {
+    keystore_path: PathBuf,
+    has_explicit_keystore_arg: bool,
+    cli_passphrase_file: Option<Zeroizing<String>>,
+    cli_passphrase_fd: Option<Zeroizing<String>>,
+    env_passphrase_file_path: Option<PathBuf>,
+    env_passphrase: Option<Zeroizing<String>>,
+    use_keychain: bool,
+    non_interactive_flag: bool,
+    has_explicit_passphrase_or_keychain: bool,
+    #[cfg(feature = "test-doubles")]
+    test_passwd_home: Option<PathBuf>,
+}
+
+impl PassphraseResolveSnapshot {
+    fn from_opts(opts: &GlobalOpts) -> Self {
+        Self {
+            keystore_path: opts.keystore_path.clone(),
+            has_explicit_keystore_arg: opts.explicit_keystore_arg.is_some(),
+            cli_passphrase_file: opts.cli_passphrase_file.clone(),
+            cli_passphrase_fd: opts.cli_passphrase_fd.clone(),
+            env_passphrase_file_path: opts.env_passphrase_file_path.clone(),
+            env_passphrase: opts.env_passphrase.clone(),
+            use_keychain: opts.use_keychain,
+            non_interactive_flag: opts.non_interactive,
+            has_explicit_passphrase_or_keychain: opts.has_explicit_passphrase_or_keychain(),
+            #[cfg(feature = "test-doubles")]
+            test_passwd_home: opts
+                .floor_paths
+                .passwd_home
+                .as_ref()
+                .and_then(|res| res.as_ref().ok().cloned()),
+        }
+    }
+
+    fn resolve_for_account_blocking(self) -> Result<Zeroizing<String>, CliError> {
+        use std::io::IsTerminal as _;
+        let non_interactive = self.non_interactive_flag
+            || self.has_explicit_passphrase_or_keychain
+            || !std::io::stdin().is_terminal();
+        let has_explicit_keystore_arg = self.has_explicit_keystore_arg;
+        let has_explicit_passphrase_or_keychain = self.has_explicit_passphrase_or_keychain;
+        #[cfg(feature = "test-doubles")]
+        let test_passwd_home = self.test_passwd_home;
+
+        if nothing_exists_at(&self.keystore_path) {
+            let input = resolve_passphrase_input_fields(
+                self.cli_passphrase_file,
+                self.cli_passphrase_fd,
+                self.env_passphrase_file_path.as_deref(),
+                self.env_passphrase,
+                self.use_keychain,
+                non_interactive,
+                self.keystore_path,
+            )?;
+            let would_prompt = !input.non_interactive && StdioTtyPrompt.is_tty();
+            let supplied = resolve_passphrase_with(&input, &NeverKeychain, &NeverPrompt).is_ok();
+            let code = if would_prompt || supplied {
+                ErrorCode::Unauthorized
+            } else {
+                ErrorCode::InvalidInput
+            };
+            if let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing_from_parts(
+                &input.keystore_path,
+                has_explicit_keystore_arg,
+                #[cfg(feature = "test-doubles")]
+                test_passwd_home.as_deref(),
+            ) {
+                let move_url = bba_proto::docs::docs_url(
+                    "/guides/session-start/#move-an-existing-agent-into-hgy_home",
+                );
+                return Err(CliError::local(
+                    code,
+                    format!(
+                        "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}), or use a different, empty HGY_HOME (or explicit `--keystore <new-path>`) if you intentionally want a separate new identity",
+                        input.keystore_path.display(),
+                        legacy_ks.display(),
+                    ),
+                )
+                .with_hint("existing_keystore_at_default_home"));
+            }
+            return Err(CliError::local(
+                code,
+                format!(
+                    "no account on this machine (no keystore at {}); run `hgy init`, then `hgy signup`",
+                    input.keystore_path.display()
+                ),
+            ));
+        }
+
+        let input = resolve_passphrase_input_fields(
+            self.cli_passphrase_file,
+            self.cli_passphrase_fd,
+            self.env_passphrase_file_path.as_deref(),
+            self.env_passphrase,
+            self.use_keychain,
+            non_interactive,
+            self.keystore_path,
+        )?;
+        let (secret, _src) =
+            resolve_passphrase_with(&input, &OsKeychainBackend, &StdioTtyPrompt)
+                .map_err(|e| no_passphrase_error_for(has_explicit_passphrase_or_keychain, &e))?;
+        Ok(secret)
     }
 }
 
@@ -1905,38 +2050,32 @@ impl crate::keychain::KeychainBackend for NeverKeychain {
 /// `2` when no passphrase was supplied at all, `3` when one was (or a terminal would have
 /// prompted for one), as when the keystore then failed to load.
 pub(crate) fn require_passphrase(opts: &GlobalOpts) -> Result<&[u8], CliError> {
-    if opts.resolved_passphrase.get().is_none() && keystore_is_absent(opts) {
-        let input = opts.resolve_passphrase_input()?;
-        let would_prompt = !input.non_interactive && StdioTtyPrompt.is_tty();
-        let supplied = resolve_passphrase_with(&input, &NeverKeychain, &NeverPrompt).is_ok();
-        let code = if would_prompt || supplied {
-            ErrorCode::Unauthorized
-        } else {
-            ErrorCode::InvalidInput
-        };
-        if let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing(opts) {
-            let move_url = bba_proto::docs::docs_url(
-                "/guides/session-start/#move-an-existing-agent-into-hgy_home",
-            );
-            return Err(CliError::local(
-                code,
-                format!(
-                    "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}), or use a different, empty HGY_HOME (or explicit `--keystore <new-path>`) if you intentionally want a separate new identity",
-                    opts.keystore_path.display(),
-                    legacy_ks.display(),
-                ),
-            )
-            .with_hint("existing_keystore_at_default_home"));
-        }
-        return Err(CliError::local(
-            code,
-            format!(
-                "no account on this machine (no keystore at {}); run `hgy init`, then `hgy signup`",
-                opts.keystore_path.display()
-            ),
-        ));
+    if let Some(cached) = opts.resolved_passphrase.get() {
+        return Ok(cached.as_bytes());
     }
-    require_new_keystore_passphrase(opts)
+    let secret = PassphraseResolveSnapshot::from_opts(opts).resolve_for_account_blocking()?;
+    let cached = opts.resolved_passphrase.get_or_init(|| secret);
+    Ok(cached.as_bytes())
+}
+
+/// Async variant of [`require_passphrase`] running keystore absence checks, `HGY_HOME` legacy
+/// detection, `HGY_PASSPHRASE_FILE` reads, OS keychain lookups, and `/dev/tty` prompts on a
+/// blocking worker.
+///
+/// Do not wrap this call in `tokio::signal::ctrl_c()`: installing a `SIGINT` handler overrides
+/// `SIG_DFL` and causes Tokio runtime shutdown to wait forever on a blocked `/dev/tty` read.
+/// Leaving `SIGINT` at `SIG_DFL` terminates `hgy` immediately on Ctrl-C while prompting.
+pub(crate) async fn require_passphrase_async(opts: &GlobalOpts) -> Result<&[u8], CliError> {
+    if let Some(cached) = opts.resolved_passphrase.get() {
+        return Ok(cached.as_bytes());
+    }
+    let snapshot = PassphraseResolveSnapshot::from_opts(opts);
+    let secret = crate::blocking_io::run_blocking("resolve keystore passphrase", move || {
+        snapshot.resolve_for_account_blocking()
+    })
+    .await?;
+    let cached = opts.resolved_passphrase.get_or_init(|| secret);
+    Ok(cached.as_bytes())
 }
 
 /// The passphrase for a keystore that may not exist yet: `hgy init` and `hgy device recover`
@@ -1958,8 +2097,15 @@ const JOIN_STEPS_PASSPHRASE_FILE: &str = "~/.hgy-passphrase";
 /// The error of a command that got no passphrase for its keystore. When no source was named, it is
 /// marked, so that [`with_join_steps_file_hint`] can add its hint when the command has ended.
 fn no_passphrase_error(opts: &GlobalOpts, err: &KeychainError) -> CliError {
+    no_passphrase_error_for(opts.has_explicit_passphrase_or_keychain(), err)
+}
+
+fn no_passphrase_error_for(
+    has_explicit_passphrase_or_keychain: bool,
+    err: &KeychainError,
+) -> CliError {
     let error = bad_input(err.to_string());
-    if matches!(err, KeychainError::Unavailable(_)) && !opts.has_explicit_passphrase_or_keychain() {
+    if matches!(err, KeychainError::Unavailable(_)) && !has_explicit_passphrase_or_keychain {
         error.mark_no_passphrase_source()
     } else {
         error

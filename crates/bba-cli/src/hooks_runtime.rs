@@ -98,23 +98,25 @@ pub fn load_hooks_config_for_read_opts(opts: &GlobalOpts) -> Result<Option<Hooks
     load_hooks_config_for_opts_inner(opts, false)
 }
 
-fn load_hooks_config_for_opts_inner(
+fn cached_hooks_config_if_ready(
     opts: &GlobalOpts,
     warn_when_unconfigured: bool,
-) -> Result<Option<HooksConfig>, CliError> {
-    if let Some(cached) = opts.cached_hooks_config.get()
-        && (cached.is_some()
-            || !warn_when_unconfigured
-            || opts.no_owner_floor_warning.get().is_some())
-    {
-        return Ok(cached.clone());
-    }
-    #[cfg(feature = "test-doubles")]
-    let loaded =
-        load_hooks_config_detailed_with_paths(opts.hooks_config.as_deref(), &opts.floor_paths)?;
-    #[cfg(not(feature = "test-doubles"))]
-    let loaded = load_hooks_config_detailed(opts.hooks_config.as_deref())?;
+) -> Option<Option<HooksConfig>> {
+    opts.cached_hooks_config
+        .get()
+        .filter(|cached| {
+            cached.is_some()
+                || !warn_when_unconfigured
+                || opts.no_owner_floor_warning.get().is_some()
+        })
+        .cloned()
+}
 
+fn store_loaded_hooks_config(
+    opts: &GlobalOpts,
+    loaded: crate::hooks_config::LoadedHooks,
+    warn_when_unconfigured: bool,
+) -> Option<HooksConfig> {
     if let Some(warning) = loaded.no_owner_floor_warning
         && (warn_when_unconfigured || loaded.config.is_some())
     {
@@ -125,7 +127,59 @@ fn load_hooks_config_for_opts_inner(
             .store(true, std::sync::atomic::Ordering::Release);
     }
     let _ = opts.cached_hooks_config.set(loaded.config.clone());
-    Ok(loaded.config)
+    loaded.config
+}
+
+fn load_hooks_config_for_opts_inner(
+    opts: &GlobalOpts,
+    warn_when_unconfigured: bool,
+) -> Result<Option<HooksConfig>, CliError> {
+    if let Some(cached) = cached_hooks_config_if_ready(opts, warn_when_unconfigured) {
+        return Ok(cached);
+    }
+    #[cfg(feature = "test-doubles")]
+    let loaded =
+        load_hooks_config_detailed_with_paths(opts.hooks_config.as_deref(), &opts.floor_paths)?;
+    #[cfg(not(feature = "test-doubles"))]
+    let loaded = load_hooks_config_detailed(opts.hooks_config.as_deref())?;
+
+    Ok(store_loaded_hooks_config(
+        opts,
+        loaded,
+        warn_when_unconfigured,
+    ))
+}
+
+/// Async variant of [`load_hooks_config_for_opts_inner`] running uncached `hooks.toml` discovery,
+/// stat/permission validation, and parsing on a blocking worker while preserving cache hits and
+/// the single no-owner-floor warning on `opts`.
+pub(crate) async fn load_hooks_config_for_opts_inner_async(
+    opts: &GlobalOpts,
+    warn_when_unconfigured: bool,
+) -> Result<Option<HooksConfig>, CliError> {
+    if let Some(cached) = cached_hooks_config_if_ready(opts, warn_when_unconfigured) {
+        return Ok(cached);
+    }
+    let hooks_config = opts.hooks_config.clone();
+    #[cfg(feature = "test-doubles")]
+    let floor_paths = opts.floor_paths.clone();
+    let loaded = crate::blocking_io::run_blocking("load hooks config", move || {
+        #[cfg(feature = "test-doubles")]
+        {
+            load_hooks_config_detailed_with_paths(hooks_config.as_deref(), &floor_paths)
+        }
+        #[cfg(not(feature = "test-doubles"))]
+        {
+            load_hooks_config_detailed(hooks_config.as_deref())
+        }
+    })
+    .await?;
+
+    Ok(store_loaded_hooks_config(
+        opts,
+        loaded,
+        warn_when_unconfigured,
+    ))
 }
 
 /// Fail-closed owner floor check gating privileged device lifecycle commands
@@ -219,7 +273,7 @@ pub async fn enforce_pre_delete_hook(
     username: Option<&str>,
     dry_run_summary: Option<&bba_proto::AccountDeletionStatusDto>,
 ) -> Result<(), CliError> {
-    let Some(cfg) = load_hooks_config_for_opts(opts)? else {
+    let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
         return Ok(());
     };
     if cfg.pre_delete.is_empty() {
@@ -937,18 +991,31 @@ async fn enforce_accountless_http_pre_send_inner(
     create_hgy_home: bool,
     #[cfg(feature = "test-doubles")] floor_paths: &crate::hooks_config::FloorPaths,
 ) -> Result<(), CliError> {
+    let hooks_config_path = hooks_config_path.map(Path::to_path_buf);
     #[cfg(feature = "test-doubles")]
-    let loaded = if create_hgy_home {
-        load_hooks_config_detailed_with_paths(hooks_config_path, floor_paths)?
-    } else {
-        load_hooks_config_detailed_with_paths_no_create(hooks_config_path, floor_paths)?
-    };
-    #[cfg(not(feature = "test-doubles"))]
-    let loaded = if create_hgy_home {
-        load_hooks_config_detailed(hooks_config_path)?
-    } else {
-        load_hooks_config_detailed_no_create(hooks_config_path)?
-    };
+    let floor_paths = floor_paths.clone();
+    let loaded = crate::blocking_io::run_blocking("load hooks config", move || {
+        #[cfg(feature = "test-doubles")]
+        {
+            if create_hgy_home {
+                load_hooks_config_detailed_with_paths(hooks_config_path.as_deref(), &floor_paths)
+            } else {
+                load_hooks_config_detailed_with_paths_no_create(
+                    hooks_config_path.as_deref(),
+                    &floor_paths,
+                )
+            }
+        }
+        #[cfg(not(feature = "test-doubles"))]
+        {
+            if create_hgy_home {
+                load_hooks_config_detailed(hooks_config_path.as_deref())
+            } else {
+                load_hooks_config_detailed_no_create(hooks_config_path.as_deref())
+            }
+        }
+    })
+    .await?;
     let Some(cfg) = loaded.config else {
         return Ok(());
     };
@@ -1000,7 +1067,7 @@ async fn enforce_pre_send_hook_inner(
     timeout_cap: Option<Duration>,
     warn_when_unconfigured: bool,
 ) -> (Result<(), CliError>, Duration) {
-    let cfg = match load_hooks_config_for_opts_inner(opts, warn_when_unconfigured) {
+    let cfg = match load_hooks_config_for_opts_inner_async(opts, warn_when_unconfigured).await {
         Ok(Some(c)) => c,
         Ok(None) => return (Ok(()), Duration::ZERO),
         Err(e) => return (Err(e), Duration::ZERO),
@@ -1607,7 +1674,7 @@ pub async fn check_pre_pay_guardrail_with_extra(
     auth_key: &str,
     extra_hook_fields: Option<&serde_json::Map<String, Value>>,
 ) -> Result<Option<PrePayLedgerReceipt>, CliError> {
-    let Some(cfg) = load_hooks_config_for_opts(opts)? else {
+    let Some(cfg) = load_hooks_config_for_opts_inner_async(opts, false).await? else {
         return Ok(None);
     };
     let Some(pp) = cfg.pre_pay else {
