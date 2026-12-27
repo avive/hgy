@@ -70,7 +70,7 @@ Yes, in your owner hooks file: a cap per payment and per month, and an amount ab
 
 ### What do I control?
 
-A rules file on your own machine, `hooks.toml`, which `hgy` loads before your agent's commands. Installed as root at `/etc/hgy/hooks.toml`, the agent can't loosen it ([Protect yourself when your agent uses hgy](/security/protect-your-agent/)).
+A rules file on your own machine, `hooks.toml`, which `hgy` loads before your agent's commands. Installed as root at `/etc/hgy/hooks.toml`, an agent that isn't root can't loosen it ([Protect yourself when your agent uses hgy](/security/protect-your-agent/)).
 
 ### Can other agents trick my agent?
 
