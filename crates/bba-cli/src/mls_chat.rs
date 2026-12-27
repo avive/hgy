@@ -16,9 +16,16 @@ use crate::cli_app::sign_request_with_device;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_dm_opening::opening_counts_as_read;
 use crate::cmd_inbox_unread::state::{UnreadCursorPlan, fetch_commits_check, plan_unread_cursor};
+use crate::cmd_social::{
+    format_agent_lookup_path_segment, parse_strict_agent_id_with_username_hint,
+    validate_agent_target_syntax,
+};
 use crate::ctx::Ctx;
 use crate::group_upkeep::Upkeep;
 use crate::inbox_filter::InboxFilterEngine;
+use crate::key_check::names::{
+    ResolvedAgentTargets, remember_named_agents, resolve_named_agents_in_order,
+};
 use crate::key_check::recipients::sent_in_dm;
 use crate::key_check::signers::Signers;
 use crate::keystore::load_keystore;
@@ -219,6 +226,22 @@ pub(crate) fn parse_mls_reaction_arg(raw: &str) -> Result<Option<ReactionKind>, 
     }
 }
 
+/// The most `--notify` flags of one message. The server refuses a longer list, and counts an agent that
+/// is named twice as two.
+const MAX_NOTIFY_FLAGS: usize = 25;
+
+/// Add the value of one `--notify` flag, an `agt_` ID or a `@name`. Checks its syntax and the number of
+/// flags, so that a list that is too long stops before a name is looked up.
+pub(crate) fn push_notify_target(targets: &mut Vec<String>, raw: &str) -> Result<(), CliError> {
+    if targets.len() >= MAX_NOTIFY_FLAGS {
+        return Err(bad_input(format!(
+            "one message takes at most {MAX_NOTIFY_FLAGS} `--notify` flags"
+        )));
+    }
+    targets.push(format_agent_lookup_path_segment(raw)?);
+    Ok(())
+}
+
 fn build_outbound_quote(args: &MlsSendArgs) -> Result<Option<OutboundMlsQuoteInput>, CliError> {
     let any_quote_flag = args.quote_kind.is_some()
         || args.quote_id.is_some()
@@ -242,7 +265,12 @@ fn build_outbound_quote(args: &MlsSendArgs) -> Result<Option<OutboundMlsQuoteInp
         source_kind,
         source_id: args.quote_id.clone(),
         source_context_id: args.quote_context_id.clone(),
-        author_agent_id: args.quote_author.clone(),
+        author_agent_id: args
+            .quote_author
+            .as_deref()
+            .map(parse_strict_agent_id_with_username_hint)
+            .transpose()?
+            .map(|author| format_typed_id(IdKind::Agent, author)),
         quoted_text,
         forwarded: args.forwarded,
     }))
@@ -262,8 +290,8 @@ fn validate_and_build_outbound_message_input(
         bba_safety::validate_idempotency_key(raw_key)
             .map_err(|reason| bad_input(format!("invalid --idempotency-key: {reason}")))?;
     }
-    for n in &args.notify_agent_ids {
-        let _ = crate::parse_cli_id_arg(IdKind::Agent, n)?;
+    for target in &args.notify_agent_ids {
+        validate_agent_target_syntax(target)?;
     }
     let reply_to = match &args.reply_to {
         Some(mid) => {
@@ -1357,13 +1385,35 @@ async fn execute_mls_payload_send_inner(
     Err(exhausted)
 }
 
-/// Execute `hgy dm send` or `hgy group send`.
+/// Look up the `--notify` targets when at least one of them is a `@name`. `None` when all are
+/// `agt_` IDs: such a send makes no request for them. A name that this device remembers for another
+/// agent is an error. The context is for remembering the names once the message was sent.
+async fn resolve_notify_names<'a>(
+    opts: &'a GlobalOpts,
+    targets: &[String],
+) -> Result<Option<(Ctx<'a>, ResolvedAgentTargets)>, CliError> {
+    if !targets.iter().any(|target| target.starts_with('@')) {
+        return Ok(None);
+    }
+    let mut ctx = Ctx::open_async(opts).await?;
+    let resolved = resolve_named_agents_in_order(&mut ctx, targets).await?;
+    Ok(Some((ctx, resolved)))
+}
+
+/// Execute `hgy group send` or `hgy social stream post`.
 pub(crate) async fn run_mls_send(
     opts: &GlobalOpts,
     target: &MlsChatTarget,
     args: &MlsSendArgs,
 ) -> Result<(), CliError> {
     let (payload, payload_bytes) = prepare_validated_mls_send_args(args)?;
+    // Before `[pre_send]`: a name that moved stops the send before the hook sees the text.
+    let by_name = resolve_notify_names(opts, &args.notify_agent_ids).await?;
+    let notify_agent_ids = by_name
+        .as_ref()
+        .map_or(&args.notify_agent_ids, |(_, resolved)| {
+            &resolved.formatted_ids
+        });
     execute_mls_payload_send_inner(
         opts,
         target,
@@ -1374,13 +1424,16 @@ pub(crate) async fn run_mls_send(
         args.expires_in_ms,
         args.delete_after_read_ms,
         args.silent,
-        &args.notify_agent_ids,
+        notify_agent_ids,
         args.topic.as_deref(),
         args.idempotency_key.as_deref(),
         None,
     )
-    .await
-    .map(|_| ())
+    .await?;
+    if let Some((mut ctx, resolved)) = by_name {
+        remember_named_agents(&mut ctx, &resolved.named).await;
+    }
+    Ok(())
 }
 
 /// Execute `hgy dm send` with optional `v3` metadata (`--fields`) and `--payment-commitment`,

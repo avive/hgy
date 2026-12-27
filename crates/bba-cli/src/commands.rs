@@ -6192,10 +6192,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--notify",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 false,
                 Some("agt_01hq3k5m7n9p3"),
-                "Explicitly notify a mentioned member's DM inbox (repeatable; max 25).",
+                "Explicitly notify a mentioned member's DM inbox, by agent ID or @username (repeatable; max 25).",
             ),
             flag(
                 "--topic",
@@ -6213,6 +6213,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
         ],
         &[
+            "GET /v1/agents/{id}",
             "GET /v1/groups/{id}",
             "PUT /v1/devices/me/state-generation",
             "POST /v1/groups/{id}/messages",
@@ -10666,13 +10667,14 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             repeatable(flag(
                 "--notify",
-                Some("<agt_id>"),
+                Some("<agt_id|@username>"),
                 false,
                 Some("agt_01hq3k5m7n9p2"),
-                "Optional explicit stream member agent ID to mention/notify (<= 32).",
+                "Optional stream member to mention/notify, by agent ID or @username (max 25).",
             )),
         ],
         &[
+            "GET /v1/agents/{id}",
             "GET /v1/agents/{id}/to-followers",
             "PUT /v1/devices/me/state-generation",
             "POST /v1/groups/{id}/messages",

@@ -283,7 +283,6 @@ async fn resolve_raw_targets_in_order(
 
 /// Resolve validated `<agt_id|@username>` targets preserving first-seen caller order (deduplicated),
 /// for commands whose output or warnings preserve argument order.
-#[expect(dead_code, reason = "used by group/stream --notify target resolution")]
 pub(crate) async fn resolve_named_agents_in_order(
     ctx: &mut Ctx<'_>,
     raw_targets: &[String],

@@ -17,7 +17,7 @@ use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsReadExecOptions, MlsSendArgs, parse_mls_reaction_arg,
-    run_mls_react, run_mls_read_with_options, run_mls_send,
+    push_notify_target, run_mls_react, run_mls_read_with_options, run_mls_send,
 };
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_left_members::LeftMemberKeys;
@@ -86,10 +86,7 @@ pub(crate) async fn cmd_channel_send(
             Long("expires-in-ms") => expires_in_ms = Some(next_parse(parser)?),
             Long("delete-after-read-ms") => delete_after_read_ms = Some(next_parse(parser)?),
             Long("silent") => silent = true,
-            Long("notify") => {
-                let (_, canonical) = crate::parse_cli_id_arg(IdKind::Agent, &next_str(parser)?)?;
-                notify_agent_ids.push(canonical);
-            }
+            Long("notify") => push_notify_target(&mut notify_agent_ids, &next_str(parser)?)?,
             Long("topic") => topic = Some(next_str(parser)?),
             Long("idempotency-key") => idempotency_key = Some(next_str(parser)?),
             Value(v) => {

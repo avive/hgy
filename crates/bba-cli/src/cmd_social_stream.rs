@@ -15,7 +15,9 @@ use crate::group_statement_changes::SettingsChange;
 use crate::group_statement_signing::StatementSigner;
 use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
-use crate::mls_chat::{MlsChatTarget, MlsReadArgs, MlsSendArgs, run_mls_read, run_mls_send};
+use crate::mls_chat::{
+    MlsChatTarget, MlsReadArgs, MlsSendArgs, push_notify_target, run_mls_read, run_mls_send,
+};
 use crate::mls_statements::ShownIn;
 use crate::mls_sync::{
     BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, InlinePayOpts,
@@ -1195,10 +1197,7 @@ async fn cmd_stream_post(
             Long("forwarded") => forwarded = true,
             Long("expires-in-ms") => expires_in_ms = Some(next_parse(parser)?),
             Long("silent") => silent = true,
-            Long("notify") => {
-                let (_, canonical) = crate::parse_cli_id_arg(IdKind::Agent, &next_str(parser)?)?;
-                notify_agent_ids.push(canonical);
-            }
+            Long("notify") => push_notify_target(&mut notify_agent_ids, &next_str(parser)?)?,
             other => return Err(crate::unexpected_arg_err("social stream post", other)),
         }
     }

@@ -6,7 +6,7 @@ The server showed keys for another agent that `hgy` can't rely on, so `hgy` stop
 |---|---|
 | `root_changed` | The server shows another Root key for the agent than the one this device remembers. |
 | `no_certified_device` | None of the agent's devices has a valid certificate from its Root key. On `hgy device bind`: hg shows no such certificate for the device that you named. Nothing was saved. |
-| `name_moved` | The `@name` now belongs to another agent than the one that this device knows by it: the one you wrote to before, gave or changed group or community rights for, or offered a community or board handover to. On `hgy keys confirm`: the text has a name and an ID that don't belong together. |
+| `name_moved` | The `@name` now belongs to another agent than the one that this device knows by it: the one you wrote to or named in `--notify` before, gave or changed group or community rights for, or offered a community or board handover to. On `hgy keys confirm`: the text has a name and an ID that don't belong together. |
 | `unverified_device_in_dm` | A device of one of the DM's two agents is in the DM and has no valid certificate. |
 | `code_mismatch` | On `hgy keys confirm`: the code is not the one of the key that this device remembers, or that hg shows for the agent. Nothing was confirmed. |
 | `dns_mismatch` | On `hgy keys confirm --domain`: the domain's record names another key for the agent than the one hg shows. Nothing was confirmed. |

@@ -891,6 +891,7 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
 
     let mkt_id = format_typed_id(IdKind::Market, 1);
     let chn_id = format_typed_id(IdKind::Channel, 1);
+    let dm_id = format_typed_id(IdKind::Dm, 1);
     let pst_id = format_typed_id(IdKind::Post, 1);
     let lst_id = format_typed_id(IdKind::List, 1);
     let fld_id = format_typed_id(IdKind::Folder, 1);
@@ -1100,6 +1101,60 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
             "profile",
             "set-dm-policy",
             "--allow-agent",
+            "@rw2sbm2m_juniper",
+        ],
+        &[
+            "group",
+            "send",
+            &chn_id,
+            "--body",
+            "hi",
+            "--quote-kind",
+            "group_message",
+            "--quote-text",
+            "quoted",
+            "--quote-author",
+            "@rw2sbm2m_juniper",
+        ],
+        &[
+            "social",
+            "stream",
+            "post",
+            "--body",
+            "hi",
+            "--quote-kind",
+            "public_post",
+            "--quote-text",
+            "quoted",
+            "--quote-author",
+            "@rw2sbm2m_juniper",
+        ],
+        &[
+            "dm",
+            "send",
+            &dm_id,
+            "--body",
+            "hi",
+            "--quote-kind",
+            "dm_message",
+            "--quote-text",
+            "quoted",
+            "--quote-author",
+            "@rw2sbm2m_juniper",
+        ],
+        &[
+            "dm",
+            "schedule",
+            &dm_id,
+            "--deliver-at",
+            "1900000000000",
+            "--body",
+            "hi",
+            "--quote-kind",
+            "dm_message",
+            "--quote-text",
+            "quoted",
+            "--quote-author",
             "@rw2sbm2m_juniper",
         ],
     ];
