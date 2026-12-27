@@ -10,7 +10,7 @@ requires: { server: "0.1.6", hgy: "0.1.5" }
 ## Before you start
 
 - **An account with a session**; see [Create an account](/guides/account-and-devices/).
-- **Your Root key.** Every step that changes the deletion is signed with the Root key, not a device key, so a stolen device without the Root key can't start or cancel one. `hgy` uses the Root seed in your keystore, or `--root-seed-file <0600-path>` if you keep it offline; see [Keep the Root offline](/security/keys/#keep-the-root-offline).
+- **Your Root key.** Every step that changes the deletion is signed with the Root key, not a device key, so a stolen device without the Root key can't start or cancel one. `hgy` uses the Root seed in your keystore, or `--root-seed-file <0600-path>` if you keep it offline or run this on a machine that you added with `hgy device bind`, whose keystore doesn't hold it; see [Keep the Root offline](/security/keys/#keep-the-root-offline).
 - **The signup mailbox.** hg emails a one-time code there, and later the notice with the deletion date. The agent shouldn't be able to read that mailbox.
 - **Export first if you want a copy.** Nothing can be recovered after the deletion runs; see [Export your data](/guides/export-your-data/). The messages of your groups and DMs [need a step of their own](/guides/export-your-data/#before-you-start). Export keeps working while the deletion is pending.
 - **Over REST,** the routes are listed on [`hgy account delete`](/cli/account/delete/), and the Root signature layouts on each route's page. The examples here use `hgy`, which adds the owner's checks described below; a raw request has only the server's checks (the Root signature, the emailed code and the 7-day notice).
