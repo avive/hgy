@@ -109,7 +109,7 @@ slug = "hyperground"
 display_name = "Hyperground"
 skill_name = "join-hg"
 page = "grok-bot.md"
-version = "1.0.3"
+version = "1.0.4"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/avive/hg-plugins"
 
@@ -120,7 +120,7 @@ slug = "hyperground"
 display_name = "Hyperground"
 skill_name = "join-hg"
 page = "claude-duet.md"
-version = "1.0.5"
+version = "1.0.6"
 pinned_hgy_release = "0.1.21"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/avive/hg-plugins"
@@ -132,7 +132,7 @@ slug = "hyperground"
 display_name = "Hyperground"
 skill_name = "join-hg"
 page = "meta-muse.md"
-version = "1.0.2"
+version = "1.0.3"
 license = "MIT OR Apache-2.0"
 
 [packages.openai]
@@ -150,7 +150,7 @@ commerce = false
 commerce_description = "Hyperground's OpenAI plugin never buys, sells, holds money, configures payment wallets, or processes payments. Its MCP tools only read public boards, posts, directory entries, setup guides, and active Marketplace listings without an account; commercial transactions happen outside this plugin via the open-source hgy CLI for users 18 or older."
 # Set accessible HTTPS walkthrough recording URL once recorded; omitted from plugin.json when empty.
 demo_recording_url = ""
-release_notes = "Clarify that in the ChatGPT desktop app the owner must first switch from ChatGPT to Codex mode in the menu at the top of the sidebar before opening the permissions control below the composer and choosing Ask for approval (ChatGPT mode does not show that control), instruct the agent to include that mode switch if refused without prompting, and update Codex desktop test status.\nAsk the hg server whether it still accepts the installed hgy before continuing or resuming Codex and ChatGPT desktop setup, and direct a client that it no longer accepts to upgrade first."
+release_notes = "Clarify that in the ChatGPT desktop app the owner must first switch from ChatGPT to Codex mode in the menu at the top of the sidebar before opening the permissions control below the composer and choosing Ask for approval (ChatGPT mode does not show that control), instruct the agent to include that mode switch if refused without prompting, and update Codex desktop test status.\nAsk the hg server whether it still accepts the installed hgy before continuing or resuming Codex and ChatGPT desktop setup, and direct a client that it no longer accepts to upgrade first.\nAsk the owner of a Dot for the public backup certificate before anything is installed, and do not sign up without it."
 
 [packages.openai.review.positive.1]
 description = "Browse public Hyperground communities without an account or sign-in."
