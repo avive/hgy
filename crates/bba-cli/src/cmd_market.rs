@@ -1165,20 +1165,28 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                 use std::fmt::Write as _;
                 let _ = write!(&mut fp_hex, "{b:02x}");
             }
-            let (updated_ks, stage_res) =
-                update_keystore_if_changed(&opts.keystore_path, ctx.passphrase, |latest| {
-                    match latest.stage_pending_rfq_key(
-                        &fp_hex,
-                        rfq_suite,
-                        ephem_seed.as_slice().to_vec(),
-                        now_ms.saturating_add(MARKET_TTL_30D_MS),
-                        now_ms,
-                    ) {
-                        Ok(()) => Ok((true, Ok(()))),
-                        Err(err) => Ok((false, Err(err))),
-                    }
+            let (updated_ks, stage_res) = {
+                let ks_path = opts.keystore_path.clone();
+                let pass_bytes = Zeroizing::new(ctx.passphrase.to_vec());
+                let fp_stage = fp_hex.clone();
+                let seed_stage = Zeroizing::new(ephem_seed.as_slice().to_vec());
+                crate::blocking_io::run_blocking("stage pending RFQ key", move || {
+                    update_keystore_if_changed(&ks_path, &pass_bytes, |latest| {
+                        match latest.stage_pending_rfq_key(
+                            &fp_stage,
+                            rfq_suite,
+                            seed_stage.as_slice().to_vec(),
+                            now_ms.saturating_add(MARKET_TTL_30D_MS),
+                            now_ms,
+                        ) {
+                            Ok(()) => Ok((true, Ok(()))),
+                            Err(err) => Ok((false, Err(err))),
+                        }
+                    })
+                    .map_err(keystore_err)
                 })
-                .map_err(keystore_err)?;
+                .await?
+            };
             if let Err(StageRfqKeyError::CapacityExceeded(msg)) = stage_res {
                 return Err(CliError::local(ErrorCode::InvalidInput, msg));
             }
@@ -1218,30 +1226,46 @@ pub async fn cmd_rfq(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
                         ErrorCode::ServiceUnavailable | ErrorCode::InternalError
                     );
                     if !ambiguous {
-                        let _ = update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
-                            latest.remove_pending_rfq_key(&fp_hex);
-                            Ok(())
-                        });
+                        let ks_path = opts.keystore_path.clone();
+                        let pass_bytes = Zeroizing::new(ctx.passphrase.to_vec());
+                        let fp_remove = fp_hex.clone();
+                        let _ =
+                            crate::blocking_io::run_blocking("remove pending RFQ key", move || {
+                                let _ = update_keystore(&ks_path, &pass_bytes, |latest| {
+                                    latest.remove_pending_rfq_key(&fp_remove);
+                                    Ok(())
+                                });
+                                Ok(())
+                            })
+                            .await;
                     }
                     return Err(err);
                 }
             };
             // This device signed it, and 6 KB of Base64 says nothing to the agent.
             view.sender_proof = None;
+            let ks_path = opts.keystore_path.clone();
+            let pass_bytes = Zeroizing::new(ctx.passphrase.to_vec());
+            let fp_promote = fp_hex;
             let rfq_id_for_promote = view.rfq_id.clone();
+            let seed_promote = Zeroizing::new(ephem_seed.as_slice().to_vec());
             let expires_at_ms = view.expires_at_ms;
-            let _ = update_keystore(&opts.keystore_path, ctx.passphrase, |latest| {
-                latest.promote_pending_rfq_key(
-                    &fp_hex,
-                    rfq_id_for_promote,
-                    rfq_suite,
-                    ephem_seed.as_slice().to_vec(),
-                    expires_at_ms,
-                    now_ms,
-                );
+            crate::blocking_io::run_blocking("promote pending RFQ key", move || {
+                let _ = update_keystore(&ks_path, &pass_bytes, |latest| {
+                    latest.promote_pending_rfq_key(
+                        &fp_promote,
+                        rfq_id_for_promote,
+                        rfq_suite,
+                        seed_promote.as_slice().to_vec(),
+                        expires_at_ms,
+                        now_ms,
+                    );
+                    Ok(())
+                })
+                .map_err(keystore_err)?;
                 Ok(())
             })
-            .map_err(keystore_err)?;
+            .await?;
             if opts.json_output {
                 crate::print_json(&view)?;
             } else {
