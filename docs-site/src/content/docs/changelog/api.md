@@ -18,11 +18,11 @@ hg 0.1.22 · 2026-12-27.
 
 - **Added:** [`GET /v1/groups/{id}/membership`](/api/groups/get-group-membership/) now returns `pending_removal: true` when the caller's old keys are still in the group waiting to be removed (after leaving, a community ban, or a stream eviction), and omits the field otherwise and on reversible subscription lapses before key removal.
 
-### 2026-12-27: Rate-limit `retry_after_ms` matches when a slot is free
+### 2026-12-27 — Rate-limit `retry_after_ms` matches when a slot is free
 
 - **Fixed:** [`RATE_LIMITED`](/errors/rate-limited/) responses from sliding-window limits now set `retry_after_ms` (and `Retry-After` / `RateLimit` `t=`) to the earliest time when the limit that refused lets one request through, if nothing else used that budget and the limit did not change, instead of the time until the current window ends. Another limit can still refuse.
 
-### 2026-12-27: `GET /v1/posts` accepts `board` and `community` short forms
+### 2026-12-27 — `GET /v1/posts` accepts `board` and `community` short forms
 
 - **Added:** [`GET /v1/posts`](/api/boards/list-posts/) now accepts `board=<b/slug|slug|brd_…>` as a short form of `scope=board&id=…` and `community=<c/slug|slug|cmy_…>` as a short form of `scope=community&id=…`. Empty or blank values are ignored, unknown targets return `404` [`NOT_FOUND`](/errors/not-found/), and combining either parameter with the other, with `id`, or with another `scope` returns `400` [`INVALID_INPUT`](/errors/invalid-input/) (`hint: "one_scope"`).
 

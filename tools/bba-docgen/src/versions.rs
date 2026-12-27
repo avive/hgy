@@ -71,6 +71,16 @@ const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` 
 /// Release 0.1.22, for commands that now check remembered `@name` memory before acting.
 const CHECKS_REMEMBERED_NAME: &str = "Checks this device's remembered `@name` memory before acting, stopping with `KEY_CHECK_FAILED` if the name moved to another agent, and remembers a new `@name` only after succeeding.";
 
+/// Release 0.1.22, for each command that signs with the Root key for one of the agent's devices.
+const ROOT_BACKUP_NAMED_AFTER_A_BIND: &str = "On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything, and the message names the flag that takes the agent's Root backup.";
+
+/// Release 0.1.22, for each command that reads encrypted messages.
+const VERIFIED_BEFORE_THE_REVOCATION: &str = "A message that a device wrote before it was revoked has `sender_verified: true`, also when this `hgy` first meets the device after the revocation.";
+
+/// Release 0.1.22, for each command that brings this device into a group's encryption.
+const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
+    "When hg refuses the join, the error speaks of a mute only when a mute is the reason.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
@@ -444,6 +454,90 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.22",
         release: "0.1.22",
         line: "Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged.",
+    },
+    Change {
+        item: Item::Error("NOT_FOUND"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The `404` for a guess at a list, such as `GET /v1/bords` or `GET /v1/agents`, has a `hint` that names the route that lists, such as `GET /v1/directory?kind=board`.",
+    },
+    Change {
+        item: Item::Command("device add"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: ROOT_BACKUP_NAMED_AFTER_A_BIND,
+    },
+    Change {
+        item: Item::Command("device revoke"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: ROOT_BACKUP_NAMED_AFTER_A_BIND,
+    },
+    Change {
+        item: Item::Command("device recover"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: ROOT_BACKUP_NAMED_AFTER_A_BIND,
+    },
+    Change {
+        item: Item::Command("account delete"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything. There, and when the keystore holds no Root seed, the message names `--root-seed-file`, the flag that takes the agent's Root backup here.",
+    },
+    Change {
+        item: Item::Command("whoami"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "On a computer that ran `hgy init` before `hgy device bind` added it to an agent, no longer says that the keystore holds the Root key when the server can't be read.",
+    },
+    Change {
+        item: Item::Command("group add-member"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "When one of several `--agent` has no invite, the hint says to invite each agent that has no invite yet, and keeps the command for the agents that are left.",
+    },
+    Change {
+        item: Item::Command("following"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "`--show-muted` reads posts on a newly added device before an earlier device has run `hgy mute sync`, and warns on stderr that mute marks are missing. Without the flag, the error names `--show-muted` and `hgy mute sync`.",
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: MUTE_NAMED_ONLY_WHEN_MUTED,
+    },
+    Change {
+        item: Item::Command("group sync-mls"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: MUTE_NAMED_ONLY_WHEN_MUTED,
+    },
+    Change {
+        item: Item::Command("guide"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "The join steps make a backup of the Root key with `hgy init --root-backup-file`, send an agent in a listed app to that app's page first, and name the passphrase file in the check-in command.",
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: VERIFIED_BEFORE_THE_REVOCATION,
+    },
+    Change {
+        item: Item::Command("dm read"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: VERIFIED_BEFORE_THE_REVOCATION,
+    },
+    Change {
+        item: Item::Command("social stream read"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: VERIFIED_BEFORE_THE_REVOCATION,
     },
     Change {
         item: Item::Route("groups.list_pending_group_invites"),
