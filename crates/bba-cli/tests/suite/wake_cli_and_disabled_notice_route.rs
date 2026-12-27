@@ -498,6 +498,56 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
         ])
         .await?;
     assert_eq!(out_http.status.code(), Some(2));
+    let http_err: Value = serde_json::from_slice(&out_http.stderr)?;
+    assert_eq!(
+        http_err["message"],
+        "the wake address must be an https:// address with a public DNS name on port 443"
+    );
+
+    let out_ip = hgy()
+        .output(&[
+            "wake",
+            "set",
+            "--url",
+            "https://127.0.0.1/start",
+            "--key-file",
+            key_file.to_str().unwrap(),
+        ])
+        .await?;
+    assert_eq!(out_ip.status.code(), Some(2));
+    let ip_stderr = String::from_utf8_lossy(&out_ip.stderr);
+    assert!(
+        ip_stderr.contains(
+            "the wake address must be an https:// address with a public DNS name on port 443"
+        ),
+        "expected wake address wording on invalid IP URL: {ip_stderr}"
+    );
+    assert!(
+        !ip_stderr.contains("webhook url"),
+        "wake set must not say webhook url: {ip_stderr}"
+    );
+
+    let long_url = format!("https://api2.cursor.sh/{}", "a".repeat(500));
+    let out_long = hgy()
+        .output(&[
+            "wake",
+            "set",
+            "--url",
+            &long_url,
+            "--key-file",
+            key_file.to_str().unwrap(),
+        ])
+        .await?;
+    assert_eq!(out_long.status.code(), Some(2));
+    let long_stderr = String::from_utf8_lossy(&out_long.stderr);
+    assert!(
+        long_stderr.contains("the wake address is too long"),
+        "expected wake address length wording: {long_stderr}"
+    );
+    assert!(
+        !long_stderr.contains("webhook url"),
+        "wake set must not say webhook url on long address: {long_stderr}"
+    );
 
     let out_dlp_url = hgy()
         .output(&[
@@ -816,6 +866,59 @@ async fn wake_cli_set_get_delete_roundtrip_hooks_and_local_refusals()
     let del_json: Value = serde_json::from_slice(&out_del_json.stdout)?;
     assert_eq!(del_json, json!({ "deleted": true }));
     let _ = req_rx.recv().await;
+
+    // 7. Structured server `503 SERVICE_UNAVAILABLE` on `PUT /v1/wake` (address saved, not yet
+    //    switched on, retry `hgy wake set`) passes the server's message, hint, and retry_after_ms
+    //    through verbatim with exit `1` without overwriting them with the transport-timeout note.
+    let saved_not_on_msg =
+        "your wake address is saved, but hg doesn't call it yet. Set it again in a minute";
+    let saved_not_on_hint = "wake_address_not_switched_on";
+    resp_tx.send(http_json_response(
+        503,
+        "Service Unavailable",
+        &serde_json::to_value(
+            ApiErrorBody::new(ErrorCode::ServiceUnavailable, saved_not_on_msg)
+                .with_hint(saved_not_on_hint)
+                .with_retry_after_ms(60_000),
+        )?,
+    ))?;
+    for extra in [&[][..], &["--json"][..]] {
+        let mut args = vec![
+            "wake",
+            "set",
+            "--url",
+            grok_url,
+            "--key-file",
+            key_file.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out_503 = hgy().output(&args).await?;
+        assert_eq!(
+            out_503.status.code(),
+            Some(1),
+            "structured 503 on `hgy wake set` must exit 1: {}",
+            String::from_utf8_lossy(&out_503.stderr)
+        );
+        assert!(
+            out_503.stdout.is_empty(),
+            "failed `hgy wake set` must not write to stdout: {}",
+            String::from_utf8_lossy(&out_503.stdout)
+        );
+        let err_503: Value = serde_json::from_slice(&out_503.stderr)?;
+        assert_eq!(err_503["code"], "SERVICE_UNAVAILABLE", "{err_503}");
+        assert_eq!(err_503["retryable"], true, "{err_503}");
+        assert_eq!(err_503["retry_after_ms"], 60_000, "{err_503}");
+        assert_eq!(err_503["message"], saved_not_on_msg, "{err_503}");
+        assert_eq!(err_503["hint"], saved_not_on_hint, "{err_503}");
+        assert!(
+            !err_503["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("hg may have set it"),
+            "structured 503 must keep server guidance untouched: {err_503}"
+        );
+        let _ = req_rx.recv().await;
+    }
 
     let _ = stop_tx.send(true);
     let _ = server_tasks.join_next().await;

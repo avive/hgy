@@ -18,7 +18,7 @@ use bba_proto::{
     DeleteWakeRequestDto, DeleteWakeResponseDto, ErrorCode, IdKind, PutWakeRequestDto,
     WakeAddressViewDto, WakeOffReason, WakeState, parse_typed_id,
 };
-use bba_safety::validate_wake_url;
+use bba_safety::{WebhookUrlValidationError, validate_wake_url};
 use http::Method;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -110,13 +110,27 @@ pub(crate) fn ensure_no_extra_wake_args(
     Ok(())
 }
 
+fn invalid_wake_address_err(err: &WebhookUrlValidationError) -> CliError {
+    let message = match err {
+        WebhookUrlValidationError::TooLongRaw { len, max }
+        | WebhookUrlValidationError::TooLong { len, max } => {
+            format!("the wake address is too long ({len} bytes, at most {max})")
+        }
+        WebhookUrlValidationError::InvalidUrl | WebhookUrlValidationError::Safety(_) => {
+            "the wake address must be an https:// address with a public DNS name on port 443"
+                .to_string()
+        }
+    };
+    bad_input(message)
+}
+
 async fn cmd_wake_set(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let args = parse_wake_set_args(opts, parser)?;
 
     // Screen the address with local outbound DLP and validate it against the 512-byte wake URL
     // rules before reading disk or touching the network.
     screen_outbound_arg(&args.url)?;
-    let validated = validate_wake_url(&args.url).map_err(|e| bad_input(e.to_string()))?;
+    let validated = validate_wake_url(&args.url).map_err(|e| invalid_wake_address_err(&e))?;
 
     // Read `--key-file` in a blocking worker and skip outbound DLP on the key itself: handing the
     // key to hg is what `wake set` is for.
