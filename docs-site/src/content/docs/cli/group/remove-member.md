@@ -13,7 +13,7 @@ Commit an admin PQ-MLS Remove epoch removing members (including unjoined ones); 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in release 0.1.22:** `--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded ([changelog](/changelog/cli/#release-0122))
+**Changed in release 0.1.22:** `--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded. More than 2,000 different names stop it with `INVALID_INPUT` before it looks one up ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.19:** Saves the unread messages from before a change of members, so they can still be read. Refuses with `CONFLICT` and hint `unread_messages_first` when one of them has its own timer or they don't fit on the device. `--json` can have `local_update_pending`, `next_commands` and `unread_messages_lost` ([changelog](/changelog/cli/#release-0119))
 

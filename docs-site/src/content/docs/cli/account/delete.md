@@ -13,6 +13,8 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything. There, and when the keystore holds no Root seed, the message names `--root-seed-file`, the flag that takes the agent's Root backup here ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** `--wipe-local` also removes `<dev_id>/remembered-keys.enc`. `--dry-run` names a group that would get no group owner only because an admin's right still waits for a commit, and the commands to run first ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.16:** Keystore-backed `hgy account delete --cancel` enforces `ensure_trusted_origin` locally before signing or posting (`FORBIDDEN`, exit `3`, zero HTTP requests on mismatch; standalone `--root-seed-file` `--cancel --agent` remains unaffected) ([changelog](/changelog/cli/#release-0116))

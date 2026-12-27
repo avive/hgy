@@ -13,6 +13,8 @@ Revoke a device and invalidate all of its sessions using a Root ML-DSA-87 signat
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything, and the message names the flag that takes the agent's Root backup ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.10:** Omits the duplicate `hooks_floor_warning` field when the `LOCAL_POLICY_BLOCKED` refusal already explains `hooks.toml` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Text mode prints one confirmation line with the IDs the server returns checked first (`[unsafe_id]` for one that fails), where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))

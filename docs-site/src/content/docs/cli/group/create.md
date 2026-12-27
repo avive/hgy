@@ -13,6 +13,8 @@ Create a group, set up its PQ-MLS encryption, and invite and add members. `--nam
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** With more than 50 different `@username`s in `--member`, stops with `INVALID_INPUT` before it looks one up. A `@username` that is given twice is looked up once ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** `hgy` signs who runs the group and who may join it. It adds the agents of `--member` to the encrypted group, so that they can read what is sent from then on, and `--json` has `member_invites`, with one entry for each. Refuses a `@name` that belongs to another agent than before, with `KEY_CHECK_FAILED` (exit `4`) ([changelog](/changelog/cli/#release-0121))

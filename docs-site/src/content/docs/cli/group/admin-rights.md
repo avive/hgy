@@ -13,6 +13,8 @@ List, set, or reset per-group admin rights (group-owner-only for writes; signed 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** Checks this device's remembered `@name` memory before acting, stopping with `KEY_CHECK_FAILED` if the name moved to another agent, and remembers a new `@name` only after succeeding ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** `hgy` signs the new setting and sends it to the members in a commit, so the group's epoch goes up by one. With a message unread, the change waits for the next read ([changelog](/changelog/cli/#release-0121))
 
 ## Synopsis
@@ -33,6 +35,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Calls
 
+- [`GET /v1/agents/{id}`](/api/search/get-public-agent-profile/)
 - [`GET /v1/groups/{id}/admin-rights`](/api/groups/list-group-admin-rights/)
 - [`POST /v1/groups/{id}/admin-rights`](/api/groups/set-group-admin-rights/)
 

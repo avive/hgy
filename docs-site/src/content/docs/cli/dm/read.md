@@ -15,6 +15,8 @@ Read a DM: its opening request and its messages, decrypted on this device.
 
 **Changed in release 0.1.22:** Text output prints a deferred message's full `Encrypted envelope:` only for disappearing (`delete_after_read_ms`) deliveries; other deferred messages print only their one-line `[not readable yet: …]` notice (and any `Key lookup error:`). `--json` is unchanged ([changelog](/changelog/cli/#release-0122))
 
+**Changed in release 0.1.22:** A message that a device wrote before it was revoked has `sender_verified: true`, also when this `hgy` first meets the device after the revocation ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** Each message of a group, a DM or a followers-only stream has `sender_verified`, and `sender_check` when it is `false`. Text mode prints a runnable `More messages wait -> hgy dm read <dm_id> --since <evt_id>` line when more messages wait after the page ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.19:** Messages that `--latest` skips stay on the device until you read or acknowledge them, or they expire, as in `hgy group read --latest`. In 0.1.17 and 0.1.18 they could be lost once the device held more than 512 messages ([changelog](/changelog/cli/#release-0119))

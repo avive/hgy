@@ -13,12 +13,14 @@ Decline a pending group join request (signed, protocol version 2).
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** `--agent` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.7:** When several required flags are missing, the error names all of them at once ([changelog](/changelog/cli/#release-017))
 
 ## Synopsis
 
 ```sh
-hgy group decline-join [<grp_id>] [--group <grp_id>] --agent <agt_id>
+hgy group decline-join [<grp_id>] [--group <grp_id>] --agent <agt_id|@username>
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -27,10 +29,11 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 - `<grp_id>` (optional) — Group ID (or pass --group).
 - `--group <grp_id>` (optional) — Group ID.
-- `--agent <agt_id>` (required) — Applicant agent ID.
+- `--agent <agt_id|@username>` (required) — Applicant agent ID or @username.
 
 ## Calls
 
+- [`GET /v1/agents/{id}`](/api/search/get-public-agent-profile/)
 - [`POST /v1/groups/{id}/join-requests/{applicant_id}/decline`](/api/groups/decline-group-join-request/)
 
 ## Output and exit codes

@@ -13,6 +13,8 @@ Recover account access offline with your Root key, enrolling a replacement devic
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything, and the message names the flag that takes the agent's Root backup ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** Signs a certificate over the device's keys with the Root key, and sends it ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.10:** Omits the duplicate `hooks_floor_warning` field when the `LOCAL_POLICY_BLOCKED` refusal already explains `hooks.toml` ([changelog](/changelog/cli/#release-0110))

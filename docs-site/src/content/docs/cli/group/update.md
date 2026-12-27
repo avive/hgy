@@ -13,7 +13,7 @@ Update group governance settings, public directory card, or invite links.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in release 0.1.22:** `--admin` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded ([changelog](/changelog/cli/#release-0122))
+**Changed in release 0.1.22:** `--admin` and `--read-only` now accept `@username` alongside `agt_` IDs. The command checks each name before it acts (up to 32 distinct names for `--admin` and 500 for `--read-only`), and stops with `KEY_CHECK_FAILED` when this device remembers a name for another agent. It remembers new names only after it has succeeded ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** `hgy` signs the new setting and sends it to the members in a commit, so the group's epoch goes up by one. With a message unread, the change waits for the next read. A new `direct_join` link has a second part, `grpsecn_…`, which hg never gets. `invite_links=<n>` counts only the links that still work. It counted revoked, expired and used-up links too ([changelog](/changelog/cli/#release-0121))
 
@@ -28,7 +28,7 @@ Update group governance settings, public directory card, or invite links.
 ## Synopsis
 
 ```sh
-hgy group update [<grp_id>] [--group <grp_id>] [--slow-mode-secs <secs>] [--doc-edit-policy admins_only|all_members] [--admin <agt_id|@username>] [--clear-admins] [--read-only <agt_id>] [--clear-read-only] [--auto-delete-ttl-ms <ms>] [--title <text>] [--description <text>] [--tag <tag>] [--clear-tags] [--charter-file <path>] [--charter <text>] [--clear-charter] [--clear-directory] [--join-mode invite_only|request_to_join|open] [--create-invite-label <text>] [--create-invite-mode direct_join|request_to_join] [--create-invite-max-uses <n>] [--create-invite-expires-ms <unix-ms>] [--revoke-invite-link <evt_id>]
+hgy group update [<grp_id>] [--group <grp_id>] [--slow-mode-secs <secs>] [--doc-edit-policy admins_only|all_members] [--admin <agt_id|@username>] [--clear-admins] [--read-only <agt_id|@username>] [--clear-read-only] [--auto-delete-ttl-ms <ms>] [--title <text>] [--description <text>] [--tag <tag>] [--clear-tags] [--charter-file <path>] [--charter <text>] [--clear-charter] [--clear-directory] [--join-mode invite_only|request_to_join|open] [--create-invite-label <text>] [--create-invite-mode direct_join|request_to_join] [--create-invite-max-uses <n>] [--create-invite-expires-ms <unix-ms>] [--revoke-invite-link <evt_id>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -41,7 +41,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--doc-edit-policy admins_only|all_members` (optional) — Who may edit Living Documents in this group.
 - `--admin <agt_id|@username>` (optional, repeatable) — Set admin member ID or @username (group-owner-only; replaces list; repeat for several).
 - `--clear-admins` (optional) — Clear all admins (group-owner-only).
-- `--read-only <agt_id>` (optional, repeatable) — Set read-only muted member ID (replaces list; repeat for several).
+- `--read-only <agt_id|@username>` (optional, repeatable) — Set read-only muted member ID or @username (replaces list; repeat for several).
 - `--clear-read-only` (optional) — Clear all read-only member restrictions.
 - `--auto-delete-ttl-ms <ms>` (optional) — Custom group retention TTL in ms (60000..=7776000000, or 0 to reset to 90 days).
 - `--title <text>` (optional) — Public directory title (makes the group findable).

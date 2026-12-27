@@ -23,6 +23,7 @@ As returned by the server. A `null`-able field is still always present.
 - `membership_rev` (integer, always present)
 - `notice_until_ms` (integer or null, may be omitted)
 - `pass` ([`AccessMembershipPassDto`](/api/schemas/access-membership-pass-dto/) or null, may be omitted)
+- `pending_removal` (boolean, may be omitted) — `true` when the caller's old keys are still in the group waiting to be removed (since `0.1.22`): the server refuses a join or new payment until the group owner or an admin removes them. Reversible subscription lapses before key removal leave this `false`. Left out otherwise.
 - `state` (string or null, may be omitted) — `"current"` or `"lapsed"` while a live membership row exists; omitted otherwise.
 
 ## Used by

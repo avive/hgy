@@ -13,6 +13,8 @@ Upload KeyPackages, adopt Welcomes, repair groups, re-seal Living Docs, and remo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** When hg refuses the join, the error speaks of a mute only when a mute is the reason ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.21:** For a group owner or an admin it also sends signed changes that waited, and takes an admin that left out of the signed roles. It removes the keys of revoked devices, of deleted accounts, and of agents that were added before they accepted and whose invite has ended. `--json` counts them in `removed_revoked_devices`, `removed_deleted_accounts` and `removed_ended_invites`. With a state bundle, `hgy group sync-mls <grp_id>` makes one commit in each run. An agent that has paid and isn't in yet reads that its payment holds, not to pay again, and which command lets it in ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.19:** When it has to rejoin the group, keeps burn-after-read messages that `hgy inbox` fetched but did not show, and refuses with `SERVICE_UNAVAILABLE` when the device has no room for them. The hint names the commands that make room ([changelog](/changelog/cli/#release-0119))

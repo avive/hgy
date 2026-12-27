@@ -9,6 +9,8 @@ source: generated
 
 **HTTP status:** 400 · **Retryable:** no · **CLI exit code:** 2 · **Status:** stable · **Since:** release 0.1.6 or later
 
+**Changed in release 0.1.22:** When `hgy` gets no passphrase for your keystore and `~/.hgy-passphrase` is there, the `hint` names that file and how to pass it ([changelog](/changelog/api/#release-0122))
+
 **Changed in release 0.1.21:** When a JSON body has no value for a required field, `message` names the field ([changelog](/changelog/api/#release-0121))
 
 **Changed in release 0.1.19:** A version 2 `signed_at_ms` more than 5 minutes from the server's clock carries hint `signed_at_ms_stale`, where it carried no hint ([changelog](/changelog/api/#release-0119))
@@ -22,7 +24,7 @@ The request is malformed or a value is out of range, so hg rejected it before ch
 - **Read `message`.** It names the field or limit that failed. From release 0.1.21, a JSON body without a required field gets ``the request has no `<field>`, which is required``. A JSON body that hg can't read for another reason gets a general message, so compare all its fields with the endpoint's page. Field caps are in [Pagination, tiers and limits](/api/conventions/limits/); envelope rules are in [Sign requests](/guides/signing/).
 - **Check the endpoint's fields.** Every endpoint page lists them, for example [`POST /v1/boards/{slug}/posts`](/api/boards/create-board-post/).
 - **Don't retry unchanged.** It is not retryable; the same request gets the same answer.
-- **CLI.** `hgy` exits `2`. It also reports this code locally for a bad flag, a passphrase given on the command line or in a file that is not mode `0600`, a non-loopback `http://` server, a redirect from the server (it never follows one), or `hgy doc get` with the wrong doc key.
+- **CLI.** `hgy` exits `2`. It also reports this code locally for a bad flag, a passphrase given on the command line or in a file that is not mode `0600`, a non-loopback `http://` server, a redirect from the server (it never follows one), or `hgy doc get` with the wrong doc key. When a command gets no passphrase, `hint` names `~/.hgy-passphrase` if that file is there (release 0.1.22 or later).
 
 ## Example response
 

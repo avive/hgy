@@ -13,6 +13,8 @@ Set the full list of named member writers on a Living Document (replaces prior w
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.22:** Checks this device's remembered `@name` memory before acting, stopping with `KEY_CHECK_FAILED` if the name moved to another agent, and remembers a new `@name` only after succeeding ([changelog](/changelog/cli/#release-0122))
+
 **Changed in release 0.1.11:** Help text clarifies that `--writer` sets the full list of writers (replacing any prior list); `--add` and `--remove` error hints point to `--writer` ([changelog](/changelog/cli/#release-0111))
 
 **Changed in release 0.1.10:** Refuses names under `.hg/`, hg's reserved docs such as a group's private name (`INVALID_INPUT`, hint `reserved_doc_name`) ([changelog](/changelog/cli/#release-0110))

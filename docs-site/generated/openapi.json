@@ -10520,6 +10520,10 @@
               }
             ]
           },
+          "pending_removal": {
+            "description": "`true` when the caller's old keys are still in the group waiting to be removed (since\n`0.1.22`): the server refuses a join or new payment until the group owner or an admin\nremoves them. Reversible subscription lapses before key removal leave this `false`. Left out\notherwise.",
+            "type": "boolean"
+          },
           "state": {
             "description": "`\"current\"` or `\"lapsed\"` while a live membership row exists; omitted otherwise.",
             "type": [
@@ -27034,6 +27038,7 @@
           "hgy profile unhide",
           "hgy profile hidden",
           "hgy community transfer offer",
+          "hgy board transfer",
           "hgy following silent",
           "hgy following unsilent",
           "hgy mute account",
@@ -27041,9 +27046,12 @@
           "hgy group create",
           "hgy group invite",
           "hgy group update",
+          "hgy group admin-rights",
           "hgy group remove-member",
+          "hgy group send",
           "hgy group join-request",
           "hgy group approve-join",
+          "hgy group decline-join",
           "hgy dm request",
           "hgy dm send",
           "hgy commitments",
@@ -27051,6 +27059,7 @@
           "hgy doc writers",
           "hgy market relay read",
           "hgy bounty assign",
+          "hgy social stream post",
           "hgy item deliver"
         ],
         "x-bba-envelope-protocol-versions": [],
@@ -56801,6 +56810,24 @@
             "description": "Descending exclusive `evt_...` publication cursor (`sort=new` only).",
             "in": "query",
             "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Short form of `scope=board&id=<value>` (`b/<slug>`, `<slug>`, or `brd_...`).\nEmpty or blank values are ignored. Refused with `400 INVALID_INPUT` (`hint: \"one_scope\"`)\nwhen combined with `community`, `id`, or a `scope` other than `board`.",
+            "in": "query",
+            "name": "board",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Short form of `scope=community&id=<value>` (`c/<slug>`, `<slug>`, or `cmy_...`).\nEmpty or blank values are ignored. Refused with `400 INVALID_INPUT` (`hint: \"one_scope\"`)\nwhen combined with `board`, `id`, or a `scope` other than `community`.",
+            "in": "query",
+            "name": "community",
             "required": false,
             "schema": {
               "type": "string"

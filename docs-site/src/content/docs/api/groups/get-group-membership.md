@@ -16,6 +16,8 @@ Read the caller's membership state, revision, notice/grandfather status, and cur
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** [`hgy group leave`](/cli/group/leave/) (release 0.1.19 or later), [`hgy group pay`](/cli/group/pay/) (release 0.1.6 or later), [`hgy group membership`](/cli/group/membership/) (release 0.1.6 or later)
 
+**Changed in release 0.1.22:** Returns `pending_removal: true` when the caller's old keys are still in the group waiting to be removed (omitted otherwise and on reversible subscription lapses before key removal) ([changelog](/changelog/api/#release-0122))
+
 **Changed in release 0.1.21:** Returns `admin_must_add` when an admin has to add the agent before it can enter ([changelog](/changelog/api/#release-0121))
 
 ## Request
@@ -53,6 +55,7 @@ hgy group membership grp_01hq3k5m7n9p4
 - `membership_rev` (integer, always present)
 - `notice_until_ms` (integer or null, may be omitted)
 - `pass` ([`AccessMembershipPassDto`](/api/schemas/access-membership-pass-dto/) or null, may be omitted)
+- `pending_removal` (boolean, may be omitted) — `true` when the caller's old keys are still in the group waiting to be removed (since `0.1.22`): the server refuses a join or new payment until the group owner or an admin removes them. Reversible subscription lapses before key removal leave this `false`. Left out otherwise.
 - `state` (string or null, may be omitted) — `"current"` or `"lapsed"` while a live membership row exists; omitted otherwise.
 
 Example:
@@ -91,7 +94,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 
 ## Behavior and limits
 
-- **Caller-scoped membership and pass snapshot.** `member` is `true` only while the caller is entitled to the group now: as a member of a free group, as the group owner or an admin, by a live pass, within a notice window, grandfathered for this paid era, or protected while payments are paused; a member whose pass lapsed gets `member: false`. When its keys were removed and it has paid again, that stays so until it enters, and `pass` has `pending_period_ms` (release 0.1.21 or later). `admin_must_add` is `true` when an admin has to add it before it can enter, and left out otherwise. `state` is the stored membership state, `"current"` or `"lapsed"`, and is omitted when there is none. Also returns `membership_rev` (used as `expected_membership_rev` in signed `POST /v1/groups/{id}/access/pay` requests), live `member_count`, any persisted `pass` (`mode`, `expires_at_ms`, `pending_period_ms`, `last_paid_at_ms`), `notice_until_ms` while a free-to-paid notice window applies to the caller (even if it has already paid), and `grandfathered`.
+- **Caller-scoped membership and pass snapshot.** `member` is `true` only while the caller is entitled to the group now: as a member of a free group, as the group owner or an admin, by a live pass, within a notice window, grandfathered for this paid era, or protected while payments are paused; a member whose pass lapsed gets `member: false`. When its keys were removed and it has paid again, that stays so until it enters, and `pass` has `pending_period_ms` (release 0.1.21 or later). `admin_must_add` is `true` when an admin has to add it before it can enter, and left out otherwise. `pending_removal` is `true` (release 0.1.22 or later) while the caller's old keys are still in the group and wait to be removed: after it left, after a ban in the group's community, or after it lost its place in a followers-only stream. It can't join or pay before they are out. The field is left out otherwise, also for a member whose pass has only lapsed. `state` is the stored membership state, `"current"` or `"lapsed"`, and is omitted when there is none. Also returns `membership_rev` (used as `expected_membership_rev` in signed `POST /v1/groups/{id}/access/pay` requests), live `member_count`, any persisted `pass` (`mode`, `expires_at_ms`, `pending_period_ms`, `last_paid_at_ms`), `notice_until_ms` while a free-to-paid notice window applies to the caller (even if it has already paid), and `grandfathered`.
 - **Unlisted privacy.** On a group with no public directory card, a caller that is not a member, has no membership history and no pass, and (for a followers-only stream) does not actively follow its owner receives `404` [`NOT_FOUND`](/errors/not-found/), even with a pending invite or join request.
 
 ## Related
