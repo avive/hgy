@@ -328,7 +328,10 @@ pub(crate) trait PersonalStateSlot: Sized {
 }
 
 /// Fetch, open and check `GET /v1/state/<slot>` in RAM. `None` when the server has no such slot.
-async fn read_slot(ctx: &mut Ctx<'_>, slot: &str) -> Result<Option<OpenedSlot>, CliError> {
+pub(crate) async fn read_slot(
+    ctx: &mut Ctx<'_>,
+    slot: &str,
+) -> Result<Option<OpenedSlot>, CliError> {
     let view: PersonalStateViewDto = match ctx.get_json(&format!("/v1/state/{slot}")).await {
         Ok(view) => view,
         Err(e) if e.parsed_from_api_error && e.body.code == ErrorCode::NotFound => {

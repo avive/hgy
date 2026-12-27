@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-27 — `hgy following --show-muted` on a new device
+
+- **Fixed:** [`hgy following --show-muted`](/cli/following/) and [`hgy inbox --lane following --show-muted`](/cli/inbox/) now read posts on a newly added device before an earlier device runs `hgy mute sync`, warning on stderr that mute marks are missing. Plain `hgy following` and `hgy inbox --lane following` now name `--show-muted` and `hgy mute sync` instead of `--no-filter`.
+
 ## Release 0.1.21
 
 hg 0.1.21 · 2026-12-27.

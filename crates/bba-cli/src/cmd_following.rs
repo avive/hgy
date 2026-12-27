@@ -24,7 +24,8 @@ use crate::hooks_runtime::{enforce_pre_send_hook, now_unix_ms};
 use crate::inbox_recovery::{
     InboxRecoveryContext, SuppressedFollowingEntry, save_suppressed_following_entries,
 };
-use crate::personal_state_slot::{fetch_slot, fetch_slot_to_filter_with};
+use crate::personal_state_slot::{OpenedSlot, PersonalStateSlot as _, fetch_slot, read_slot};
+use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::text_fence::{is_safe_plain_slug, is_safe_typed_id};
 use crate::untrusted_fields::is_valid_plain_username;
 use crate::{
@@ -267,7 +268,34 @@ pub(crate) async fn run_following_read(
 ) -> Result<(), CliError> {
     let mut ctx = Ctx::open(opts)?;
 
-    let mutes_state: bba_proto::PersonalMutesStateV1 = fetch_slot_to_filter_with(&mut ctx).await?;
+    let mutes_state: PersonalMutesStateV1 = match read_slot(&mut ctx, PersonalMutesStateV1::SLOT)
+        .await?
+    {
+        None => PersonalMutesStateV1::empty(),
+        Some(OpenedSlot::NotSealedToThisDevice) if args.show_muted => {
+            let message = "encrypted mutes state does not include this device; showing posts without mute marks";
+            let hint =
+                "run 'hgy mute sync' from an earlier device so this device can read your mutes";
+            emit_structured(
+                StderrLevel::Warn,
+                Some("mutes_not_sealed_to_this_device"),
+                message,
+                Some(hint),
+                &format!("warning: {message}. {hint}."),
+            );
+            PersonalMutesStateV1::empty()
+        }
+        Some(OpenedSlot::NotSealedToThisDevice) => {
+            return Err(CliError::local(
+                    ErrorCode::InvalidInput,
+                    "encrypted mutes state does not include this device; pass --show-muted to read without mute filtering, or run 'hgy mute sync' from an earlier device",
+                )
+                .with_hint(
+                    "pass `--show-muted` to read following posts without mute filtering, or run `hgy mute sync` from an earlier device",
+                ));
+        }
+        Some(opened) => opened.for_filter()?.0,
+    };
     let path = build_posts_query_path(&PostsQueryParams {
         scope: "following",
         id: None,
