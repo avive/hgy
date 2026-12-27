@@ -49,28 +49,54 @@ impl OpenedSlot {
     pub(crate) fn needed(self, slot: &str) -> Result<(Zeroizing<Vec<u8>>, u64), CliError> {
         match self {
             Self::Signed { plain, version } => Ok((plain, version)),
-            Self::NotSealedToThisDevice => Err(not_sealed_to_this_device(slot)),
+            Self::NotSealedToThisDevice => Err(not_sealed_to_this_device(slot, false)),
             Self::NotSigned { .. } => Err(refusal::settings_not_signed(slot)),
         }
     }
 
-    /// The settings with their version, for a command that only filters with them. It goes on
-    /// without the ones that nobody signed: otherwise a server could stop every read of the inbox.
+    /// The settings with their version, for a command that only filters with them and accepts
+    /// `--no-filter`. It goes on without the ones that nobody signed: otherwise a server could
+    /// stop every read of the inbox.
     pub(crate) fn for_filter<S: PersonalStateSlot>(self) -> Result<(S, u64), CliError> {
-        if let Self::NotSigned { version } = self {
-            tell_once_not_signed(S::SLOT);
-            return Ok((S::empty(), version));
+        self.for_filter_with_hint(true)
+    }
+
+    /// Same as [`Self::for_filter`], for a filtering reader that has no `--no-filter` flag
+    /// (such as `hgy feed read`), so its unsealed-device error names only `hgy mute sync`.
+    pub(crate) fn for_filter_without_no_filter<S: PersonalStateSlot>(
+        self,
+    ) -> Result<(S, u64), CliError> {
+        self.for_filter_with_hint(false)
+    }
+
+    fn for_filter_with_hint<S: PersonalStateSlot>(
+        self,
+        with_no_filter_hint: bool,
+    ) -> Result<(S, u64), CliError> {
+        match self {
+            Self::NotSigned { version } => {
+                tell_once_not_signed(S::SLOT);
+                Ok((S::empty(), version))
+            }
+            Self::NotSealedToThisDevice => {
+                Err(not_sealed_to_this_device(S::SLOT, with_no_filter_hint))
+            }
+            Self::Signed { plain, version } => Ok((S::decode(&plain)?, version)),
         }
-        let (plain, version) = self.needed(S::SLOT)?;
-        Ok((S::decode(&plain)?, version))
     }
 }
 
-fn not_sealed_to_this_device(slot: &str) -> CliError {
+fn not_sealed_to_this_device(slot: &str, with_no_filter_hint: bool) -> CliError {
     let msg = if matches!(slot, "mutes" | "dm_prefs") {
-        format!(
-            "encrypted {slot} state does not include this device; run 'hgy mute sync' from an earlier device or pass --no-filter"
-        )
+        if with_no_filter_hint {
+            format!(
+                "encrypted {slot} state does not include this device; run 'hgy mute sync' from an earlier device or pass --no-filter"
+            )
+        } else {
+            format!(
+                "encrypted {slot} state does not include this device; run 'hgy mute sync' from an earlier device"
+            )
+        }
     } else {
         format!(
             "encrypted {slot} state does not include this device; run 'hgy state sync {slot}' from an earlier device"
@@ -354,7 +380,8 @@ pub(crate) async fn fetch_slot<S: PersonalStateSlot>(
     Ok((S::decode(&plain)?, version))
 }
 
-/// The slot `S` for a command that only filters with it: [`OpenedSlot::for_filter`].
+/// The slot `S` for a command that only filters with it and accepts `--no-filter`:
+/// [`OpenedSlot::for_filter`].
 pub(crate) async fn fetch_slot_to_filter_with<S: PersonalStateSlot>(
     ctx: &mut Ctx<'_>,
 ) -> Result<S, CliError> {
@@ -362,6 +389,17 @@ pub(crate) async fn fetch_slot_to_filter_with<S: PersonalStateSlot>(
         return Ok(S::empty());
     };
     Ok(opened.for_filter()?.0)
+}
+
+/// The slot `S` for a command that filters with it but has no `--no-filter` flag:
+/// [`OpenedSlot::for_filter_without_no_filter`].
+pub(crate) async fn fetch_slot_to_filter_without_no_filter<S: PersonalStateSlot>(
+    ctx: &mut Ctx<'_>,
+) -> Result<S, CliError> {
+    let Some(opened) = read_slot(ctx, S::SLOT).await? else {
+        return Ok(S::empty());
+    };
+    Ok(opened.for_filter_without_no_filter()?.0)
 }
 
 /// Encode, seal for all active devices, and persist `value` to `PUT /v1/state/<S::SLOT>`.
