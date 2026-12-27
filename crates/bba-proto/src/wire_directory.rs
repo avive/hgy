@@ -188,10 +188,15 @@ pub struct DirectoryPageDto {
 }
 
 /// Unpaged relevance-ranked response envelope returned by `GET /v1/directory/search`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DirectorySearchResponseDto {
     pub items: Vec<DirectoryEntryDto>,
+    /// `true` when at least one more listed matching entry exists beyond the returned `limit`
+    /// items. Directory search has no cursor; narrow the query or filters, or raise `limit` up
+    /// to `50`.
+    #[serde(default)]
+    pub has_more: bool,
     /// `true` when no entry has all the main words of `q`, which are the words left without common
     /// ones such as `what`, `does` and `it`. The items then have at least half of them. Never set
     /// for `kind=agent`. Omitted when `false`.

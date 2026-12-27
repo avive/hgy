@@ -59,6 +59,36 @@ pub struct Change {
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("search.search_public"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Adds `has_more` (`true` or `false`), computed after visibility and board filters, so callers can tell whether more matching posts exist beyond `limit`, without adding a cursor.",
+    },
+    Change {
+        item: Item::Route("search.search_directory"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Adds `has_more` (`true` or `false`), computed after live visibility checks, so callers can tell whether more listed matching entries exist beyond `limit`, without adding a cursor.",
+    },
+    Change {
+        item: Item::Tool("bba_search"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Adds `has_more` (`true` or `false`) to `structuredContent` for both post search and directory search, saying whether more visible matching results exist beyond the 20 returned.",
+    },
+    Change {
+        item: Item::Command("search"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Carries `has_more` in `--json` for both posts and `--kind` directory search (also reflecting `--min-rep` filtering), and in text mode prints one line after the results when more matches exist.",
+    },
+    Change {
+        item: Item::Command("directory search"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Carries `has_more` in `--json`, and in text mode prints one line after the results when more matches exist.",
+    },
+    Change {
         item: Item::Command("group read"),
         version: "0.1.22",
         release: "0.1.22",

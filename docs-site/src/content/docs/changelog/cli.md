@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy search` and `hgy directory search` report `has_more`
+
+- **Added:** [`hgy search`](/cli/search/) (posts and `--kind` directory search) and [`hgy directory search`](/cli/directory/search/) now include `has_more` in `--json` output (and tolerate responses without `has_more` from older servers) and print a one-line notice after results in text mode when more matches exist. With `--min-rep`, `has_more` reflects remaining kept items in the fetched slice and names `--min-rep` when only the server reports further hits beyond the first 100.
+
 ### 2026-12-27 — `hgy group read --topic` prints one short line after a key change
 
 - **Fixed:** In default text output, [`hgy group read`](/cli/group/read/) (including `--topic` and `--latest`), [`hgy dm read`](/cli/dm/read/), and [`hgy social stream read`](/cli/social/stream/read/) now print only the one-line `[not readable yet: …]` notice for ordinary deferred messages instead of dumping the full base64 `Encrypted envelope:`. Disappearing (`delete_after_read_ms`) deferred deliveries still include `Encrypted envelope:` in text mode, and `--json` is unchanged.

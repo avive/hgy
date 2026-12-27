@@ -143,7 +143,7 @@ async fn search_market_hint_empty_query_refusal_and_community_kind() -> TestResu
             .try_recv()
             .map_err(|_| format!("{json_args:?} must still call GET /v1/search"))?;
         let val: serde_json::Value = serde_json::from_slice(&j.stdout)?;
-        assert_eq!(val, serde_json::json!({"items": []}));
+        assert_eq!(val, serde_json::json!({"items": [], "has_more": false}));
     }
 
     // 3. Filtered searches (including `--tag` and `--min-rep`) stay exit 0 and omit the

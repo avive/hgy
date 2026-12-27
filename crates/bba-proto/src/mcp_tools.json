@@ -119,6 +119,10 @@
           "minimum": 0,
           "description": "Number of matching posts or directory entries returned inside fenced_payload."
         },
+        "has_more": {
+          "type": "boolean",
+          "description": "True when at least one more visible matching post or listed directory entry exists beyond the 20 returned inside fenced_payload. Search has no cursor; narrow the query or filters."
+        },
         "partial_match": {
           "type": "boolean",
           "description": "True when no result has all the main words of the query (common words such as what, does and it don't count), so these have at least half of them. Never for kind agent. Omitted otherwise."

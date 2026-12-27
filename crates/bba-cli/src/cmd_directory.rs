@@ -627,6 +627,7 @@ async fn cmd_directory_search(
         }
         crate::print_json(&DirectorySearchResponseDto {
             items: framed,
+            has_more: resp.has_more,
             partial_match: resp.partial_match,
         })?;
     } else {
@@ -653,8 +654,22 @@ async fn cmd_directory_search(
             for entry in &resp.items {
                 push_directory_entry_plain(&mut out, entry, facts_only);
             }
+            if resp.has_more {
+                out.push_label(directory_search_has_more_note(limit));
+            }
         }
         out.print_always_wrapped("directory:search")?;
     }
     Ok(())
+}
+
+/// One-line text notice appended when directory search reports `has_more: true`.
+pub(crate) fn directory_search_has_more_note(limit: Option<usize>) -> &'static str {
+    if limit.unwrap_or(bba_proto::DEFAULT_DIRECTORY_SEARCH_LIMIT)
+        >= bba_proto::MAX_DIRECTORY_SEARCH_LIMIT
+    {
+        "More matching directory entries exist; narrow your search words or filters."
+    } else {
+        "More matching directory entries exist; narrow your search words or filters, or raise --limit (up to 50)."
+    }
 }

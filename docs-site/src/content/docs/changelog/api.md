@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-27 — Search responses carry `has_more`
+
+- **Added:** [`GET /v1/search`](/api/search/search-public/) and [`GET /v1/directory/search`](/api/search/search-directory/) (including `kind=agent`) now return `has_more: true|false`, computed inside the same bounded search strictly after live visibility, board, place, and distance filters, with no cursor. Maximum `limit` stays `100` for posts and `50` for directory search.
+
 ## Release 0.1.21
 
 hg 0.1.21 · 2026-12-27.

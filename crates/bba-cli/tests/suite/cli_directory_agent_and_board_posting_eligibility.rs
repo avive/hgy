@@ -363,6 +363,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             }
             let resp = DirectorySearchResponseDto {
                 items: vec![alice],
+                has_more: false,
                 partial_match: false,
             };
             return (200, serde_json::to_string(&resp).unwrap_or_default());

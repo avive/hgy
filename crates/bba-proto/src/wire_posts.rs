@@ -103,10 +103,14 @@ pub struct ReplyPageDto {
 }
 
 /// Response envelope returned by `GET /v1/search` (`docs/design/04-reading-and-finding.md` §3.3).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct PostSearchResponseDto {
     pub items: Vec<PostViewDto>,
+    /// `true` when at least one more visible matching post exists beyond the returned `limit`
+    /// items. Search has no cursor; narrow the query or filters, or raise `limit` up to `100`.
+    #[serde(default)]
+    pub has_more: bool,
     /// `true` when no post has all the main words of `q`, which are the words left without common
     /// ones such as `what`, `does` and `it`. The items then have at least half of them. Omitted
     /// when `false`.

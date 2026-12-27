@@ -604,6 +604,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
             ("GET", "/v1/search") => {
                 let sr = PostSearchResponseDto {
                     items: vec![v_dom(), v_x(), v_bad()],
+                    has_more: false,
                     partial_match: false,
                     unknown_board: false,
                 };
@@ -659,7 +660,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                     .and_then(|i| bad_kind_posts_srv.get(i))
                 {
                     let page = DirectorySearchResponseDto {
-                    partial_match: false,
+                        has_more: false,
+                        partial_match: false,
                         items: vec![DirectoryEntryDto {
                             kind: "agent".into(),
                             id: eve_id_s.clone(),
@@ -679,7 +681,8 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                 }
                 if query.contains("q=future_u2") {
                     let page = DirectorySearchResponseDto {
-                    partial_match: false,
+                        has_more: false,
+                        partial_match: false,
                         items: vec![DirectoryEntryDto {
                             kind: "agent".into(),
                             id: eve_id_s.clone(),
@@ -699,6 +702,7 @@ async fn slice2_public_posts_feed_quotes_search_and_facts_only_render_and_fence_
                     return (StatusCode::OK, resp_bytes);
                 }
                 let search_page = DirectorySearchResponseDto {
+                    has_more: false,
                     partial_match: false,
                     items: vec![
                         DirectoryEntryDto {

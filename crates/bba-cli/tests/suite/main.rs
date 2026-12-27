@@ -117,6 +117,7 @@ mod cli_remove_doc_reseal_and_unread_sync_e2e;
 mod cli_rfq_watch_and_saved_search_open_matches;
 mod cli_row17_reads_validation_and_fencing;
 mod cli_row17_writes_validation;
+mod cli_search_has_more_compat_and_hints;
 mod cli_search_market_hint_empty_query_and_community_kind;
 mod cli_server_json_mismatch_never_echoes_peer_text;
 mod cli_signup_hgy_home_and_symlink_dir_ergonomics;

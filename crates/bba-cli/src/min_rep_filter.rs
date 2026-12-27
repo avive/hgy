@@ -382,12 +382,14 @@ impl MinRep {
         let verdicts = self
             .judge_posts(opts, client, exemptions, &views, None)
             .await?;
-        Ok(self.apply(items, &verdicts, None, |i| i.post.id.clone()))
+        let (kept, marked, _) = self.apply(items, &verdicts, None, |i| i.post.id.clone());
+        Ok((kept, marked))
     }
 
     /// Filter the hits of a cursorless read (`hgy search`), then keep `limit` of them (default
     /// 20). The count on stderr covers only the hits before the last one kept: those a reader
-    /// would otherwise have seen.
+    /// would otherwise have seen. The returned `bool` is `true` iff at least one further item in
+    /// `views` would also be kept beyond `limit`.
     pub(crate) async fn filter_views(
         &self,
         opts: &GlobalOpts,
@@ -395,7 +397,7 @@ impl MinRep {
         exemptions: &mut Exemptions,
         views: Vec<PostViewDto>,
         limit: Option<usize>,
-    ) -> Result<(Vec<PostViewDto>, HashSet<String>), CliError> {
+    ) -> Result<(Vec<PostViewDto>, HashSet<String>, bool), CliError> {
         let refs: Vec<&PostViewDto> = views.iter().collect();
         let verdicts = self
             .judge_posts(opts, client, exemptions, &refs, None)
@@ -417,25 +419,35 @@ impl MinRep {
         let refs: Vec<&MarketListingViewDto> = listings.iter().collect();
         let verdicts = self.judge_listings(opts, client, exemptions, &refs).await?;
         let keep = limit.unwrap_or(DEFAULT_CURSORLESS_KEEP);
-        Ok(self.apply(listings, &verdicts, Some(keep), |l| l.listing_id.clone()))
+        let (kept, marked, _) =
+            self.apply(listings, &verdicts, Some(keep), |l| l.listing_id.clone());
+        Ok((kept, marked))
     }
 
     /// Keep or drop each item by its verdict, stopping once `keep` items are kept (a cursorless
-    /// read), and report on stderr the filtered items passed on the way.
+    /// read), and report on stderr the filtered items passed on the way. Also reports whether any
+    /// remaining item past `keep` would be kept, without counting further filtered items on
+    /// stderr.
     fn apply<T>(
         &self,
         items: Vec<T>,
         verdicts: &[Verdict],
         keep: Option<usize>,
         id: impl Fn(&T) -> String,
-    ) -> (Vec<T>, HashSet<String>) {
+    ) -> (Vec<T>, HashSet<String>, bool) {
         let cap = keep.unwrap_or(usize::MAX);
         let mut kept = Vec::with_capacity(items.len().min(cap));
         let mut marked = HashSet::new();
         let mut filtered = 0usize;
+        let mut more_kept = false;
         for (item, verdict) in items.into_iter().zip(verdicts.iter().copied()) {
+            let keeps_item = verdict == Verdict::Keep || self.include_filtered;
             if kept.len() >= cap {
-                break;
+                if keeps_item {
+                    more_kept = true;
+                    break;
+                }
+                continue;
             }
             if verdict == Verdict::Filtered {
                 filtered += 1;
@@ -448,7 +460,7 @@ impl MinRep {
             }
         }
         self.report(filtered);
-        (kept, marked)
+        (kept, marked, more_kept)
     }
 
     /// Verdicts for post views, in order. With `root` (the thread `hgy read` shows), `views` are

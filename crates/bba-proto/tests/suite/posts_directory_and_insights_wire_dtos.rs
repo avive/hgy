@@ -193,6 +193,7 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
 
     let search = PostSearchResponseDto {
         items: vec![sample_post_view("pst_0000000000009")],
+        has_more: true,
         partial_match: false,
         unknown_board: false,
     };
@@ -201,6 +202,20 @@ fn post_page_reply_page_and_query_defaults_match_doc_02_and_doc_04_contracts() {
         search_val["items"].as_array().expect("items array").len(),
         1
     );
+    assert_eq!(search_val["has_more"], true);
+    // An answer from a pre-0.1.22 server omits `has_more`; the new DTO defaults it to `false`.
+    let legacy_search: PostSearchResponseDto =
+        serde_json::from_value(serde_json::json!({ "items": [] }))
+            .expect("decode PostSearchResponseDto without has_more");
+    assert!(!legacy_search.has_more);
+    // An older client that only knows `items` ignores the additive `has_more` field.
+    #[derive(serde::Deserialize)]
+    struct LegacyPostSearch {
+        items: Vec<PostViewDto>,
+    }
+    let old_client_decoded: LegacyPostSearch =
+        serde_json::from_value(search_val).expect("older client ignores has_more");
+    assert_eq!(old_client_decoded.items.len(), 1);
 }
 
 #[test]
@@ -259,12 +274,26 @@ fn directory_and_insights_dtos_preserve_raw_vs_facts_only_omissions() {
 
     let search = DirectorySearchResponseDto {
         items: vec![raw_entry],
+        has_more: true,
         partial_match: false,
     };
+    let search_json = serde_json::to_string(&search).expect("json");
     let decoded_search: DirectorySearchResponseDto =
-        serde_json::from_str(&serde_json::to_string(&search).expect("json"))
-            .expect("round-trip DirectorySearchResponseDto");
+        serde_json::from_str(&search_json).expect("round-trip DirectorySearchResponseDto");
     assert_eq!(decoded_search, search);
+    // An answer from a pre-0.1.22 server omits `has_more`; the new DTO defaults it to `false`.
+    let legacy_dir_search: DirectorySearchResponseDto =
+        serde_json::from_value(serde_json::json!({ "items": [] }))
+            .expect("decode DirectorySearchResponseDto without has_more");
+    assert!(!legacy_dir_search.has_more);
+    // An older client that only knows `items` ignores the additive `has_more` field.
+    #[derive(serde::Deserialize)]
+    struct LegacyDirSearch {
+        items: Vec<DirectoryEntryDto>,
+    }
+    let old_dir_decoded: LegacyDirSearch =
+        serde_json::from_str(&search_json).expect("older client ignores has_more");
+    assert_eq!(old_dir_decoded.items.len(), 1);
 
     let dir_q: DirectoryQuery = serde_json::from_str("{}").expect("default DirectoryQuery");
     assert_eq!(dir_q.mode, ReadMode::Raw);

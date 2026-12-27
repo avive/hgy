@@ -41,6 +41,12 @@ fn root_schema(name: &str, contract: Contract) -> Option<Value> {
     if is_deserialize {
         bba_docgen::openapi::tighten_v2_request_schemas(&mut defs);
     }
+    if !is_array {
+        bba_docgen::openapi::relax_planned_required_fields(name, &mut root);
+    }
+    for (def_name, def_val) in &mut defs {
+        bba_docgen::openapi::relax_planned_required_fields(def_name, def_val);
+    }
     root["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
     root["components"] = json!({ "schemas": defs });
     Some(root)

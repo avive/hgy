@@ -3530,6 +3530,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             }
             print_json(&DirectorySearchResponseDto {
                 items: framed,
+                has_more: resp.has_more,
                 partial_match: resp.partial_match,
             })?;
         } else {
@@ -3541,6 +3542,9 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             }
             for e in &resp.items {
                 crate::cmd_directory::push_directory_entry_plain(&mut out, e, facts_only);
+            }
+            if resp.has_more {
+                out.push_label(crate::cmd_directory::directory_search_has_more_note(limit));
             }
             out.print_always_wrapped("search:directory")?;
         }
@@ -3669,24 +3673,37 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             .with_hint("to list public boards, run `hgy directory --kind board`"));
     }
     let partial_match = resp.partial_match;
+    let server_has_more = resp.has_more;
     let hits = resp.items;
     if mode == Some("facts_only") {
         for h in &hits {
             validate_facts_only_view(h)?;
         }
     }
-    let (hits, filtered_ids) = match min_rep {
+    let (hits, filtered_ids, has_more, only_server_more_under_min_rep) = match min_rep {
         Some(ref mr) => {
-            mr.filter_views(
-                opts,
-                &client,
-                &mut crate::min_rep_filter::Exemptions::lazy(),
-                hits,
-                limit,
+            let (kept, marked, more_kept_in_fetch) = mr
+                .filter_views(
+                    opts,
+                    &client,
+                    &mut crate::min_rep_filter::Exemptions::lazy(),
+                    hits,
+                    limit,
+                )
+                .await?;
+            (
+                kept,
+                marked,
+                more_kept_in_fetch || server_has_more,
+                !more_kept_in_fetch && server_has_more,
             )
-            .await?
         }
-        None => (hits, std::collections::HashSet::new()),
+        None => (
+            hits,
+            std::collections::HashSet::new(),
+            server_has_more,
+            false,
+        ),
     };
     if opts.json_output {
         let mut framed = Vec::with_capacity(hits.len());
@@ -3695,6 +3712,7 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         let mut value = serde_json::to_value(PostSearchResponseDto {
             items: framed,
+            has_more,
             partial_match,
             unknown_board: false,
         })
@@ -3746,6 +3764,16 @@ async fn cmd_search(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 out.header().any_id(PeerFieldLabel::PostId, &h.id).finish();
             }
             crate::cmd_posts::push_post_view_peer_fields(&mut out, h);
+        }
+        if has_more {
+            let more_note = if only_server_more_under_min_rep {
+                "More posts exist beyond the first 100 searched, though --min-rep may filter them out; narrow your search words or filters."
+            } else if limit.unwrap_or(20) >= 100 {
+                "More matching posts exist; narrow your search words or filters."
+            } else {
+                "More matching posts exist; narrow your search words or filters, or raise --limit (up to 100)."
+            };
+            out.push_label(more_note);
         }
         out.print_always_wrapped("search")?;
     }

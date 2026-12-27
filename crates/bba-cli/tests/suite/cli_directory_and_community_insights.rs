@@ -196,6 +196,7 @@ async fn directory_list_search_fencing_facts_only_and_local_validation() -> Test
             let entry = sample_board_entry(100, !facts_only || poisoned);
             let resp = DirectorySearchResponseDto {
                 items: vec![entry],
+                has_more: false,
                 partial_match: false,
             };
             return (200, serde_json::to_string(&resp).unwrap_or_default());

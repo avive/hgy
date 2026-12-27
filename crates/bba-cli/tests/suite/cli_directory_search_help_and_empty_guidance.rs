@@ -118,7 +118,7 @@ async fn directory_search_help_and_empty_results_explain_indexed_fields_and_alte
         .run_ok(&["directory", "search", "research", "--json"])
         .await;
     let val: serde_json::Value = serde_json::from_str(&empty_json)?;
-    assert_eq!(val, serde_json::json!({ "items": [] }));
+    assert_eq!(val, serde_json::json!({ "items": [], "has_more": false }));
 
     let _ = std::fs::remove_dir_all(&home);
     Ok(())

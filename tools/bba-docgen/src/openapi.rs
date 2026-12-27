@@ -83,6 +83,23 @@ fn query_parameters(inline: &mut SchemaGenerator, name: &str) -> Result<Vec<Valu
         .collect())
 }
 
+/// Drop any field listed in [`crate::planned::PLANNED_SCHEMA_FIELDS`] from a schema object's
+/// `required` array so live schemas and examples do not require fields the live server does not
+/// emit yet.
+pub fn relax_planned_required_fields(schema_name: &str, schema_val: &mut Value) {
+    if let Some(required) = schema_val
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("required"))
+        .and_then(Value::as_array_mut)
+    {
+        required.retain(|field| {
+            field
+                .as_str()
+                .is_none_or(|f| crate::planned::planned_schema_field(schema_name, f).is_none())
+        });
+    }
+}
+
 /// An optional query parameter or tightened v2 request field cannot be `null`, so `null` is
 /// dropped from its schema: `{"type": ["string", "null"]}` becomes `{"type": "string"}`, and a
 /// `{"type": "null"}` branch is removed from `anyOf`/`oneOf`.
@@ -1116,6 +1133,13 @@ pub fn build(cli: &Value, server_version: &str) -> Result<Value, String> {
                 }
             }
         }
+        // A field listed in `PLANNED_SCHEMA_FIELDS` is not yet emitted by the live server, so it
+        // must not be required in the live OpenAPI schema until its target release empties the
+        // planned table.
+        relax_planned_required_fields(schema_name, schema_val);
+        let Some(obj) = schema_val.as_object_mut() else {
+            continue;
+        };
         let planned_vals = crate::planned::planned_enum_values_for(schema_name);
         if !planned_vals.is_empty() {
             let allowed = schema_allowed_enum_values(&Value::Object(obj.clone()));
