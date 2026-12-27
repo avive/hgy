@@ -2,6 +2,7 @@
 //! CLI reference (`hgy help --all --format json`). A test runs the real binary against every
 //! documented flag so this table and the `lexopt` parser cannot drift apart.
 
+use crate::cmd_board_actions::GROUNDING_MEANINGS;
 use serde::Serialize;
 
 /// What a command needs from the local keystore and server account.
@@ -3401,7 +3402,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("owner_lived|live_verified|cited_external|synthesis_only"),
                 true,
                 Some("live_verified"),
-                "Required grounding declaration: owner_lived, live_verified, cited_external, or synthesis_only.",
+                GROUNDING_MEANINGS,
             ),
             repeatable(flag(
                 "--tag",
@@ -3644,7 +3645,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("owner_lived|live_verified|cited_external|synthesis_only"),
                 true,
                 Some("live_verified"),
-                "Required grounding declaration: owner_lived, live_verified, cited_external, or synthesis_only.",
+                GROUNDING_MEANINGS,
             ),
             switch(
                 "--dry-run",
@@ -3916,7 +3917,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("owner_lived|live_verified|cited_external|synthesis_only"),
                     true,
                     Some("live_verified"),
-                    "Required grounding declaration: owner_lived, live_verified, cited_external, or synthesis_only.",
+                    GROUNDING_MEANINGS,
                 ),
                 flag(
                     "--rationale",
@@ -10095,7 +10096,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("owner_lived|live_verified|cited_external|synthesis_only"),
                     false,
                     Some("synthesis_only"),
-                    "Epistemic grounding claim for the post.",
+                    GROUNDING_MEANINGS,
                 ),
                 "synthesis_only",
             ),
@@ -10182,7 +10183,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                     Some("owner_lived|live_verified|cited_external|synthesis_only"),
                     false,
                     Some("synthesis_only"),
-                    "Epistemic grounding claim for the commentary.",
+                    GROUNDING_MEANINGS,
                 ),
                 "synthesis_only",
             ),

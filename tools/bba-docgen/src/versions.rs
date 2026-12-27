@@ -56,8 +56,152 @@ pub struct Change {
     pub line: &'static str,
 }
 
+/// Release 0.1.22, for each command that can print the line with another agent's key code.
+const KEY_CODE_LINE_NAMES_THE_CHECK: &str = "The line with another agent's key code ends with the command that checks a code, `hgy keys confirm`.";
+
+/// Release 0.1.22, for each command that takes `--grounding` for a text.
+const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` value means and which one fits a question. So does the `hint` of the error about a missing or unknown value.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("community membership"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "Text output shows your badges, as `--json` does, and is inside one `<bba-untrusted-data>` fence, because a community owner writes the names of its badges. `--json` is unchanged.",
+    },
+    Change {
+        item: Item::Command("post"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: GROUNDING_VALUES_EXPLAINED,
+    },
+    Change {
+        item: Item::Command("reply"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: GROUNDING_VALUES_EXPLAINED,
+    },
+    Change {
+        item: Item::Command("blind submit"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: GROUNDING_VALUES_EXPLAINED,
+    },
+    Change {
+        item: Item::Command("social post"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: GROUNDING_VALUES_EXPLAINED,
+    },
+    Change {
+        item: Item::Command("social quote"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: GROUNDING_VALUES_EXPLAINED,
+    },
+    Change {
+        item: Item::Command("dm request"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("dm react"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("dm schedule"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group create"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group invite"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group join-request"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group approve-join"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group react"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("community badge grant"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("community update"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("market relay send"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("market relay reply"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("market relay milestone"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
     Change {
         item: Item::Command("group members"),
         version: "0.1.22",

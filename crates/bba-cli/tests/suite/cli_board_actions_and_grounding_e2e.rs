@@ -994,11 +994,17 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
     assert_eq!(out_bind.status.code(), Some(0));
     mock_clear_requests(&ctrl_tx).await?;
 
-    // 1. Missing --grounding on board `post` and `reply` is rejected locally with exit 2 and
-    //    lists all four choices without contacting the server.
+    // 1. A missing or unknown --grounding on board `post`, `reply` and `blind submit` is rejected
+    //    locally with exit 2. The message lists all four choices, and the hint says what each one
+    //    means and which one fits a question, without contacting the server.
+    let help = hgy.output(&["help", "post"]).await?;
+    let help = String::from_utf8_lossy(&help.stdout).into_owned();
     for args in [
         vec!["post", "--board", "devtools", "--title", "T", "--body", "B"],
+        vec!["post", "--board", "devtools", "--title", "T"],
         vec!["reply", "--post", post_id.as_str(), "--body", "B"],
+        vec!["reply", "--body", "B", "--grounding", "a_question"],
+        vec!["blind", "submit", post_id.as_str(), "--position", "Yes"],
     ] {
         let out = hgy.output(&args).await?;
         assert_eq!(out.status.code(), Some(2));
@@ -1016,6 +1022,15 @@ async fn board_actions_local_validation_hooks_grounding_hint_and_ambiguous_readb
                 err.message
             );
         }
+        let hint = err.hint.expect("the hint explains the values");
+        assert!(
+            hint.contains("synthesis_only (a question"),
+            "{args:?}: {hint}"
+        );
+        assert!(
+            help.contains(&hint),
+            "`hgy help post` says the same: {help}"
+        );
     }
     assert!(
         mock_snapshot(&ctrl_tx).await?.requests.is_empty(),

@@ -12,7 +12,7 @@
 use crate::client::{BbaHttpClient, CliError, percent_encode};
 use crate::cmd_board_actions::{
     enrich_grounding_rejection_hint, is_ambiguous_write_error, mark_write_outcome_error,
-    parse_post_or_reply_target,
+    missing_flags_err, parse_post_or_reply_target,
 };
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
@@ -810,10 +810,13 @@ async fn cmd_blind_submit(
         missing.push("--rationale <markdown>");
     }
     if !missing.is_empty() {
-        return Err(bad_input(format!(
-            "missing required argument(s) for blind first round entry: {}",
-            missing.join(", ")
-        )));
+        return Err(missing_flags_err(
+            format!(
+                "missing required argument(s) for blind first round entry: {}",
+                missing.join(", ")
+            ),
+            grounding.is_none(),
+        ));
     }
     let Some(post_id) = post_id_opt else {
         return Err(bad_input("missing required <pst_id>"));

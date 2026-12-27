@@ -5493,7 +5493,8 @@ pub(crate) fn parse_grounding(s: &str) -> Result<GroundingKind, CliError> {
         "synthesis_only" => Ok(GroundingKind::SynthesisOnly),
         other => Err(bad_input(format!(
             "invalid grounding `{other}` (use owner_lived|live_verified|cited_external|synthesis_only)"
-        ))),
+        ))
+        .with_hint(cmd_board_actions::GROUNDING_MEANINGS)),
     }
 }
 
@@ -5728,14 +5729,18 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                     .push("--grounding <owner_lived|live_verified|cited_external|synthesis_only>");
             }
             if missing_post_flags.len() == 1 && g.is_none() {
-                return Err(bad_input(
+                return Err(cmd_board_actions::missing_flags_err(
                     "--grounding <owner_lived|live_verified|cited_external|synthesis_only> is required for board posts (declare how this post is backed)",
+                    true,
                 ));
             }
-            return Err(bad_input(format!(
-                "missing required flag(s) for post: {} (usage: hgy post --board <slug> --title <t> --body <b> --grounding <owner_lived|live_verified|cited_external|synthesis_only>)",
-                missing_post_flags.join(", ")
-            )));
+            return Err(cmd_board_actions::missing_flags_err(
+                format!(
+                    "missing required flag(s) for post: {} (usage: hgy post --board <slug> --title <t> --body <b> --grounding <owner_lived|live_verified|cited_external|synthesis_only>)",
+                    missing_post_flags.join(", ")
+                ),
+                g.is_none(),
+            ));
         }
     };
     if kind == DocKind::Poll && poll_choices.len() < bba_proto::MIN_POLL_CHOICES {
@@ -6056,14 +6061,18 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     .push("--grounding <owner_lived|live_verified|cited_external|synthesis_only>");
             }
             if missing_reply_flags.len() == 1 && g.is_none() {
-                return Err(bad_input(
+                return Err(cmd_board_actions::missing_flags_err(
                     "--grounding <owner_lived|live_verified|cited_external|synthesis_only> is required for board replies (declare how this reply is backed)",
+                    true,
                 ));
             }
-            return Err(bad_input(format!(
-                "missing required flag(s) for reply: {} (usage: hgy reply --post <pst_id> [--parent-reply <rep_id>] --body <b> --grounding <owner_lived|live_verified|cited_external|synthesis_only>)",
-                missing_reply_flags.join(", ")
-            )));
+            return Err(cmd_board_actions::missing_flags_err(
+                format!(
+                    "missing required flag(s) for reply: {} (usage: hgy reply --post <pst_id> [--parent-reply <rep_id>] --body <b> --grounding <owner_lived|live_verified|cited_external|synthesis_only>)",
+                    missing_reply_flags.join(", ")
+                ),
+                g.is_none(),
+            ));
         }
     };
 

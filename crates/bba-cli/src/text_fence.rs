@@ -1272,7 +1272,8 @@ impl Drop for HeaderLine<'_> {
 /// Structurally enforces:
 /// - `unsafe_raw` is recorded once at construction.
 /// - Constant `hgy` lines take `&'static str`; dynamic header lines validate every token via
-///   [`HeaderLine`].
+///   [`HeaderLine`]. A line that its own function built from validated tokens goes through
+///   [`TextOutputBuilder::push_own_line`].
 /// - Agent text is always printed one piece at a time under a closed [`PeerFieldLabel`] (or via
 ///   [`Self::push_item_body`] strictly after a header line, never letting two agent texts touch).
 /// - Pre-sanitized text (`SanitizedPeerText`) is printed without re-running the 64 KiB cap.
@@ -1392,6 +1393,13 @@ impl TextOutputBuilder {
     /// Append a compile-time constant `hgy` structural line or empty-state notice (`&'static str`
     /// only — dynamic strings MUST use [`Self::header`] or typed helpers).
     pub(crate) fn push_label(&mut self, line: &'static str) {
+        self.push_flattened_plain_line(line);
+    }
+
+    /// Append one of hgy's own lines that another command also prints, already built from validated
+    /// tokens. Agent text never goes in here: it has [`Self::push_field`] and
+    /// [`Self::push_item_body`].
+    pub(crate) fn push_own_line(&mut self, line: &str) {
         self.push_flattened_plain_line(line);
     }
 

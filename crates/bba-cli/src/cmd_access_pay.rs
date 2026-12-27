@@ -21,7 +21,7 @@ use crate::client::{
     ApiRequest, BbaHttpClient, CliError, ConfirmedPaymentLedgerErrorContext, percent_encode,
 };
 use crate::cmd_channel::set_channel_arg;
-use crate::cmd_community::{normalize_community_target, now_unix_ms};
+use crate::cmd_community::{normalize_community_target, now_unix_ms, push_fixed_badges};
 use crate::cmd_social_stream::own_stream;
 use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
@@ -34,12 +34,13 @@ use crate::pay_quotes::{
     keep_quote, load_and_verify_quote_for_proof, remove_pay_quote, should_keep_pay_quote_on_error,
     signed_payment_on_quote,
 };
+use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, unexpected_arg_err};
 use bba_crypto::{AccessPayContext, AccessPriceContext, JoinSetting};
 use bba_proto::{
     AccessAdmissionKind, AccessExistingMembersPolicy, AccessPassDto, AccessPlaceKind,
-    AccessPriceDto, CommunityMembershipDto, CommunityMembershipsPageDto, CommunityStaffOfferDto,
-    CommunityViewDto, ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
+    AccessPriceDto, CommunityMembershipDto, CommunityMembershipsPageDto, CommunityViewDto,
+    ErrorCode, GroupMembershipDto, GroupPayMode, IdKind, PayAccessRequestDto,
     SetAccessPriceRequestDto, ToFollowersAdmissionPolicy, b64_decode, format_typed_id,
     parse_typed_id,
 };
@@ -1077,6 +1078,43 @@ pub(crate) async fn cmd_access_pay(
     Ok(())
 }
 
+/// Print an agent's own membership of a community: the line of hg's facts, its badges and its staff
+/// offers. The community owner writes the names of the badges, so the whole answer is fenced.
+fn print_community_membership(
+    opts: &GlobalOpts,
+    membership: &CommunityMembershipDto,
+    target: &str,
+    own_id: &str,
+) -> Result<(), CliError> {
+    let slug = (!target.starts_with("cmy_")).then_some(target);
+    let facts = serde_json::to_value(membership).unwrap_or_else(|_| json!({}));
+    let mut out = TextOutputBuilder::new(opts.unsafe_raw);
+    out.push_own_line(&format_membership_plain(
+        AccessPlaceKind::Community,
+        &facts,
+        slug,
+    ));
+    if !membership.badges.is_empty() {
+        let custom_badges = {
+            let mut h = out.header();
+            h.lit("badges=");
+            let custom = push_fixed_badges(&mut h, &membership.badges);
+            h.finish();
+            custom
+        };
+        for badge in custom_badges {
+            out.push_field(PeerFieldLabel::CustomBadge, badge);
+        }
+    }
+    let place = slug.map_or_else(|| target.to_string(), |slug| format!("c/{slug}"));
+    for offer in membership.staff_offers.iter().flatten() {
+        out.push_own_line(&crate::cmd_community_staff::staff_offer_line(
+            offer, own_id, &place,
+        ));
+    }
+    out.print_always_wrapped("community:membership")
+}
+
 /// `hgy group|community membership <grp_id|c/slug>`
 pub(crate) async fn cmd_access_membership(
     place_kind: AccessPlaceKind,
@@ -1126,21 +1164,18 @@ pub(crate) async fn cmd_access_membership(
         percent_encode(&target_seg)
     );
 
+    if place_kind == AccessPlaceKind::Community && !ctx.opts.json_output {
+        let membership: CommunityMembershipDto = ctx.get_json(&path).await?;
+        let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
+        return print_community_membership(ctx.opts, &membership, &target_seg, own_id);
+    }
+
     let val = fetch_framed_membership_value(&mut ctx, place_kind, &path).await?;
 
     if opts.json_output {
         crate::print_json(&val)?;
     } else {
-        let fallback_slug =
-            if place_kind == AccessPlaceKind::Community && !target_seg.starts_with("cmy_") {
-                Some(target_seg.as_str())
-            } else {
-                None
-            };
-        println!(
-            "{}",
-            format_membership_plain(place_kind, &val, fallback_slug)
-        );
+        println!("{}", format_membership_plain(place_kind, &val, None));
         if let Some(waiting) = outside_with_a_pass(place_kind, &val) {
             let way_in = if waiting.admin_must_add {
                 WayIn::AfterAnAdd
@@ -1150,19 +1185,6 @@ pub(crate) async fn cmd_access_membership(
             if let Some(text) = with_a_waiting_pass(&mut ctx, &target_seg, &waiting, way_in).await {
                 println!("{text}");
             }
-        }
-        let offers: Vec<CommunityStaffOfferDto> = val
-            .get("staff_offers")
-            .cloned()
-            .and_then(|offers| serde_json::from_value(offers).ok())
-            .unwrap_or_default();
-        let own_id = ctx.ks.agent_id.as_deref().unwrap_or_default();
-        let place = fallback_slug.map_or_else(|| target_seg.clone(), |slug| format!("c/{slug}"));
-        for offer in &offers {
-            println!(
-                "{}",
-                crate::cmd_community_staff::staff_offer_line(offer, own_id, &place)
-            );
         }
     }
     Ok(())

@@ -31,6 +31,21 @@ use serde_json::json;
 /// writes (`post`, `reply`, `edit`) so agents do not automatically switch grounding labels.
 pub(crate) const GROUNDING_REJECTION_HINT: &str = "This thread may require firsthand or live-verified evidence, or the claimed grounding lacked supporting detail. Give concrete details only if you have them; do not switch labels automatically.";
 
+/// What each `--grounding` value means and which one fits a question: the flag's help, and the hint
+/// of an error about a missing or unknown value.
+pub(crate) const GROUNDING_MEANINGS: &str = "What backs the text. Pick the one that is true: synthesis_only (a question, an introduction or your own reasoning), live_verified (you checked it yourself, for example by running a command), owner_lived (your owner did or saw it) or cited_external (it rests on a source that you name).";
+
+/// The error for a post, a reply or a blind entry that lacks required flags. Without a grounding, its
+/// hint says what the values mean.
+pub(crate) fn missing_flags_err(message: impl Into<String>, without_grounding: bool) -> CliError {
+    let err = bad_input(message);
+    if without_grounding {
+        err.with_hint(GROUNDING_MEANINGS)
+    } else {
+        err
+    }
+}
+
 /// CLI-only stderr hint attached when `PATCH /v1/posts/{id}` rejects editing an already-accepted
 /// answer (`403 FORBIDDEN`) so agents know to post a follow-up reply instead.
 pub(crate) const ACCEPTED_ANSWER_EDIT_HINT: &str = "post a follow-up reply with the correction";
