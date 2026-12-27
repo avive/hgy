@@ -3,7 +3,8 @@
 //! - Commitments over `max_single_tx_usdc_cents` or `max_monthly_usdc_cents` (using ceiling cent
 //!   rounding) and hook denials refuse before sending (`0` requests hit `/v1/dms/requests`).
 //! - Server acceptance counts ONCE immediately before local post-request steps (`println!` / key
-//!   packages) even if a subsequent local step fails (`EPIPE` on stdout).
+//!   packages), also when stdout is closed before `hgy` prints the result (`EPIPE`). `hgy` then
+//!   ends quietly with exit `0`, because the request was sent.
 //! - Definite server rejections (`402 PAYMENT_REQUIRED`, pre-dispatch `404`) release the ledger
 //!   reservation cleanly.
 //! - Unknown outcomes (`503 SERVICE_UNAVAILABLE`) hold the reservation in `spend-ledger.json`,
@@ -677,8 +678,8 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
     .await?;
     assert_eq!(out_other_over_monthly.status.code(), Some(4));
 
-    // 6. Server acceptance counts ONCE even when the NEXT local step fails (`EPIPE` on stdout after
-    //    `POST /v1/dms/requests` 201 + `confirm_accepted()`, during key-package sync).
+    // 6. Server acceptance counts ONCE also when stdout closes before the result is printed (`EPIPE`
+    //    after `POST /v1/dms/requests` 201 + `confirm_accepted()`, during key-package sync).
     let ledger_2 = dir.join("spend-ledger-2.json");
     let hooks_cap_2 = dir.join("hooks-cap12-2.toml");
     write_mode(
@@ -729,15 +730,17 @@ async fn payment_commitment_pre_pay_caps_release_hold_epipe_and_multiformat_dedu
     // Wait until server responded 201 and moved on to key-package sync, then break stdout pipe.
     tokio::time::timeout(std::time::Duration::from_secs(10), kp_rx).await??;
     drop(stdout_pipe);
-    let epipe_status = child.wait().await?;
-    assert!(
-        !epipe_status.success(),
-        "expected broken stdout pipe to fail local print step"
+    let epipe_out = child.wait_with_output().await?;
+    assert_eq!(
+        epipe_out.status.code(),
+        Some(0),
+        "a sent request must end quietly when stdout is closed: {}",
+        String::from_utf8_lossy(&epipe_out.stderr)
     );
     assert_eq!(
         ledger_stats(&ledger_2)?,
         (1000, 1, 0),
-        "hg acceptance MUST remain settled ONCE even if subsequent local printing/step fails"
+        "hg acceptance MUST remain settled ONCE also when the result could not be printed"
     );
 
     let _ = stop_tx.send(());
