@@ -2,7 +2,7 @@
 //! and stateful `remove-member`) backed by encrypted `~/.hgy/mls-state.enc`.
 
 use crate::admin_must_add::{explain_not_found, explained};
-use crate::blocking_io::load_keystore_async;
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
@@ -13,7 +13,6 @@ use crate::group_invite_check::{InviteUse, check_open_invite};
 use crate::group_upkeep::{Upkeep, print_commit_waits};
 use crate::invite_link::{InviteLinkFlags, say_that_a_payment_holds};
 use crate::key_check::names::{NamedAgent, remember_named_agents};
-use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsReadExecOptions, MlsSendArgs, parse_mls_reaction_arg,
@@ -33,7 +32,7 @@ use crate::mls_sync_commits::{
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
-    print_json, require_passphrase,
+    print_json, require_passphrase_async,
 };
 use bba_proto::{
     AccessPassDto, AccessPlaceKind, ErrorCode, GroupPayMode, IdKind, b64_decode, format_typed_id,
@@ -265,14 +264,14 @@ pub(crate) async fn cmd_channel_read(
         .await;
     }
     let opts: &GlobalOpts = opts;
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let target = MlsChatTarget::Channel {
         channel_id: channel_id.clone(),
     };
     let read = async || {
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+        let ks = load_keystore_async(&opts.keystore_path, pass).await?;
         let unread_ack = if unread {
-            read_group_unread_ack(opts, &ks, &channel_id)?
+            read_group_unread_ack(opts, &ks, &channel_id).await?
         } else {
             None
         };
@@ -486,7 +485,7 @@ pub(crate) async fn cmd_channel_join(
         },
     );
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let canonical_origin = ctx.client().validate_transport_policy()?;
     let canon_payer = ctx
         .ks
@@ -524,20 +523,28 @@ pub(crate) async fn cmd_channel_join(
             )
             .await?;
             if let Some((pass_resp, pr_hdr)) = receipt_opt {
-                let tx_hash =
+                let receipt = pre_pay_guard.take();
+                let pass_resp_for_worker = pass_resp.clone();
+                let pr_hdr_for_worker = pr_hdr.clone();
+                let proof_for_worker = proof.clone();
+                let retry_for_worker = retry_without_proof.clone();
+                let tx_hash = run_blocking("record confirmed channel access pass", move || {
                     crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx(
-                        pre_pay_guard.take(),
-                        &pass_resp,
-                        pr_hdr.as_deref(),
-                        proof,
-                        Some(&retry_without_proof),
-                    )?;
+                        receipt,
+                        &pass_resp_for_worker,
+                        pr_hdr_for_worker.as_deref(),
+                        &proof_for_worker,
+                        Some(&retry_for_worker),
+                    )
+                })
+                .await?;
                 if pass_resp.receipt_only {
                     return Err(crate::mls_sync_commits::build_receipt_only_terminal_error(
                         pass_resp, pr_hdr, tx_hash,
                     ));
                 }
-                let session = match MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
+                let session = match MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await
+                {
                     Ok(s) => s,
                     Err(err) => {
                         return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
@@ -553,15 +560,24 @@ pub(crate) async fn cmd_channel_join(
                 let payer_id = canon_payer.as_deref().ok_or_else(|| {
                     keystore_err("keystore missing agent_id; complete signup first")
                 })?;
-                let quote = crate::pay_quotes::load_and_verify_quote_for_proof(
-                    &ctx.opts.keystore_path,
-                    &canonical_origin,
-                    payer_id,
-                    AccessPlaceKind::Group,
-                    &channel_id,
-                    resolved_pay,
-                    crate::cmd_community::now_unix_ms(),
-                )?;
+                let ks_path_for_quote = ctx.opts.keystore_path.clone();
+                let origin_for_quote = canonical_origin.clone();
+                let payer_for_quote = payer_id.to_string();
+                let channel_for_quote = channel_id.clone();
+                let resolved_pay_for_quote = resolved_pay.clone();
+                let now_ms = crate::cmd_community::now_unix_ms();
+                let quote = run_blocking("load and verify saved payment quote", move || {
+                    crate::pay_quotes::load_and_verify_quote_for_proof(
+                        &ks_path_for_quote,
+                        &origin_for_quote,
+                        &payer_for_quote,
+                        AccessPlaceKind::Group,
+                        &channel_for_quote,
+                        &resolved_pay_for_quote,
+                        now_ms,
+                    )
+                })
+                .await?;
                 let pay = InlinePayOpts {
                     payment_proof: proof.clone(),
                     quote,
@@ -572,12 +588,12 @@ pub(crate) async fn cmd_channel_join(
                 // `/access/pay` so a missing, corrupt, wrong-key, rolled-back, or mismatched local
                 // group fails locally and releases `pre_pay_guard` without spending (while keeping
                 // unindexed first-time joins and stale-header recovery valid).
-                let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+                let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
                 session
                     .validate_local_group_before_fresh_pay(&channel_id)
                     .await?;
                 if link.is_none() {
-                    session.lend_remembered_keys(&mut ctx)?;
+                    session.lend_remembered_keys_async(&mut ctx).await?;
                     check_open_invite(&mut ctx, &channel_id, InviteUse::PayAndJoin).await?;
                 }
                 let link_proof =
@@ -610,7 +626,10 @@ pub(crate) async fn cmd_channel_join(
                 (session, Some(res))
             }
         } else {
-            (MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?, None)
+            (
+                MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?,
+                None,
+            )
         };
     drop(pre_pay_guard);
     session.join_by_hand(&channel_id);
@@ -851,9 +870,12 @@ pub(crate) async fn join_channel_mls_group(
     let (group, joined_via) = if adopted > 0 {
         match probe? {
             JoinCommitProbeOutcome::UpToDate { .. } => {
-                let g = session.load_channel_group(channel_id)?.ok_or_else(|| {
-                    CliError::local(ErrorCode::InternalError, "missing joined group")
-                })?;
+                let g = session
+                    .load_channel_group_async(channel_id)
+                    .await?
+                    .ok_or_else(|| {
+                        CliError::local(ErrorCode::InternalError, "missing joined group")
+                    })?;
                 (g, "welcome")
             }
             JoinCommitProbeOutcome::DeferredForUnread {
@@ -868,9 +890,12 @@ pub(crate) async fn join_channel_mls_group(
                 crate::cli_eprintln!(
                     "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past Welcome epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `hgy group sync-mls {channel_id} --skip-unread` to advance without reading)"
                 );
-                let g = session.load_channel_group(channel_id)?.ok_or_else(|| {
-                    CliError::local(ErrorCode::InternalError, "missing joined group")
-                })?;
+                let g = session
+                    .load_channel_group_async(channel_id)
+                    .await?
+                    .ok_or_else(|| {
+                        CliError::local(ErrorCode::InternalError, "missing joined group")
+                    })?;
                 (g, "welcome")
             }
             JoinCommitProbeOutcome::NeedsExternalResync(reason) => {
@@ -887,9 +912,12 @@ pub(crate) async fn join_channel_mls_group(
     } else {
         match probe {
             Ok(JoinCommitProbeOutcome::UpToDate { .. }) => {
-                let g = session.load_channel_group(channel_id)?.ok_or_else(|| {
-                    CliError::local(ErrorCode::InternalError, "missing joined group")
-                })?;
+                let g = session
+                    .load_channel_group_async(channel_id)
+                    .await?
+                    .ok_or_else(|| {
+                        CliError::local(ErrorCode::InternalError, "missing joined group")
+                    })?;
                 (g, "welcome")
             }
             Ok(JoinCommitProbeOutcome::DeferredForUnread {
@@ -904,9 +932,12 @@ pub(crate) async fn join_channel_mls_group(
                 crate::cli_eprintln!(
                     "hgy mls: {channel_id} has pending MLS commits starting at epoch {next_server_epoch} past local epoch {local_epoch}; keeping local epoch {local_epoch} so unread messages remain readable — run `{read_hint}` (paging with `--since <next_since>` until no `next_since` is returned) to decrypt unread messages epoch-by-epoch (or `hgy group sync-mls {channel_id} --skip-unread` to advance without reading)"
                 );
-                let g = session.load_channel_group(channel_id)?.ok_or_else(|| {
-                    CliError::local(ErrorCode::InternalError, "missing joined group")
-                })?;
+                let g = session
+                    .load_channel_group_async(channel_id)
+                    .await?
+                    .ok_or_else(|| {
+                        CliError::local(ErrorCode::InternalError, "missing joined group")
+                    })?;
                 (g, "welcome")
             }
             Ok(JoinCommitProbeOutcome::NeedsExternalResync(reason)) => {
@@ -1055,8 +1086,8 @@ pub(crate) async fn cmd_channel_sync_mls(
                 "--bookkeeping-only publishes already-durable staged KeyPackages without generating new ones; drop --upload-key-packages",
             ));
         }
-        let mut ctx = Ctx::open(opts)?;
-        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let mut ctx = Ctx::open_async(opts).await?;
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         let rep = session.run_bundle_bookkeeping_only(&mut ctx).await?;
         if opts.json_output {
             print_json(&json!({
@@ -1084,8 +1115,8 @@ pub(crate) async fn cmd_channel_sync_mls(
         crate::parse_cli_typed_id(IdKind::Channel, chn)?;
     }
 
-    let mut ctx = Ctx::open(opts)?;
-    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let mut ctx = Ctx::open_async(opts).await?;
+    let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     let catch_up_mode = if skip_unread {
         CommitCatchUpMode::MergeAllSkipUnread
     } else {
@@ -1204,7 +1235,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     &mut rep.left_members,
                 )
                 .await;
-            rep.mls_epoch = session.local_group_epoch(chn).or(rep.mls_epoch);
+            rep.mls_epoch = session.local_group_epoch_async(chn).await.or(rep.mls_epoch);
         }
         rep.merged_commits = rep
             .merged_commits
@@ -1363,7 +1394,9 @@ pub(crate) async fn cmd_channel_sync_mls(
             session.group_store.ensure_not_poisoned()?;
             if session.channel_group_ids.contains_key(&chn) {
                 session.state.pending_rejoin_groups.remove(&chn);
-                let _ = session.save(ctx.passphrase);
+                if let Err(err) = session.save_async(ctx.passphrase).await {
+                    session.ensure_lock_held().map_err(|_| err)?;
+                }
                 continue;
             }
             if let Some(err) = paused_welcome_channels.get(&chn) {
@@ -1417,7 +1450,9 @@ pub(crate) async fn cmd_channel_sync_mls(
                 Ok((grp, rep)) => {
                     drop(grp);
                     session.state.pending_rejoin_groups.remove(&chn);
-                    let _ = session.save(ctx.passphrase);
+                    if let Err(err) = session.save_async(ctx.passphrase).await {
+                        session.ensure_lock_held().map_err(|_| err)?;
+                    }
                     let _ = crate::mls_state::MlsGroupStore::evict_clean_group_if_indexed(
                         &session.group_index,
                         &mut session.mls,
@@ -1431,7 +1466,9 @@ pub(crate) async fn cmd_channel_sync_mls(
                 }
                 Err(err) if is_permanent_prior_channel_skip(&err) => {
                     session.state.pending_rejoin_groups.remove(&chn);
-                    let _ = session.save(ctx.passphrase);
+                    if let Err(save_err) = session.save_async(ctx.passphrase).await {
+                        session.ensure_lock_held().map_err(|_| save_err)?;
+                    }
                     crate::cli_eprintln!(
                         "hgy group sync-mls: skipping prior group {chn} ({}: {}); rejoin manually with `hgy group join {chn}` if eligible",
                         err.body.code.wire_name(),
@@ -1633,7 +1670,7 @@ pub(crate) async fn cmd_channel_add_member(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     session.get_ready_for_add(&mut ctx, &channel_id).await?;
     // A device already in the tree is skipped, and a device with no KeyPackage keeps its agent
@@ -2050,18 +2087,26 @@ pub(crate) async fn cmd_channel_code(
     let channel_raw = crate::parse_cli_typed_id(IdKind::Channel, &raw_channel_id)?;
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
 
-    let passphrase = require_passphrase(opts)?;
+    let passphrase = require_passphrase_async(opts).await?;
     let ks = load_keystore_async(&opts.keystore_path, passphrase).await?;
-    let mut groups = std::collections::BTreeSet::new();
-    groups.insert(channel_id.clone());
-    let snapshot = crate::mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
-        opts, &ks, passphrase, groups, None,
+    let group_id_for_worker = channel_id.clone();
+    let (mls_epoch, code) = MlsSession::with_existing_async(
+        opts,
+        &ks,
+        passphrase,
+        None,
+        "compute group code",
+        move |session, _pass| {
+            let Some(group) = session.load_channel_group(&group_id_for_worker)? else {
+                return Ok(None);
+            };
+            let epoch = group.epoch().as_u64();
+            let code = bba_crypto::group_code_for_mls_group(&group);
+            Ok(Some((epoch, code)))
+        },
     )
-    .await?;
-    let group = match snapshot {
-        Some(ref snap) => snap.load_channel_group(&channel_id)?,
-        None => None,
-    }
+    .await?
+    .flatten()
     .ok_or_else(|| {
         CliError::local(
             ErrorCode::NotFound,
@@ -2071,9 +2116,6 @@ pub(crate) async fn cmd_channel_code(
             "join or sync the group first with `hgy group join {channel_id}` or `hgy group sync-mls {channel_id}`"
         ))
     })?;
-
-    let mls_epoch = group.epoch().as_u64();
-    let code = bba_crypto::group_code_for_mls_group(&group);
 
     if opts.json_output {
         print_json(&json!({

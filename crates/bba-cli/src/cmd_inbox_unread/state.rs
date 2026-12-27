@@ -2528,7 +2528,7 @@ pub(crate) fn read_dm_unread_markers(
 /// Read the last message of one group acknowledged without a gap (`read_event_id`, never
 /// `default_read_event_id` or a sparse `acked_event_ids` entry) for `hgy group read --unread`.
 /// Local, and changes nothing.
-pub(crate) fn read_group_unread_ack(
+pub(crate) async fn read_group_unread_ack(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     group_id: &str,
@@ -2536,13 +2536,18 @@ pub(crate) fn read_group_unread_ack(
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
         return Ok(None);
     };
-    let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let mut loaded = load_unread_state(&path, &id)?;
-    Ok(loaded
-        .state
-        .groups
-        .remove(group_id)
-        .and_then(|marker| marker.read_event_id))
+    let keystore_path = opts.keystore_path.clone();
+    let group_id = group_id.to_string();
+    run_blocking("read group unread ack", move || {
+        let path = resolve_unread_state_path(&keystore_path)?;
+        let mut loaded = load_unread_state(&path, &id)?;
+        Ok(loaded
+            .state
+            .groups
+            .remove(&group_id)
+            .and_then(|marker| marker.read_event_id))
+    })
+    .await
 }
 
 /// The numeric form of an acknowledged message ID, `None` when it is not a real one.

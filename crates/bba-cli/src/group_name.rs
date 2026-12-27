@@ -11,11 +11,11 @@
 //! - reading the name for `group read` (a live, verified fetch) and for every other command (the
 //!   local snapshot cache, which only ever holds trusted heads).
 
-use crate::cli_app::sign_request_with_device;
+use crate::blocking_io::load_keystore_async;
 use crate::client::{AuthedGetSpec, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_doc_mls::ResolvedDocKey;
 use crate::ctx::Ctx;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{
     GroupNameRecordFileV1, MlsGroupStore, living_doc_envelope_b64_sha384,
     living_doc_envelope_sha384,
@@ -526,6 +526,97 @@ pub(crate) fn cached_status_offline(
     }
 }
 
+/// Async variant of [`cached_status_offline`] opening `mls-state.enc` and reading
+/// `<grp_id>.name.enc` inside a single blocking worker, releasing `.bba-mls-state.lock` before
+/// returning.
+pub(crate) async fn cached_status_offline_async(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    passphrase: &[u8],
+    group_id: &str,
+) -> GroupNameStatus {
+    let group_id = group_id.to_string();
+    match MlsSession::with_existing_async(
+        opts,
+        ks,
+        passphrase,
+        None,
+        "read cached group name",
+        move |session, _pass| Ok(cached_status(session, &group_id)),
+    )
+    .await
+    {
+        Ok(Some(status)) => status,
+        _ => GroupNameStatus::Unknown,
+    }
+}
+
+async fn cached_status_async(session: &mut MlsSession, group_id: &str) -> GroupNameStatus {
+    let store = session.group_store.for_worker();
+    let group_id = group_id.to_string();
+    match session
+        .run_locked_disk_op((), "read cached group name", move |(), _lock| {
+            Ok(recorded_status(&store, &group_id))
+        })
+        .await
+    {
+        Ok((Ok(status), ())) => status,
+        _ => GroupNameStatus::Unknown,
+    }
+}
+
+async fn record_for_head_async(
+    session: &mut MlsSession,
+    group_id: &str,
+    version: u64,
+    envelope_sha384: Option<&[u8]>,
+) -> Result<Option<GroupNameStatus>, CliError> {
+    let store = session.group_store.for_worker();
+    let group_id = group_id.to_string();
+    let digest = envelope_sha384.map(ToOwned::to_owned);
+    let (res, ()) = session
+        .run_locked_disk_op((), "read group name record", move |(), _lock| {
+            Ok(record_for_head(
+                &store,
+                &group_id,
+                version,
+                digest.as_deref(),
+            ))
+        })
+        .await?;
+    res
+}
+
+async fn record_status_async(
+    session: &mut MlsSession,
+    group_id: &str,
+    version: u64,
+    mls_epoch: u64,
+    envelope_sha384: Option<Vec<u8>>,
+    status: &GroupNameStatus,
+) -> Result<(), CliError> {
+    if matches!(status, GroupNameStatus::Unknown) {
+        return Ok(());
+    }
+    let store = session.group_store.for_worker();
+    let group_id = group_id.to_string();
+    let status = status.clone();
+    let (res, ()) = session
+        .run_locked_disk_op((), "write group name record", move |(), _lock| {
+            record_status(
+                &store,
+                &group_id,
+                version,
+                mls_epoch,
+                envelope_sha384,
+                &status,
+            );
+            Ok(())
+        })
+        .await?;
+    res
+}
+
 fn group_kind_not_allowed() -> CliError {
     CliError::local(
         ErrorCode::Forbidden,
@@ -710,7 +801,10 @@ async fn screen_name_body(
     body: &str,
 ) -> Result<Screening, CliError> {
     let warnings = scan_local_prompt_injection(body);
-    let cfg = match crate::hooks_runtime::load_post_decrypt_config(opts) {
+    let cfg = match crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+        .await
+        .map(|cfg| cfg.and_then(|c| c.post_decrypt))
+    {
         Ok(cfg) => cfg,
         // A hooks file that can't be loaded can't screen the name: it is withheld this time, as
         // when the hook fails to run, and never shown from this device's record instead.
@@ -757,7 +851,7 @@ pub(crate) async fn read_verified_name(
     match read_verified_name_inner(session, client, ks, opts, pass, group_id).await {
         Ok(status) => status,
         Err(err) if is_group_kind_not_allowed(&err) => GroupNameStatus::Unreadable,
-        Err(_) => cached_status(session, group_id),
+        Err(_) => cached_status_async(session, group_id).await,
     }
 }
 
@@ -769,10 +863,11 @@ pub(crate) async fn read_verified_name_standalone(
     pass: &[u8],
     group_id: &str,
 ) -> GroupNameStatus {
-    let Ok(mut ks) = load_keystore(&opts.keystore_path, pass) else {
+    let Ok(mut ks) = load_keystore_async(&opts.keystore_path, pass).await else {
         return GroupNameStatus::Unknown;
     };
-    let Ok(Some(mut session)) = MlsSession::open_if_exists(opts, &ks, pass) else {
+    let Ok(Some(mut session)) = MlsSession::open_if_exists_async(opts, &ks, pass, None).await
+    else {
         return GroupNameStatus::Unknown;
     };
     let client = BbaHttpClient::from_opts(opts);
@@ -788,9 +883,8 @@ async fn read_verified_name_inner(
     group_id: &str,
 ) -> Result<GroupNameStatus, CliError> {
     let group_raw = parse_typed_id(IdKind::Channel, group_id)?;
-    let local_epoch = session
-        .load_channel_group(group_id)?
-        .map(|g| g.epoch().as_u64());
+    let group = session.load_channel_group_async(group_id).await?;
+    let local_epoch = group.as_ref().map(|g| g.epoch().as_u64());
     let head: LivingDocViewDto = match client
         .authed_get_json(&doc_path(group_id), ks, &opts.keystore_path, pass)
         .await
@@ -801,16 +895,17 @@ async fn read_verified_name_inner(
                 .state
                 .evict_doc_snapshots_only(group_id, GROUP_NAME_DOC)
             {
-                session.save(pass)?;
+                session.save_async(pass).await?;
             }
-            record_status(
-                &session.group_store,
+            record_status_async(
+                session,
                 group_id,
                 0,
                 local_epoch.unwrap_or(0),
                 None,
                 &GroupNameStatus::None,
-            );
+            )
+            .await?;
             return Ok(GroupNameStatus::None);
         }
         Err(err) => return Err(err),
@@ -821,16 +916,17 @@ async fn read_verified_name_inner(
             .state
             .evict_doc_snapshots_only(group_id, GROUP_NAME_DOC)
         {
-            session.save(pass)?;
+            session.save_async(pass).await?;
         }
-        record_status(
-            &session.group_store,
+        record_status_async(
+            session,
             group_id,
             head.version,
             head.mls_epoch,
             envelope_sha384,
             &GroupNameStatus::Unreadable,
-        );
+        )
+        .await?;
         return Ok(GroupNameStatus::Unreadable);
     }
     let Some(local_epoch) = local_epoch else {
@@ -840,22 +936,21 @@ async fn read_verified_name_inner(
         // This device's record of this exact head still reads (its epoch's key is gone); a cached
         // snapshot alone never does (§3.3). The recorded name is screened again first, so a hook
         // that now quarantines it withholds it here and in every later list or send.
-        let Some(recorded) = record_for_head(
-            &session.group_store,
-            group_id,
-            head.version,
-            envelope_sha384.as_deref(),
-        ) else {
+        let Some(recorded) =
+            record_for_head_async(session, group_id, head.version, envelope_sha384.as_deref())
+                .await?
+        else {
             // Sealed under an epoch this device doesn't hold and never read here: it waits for
             // the group owner or an admin to re-seal it (§1.4), and `group list` says so too.
-            record_status(
-                &session.group_store,
+            record_status_async(
+                session,
                 group_id,
                 head.version,
                 head.mls_epoch,
                 envelope_sha384,
                 &GroupNameStatus::Pending,
-            );
+            )
+            .await?;
             return Ok(GroupNameStatus::Pending);
         };
         if let GroupNameStatus::Set(ref name) = recorded {
@@ -869,13 +964,15 @@ async fn read_verified_name_inner(
             {
                 Screening::Passed => {}
                 Screening::Quarantined => {
-                    record_unreadable_head(
-                        &session.group_store,
+                    record_status_async(
+                        session,
                         group_id,
                         head.version,
                         head.mls_epoch,
                         envelope_sha384,
-                    );
+                        &GroupNameStatus::Unreadable,
+                    )
+                    .await?;
                     return Ok(GroupNameStatus::Unreadable);
                 }
                 // Withheld this time; the record stays for a later screening and re-seal.
@@ -884,7 +981,7 @@ async fn read_verified_name_inner(
         }
         return Ok(recorded);
     }
-    let Some(group) = session.load_channel_group(group_id)? else {
+    let Some(group) = group else {
         return Ok(GroupNameStatus::Pending);
     };
     let key = session
@@ -905,7 +1002,7 @@ async fn read_verified_name_inner(
                     now_unix_ms(),
                     Some(living_doc_envelope_sha384(&nonce, &ct)),
                 );
-                session.save(pass)?;
+                session.save_async(pass).await?;
             }
             status
         }
@@ -916,14 +1013,15 @@ async fn read_verified_name_inner(
         // stays recorded for a later screening.
         OpenedHead::Unscreened => return Ok(GroupNameStatus::Unreadable),
     };
-    record_status(
-        &session.group_store,
+    record_status_async(
+        session,
         group_id,
         head.version,
         head.mls_epoch,
         envelope_sha384,
         &status,
-    );
+    )
+    .await?;
     Ok(status)
 }
 
@@ -951,7 +1049,7 @@ struct KeptHead {
 }
 
 async fn read_kept_head(
-    resolved: &ResolvedDocKey,
+    resolved: &mut ResolvedDocKey,
     ctx: &mut Ctx<'_>,
     group_id: &str,
     group_raw: u64,
@@ -974,14 +1072,12 @@ async fn read_kept_head(
                     },
                 )
             } else {
-                let recorded = resolved.session.as_ref().and_then(|s| {
-                    record_for_head(
-                        &s.group_store,
-                        group_id,
-                        head.version,
-                        envelope_sha384.as_deref(),
-                    )
-                });
+                let recorded = if let Some(ref mut s) = resolved.session {
+                    record_for_head_async(s, group_id, head.version, envelope_sha384.as_deref())
+                        .await?
+                } else {
+                    None
+                };
                 KeptTrust::Trusted(match recorded {
                     Some(GroupNameStatus::Set(n)) => Some(DecodedGroupName::Set(n)),
                     Some(GroupNameStatus::None) => Some(DecodedGroupName::None),
@@ -1043,20 +1139,21 @@ async fn ensure_locked(
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore; complete signup first"))?;
     let self_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
-    let mut req = PutLivingDocAccessRequestDto {
+    let req = PutLivingDocAccessRequestDto {
         expected_access_version: current.access_version,
         mode: LivingDocAccessMode::LockedAdminsOnly,
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = crate::sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &LivingDocAccessContext {
+        req,
+        LivingDocAccessContext {
             agent_id: self_raw,
             group_id: group_raw,
             doc_name: GROUP_NAME_DOC.to_string(),
         },
-    )?;
+    )
+    .await?;
     let _: LivingDocAccessViewDto = ctx.put_json(&access_path, &req).await?;
     Ok(())
 }
@@ -1073,7 +1170,7 @@ async fn put_body(
     let next_version = kept.version.saturating_add(1);
     let aad = living_doc_aead_aad(group_raw, GROUP_NAME_DOC, next_version, resolved.mls_epoch);
     let (nonce, ct) = aes256_gcm_seal(&resolved.key, &aad, body.as_bytes()).internal_err()?;
-    let mut req = PutLivingDocRequestDto {
+    let req = PutLivingDocRequestDto {
         expected_version: kept.version,
         policy_version: kept.policy_version,
         mls_epoch: resolved.mls_epoch,
@@ -1081,14 +1178,15 @@ async fn put_body(
         ciphertext_b64: b64_encode(&ct),
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = crate::sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &LivingDocContext {
+        req,
+        LivingDocContext {
             group_id: group_raw,
             doc_name: GROUP_NAME_DOC.to_string(),
         },
-    )?;
+    )
+    .await?;
     let view: LivingDocViewDto = ctx.put_json(&doc_path(group_id), &req).await?;
     Ok((view, nonce, ct))
 }
@@ -1129,9 +1227,12 @@ async fn pause_after_head_read_for_tests() {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
-    let _ = std::fs::write(dir.join("ready"), b"");
+    let _ = tokio::fs::write(dir.join("ready"), b"").await;
+    let go_path = dir.join("go");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !dir.join("go").exists() && std::time::Instant::now() < deadline {
+    while !tokio::fs::try_exists(&go_path).await.unwrap_or(false)
+        && std::time::Instant::now() < deadline
+    {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
@@ -1198,7 +1299,7 @@ async fn write_group_name_inner(
     .await?;
     let mut resolved = resolve_for_write(ctx, group_id, group_raw, mode).await?;
     let bundle_managed = resolved.has_state_bundle().await;
-    let mut kept = read_kept_head(&resolved, ctx, group_id, group_raw).await?;
+    let mut kept = read_kept_head(&mut resolved, ctx, group_id, group_raw).await?;
     pause_after_head_read_for_tests().await;
     ensure_locked(ctx, group_id, group_raw, kept.access.as_ref()).await?;
     let mut attempt: u32 = 0;
@@ -1212,7 +1313,7 @@ async fn write_group_name_inner(
                 attempt += 1;
                 drop(resolved);
                 resolved = resolve_for_write(ctx, group_id, group_raw, mode).await?;
-                let fresh = read_kept_head(&resolved, ctx, group_id, group_raw).await?;
+                let fresh = read_kept_head(&mut resolved, ctx, group_id, group_raw).await?;
                 let same_head = fresh.version == kept.version
                     && fresh.envelope_sha384.is_some()
                     && fresh.envelope_sha384 == kept.envelope_sha384;
@@ -1259,15 +1360,16 @@ async fn write_group_name_inner(
             now_unix_ms(),
             digest.clone(),
         );
-        session.save(ctx.passphrase)?;
-        record_status(
-            &session.group_store,
+        session.save_async(ctx.passphrase).await?;
+        record_status_async(
+            session,
             group_id,
             view.version,
             view.mls_epoch,
             digest,
             &GroupNameStatus::from_decoded(target),
-        );
+        )
+        .await?;
     }
     Ok(NameWritten {
         version: view.version,
@@ -1283,7 +1385,7 @@ async fn resolve_for_write(
     group_raw: u64,
     mode: GroupNameWriteMode,
 ) -> Result<ResolvedDocKey, CliError> {
-    let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+    let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
     let preflight = BundleWritePreflight {
         next_read_cmd: format!("hgy group read {group_id} --unread"),
         since_read_cmd_prefix: format!("hgy group read {group_id} --since"),
@@ -1318,7 +1420,9 @@ async fn resolve_for_write(
             group
         }
     };
-    session.refuse_if_unsettled_removal_commit(group_id, "living doc write")?;
+    session
+        .refuse_if_unsettled_removal_commit_async(group_id, "living doc write")
+        .await?;
     let key = session
         .mls
         .derive_living_doc_key(&group, group_raw, GROUP_NAME_DOC)
@@ -1333,7 +1437,7 @@ async fn resolve_for_write(
 /// After a name write, re-seal this device's other cached docs if the write's catch-up advanced
 /// the epoch, as `hgy doc put` does.
 pub(crate) async fn rewrap_after_write(ctx: &mut Ctx<'_>, group_id: &str) {
-    if let Ok(mut session) = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
+    if let Ok(mut session) = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await {
         session
             .best_effort_rewrap_cached_living_docs_after_epoch_advance(ctx, group_id)
             .await;
@@ -1379,7 +1483,7 @@ pub(crate) async fn cmd_group_rename(
     let group_raw = crate::parse_cli_typed_id(IdKind::Channel, &group)?;
     let group_id = format_typed_id(IdKind::Channel, group_raw);
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_id = ctx
         .ks
         .agent_id

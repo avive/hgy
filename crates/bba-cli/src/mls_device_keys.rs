@@ -38,19 +38,9 @@ impl MlsSession {
         }
     }
 
-    /// Put the file of remembered keys on disk when this session made it. A command that opens the file
-    /// while this session holds the lock of the state would wait for that lock otherwise.
-    pub(crate) fn ensure_remembered_keys_file(
-        &mut self,
-        passphrase: &[u8],
-    ) -> Result<(), CliError> {
-        if self.new_remembered_keys.is_some() {
-            self.save_core_only(passphrase)?;
-        }
-        Ok(())
-    }
-
-    /// [`Self::ensure_remembered_keys_file`] with the core save offloaded to a blocking worker.
+    /// Put the file of remembered keys on disk when this session made it, with the core save
+    /// offloaded to a blocking worker. A command that opens the file while this session holds the
+    /// lock of the state would wait for that lock otherwise.
     pub(crate) async fn ensure_remembered_keys_file_async(
         &mut self,
         passphrase: &[u8],
@@ -61,14 +51,8 @@ impl MlsSession {
         Ok(())
     }
 
-    /// Give the command this session's file of remembered keys, before a check that opens it.
-    pub(crate) fn lend_remembered_keys(&mut self, ctx: &mut Ctx<'_>) -> Result<(), CliError> {
-        self.ensure_remembered_keys_file(ctx.passphrase)?;
-        ctx.use_remembered_keys(self.remembered_keys.clone());
-        Ok(())
-    }
-
-    /// [`Self::lend_remembered_keys`] with the core save offloaded to a blocking worker.
+    /// Give the command this session's file of remembered keys, before a check that opens it,
+    /// with the core save offloaded to a blocking worker.
     pub(crate) async fn lend_remembered_keys_async(
         &mut self,
         ctx: &mut Ctx<'_>,

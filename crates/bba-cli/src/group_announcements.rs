@@ -1015,7 +1015,8 @@ async fn notify_members(
         )
         .await?;
     let name =
-        crate::group_name::cached_status_offline(ctx.opts, &ctx.ks, ctx.passphrase, group_id);
+        crate::group_name::cached_status_offline_async(ctx.opts, &ctx.ks, ctx.passphrase, group_id)
+            .await;
     Ok((resp, name))
 }
 
