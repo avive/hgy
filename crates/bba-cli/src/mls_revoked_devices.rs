@@ -76,7 +76,7 @@ impl MlsSession {
         let mut conflicts = 0usize;
         loop {
             // Both are read again after each commit: it may have left an agent with one leaf.
-            let leaves = self.leaves_of(channel_id)?;
+            let leaves = self.leaves_of(channel_id).await?;
             let found = revoked_leaves(ctx, group, &leaves).await?;
             let Some(leaf) = found.to_remove else {
                 if upkeep == Upkeep::AskedForThisGroup {
@@ -142,8 +142,11 @@ impl MlsSession {
             };
             // Another commit came first: the server refused ours, or that commit took the leaf out
             // before ours was made.
-            let is_second = self.lost_to_another_commit(channel_id, &err)
-                || !self.leaves_of(channel_id)?.contains(&leaf);
+            let is_second = if self.lost_to_another_commit(channel_id, &err) {
+                true
+            } else {
+                !self.leaves_of(channel_id).await?.contains(&leaf)
+            };
             if !is_second || conflicts == MAX_MLS_CONFLICT_RETRIES {
                 return Err(err);
             }
@@ -165,8 +168,8 @@ impl MlsSession {
     }
 
     /// The leaves in this device's copy of a group, by agent and device ID.
-    fn leaves_of(&mut self, channel_id: &str) -> Result<HashSet<(u64, u64)>, CliError> {
-        let group = self.load_channel_group(channel_id)?;
+    async fn leaves_of(&mut self, channel_id: &str) -> Result<HashSet<(u64, u64)>, CliError> {
+        let group = self.load_channel_group_async(channel_id).await?;
         Ok(group
             .as_ref()
             .map(existing_group_leaves)

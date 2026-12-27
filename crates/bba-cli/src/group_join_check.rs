@@ -215,10 +215,7 @@ impl MlsSession {
         leaves: &[MlsTreeLeafCredential],
     ) -> Result<Option<NewHere>, CliError> {
         // A damaged file has no state either: the join repairs it.
-        if self.load_channel_group_in_worker(channel_id).await.is_err() {
-            return Ok(None);
-        }
-        let Ok(Some(group)) = self.load_channel_group(channel_id) else {
+        let Ok(Some(group)) = self.load_channel_group_async(channel_id).await else {
             return Ok(None);
         };
         let before: HashMap<(u64, u64), LeafKeys> = group

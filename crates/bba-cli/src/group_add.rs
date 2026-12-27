@@ -180,7 +180,8 @@ impl MlsSession {
             // ALREADY_EXISTS on the commit itself is a real error.
             Err(err) if err.body.code == ErrorCode::AlreadyExists && !err.parsed_from_api_error => {
                 // The attempt may have applied pending commits and moved the epoch.
-                self.local_group_epoch(channel_id)
+                self.local_group_epoch_async(channel_id)
+                    .await
                     .map(|mls_epoch| Added::AlreadyThere { mls_epoch })
                     .ok_or(err)
             }
@@ -232,7 +233,11 @@ impl MlsSession {
             Ok(Added::AlreadyThere { .. }) => None,
             Err(err) => Some(err),
         };
-        let group = self.load_channel_group(channel_id).ok().flatten();
+        let group = self
+            .load_channel_group_async(channel_id)
+            .await
+            .ok()
+            .flatten();
         let leaves = group.as_ref().map(existing_group_leaves);
         let leaves = leaves.unwrap_or_default();
         let mut in_group: BTreeSet<String> = leaves

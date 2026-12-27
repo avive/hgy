@@ -58,13 +58,13 @@ impl MlsSession {
             ended.clear();
             return Ok(BuyersEnd::Done);
         };
-        let mut waiting = self.without_leaf(channel_id, buyers)?;
+        let mut waiting = self.without_leaf(channel_id, buyers).await?;
         let has_bundle = self.has_state_bundle().await?;
         let end = self
             .add_buyers(ctx, channel_id, &mut waiting, commits_left)
             .await?;
         let mut added: BTreeSet<u64> = waiting.iter().map(|buyer| buyer.agent.agent_id).collect();
-        for buyer in self.without_leaf(channel_id, waiting)? {
+        for buyer in self.without_leaf(channel_id, waiting).await? {
             ended.remove(&buyer.link);
             added.remove(&buyer.agent.agent_id);
             if end == BuyersEnd::Done {
@@ -122,9 +122,10 @@ impl MlsSession {
                 return Ok(BuyersEnd::LeftForUnread);
             }
             self.prepare_bundle_for_commit(ctx, channel_id).await?;
-            let epoch = self.local_group_epoch(channel_id);
+            let epoch = self.local_group_epoch_async(channel_id).await;
             let added = self.commit_add_agents(ctx, channel_id, &batch, false).await;
-            if self.local_group_epoch(channel_id) != epoch || self.has_pending_commit(channel_id) {
+            let epoch_after = self.local_group_epoch_async(channel_id).await;
+            if epoch_after != epoch || self.has_pending_commit(channel_id) {
                 *commits_left -= 1;
             }
             // The group itself shows later who is in it.
@@ -139,12 +140,12 @@ impl MlsSession {
 
     /// The buyers without a leaf in this device's own copy of the group. The server's list doesn't
     /// count for this.
-    fn without_leaf(
+    async fn without_leaf(
         &mut self,
         channel_id: &str,
         buyers: Vec<Buyer>,
     ) -> Result<Vec<Buyer>, CliError> {
-        let Some(group) = self.load_channel_group(channel_id)? else {
+        let Some(group) = self.load_channel_group_async(channel_id).await? else {
             return Ok(buyers);
         };
         Ok(buyers

@@ -159,7 +159,8 @@ impl MlsSession {
         catch_up: bool,
     ) -> Result<KeyRemovalEnd, CliError> {
         let holds_other_devices = self
-            .load_channel_group(channel_id)?
+            .load_channel_group_async(channel_id)
+            .await?
             .is_some_and(|group| group.is_active() && group.members().count() > 1);
         if !holds_other_devices || self.has_pending_commit(channel_id) {
             return Ok(KeyRemovalEnd::Done);

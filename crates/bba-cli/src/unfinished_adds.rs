@@ -95,7 +95,7 @@ impl MlsSession {
         if owed.is_empty() {
             return Ok(owed);
         }
-        let group = self.load_channel_group(channel_id)?;
+        let group = self.load_channel_group_async(channel_id).await?;
         let leaves = group.as_ref().map(existing_group_leaves);
         let mut over: BTreeSet<u64> = leaves
             .into_iter()

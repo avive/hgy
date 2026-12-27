@@ -59,13 +59,13 @@ impl MlsSession {
                     let next_read_cmd = format!("hgy dm read {dm_id} --unread");
                     self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
                         .await?;
-                    group = self.stored_group(channel_id)?;
+                    group = self.stored_group(channel_id).await?;
                 }
                 Some(Obstacle::PeerMissing) => {
                     let peer = format_typed_id(IdKind::Agent, dm.peer);
                     self.commit_add_agents(ctx, channel_id, std::slice::from_ref(&peer), true)
                         .await?;
-                    group = self.stored_group(channel_id)?;
+                    group = self.stored_group(channel_id).await?;
                     if !Self::group_has_agent_leaf(&group, dm.peer) {
                         return Err(CliError::local(
                             ErrorCode::Conflict,
@@ -93,7 +93,7 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<MlsGroup, CliError> {
         self.follow_ended_epoch(ctx, channel_id).await?;
-        let group = self.stored_group(channel_id)?;
+        let group = self.stored_group(channel_id).await?;
         self.dm_ready_to_send(ctx, channel_id, group).await
     }
 
@@ -141,12 +141,14 @@ impl MlsSession {
         Ok((!has_peer).then_some(Obstacle::PeerMissing))
     }
 
-    fn stored_group(&mut self, channel_id: &str) -> Result<MlsGroup, CliError> {
-        self.load_channel_group(channel_id)?.ok_or_else(|| {
-            CliError::local(
-                ErrorCode::InternalError,
-                format!("the MLS group {channel_id} is missing on this device"),
-            )
-        })
+    async fn stored_group(&mut self, channel_id: &str) -> Result<MlsGroup, CliError> {
+        self.load_channel_group_async(channel_id)
+            .await?
+            .ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::InternalError,
+                    format!("the MLS group {channel_id} is missing on this device"),
+                )
+            })
     }
 }

@@ -250,9 +250,9 @@ pub(crate) async fn cmd_group_members(
     // would be confirmed and remembered names could not be checked.
     let remembered = read_remembered_keys_summary(ctx.opts, &ctx.ks, ctx.passphrase).await;
     let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
-    session.load_channel_group_in_worker(&group_id).await?;
     let Some(group) = session
-        .load_channel_group(&group_id)?
+        .load_channel_group_async(&group_id)
+        .await?
         .filter(|group| group.is_active())
     else {
         return Err(CliError::local(

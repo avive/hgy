@@ -434,7 +434,7 @@ impl MlsSession {
         channel_id: &str,
         senders: BTreeSet<DeviceLeaf>,
     ) -> CheckedSenders {
-        let Ok(group) = self.load_channel_group(channel_id) else {
+        let Ok(group) = self.load_channel_group_async(channel_id).await else {
             return CheckedSenders::default();
         };
         let leaves: HashMap<DeviceLeaf, LeafKeys> = group
