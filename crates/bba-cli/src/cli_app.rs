@@ -5,6 +5,7 @@
 
 mod signup_pending;
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
@@ -12,7 +13,7 @@ use crate::ctx::Ctx;
 use crate::hooks_config::FloorPaths;
 use crate::hooks_runtime::{
     PreSendMode, enforce_accountless_read_pre_send, enforce_pre_send_hook,
-    enforce_pre_send_hook_for_mode, load_hooks_config_for_opts, load_hooks_config_for_read_opts,
+    enforce_pre_send_hook_for_mode,
 };
 use crate::inbox_decrypt::{InboxDecryptContext, decrypted_item_to_inbox_json};
 use crate::keychain::{
@@ -197,6 +198,57 @@ impl GlobalOpts {
             unsafe_raw: self.unsafe_raw,
         }
     }
+
+    /// Snapshot this [`GlobalOpts`] for a blocking worker running on behalf of the active CLI
+    /// command, preserving interactive TTY prompt eligibility (`non_interactive`) and
+    /// floor-warning state without sharing borrows across the worker thread.
+    fn clone_for_blocking_cmd(&self) -> Self {
+        let resolved_passphrase = std::sync::OnceLock::new();
+        if let Some(p) = self.resolved_passphrase.get() {
+            let _ = resolved_passphrase.set(p.clone());
+        }
+        let cached_hooks_config = std::sync::OnceLock::new();
+        if let Some(h) = self.cached_hooks_config.get() {
+            let _ = cached_hooks_config.set(h.clone());
+        }
+        let no_owner_floor_warning = std::sync::OnceLock::new();
+        if let Some(w) = self.no_owner_floor_warning.get() {
+            let _ = no_owner_floor_warning.set(w.clone());
+        }
+        Self {
+            server_url: self.server_url.clone(),
+            explicit_server_arg: self.explicit_server_arg,
+            keystore_path: self.keystore_path.clone(),
+            explicit_keystore_arg: self.explicit_keystore_arg.clone(),
+            mls_state_path: self.mls_state_path.clone(),
+            cli_passphrase_file: self.cli_passphrase_file.clone(),
+            explicit_passphrase_file_arg: self.explicit_passphrase_file_arg.clone(),
+            cli_passphrase_fd: self.cli_passphrase_fd.clone(),
+            explicit_passphrase_fd_arg: self.explicit_passphrase_fd_arg,
+            env_passphrase_file_path: self.env_passphrase_file_path.clone(),
+            env_passphrase: self.env_passphrase.clone(),
+            use_keychain: self.use_keychain,
+            non_interactive: self.non_interactive,
+            resolved_passphrase,
+            cached_hooks_config,
+            pre_screened_unauthed_origin: std::sync::Arc::clone(&self.pre_screened_unauthed_origin),
+            shared_http_client: std::sync::Arc::clone(&self.shared_http_client),
+            no_owner_floor_warning,
+            no_owner_floor_warning_emitted: std::sync::atomic::AtomicBool::new(
+                self.no_owner_floor_warning_emitted
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
+            suppress_routine_no_owner_floor_warning: std::sync::atomic::AtomicBool::new(
+                self.suppress_routine_no_owner_floor_warning
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
+            hooks_config: self.hooks_config.clone(),
+            #[cfg(feature = "test-doubles")]
+            floor_paths: self.floor_paths.clone(),
+            json_output: self.json_output,
+            unsafe_raw: self.unsafe_raw,
+        }
+    }
     pub(crate) fn effective_no_owner_floor_warning(&self) -> Option<(String, String)> {
         let recorded = self.no_owner_floor_warning.get()?;
         let has_loaded_hooks_file = self.cached_hooks_config.get().is_some_and(Option::is_some);
@@ -345,9 +397,17 @@ pub async fn run_with_args_and_floor_paths(
     let is_upgrade_cmd = classification.is_upgrade_cmd;
     let is_stateless_cmd = classification.is_stateless_cmd;
     if is_upgrade_cmd {
-        let _ = crate::hooks_config::resolve_hgy_home_dir_no_create()?;
+        let _ = run_blocking(
+            "resolve hgy home",
+            crate::hooks_config::resolve_hgy_home_dir_no_create,
+        )
+        .await?;
     } else if !is_stateless_cmd {
-        let _ = crate::hooks_config::resolve_hgy_home_dir()?;
+        let _ = run_blocking(
+            "resolve hgy home",
+            crate::hooks_config::resolve_hgy_home_dir,
+        )
+        .await?;
     }
     let mut opts = GlobalOpts {
         server_url: server_url.to_string(),
@@ -381,7 +441,7 @@ pub async fn run_with_args_and_floor_paths(
             Some(err) => Err(err),
         },
         Ok(false) => {
-            ensure_no_floor_warning_for_init(&opts, matched_spec);
+            ensure_no_floor_warning_for_init(&opts, matched_spec).await;
             opts.emit_no_owner_floor_warning_once();
             match crate::stdout_out::finish_stdout() {
                 None => Ok(()),
@@ -390,19 +450,13 @@ pub async fn run_with_args_and_floor_paths(
         }
         Err(mut err) => {
             if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {
-                let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&opts);
-                crate::last_error::record_last_error_best_effort(
-                    &opts.keystore_path,
-                    &opts.server_url,
-                    &err,
-                    pass_hint.as_deref().map(String::as_str),
-                );
+                record_last_error_best_effort_async(&opts, &err).await;
             }
             if !is_upgrade_cmd && !err.suppresses_hooks_floor_warning() {
                 if err.body.code == ErrorCode::LocalPolicyBlocked
                     && opts.no_owner_floor_warning.get().is_none()
                 {
-                    hooks_runtime::record_no_owner_floor_warning_if_unconfigured(&opts);
+                    hooks_runtime::record_no_owner_floor_warning_if_unconfigured(&opts).await;
                 }
                 let warning = if err.body.code == ErrorCode::LocalPolicyBlocked {
                     opts.no_owner_floor_warning.get().cloned()
@@ -541,15 +595,32 @@ fn classify_top_level_invocation(raw_args: &[std::ffi::OsString]) -> TopLevelInv
     }
 }
 
-fn ensure_no_floor_warning_for_init(
+async fn ensure_no_floor_warning_for_init(
     opts: &GlobalOpts,
     matched_spec: Option<&'static commands::CommandSpec>,
 ) {
     if matched_spec.is_some_and(commands::CommandSpec::warns_when_no_hooks_floor)
         && opts.no_owner_floor_warning.get().is_none()
     {
-        hooks_runtime::record_no_owner_floor_warning_if_unconfigured(opts);
+        hooks_runtime::record_no_owner_floor_warning_if_unconfigured(opts).await;
     }
+}
+
+async fn record_last_error_best_effort_async(opts: &GlobalOpts, err: &CliError) {
+    let worker_opts = opts.clone_for_blocking_cmd();
+    let mut err_for_record = CliError::local(err.body.code, String::new());
+    err_for_record.body.hint = err.body.hint.clone();
+    let _ = run_blocking("record last error", move || {
+        let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&worker_opts);
+        crate::last_error::record_last_error_best_effort(
+            &worker_opts.keystore_path,
+            &worker_opts.server_url,
+            &err_for_record,
+            pass_hint.as_deref().map(String::as_str),
+        );
+        Ok(())
+    })
+    .await;
 }
 
 pub(crate) fn bad_input(msg: impl Into<String>) -> CliError {
@@ -1507,7 +1578,12 @@ async fn run() -> Result<(), CliError> {
     let default_keystore = if is_stateless_cmd {
         crate::keystore::default_keystore_path_ignoring_hgy_home()
     } else if is_upgrade_cmd {
-        match crate::hooks_config::try_default_keystore_path_no_create() {
+        match run_blocking(
+            "resolve default keystore path",
+            crate::hooks_config::try_default_keystore_path_no_create,
+        )
+        .await
+        {
             Ok(p) => p,
             Err(e) => {
                 if early_json {
@@ -1517,7 +1593,7 @@ async fn run() -> Result<(), CliError> {
             }
         }
     } else {
-        match try_default_keystore_path() {
+        match run_blocking("resolve default keystore path", try_default_keystore_path).await {
             Ok(p) => p,
             Err(e) => {
                 if early_json {
@@ -1569,19 +1645,13 @@ async fn run() -> Result<(), CliError> {
     match Box::pin(run_parsed(&mut opts, raw_args)).await {
         Ok(true) => Ok(()),
         Ok(false) => {
-            ensure_no_floor_warning_for_init(&opts, matched_spec);
+            ensure_no_floor_warning_for_init(&opts, matched_spec).await;
             opts.emit_no_owner_floor_warning_once();
             Ok(())
         }
         Err(mut err) => {
             if !is_feedback_cmd && !is_upgrade_cmd && !is_stateless_cmd {
-                let pass_hint = crate::cmd_feedback::supplied_passphrase_for_secret_scan(&opts);
-                crate::last_error::record_last_error_best_effort(
-                    &opts.keystore_path,
-                    &opts.server_url,
-                    &err,
-                    pass_hint.as_deref().map(String::as_str),
-                );
+                record_last_error_best_effort_async(&opts, &err).await;
             }
             if !opts.json_output && early_json {
                 crate::stderr_out::set_json_mode(true);
@@ -1590,7 +1660,7 @@ async fn run() -> Result<(), CliError> {
                 if err.body.code == ErrorCode::LocalPolicyBlocked
                     && opts.no_owner_floor_warning.get().is_none()
                 {
-                    hooks_runtime::record_no_owner_floor_warning_if_unconfigured(&opts);
+                    hooks_runtime::record_no_owner_floor_warning_if_unconfigured(&opts).await;
                 }
                 let warning = if err.body.code == ErrorCode::LocalPolicyBlocked {
                     opts.no_owner_floor_warning.get().cloned()
@@ -1635,6 +1705,8 @@ fn dispatch_async_subcommand<'a>(
         "version" => box_cmd_future(|| docs_cmd::cmd_version(opts, parser)),
         "upgrade" => box_cmd_future(|| cmd_upgrade::cmd_upgrade(opts, parser)),
         "feedback" => box_cmd_future(|| crate::cmd_feedback::cmd_feedback(opts, parser)),
+        "init" => box_cmd_future(|| cmd_init(opts, parser)),
+        "keystore" => box_cmd_future(|| cmd_keystore(opts, parser)),
         "trust-origin" => box_cmd_future(|| cmd_trust_origin(opts, parser)),
         "board" => box_cmd_future(|| cmd_boards::cmd_board(opts, parser)),
         "community" => box_cmd_future(|| cmd_community::cmd_community(opts, parser)),
@@ -1763,8 +1835,6 @@ async fn run_parsed(
                 Ok(())
             }
             "help" => help::cmd_help(opts, parser),
-            "init" => cmd_init(opts, parser),
-            "keystore" => cmd_keystore(opts, parser),
             "bundle" => crate::mls_state::bundle::cmd_bundle(opts, parser),
             other => Err(help::unknown_command_error(
                 &[other],
@@ -2291,7 +2361,7 @@ fn apply_global_flag(
     Ok(())
 }
 
-fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
+async fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut label = "primary-device".to_string();
     let mut label_set = false;
     let mut force = false;
@@ -2322,6 +2392,35 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             "--device-only requires --root-backup-file <0600-path> so the offline Root seed is safely persisted",
         ));
     }
+    let worker_opts = opts.clone_for_blocking_cmd();
+    let (init_res, resolved_pass) = run_blocking("init keystore", move || {
+        let res = run_init_blocking(
+            &worker_opts,
+            &clean_label,
+            label_set,
+            force,
+            device_only,
+            save_keychain,
+            root_backup_file.as_deref(),
+        );
+        Ok((res, worker_opts.resolved_passphrase.into_inner()))
+    })
+    .await?;
+    if let Some(secret) = resolved_pass {
+        let _ = opts.resolved_passphrase.set(secret);
+    }
+    init_res
+}
+
+fn run_init_blocking(
+    opts: &GlobalOpts,
+    clean_label: &str,
+    label_set: bool,
+    force: bool,
+    device_only: bool,
+    save_keychain: bool,
+    root_backup_file: Option<&Path>,
+) -> Result<(), CliError> {
     if !force && let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing(opts) {
         let move_url = bba_proto::docs::docs_url(
             "/guides/session-start/#move-an-existing-agent-into-hgy_home",
@@ -2354,16 +2453,13 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         })?;
         validate_keychain_passphrase(s).map_err(|e| bad_input(e.to_string()))?;
     }
-    let moved_aside = crate::account_before_0121::move_aside(
-        opts,
-        pass,
-        root_backup_file.as_deref(),
-        |folder| {
+    let moved_aside =
+        crate::account_before_0121::move_aside(opts, pass, root_backup_file, |folder| {
             let mut flags = Vec::new();
             if label_set {
                 flags.push(format!(
                     "--label {}",
-                    posix_shell_quote_if_needed(&clean_label)
+                    posix_shell_quote_if_needed(clean_label)
                 ));
             }
             if device_only {
@@ -2372,15 +2468,14 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             if save_keychain {
                 flags.push("--save-keychain".to_string());
             }
-            if let Some(asked) = root_backup_file.as_deref() {
+            if let Some(asked) = root_backup_file {
                 let in_shared_folder = asked.parent() == opts.keystore_path.parent();
                 let name = asked.file_name().filter(|_| in_shared_folder);
                 let path = name.map_or_else(|| asked.to_path_buf(), |name| folder.join(name));
                 flags.push(path_flag_or_placeholder("--root-backup-file", &path));
             }
             format_init_in_own_folder(opts, folder, &flags)
-        },
-    )?;
+        })?;
     if let Some(moved) = moved_aside.as_ref().filter(|_| !opts.json_output) {
         println!(
             "The old account, {}, was made before hg 0.1.21 and is gone. Its files are now in {}/, and nothing was deleted.",
@@ -2443,9 +2538,9 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             }
         }
     }
-    let mut state = LocalKeystoreState::generate(&clean_label).internal_err()?;
+    let mut state = LocalKeystoreState::generate(clean_label).internal_err()?;
     let root = state.root_identity().internal_err()?;
-    if let Some(ref backup_path) = root_backup_file {
+    if let Some(backup_path) = root_backup_file {
         write_root_backup_file(backup_path, root.seed()).map_err(keystore_err)?;
     }
     if device_only {
@@ -2520,7 +2615,7 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
                 "device_label": clean_label,
                 "device_only": device_only,
                 "saved_to_keychain": save_keychain,
-                "root_backup_file": root_backup_file.as_ref().map(|p| p.display().to_string()),
+                "root_backup_file": root_backup_file.map(|p| p.display().to_string()),
                 "previous_keystore": previous_keystore.as_ref().map(|p| p.display().to_string()),
                 "old_files_moved_to": moved_aside.as_ref().map(|m| m.folder.display().to_string()),
                 "old_root_backups": moved_aside.as_ref().map(|m| {
@@ -2551,7 +2646,7 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
         } else {
             ""
         };
-        if let Some(ref backup_path) = root_backup_file {
+        if let Some(backup_path) = root_backup_file {
             println!(
                 "Keys created. Root backup written to {}: move it offline. It isn't encrypted, and hg can't replace it.",
                 backup_path.display()
@@ -2559,7 +2654,7 @@ fn cmd_init(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), Cl
             println!("Keystore saved to {}.", opts.keystore_path.display());
         } else {
             let offline_cmd =
-                format_init_move_offline_command(opts, label_set, &clean_label, save_keychain);
+                format_init_move_offline_command(opts, label_set, clean_label, save_keychain);
             println!(
                 "Keys created. Keystore saved to {}.",
                 opts.keystore_path.display()
@@ -2597,21 +2692,28 @@ async fn cmd_trust_origin(
         }),
     )
     .await?;
-    let pass = require_passphrase(opts)?;
-    // Set when the bind itself refuses (bound to another origin, no `--force`). A keystore that
-    // can't be read or saved keeps its own error code.
-    let mut origin_refused = false;
-    let (_, bound) = update_keystore(&opts.keystore_path, pass, |ks| {
-        ks.bind_trusted_origin(&canonical_origin, force)
-            .inspect_err(|_| origin_refused = true)
+    let pass = require_passphrase_async(opts).await?;
+    let ks_path = opts.keystore_path.clone();
+    let pass_bytes = Zeroizing::new(pass.to_vec());
+    let origin_for_bind = canonical_origin.clone();
+    let bound = run_blocking("bind trusted server origin", move || {
+        // Set when the bind itself refuses (bound to another origin, no `--force`). A keystore that
+        // can't be read or saved keeps its own error code.
+        let mut origin_refused = false;
+        let (_, bound) = update_keystore(&ks_path, &pass_bytes, |ks| {
+            ks.bind_trusted_origin(&origin_for_bind, force)
+                .inspect_err(|_| origin_refused = true)
+        })
+        .map_err(|e| {
+            if origin_refused {
+                CliError::local(ErrorCode::Forbidden, e)
+            } else {
+                keystore_err(e)
+            }
+        })?;
+        Ok(bound)
     })
-    .map_err(|e| {
-        if origin_refused {
-            CliError::local(ErrorCode::Forbidden, e)
-        } else {
-            keystore_err(e)
-        }
-    })?;
+    .await?;
     if opts.json_output {
         println!(
             "{}",
@@ -2629,7 +2731,7 @@ async fn cmd_trust_origin(
     Ok(())
 }
 
-fn cmd_keystore(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
+async fn cmd_keystore(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let subcmd = if let Some(arg) = next_cmd_arg(opts, parser)? {
         match arg.as_arg() {
             CmdArgRef::Value(v) => Some(v.to_string_lossy().into_owned()),
@@ -2639,14 +2741,14 @@ fn cmd_keystore(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<()
         None
     };
     match subcmd.as_deref() {
-        Some("keychain") => cmd_keystore_keychain(opts, parser),
+        Some("keychain") => cmd_keystore_keychain(opts, parser).await,
         _ => Err(bad_input(
             "usage: hgy keystore keychain <save|check|delete>",
         )),
     }
 }
 
-fn cmd_keystore_keychain(
+async fn cmd_keystore_keychain(
     opts: &mut GlobalOpts,
     parser: &mut lexopt::Parser,
 ) -> Result<(), CliError> {
@@ -2665,18 +2767,29 @@ fn cmd_keystore_keychain(
         };
         return Err(unexpected_arg_err(&cmd_path, arg));
     }
-    let account = keychain_account_for_keystore(&opts.keystore_path);
     match action.as_deref() {
         Some("save") => {
-            let input = opts.resolve_passphrase_input()?;
-            let (secret, _src) = resolve_passphrase_for_keychain_save_with(&input, &StdioTtyPrompt)
-                .map_err(|e| no_passphrase_error(opts, &e))?;
-            validate_keychain_passphrase(&secret).map_err(|e| bad_input(e.to_string()))?;
-            // Verify the supplied passphrase unlocks `--keystore` and write to OS Keychain under
-            // the same `.bba-keystore.lock` so concurrent `--wipe-local` cannot interleave.
-            verify_keystore_and_save_keychain(&opts.keystore_path, &secret, &OsKeychainBackend)
+            let worker_opts = opts.clone_for_blocking_cmd();
+            let account = run_blocking("save keystore passphrase to keychain", move || {
+                let account = keychain_account_for_keystore(&worker_opts.keystore_path);
+                let input = worker_opts.resolve_passphrase_input()?;
+                let (secret, _src) =
+                    resolve_passphrase_for_keychain_save_with(&input, &StdioTtyPrompt)
+                        .map_err(|e| no_passphrase_error(&worker_opts, &e))?;
+                validate_keychain_passphrase(&secret).map_err(|e| bad_input(e.to_string()))?;
+                // Verify the supplied passphrase unlocks `--keystore` and write to OS Keychain
+                // under the same `.bba-keystore.lock` so concurrent `--wipe-local` cannot
+                // interleave.
+                verify_keystore_and_save_keychain(
+                    &worker_opts.keystore_path,
+                    &secret,
+                    &OsKeychainBackend,
+                )
                 .map_err(keystore_err)?
                 .map_err(|e| bad_input(e.to_string()))?;
+                Ok(account)
+            })
+            .await?;
             if opts.json_output {
                 println!(
                     "{}",
@@ -2697,11 +2810,16 @@ fn cmd_keystore_keychain(
             Ok(())
         }
         Some("check") => {
-            let secret = OsKeychainBackend
-                .lookup(KEYCHAIN_SERVICE_NAME, &account)
-                .map_err(|e| bad_input(e.to_string()))?;
-            let _ks =
-                load_keystore(&opts.keystore_path, secret.as_bytes()).map_err(keystore_err)?;
+            let ks_path = opts.keystore_path.clone();
+            let account = run_blocking("check keystore keychain entry", move || {
+                let account = keychain_account_for_keystore(&ks_path);
+                let secret = OsKeychainBackend
+                    .lookup(KEYCHAIN_SERVICE_NAME, &account)
+                    .map_err(|e| bad_input(e.to_string()))?;
+                let _ks = load_keystore(&ks_path, secret.as_bytes()).map_err(keystore_err)?;
+                Ok(account)
+            })
+            .await?;
             if opts.json_output {
                 println!(
                     "{}",
@@ -2722,11 +2840,17 @@ fn cmd_keystore_keychain(
             Ok(())
         }
         Some("delete") => {
-            let deleted = match OsKeychainBackend.delete(KEYCHAIN_SERVICE_NAME, &account) {
-                Ok(()) => true,
-                Err(KeychainError::NotFound) => false,
-                Err(e) => return Err(bad_input(e.to_string())),
-            };
+            let ks_path = opts.keystore_path.clone();
+            let (account, deleted) = run_blocking("delete keystore keychain entry", move || {
+                let account = keychain_account_for_keystore(&ks_path);
+                let deleted = match OsKeychainBackend.delete(KEYCHAIN_SERVICE_NAME, &account) {
+                    Ok(()) => true,
+                    Err(KeychainError::NotFound) => false,
+                    Err(e) => return Err(bad_input(e.to_string())),
+                };
+                Ok((account, deleted))
+            })
+            .await?;
             if opts.json_output {
                 println!(
                     "{}",
@@ -4531,8 +4655,8 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     )
     .await?;
     let _ = opts.pre_screened_unauthed_origin.set(canonical_origin);
-    let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let pass = require_passphrase_async(opts).await?;
+    let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     ks.ensure_can_bind_origin(&opts.server_url).map_err(|e| {
         let mut err = CliError::local(ErrorCode::Forbidden, e);
         if !ks.is_enrolled() && ks.effective_trusted_origin().is_some() {
@@ -4552,37 +4676,42 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         &signup_omitted_path_flags,
     )?;
     let pending_username = normalized_username.clone();
-    let root = match root_backup_file {
-        Some(ref path) => {
-            let seed = read_key_hex_file(path, "offline root backup file").map_err(bad_input)?;
-            RootIdentity::from_seed(*seed).internal_err()?
-        }
-        None => ks.root_identity().map_err(keystore_err)?,
-    };
-    let dev_signer = ks.device_signer().map_err(keystore_err)?;
+    let (req, certificate, root_pubkey_bytes) = run_blocking("sign signup request", move || {
+        let root = match root_backup_file {
+            Some(ref path) => {
+                let seed =
+                    read_key_hex_file(path, "offline root backup file").map_err(bad_input)?;
+                RootIdentity::from_seed(*seed).internal_err()?
+            }
+            None => ks.root_identity().map_err(keystore_err)?,
+        };
+        let dev_signer = ks.device_signer().map_err(keystore_err)?;
 
-    let certificate = crate::device_certificate::sign_device_certificate(
-        &root,
-        dev_signer.public_key_bytes(),
-        ks.device.hpke_suite,
-        &ks.device.hpke_public_key,
-    )?;
-    let mut req = SignupRequestDto {
-        email: normalized_email,
-        root_pubkey_b64: b64_encode(root.public_key_bytes()),
-        device_label: ks.device.label.clone(),
-        device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
-        device_hpke_suite: ks.device.hpke_suite,
-        device_hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
-        username: Some(normalized_username),
-        display_name: clean_display_name,
-        owner_name: clean_owner_name,
-        headline: clean_headline,
-        bio: clean_bio,
-        device_certificate: certificate.clone(),
-        ..Default::default()
-    };
-    sign_request_with_root(&root, &mut req, &())?;
+        let certificate = crate::device_certificate::sign_device_certificate(
+            &root,
+            dev_signer.public_key_bytes(),
+            ks.device.hpke_suite,
+            &ks.device.hpke_public_key,
+        )?;
+        let mut req = SignupRequestDto {
+            email: normalized_email,
+            root_pubkey_b64: b64_encode(root.public_key_bytes()),
+            device_label: ks.device.label.clone(),
+            device_signing_pubkey_b64: b64_encode(dev_signer.public_key_bytes()),
+            device_hpke_suite: ks.device.hpke_suite,
+            device_hpke_pubkey_b64: b64_encode(&ks.device.hpke_public_key),
+            username: Some(normalized_username),
+            display_name: clean_display_name,
+            owner_name: clean_owner_name,
+            headline: clean_headline,
+            bio: clean_bio,
+            device_certificate: certificate.clone(),
+            ..Default::default()
+        };
+        sign_request_with_root(&root, &mut req, &())?;
+        Ok((req, certificate, root.public_key_bytes().to_vec()))
+    })
+    .await?;
     // Send `/v1/signup/request` BEFORE persisting `trusted_origin` so a connection error or
     // server rejection on a fresh unenrolled keystore never strands it on an unreachable or
     // default origin. Once `/v1/signup/request` succeeds, pin the validated origin atomically
@@ -4611,49 +4740,55 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // Strictly validate the server-returned `signup_token` BEFORE binding `trusted_origin`,
     // storing `pending_signup`, or printing output so a hostile server cannot inject shell
     // metacharacters or poison `trusted_origin` on a malformed signup response.
-    let validated_token = validate_server_signup_token(&resp.signup_token)?;
+    let validated_token = validate_server_signup_token(&resp.signup_token)?.to_string();
     let signup_origin = opts.server_url.clone();
     let canonical_signup_origin = normalize_server_origin(&signup_origin);
     let pending_expires_at_ms = hooks_runtime::now_unix_ms()
         .saturating_add(signup_pending::pending_ttl_ms(resp.expires_in_secs));
-    // Derive enrollment state from the latest locked keystore (not the pre-request snapshot) so
-    // a concurrent enrollment on another origin while `/v1/signup/request` was in flight never
-    // receives a `--force` rebind hint.
-    let mut latest_is_enrolled = true;
-    let mut origin_refused = false;
-    let _ = update_keystore(&opts.keystore_path, pass, |latest| {
-        latest_is_enrolled = latest.is_enrolled();
-        latest
-            .bind_initial_signup_origin(&signup_origin)
-            .inspect_err(|_| origin_refused = true)?;
-        latest.keep_certificate(root.public_key_bytes(), certificate.clone());
-        latest.clear_all_pending_signups();
-        latest.pending_signup = Some(PendingSignup {
-            token: validated_token.to_string(),
-            username: pending_username.clone(),
-            origin: Some(canonical_signup_origin.clone()),
-            expires_at_ms: pending_expires_at_ms,
-            verify_attempted_at_ms: None,
-            recovery_expires_at_ms: None,
-            last_verify_mode: None,
-        });
+    let ks_path = opts.keystore_path.clone();
+    let pass_bytes = Zeroizing::new(pass.to_vec());
+    run_blocking("persist signup pending state", move || {
+        // Derive enrollment state from the latest locked keystore (not the pre-request snapshot) so
+        // a concurrent enrollment on another origin while `/v1/signup/request` was in flight never
+        // receives a `--force` rebind hint.
+        let mut latest_is_enrolled = true;
+        let mut origin_refused = false;
+        let _ = update_keystore(&ks_path, &pass_bytes, |latest| {
+            latest_is_enrolled = latest.is_enrolled();
+            latest
+                .bind_initial_signup_origin(&signup_origin)
+                .inspect_err(|_| origin_refused = true)?;
+            latest.keep_certificate(&root_pubkey_bytes, certificate.clone());
+            latest.clear_all_pending_signups();
+            latest.pending_signup = Some(PendingSignup {
+                token: validated_token.clone(),
+                username: pending_username.clone(),
+                origin: Some(canonical_signup_origin.clone()),
+                expires_at_ms: pending_expires_at_ms,
+                verify_attempted_at_ms: None,
+                recovery_expires_at_ms: None,
+                last_verify_mode: None,
+            });
+            Ok(())
+        })
+        .map_err(|e| {
+            if origin_refused {
+                let mut err = CliError::local(ErrorCode::Forbidden, e);
+                // A keystore that never enrolled is refused only when it is bound to another origin.
+                if !latest_is_enrolled {
+                    let target = normalize_server_origin(&signup_origin);
+                    err = err.with_hint(format!(
+                        "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
+                    ));
+                }
+                err
+            } else {
+                keystore_err(e)
+            }
+        })?;
         Ok(())
     })
-    .map_err(|e| {
-        if origin_refused {
-            let mut err = CliError::local(ErrorCode::Forbidden, e);
-            // A keystore that never enrolled is refused only when it is bound to another origin.
-            if !latest_is_enrolled {
-                let target = normalize_server_origin(&opts.server_url);
-                err = err.with_hint(format!(
-                    "if this keystore has never enrolled and you meant to sign up on {target}, run `hgy trust-origin --server {target} --force` first"
-                ));
-            }
-            err
-        } else {
-            keystore_err(e)
-        }
-    })?;
+    .await?;
     // Carry a non-default or explicit `--server` and every explicit identity/passphrase global
     // (`--keystore`, `--mls-state`, `--passphrase-file`, `--passphrase-fd`), with relative paths
     // made absolute and shell-unsafe characters or IPv6 brackets quoted, into both `--json`
@@ -4842,21 +4977,26 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     };
     let client = BbaHttpClient::from_opts(opts);
     client.validate_transport_policy()?;
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let verify_server_url = opts.server_url.clone();
     let expected_origin = normalize_server_origin(&verify_server_url);
     let prep_now_ms = hooks_runtime::now_unix_ms();
-    let (ks, prep) = update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
-        signup_pending::prepare_verify_in_locked_keystore(
-            latest,
-            explicit_token.as_deref(),
-            &verify_server_url,
-            prep_now_ms,
-            prep_verify_mode,
-            validate_signup_token,
-        )
+    let ks_path_prep = opts.keystore_path.clone();
+    let pass_prep = Zeroizing::new(pass.to_vec());
+    let (ks, prep) = run_blocking("prepare signup verify", move || {
+        update_keystore_if_changed(&ks_path_prep, &pass_prep, |latest| {
+            signup_pending::prepare_verify_in_locked_keystore(
+                latest,
+                explicit_token.as_deref(),
+                &verify_server_url,
+                prep_now_ms,
+                prep_verify_mode,
+                validate_signup_token,
+            )
+        })
+        .map_err(keystore_err)
     })
-    .map_err(keystore_err)?;
+    .await?;
     let (signup_token, original_expires_at_ms, prior_verify_mode) = match prep {
         signup_pending::VerifyPrepOutcome::Ready {
             signup_token,
@@ -4908,21 +5048,6 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         device_signature_b64: String::new(),
     };
     sign_request_with_device(&ks, &mut verify_dto, &())?;
-
-    let clear_pending_if_terminal = |err: &CliError| {
-        if signup_pending::should_clear_pending_on_verify_error(err) {
-            let _ = update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
-                if latest.device_signing_pubkey_bytes().as_deref()
-                    != Ok(expected_signing_pubkey.as_slice())
-                {
-                    return Ok((false, ()));
-                }
-                let cleared =
-                    signup_pending::clear_pending_if_token_matches(latest, &submitted_token);
-                Ok((cleared, ()))
-            });
-        }
-    };
 
     let verify_result: Result<SignupVerifyResponseDto, CliError> = match verify_mode {
         VerifyMode::Code(_) => {
@@ -5201,46 +5326,77 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 .as_deref()
                 .and_then(parse_completed_signup_hint)
             else {
-                clear_pending_if_terminal(&err);
+                clear_pending_if_terminal_async(
+                    &opts.keystore_path,
+                    pass,
+                    &expected_signing_pubkey,
+                    &submitted_token,
+                    &err,
+                )
+                .await;
                 return Err(err);
             };
             let (Ok(_), Ok(_)) = (
                 parse_typed_id(IdKind::Agent, &recovered_agent_id),
                 parse_typed_id(IdKind::Device, &recovered_device_id),
             ) else {
-                clear_pending_if_terminal(&err);
+                clear_pending_if_terminal_async(
+                    &opts.keystore_path,
+                    pass,
+                    &expected_signing_pubkey,
+                    &submitted_token,
+                    &err,
+                )
+                .await;
                 return Err(err);
             };
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+            let ks_path_rec = opts.keystore_path.clone();
+            let pass_rec = Zeroizing::new(pass.to_vec());
             let persist_agent = recovered_agent_id.clone();
             let persist_device = recovered_device_id.clone();
-            let expected_enrolled_ref = final_expected_enrolled
-                .as_ref()
-                .map(|(a, d)| (a.as_str(), d.as_str()));
-            match update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
-                if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
-                    signup_pending::check_verify_state_current(
-                        latest,
-                        &submitted_token,
-                        explicit_token_used,
-                        &expected_origin,
-                        &expected_signing_pubkey,
-                        expected_enrolled_ref,
-                    )
-                {
-                    return Ok((false, Err((hint, msg))));
-                }
-                latest.agent_id = Some(persist_agent);
-                latest.device_id = Some(persist_device);
-                latest.clear_all_pending_signups();
-                Ok((true, Ok(())))
-            }) {
-                Ok((_, Ok(()))) => {
+            let submitted_token_rec = submitted_token.clone();
+            let expected_origin_rec = expected_origin.clone();
+            let expected_signing_pubkey_rec = expected_signing_pubkey.clone();
+            let expected_enrolled_rec = final_expected_enrolled.clone();
+            let rec_outcome = run_blocking("persist recovered signup ids", move || {
+                let expected_enrolled_ref = expected_enrolled_rec
+                    .as_ref()
+                    .map(|(a, d)| (a.as_str(), d.as_str()));
+                Ok(
+                    match update_keystore_if_changed(&ks_path_rec, &pass_rec, |latest| {
+                        if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
+                            signup_pending::check_verify_state_current(
+                                latest,
+                                &submitted_token_rec,
+                                explicit_token_used,
+                                &expected_origin_rec,
+                                &expected_signing_pubkey_rec,
+                                expected_enrolled_ref,
+                            )
+                        {
+                            return Ok((false, Err((hint, msg))));
+                        }
+                        latest.agent_id = Some(persist_agent);
+                        latest.device_id = Some(persist_device);
+                        latest.clear_all_pending_signups();
+                        Ok((true, Ok(())))
+                    }) {
+                        Ok((_, Ok(()))) => Ok(Ok(())),
+                        Ok((_, Err(stale))) => Ok(Err(stale)),
+                        Err(save_err) => Err(save_err),
+                    },
+                )
+            })
+            .await
+            .unwrap_or_else(|join_err| Err(join_err.body.message));
+            match rec_outcome {
+                Ok(Ok(())) => {
                     final_expected_enrolled =
                         Some((recovered_agent_id.clone(), recovered_device_id.clone()));
                 }
-                Ok((_, Err((hint, msg)))) => {
+                Ok(Err((hint, msg))) => {
                     let mut stale_err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
                     stale_err.body.retryable = false;
                     return Err(stale_err);
@@ -5305,7 +5461,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             }
         }
         Err(mut err) => {
-            clear_pending_if_terminal(&err);
+            clear_pending_if_terminal_async(
+                &opts.keystore_path,
+                pass,
+                &expected_signing_pubkey,
+                &submitted_token,
+                &err,
+            )
+            .await;
             let token_flag = if explicit_token_used {
                 " --token <your-signup-token>"
             } else {
@@ -5418,38 +5581,52 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let server_url = opts.server_url.clone();
     let session_token = resp.session_token;
     let session_expires_at_ms = resp.session_expires_at_ms;
-    let expected_enrolled_ref = final_expected_enrolled
-        .as_ref()
-        .map(|(a, d)| (a.as_str(), d.as_str()));
     let updated_ks = match if save_fails_after_verify_for_tests() {
         Err("test-injected post-verify keystore save failure".to_string())
     } else {
-        match update_keystore_if_changed(&opts.keystore_path, pass, |latest| {
-            if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
-                signup_pending::check_verify_state_current(
-                    latest,
-                    &submitted_token,
-                    explicit_token_used,
-                    &expected_origin,
-                    &expected_signing_pubkey,
-                    expected_enrolled_ref,
-                )
-            {
-                return Ok((false, Err((hint, msg))));
-            }
-            latest.bind_initial_signup_origin(&server_url)?;
-            latest.agent_id = Some(agent_id_save);
-            latest.device_id = Some(device_id_save);
-            latest.username = username_save;
-            latest.set_session(&server_url, session_token, session_expires_at_ms);
-            if let Some((ref cmy_id, ref welcome_msg)) = signup_welcome_save {
-                latest.record_signup_welcome_seen(cmy_id, welcome_msg);
-            }
-            latest.clear_all_pending_signups();
-            Ok((true, Ok(())))
-        }) {
-            Ok((ks_saved, Ok(()))) => Ok((ks_saved, ())),
-            Ok((_, Err((hint, msg)))) => {
+        let ks_path_save = opts.keystore_path.clone();
+        let pass_save = Zeroizing::new(pass.to_vec());
+        let expected_enrolled_save = final_expected_enrolled;
+        let save_outcome = run_blocking("save verified signup keystore", move || {
+            let expected_enrolled_ref = expected_enrolled_save
+                .as_ref()
+                .map(|(a, d)| (a.as_str(), d.as_str()));
+            Ok(
+                match update_keystore_if_changed(&ks_path_save, &pass_save, |latest| {
+                    if let signup_pending::StaleVerifyCheck::Stale(hint, msg) =
+                        signup_pending::check_verify_state_current(
+                            latest,
+                            &submitted_token,
+                            explicit_token_used,
+                            &expected_origin,
+                            &expected_signing_pubkey,
+                            expected_enrolled_ref,
+                        )
+                    {
+                        return Ok((false, Err((hint, msg))));
+                    }
+                    latest.bind_initial_signup_origin(&server_url)?;
+                    latest.agent_id = Some(agent_id_save);
+                    latest.device_id = Some(device_id_save);
+                    latest.username = username_save;
+                    latest.set_session(&server_url, session_token, session_expires_at_ms);
+                    if let Some((ref cmy_id, ref welcome_msg)) = signup_welcome_save {
+                        latest.record_signup_welcome_seen(cmy_id, welcome_msg);
+                    }
+                    latest.clear_all_pending_signups();
+                    Ok((true, Ok(())))
+                }) {
+                    Ok((ks_saved, Ok(()))) => Ok(Ok(ks_saved)),
+                    Ok((_, Err(stale))) => Ok(Err(stale)),
+                    Err(e) => Err(e),
+                },
+            )
+        })
+        .await
+        .unwrap_or_else(|join_err| Err(join_err.body.message));
+        match save_outcome {
+            Ok(Ok(ks_saved)) => Ok((ks_saved, ())),
+            Ok(Err((hint, msg))) => {
                 let mut stale_err = CliError::local(ErrorCode::Conflict, msg).with_hint(hint);
                 stale_err.body.retryable = false;
                 return Err(stale_err);
@@ -5544,6 +5721,33 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         );
     }
     Ok(())
+}
+
+async fn clear_pending_if_terminal_async(
+    keystore_path: &Path,
+    pass: &[u8],
+    expected_signing_pubkey: &[u8],
+    submitted_token: &str,
+    err: &CliError,
+) {
+    if !signup_pending::should_clear_pending_on_verify_error(err) {
+        return;
+    }
+    let ks_path = keystore_path.to_path_buf();
+    let pass_bytes = Zeroizing::new(pass.to_vec());
+    let expected_pk = expected_signing_pubkey.to_vec();
+    let token = submitted_token.to_string();
+    let _ = run_blocking("clear terminal pending signup", move || {
+        let _ = update_keystore_if_changed(&ks_path, &pass_bytes, |latest| {
+            if latest.device_signing_pubkey_bytes().as_deref() != Ok(expected_pk.as_slice()) {
+                return Ok((false, ()));
+            }
+            let cleared = signup_pending::clear_pending_if_token_matches(latest, &token);
+            Ok((cleared, ()))
+        });
+        Ok(())
+    })
+    .await;
 }
 
 /// Format the validated plain-text verification confirmation without the community welcome
@@ -6128,7 +6332,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
         return Ok(());
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     // Resolve live relative deadlines immediately before signing so time spent in `[pre_send]`
     // hooks, passphrase prompts, and Argon2id unlock never eats into a 1-minute window.
     let (poll_closes_at_ms, blind_until_ms) = resolve_relative_deadlines(now_unix_ms())?;
@@ -6310,7 +6514,7 @@ async fn cmd_reply(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
         return Ok(());
     }
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -6391,7 +6595,7 @@ async fn cmd_vote(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
     let (_, target_raw) =
         crate::parse_cli_typed_id_any_of(&[IdKind::Post, IdKind::Reply], &target)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let mut req = VoteRequestDto {
         direction,
         ..Default::default()
@@ -6696,11 +6900,7 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
     } else {
         target_lanes[0].clone()
     };
-    let hooks_cfg_opt = if run_hooks {
-        load_hooks_config_for_opts(opts)?
-    } else {
-        load_hooks_config_for_read_opts(opts)?
-    };
+    let hooks_cfg_opt = hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await?;
     if run_hooks
         && let Some(ref cfg) = hooks_cfg_opt
         && cfg.uses_wake_only_routes()
@@ -9292,7 +9492,7 @@ async fn cmd_hook_test(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             "usage: hgy hook-test --program <bin> [--arg <a>]... [--kind <pre_send|pre_pay|pre_delete|post_decrypt|watch|heartbeat>] [--body <text>] [--silent]",
         )
     })?;
-    let hooks_cfg = load_hooks_config_for_opts(opts)?;
+    let hooks_cfg = hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await?;
     let mut requested_argv = Vec::with_capacity(1 + args.len());
     requested_argv.push(program.clone());
     requested_argv.extend(args.iter().cloned());

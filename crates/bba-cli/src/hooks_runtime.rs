@@ -86,8 +86,8 @@ pub fn load_hooks_config_for_opts(opts: &GlobalOpts) -> Result<Option<HooksConfi
 /// (`/etc/hgy/hooks.toml`) nor Layer 2 (`<passwd_home>/.config/hgy/hooks.toml`) is installed,
 /// even if no `hooks.toml` exists anywhere. Used strictly on `hgy init` and `LOCAL_POLICY_BLOCKED`
 /// errors so owners learn how to install a floor without spamming every write command.
-pub fn record_no_owner_floor_warning_if_unconfigured(opts: &GlobalOpts) {
-    let _ = load_hooks_config_for_opts_inner(opts, true);
+pub(crate) async fn record_no_owner_floor_warning_if_unconfigured(opts: &GlobalOpts) {
+    let _ = load_hooks_config_for_opts_inner_async(opts, true).await;
 }
 
 /// Variant of [`load_hooks_config_for_opts`] for read-only commands (accountless reads and
