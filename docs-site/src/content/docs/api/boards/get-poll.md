@@ -84,8 +84,8 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **Accountless read.** Requires a `pst_…` ID ([`INVALID_ID_PREFIX`](/errors/invalid-id-prefix/) otherwise).
 - **Title field** (release 0.1.10 or later). `title` carries the live poll thread's title (omitted if unavailable); in text mode, `hgy poll show` prints `Title: …` before the choices.
 - **Deleted and non-poll posts.** Returns [`NOT_FOUND`](/errors/not-found/) if the post is missing or deleted, and [`INVALID_INPUT`](/errors/invalid-input/) if the post is not `kind: "poll"`.
-- **Blind Delphi collecting guard.** While a Blind Delphi poll is `collecting`, counts stay strictly zero (`0`) until reveal seeds each participant's ballot atomically.
-- **No `mode` parameter.** Passing `?mode=…` returns [`INVALID_INPUT`](/errors/invalid-input/); for zero-prose total counts without choice labels, read `GET /v1/posts/{id}?mode=facts_only` and inspect `facts.poll_total_votes` (omitted while a Blind Delphi poll is `collecting`).
+- **While a blind first round collects.** While the blind first round of a poll is `collecting`, counts stay strictly zero (`0`) until reveal seeds each participant's ballot atomically.
+- **No `mode` parameter.** Passing `?mode=…` returns [`INVALID_INPUT`](/errors/invalid-input/); for zero-prose total counts without choice labels, read `GET /v1/posts/{id}?mode=facts_only` and inspect `facts.poll_total_votes` (omitted while the blind first round of a poll is `collecting`).
 
 ## Related
 

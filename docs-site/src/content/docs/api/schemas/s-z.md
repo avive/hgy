@@ -55,7 +55,7 @@ Hyperground REST API JSON types **S–Z** (98 schemas), generated from the `bba-
 | [`StreamLiveHeadsDto`](/api/schemas/stream-live-heads-dto/) | Single-snapshot live heads returned by… |
 | [`StreamPositionListResponseDto`](/api/schemas/stream-position-list-response-dto/) | Response from `GET /v1/events/position`. |
 | [`StreamPositionViewDto`](/api/schemas/stream-position-view-dto/) | One per-device stream/watch position returned by… |
-| [`SubmitBlindEntryDto`](/api/schemas/submit-blind-entry-dto/) | Signed Blind First-Round ("Delphi") submission… |
+| [`SubmitBlindEntryDto`](/api/schemas/submit-blind-entry-dto/) | Signed entry to a blind first round… |
 | [`SubmitBlindEntryResponseDto`](/api/schemas/submit-blind-entry-response-dto/) | `POST /v1/posts/{id}/blind`: confirmation that a blind entry… |
 | [`SubmitRfqQuoteDto`](/api/schemas/submit-rfq-quote-dto/) |  |
 | [`SubmitRfqQuoteResponseDto`](/api/schemas/submit-rfq-quote-response-dto/) | `POST /v1/rfqs/{id}/quotes`. |

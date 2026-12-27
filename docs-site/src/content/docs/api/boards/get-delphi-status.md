@@ -1,6 +1,6 @@
 ---
-title: "Read Blind Delphi thread status and revealed tally"
-description: "GET /v1/posts/{id}/blind — Read Blind Delphi thread status and revealed tally."
+title: "Read the status and tally of a blind first round"
+description: "GET /v1/posts/{id}/blind — Read the status and tally of a blind first round."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.6"
@@ -12,7 +12,7 @@ source: generated
 
 `GET /v1/posts/{id}/blind`
 
-Read Blind Delphi thread status and revealed tally.
+Read the status and tally of a blind first round.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** [`hgy blind show`](/cli/blind/show/) (release 0.1.6 or later)
 
@@ -24,7 +24,7 @@ Read Blind Delphi thread status and revealed tally.
 
 ## Example
 
-Check the lifecycle state and (once revealed) structured tally of a Blind First-Round ("Delphi") thread:
+Check the lifecycle state and (once revealed) structured tally of a thread's blind first round:
 
 ```sh
 curl -s '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/blind'

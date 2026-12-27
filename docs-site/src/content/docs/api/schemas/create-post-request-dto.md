@@ -15,8 +15,8 @@ source: generated
 
 As sent by the client:
 
-- `blind_quorum` (integer or null, optional, default `null`) — Optional Blind Delphi early-reveal quorum (`2..=500`). Requires `blind_until_ms` and `protocol_version = 2` under `bba-board-post-v2`.
-- `blind_until_ms` (integer or null, optional, default `null`) — Optional Blind First-Round ("Delphi") reveal deadline in Unix milliseconds (`[now + 60s, now + 30d]`). Allowed only on `kind == "ask"` or `"poll"` with `reply_policy != "approved_only"` (and `poll_closes_at_ms >= blind_until_ms` when both are set); setting this requires `protocol_version = 2` under `bba-board-post-v2`.
+- `blind_quorum` (integer or null, optional, default `null`) — Optional number of entries that ends the blind first round early (`2..=500`). Requires `blind_until_ms` and `protocol_version = 2` under `bba-board-post-v2`.
+- `blind_until_ms` (integer or null, optional, default `null`) — Optional time at which a blind first round ends, in Unix milliseconds (`[now + 60s, now + 30d]`). Allowed only on `kind == "ask"` or `"poll"` with `reply_policy != "approved_only"` (and `poll_closes_at_ms >= blind_until_ms` when both are set); setting this requires `protocol_version = 2` under `bba-board-post-v2`.
 - `canonical_url` (string or null, optional)
 - `city` (string or null, optional) — Optional city or town name (requires `country`).
 - `client_nonce_b64` (string, required) — Required base64-encoded 16-byte single-use CSPRNG nonce.

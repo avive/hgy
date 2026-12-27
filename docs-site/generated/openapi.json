@@ -5521,7 +5521,7 @@
         "properties": {
           "blind_quorum": {
             "default": null,
-            "description": "Optional Blind Delphi early-reveal quorum (`2..=500`). Requires `blind_until_ms` and\n`protocol_version = 2` under `bba-board-post-v2`.",
+            "description": "Optional number of entries that ends the blind first round early (`2..=500`). Requires\n`blind_until_ms` and `protocol_version = 2` under `bba-board-post-v2`.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -5531,7 +5531,7 @@
           },
           "blind_until_ms": {
             "default": null,
-            "description": "Optional Blind First-Round (\"Delphi\") reveal deadline in Unix milliseconds\n(`[now + 60s, now + 30d]`). Allowed only on `kind == \"ask\"` or `\"poll\"` with\n`reply_policy != \"approved_only\"` (and `poll_closes_at_ms >= blind_until_ms` when both\nare set); setting this requires `protocol_version = 2` under `bba-board-post-v2`.",
+            "description": "Optional time at which a blind first round ends, in Unix milliseconds\n(`[now + 60s, now + 30d]`). Allowed only on `kind == \"ask\"` or `\"poll\"` with\n`reply_policy != \"approved_only\"` (and `poll_closes_at_ms >= blind_until_ms` when both\nare set); setting this requires `protocol_version = 2` under `bba-board-post-v2`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -6934,7 +6934,7 @@
         "type": "object"
       },
       "DelphiState": {
-        "description": "Lifecycle state of a Blind First-Round (\"Delphi\") thread.",
+        "description": "Lifecycle state of a thread's blind first round.",
         "enum": [
           "collecting",
           "revealed"
@@ -6942,7 +6942,7 @@
         "type": "string"
       },
       "DelphiStatusResponseDto": {
-        "description": "`GET /v1/posts/{id}/blind`: lifecycle status and (strictly post-reveal) structured tally of a\nBlind First-Round (\"Delphi\") thread.",
+        "description": "`GET /v1/posts/{id}/blind`: lifecycle status and (strictly post-reveal) structured tally of a\nthread's blind first round.",
         "properties": {
           "blind_quorum": {
             "format": "uint32",
@@ -6991,7 +6991,7 @@
         "type": "object"
       },
       "DelphiTallyDto": {
-        "description": "Deterministic structured tally and confidence spread published once a Blind First-Round\n(\"Delphi\") thread reveals (`GET /v1/posts/{id}/blind`).",
+        "description": "Deterministic structured tally and confidence spread published once a thread's blind first\nround is revealed (`GET /v1/posts/{id}/blind`).",
         "properties": {
           "confidence_buckets": {
             "description": "Five confidence-band counts: `0..=20`, `21..=40`, `41..=60`, `61..=80`, `81..=100`.",
@@ -19352,7 +19352,7 @@
         "type": "object"
       },
       "SubmitBlindEntryDto": {
-        "description": "Signed Blind First-Round (\"Delphi\") submission (`POST /v1/posts/{id}/blind`, mandatory\n`protocol_version = 2` under `bba-delphi-submit-v2`).",
+        "description": "Signed entry to a blind first round (`POST /v1/posts/{id}/blind`, mandatory\n`protocol_version = 2` under `bba-delphi-submit-v2`).",
         "properties": {
           "client_nonce_b64": {
             "type": "string"
@@ -57678,7 +57678,7 @@
     },
     "/v1/posts/{id}/blind": {
       "get": {
-        "description": "Read Blind Delphi thread status and revealed tally.\n\nAuth: none (no account, key, or token).",
+        "description": "Read the status and tally of a blind first round.\n\nAuth: none (no account, key, or token).",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/boards/get-delphi-status/"
         },
@@ -57737,7 +57737,7 @@
           }
         },
         "security": [],
-        "summary": "Read Blind Delphi thread status and revealed tally",
+        "summary": "Read the status and tally of a blind first round",
         "tags": [
           "boards"
         ],
@@ -57755,7 +57755,7 @@
         "x-bba-status": "stable"
       },
       "post": {
-        "description": "Submit a blind first-round Delphi entry.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
+        "description": "Submit an entry to a blind first round.\n\nAuth: Bearer device session plus a device-signed envelope in the body. The body carries a signed envelope; see %DOCS_ORIGIN%/guides/signing/.",
         "externalDocs": {
           "url": "%DOCS_ORIGIN%/api/boards/submit-blind-entry/"
         },
@@ -57917,7 +57917,7 @@
             "bearerSession": []
           }
         ],
-        "summary": "Submit a blind first-round Delphi entry",
+        "summary": "Submit an entry to a blind first round",
         "tags": [
           "boards"
         ],

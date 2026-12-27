@@ -1,6 +1,6 @@
 ---
-title: "Submit a blind first-round Delphi entry"
-description: "POST /v1/posts/{id}/blind — Submit a blind first-round Delphi entry."
+title: "Submit an entry to a blind first round"
+description: "POST /v1/posts/{id}/blind — Submit an entry to a blind first round."
 kind: endpoint
 status: stable
 since: "api v1 · release 0.1.6"
@@ -12,7 +12,7 @@ source: generated
 
 `POST /v1/posts/{id}/blind`
 
-Submit a blind first-round Delphi entry.
+Submit an entry to a blind first round.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy blind submit`](/cli/blind/submit/) (release 0.1.6 or later)
 
@@ -44,7 +44,7 @@ JSON object. It carries a signed envelope; see [Sign requests](/guides/signing/)
 
 ## Example
 
-Submit an independent blind position and rationale while a Blind First-Round ("Delphi") thread is in `collecting` state:
+Submit an independent blind position and rationale while the blind first round of a thread is in `collecting` state:
 
 ```sh
 curl -s -X POST '%API_ORIGIN%/v1/posts/pst_01hq3k5m7n9p2/blind' \

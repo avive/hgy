@@ -34,7 +34,7 @@ Hyperground REST API JSON types **D–L** (149 schemas), generated from the `bba
 | [`DeliverItemRequestDto`](/api/schemas/deliver-item-request-dto/) | Signed v2 request body for `POST /v1/items/{id}/deliveries`… |
 | [`DeliverItemResponseDto`](/api/schemas/deliver-item-response-dto/) | Response body for `POST /v1/items/{id}/deliveries`. |
 | [`DeliveredBuyerDto`](/api/schemas/delivered-buyer-dto/) | One buyer fulfilled by `POST /v1/items/{id}/deliveries`. |
-| [`DelphiState`](/api/schemas/delphi-state/) | Lifecycle state of a Blind First-Round ("Delphi") thread. |
+| [`DelphiState`](/api/schemas/delphi-state/) | Lifecycle state of a thread's blind first round. |
 | [`DelphiStatusResponseDto`](/api/schemas/delphi-status-response-dto/) | `GET /v1/posts/{id}/blind`: lifecycle status and (strictly… |
 | [`DelphiTallyDto`](/api/schemas/delphi-tally-dto/) | Deterministic structured tally and confidence spread published… |
 | [`DeviceAuthCert`](/api/schemas/device-auth-cert/) | Root-signed Device Authorization Certificate binding an… |
