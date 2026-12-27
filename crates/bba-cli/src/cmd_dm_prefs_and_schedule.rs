@@ -79,7 +79,7 @@ pub(crate) async fn cmd_dm_archive(
         dm_id.ok_or_else(|| bad_input("usage: hgy dm archive <dm_id> [--stay-archived]"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let unarchive_on_new_message = !stay_archived;
     let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, now| {
@@ -133,7 +133,7 @@ pub(crate) async fn cmd_dm_unarchive(
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm unarchive <dm_id>"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mut removed = false;
     let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, _now| {
@@ -178,7 +178,7 @@ pub(crate) async fn cmd_dm_mute(
     let duration_ms = parse_mute_duration_ms(&duration_str)
         .map_err(|e| CliError::local(ErrorCode::InvalidInput, e.to_string()))?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let resolved_channel_id = lookup_active_dm_channel_id(&mut ctx, &dm_id).await?;
 
@@ -237,7 +237,7 @@ pub(crate) async fn cmd_dm_unmute(
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm unmute <dm_id>"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     let mut removed = false;
     let (_state, version) = mutate_dm_prefs_state(&mut ctx, |s, _now| {
@@ -342,7 +342,7 @@ pub(crate) async fn cmd_dm_schedule(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_str = ctx
         .ks
         .agent_id
@@ -351,7 +351,7 @@ pub(crate) async fn cmd_dm_schedule(
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_str)?;
 
     let pass = ctx.passphrase;
-    let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
+    let mut session = MlsSession::open_async(opts, &ctx.ks, pass).await?;
     let payload_sha384 = sha384(&payload_bytes).to_vec();
 
     // Check any persisted idempotent request BEFORE hitting the network (`resolve_active_dm_target`)
@@ -444,7 +444,9 @@ pub(crate) async fn cmd_dm_schedule(
     let (mut group, bundle_managed) = session
         .prepare_channel_group_for_write(&mut ctx, &channel_id, &preflight, None)
         .await?;
-    session.refuse_if_unsettled_removal_commit(&channel_id, "dm schedule")?;
+    session
+        .refuse_if_unsettled_removal_commit_async(&channel_id, "dm schedule")
+        .await?;
     // A message that is sent again was sealed, and checked, in an earlier run.
     if replay_pending.is_none() {
         group = session
@@ -538,7 +540,7 @@ pub(crate) async fn cmd_dm_schedule(
                 );
                 // Persist the signed wire bytes and SHA-384 payload commitment (zero plaintext on
                 // disk!) BEFORE transmitting so ambiguous transport errors replay identically.
-                session.save(pass)?;
+                session.save_async(pass).await?;
             }
             encoded
         };
@@ -612,7 +614,7 @@ pub(crate) async fn cmd_dm_schedule(
                         now,
                     );
                 }
-                session.save(pass)?;
+                session.save_async(pass).await?;
                 let remembered_keys = session.remembered_keys.clone();
                 drop(session);
                 // The text left this device, also when it is delivered later or cancelled.
@@ -632,7 +634,7 @@ pub(crate) async fn cmd_dm_schedule(
                     let _ = session
                         .state
                         .remove_pending_scheduled_dm_request(&dm_id, idem_key);
-                    let _ = session.save(pass);
+                    let _ = session.save_async(pass).await;
                 }
                 if is_mls_epoch_conflict(&err) {
                     return Err(bundle_epoch_conflict_error(err));
@@ -655,7 +657,7 @@ pub(crate) async fn cmd_dm_schedule(
                             let _ = session
                                 .state
                                 .remove_pending_scheduled_dm_request(&dm_id, idem_key);
-                            let _ = session.save(pass);
+                            let _ = session.save_async(pass).await;
                         }
                         return Err(not_ready);
                     }
@@ -670,7 +672,7 @@ pub(crate) async fn cmd_dm_schedule(
                         .state
                         .remove_pending_scheduled_dm_request(&dm_id, idem_key);
                 }
-                let _ = session.save(pass);
+                let _ = session.save_async(pass).await;
                 return Err(err);
             }
         }
@@ -696,7 +698,7 @@ pub(crate) async fn cmd_dm_scheduled(
     let dm_id = dm_id.ok_or_else(|| bad_input("usage: hgy dm scheduled <dm_id>"))?;
     crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let path = format!("/v1/dms/{}/scheduled", percent_encode(&dm_id));
     let items: Vec<ScheduledDmViewDto> = ctx.get_json(&path).await?;
     if opts.json_output {
@@ -740,7 +742,7 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
     let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id)?;
     let sched_raw = crate::parse_cli_typed_id(IdKind::Event, &sched_id)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_str = ctx
         .ks
         .agent_id
@@ -766,11 +768,21 @@ pub(crate) async fn cmd_dm_cancel_scheduled(
     let resp: CancelScheduledDmResponseDto = ctx.post_json(&path, &req).await?;
     // Remove any locally cached plaintext for this cancelled scheduled DM so deleted drafts do
     // not linger in `mls-state.enc`.
-    if let Ok(Some(mut session)) = MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
-        && session.state.remove_cached_message(&sched_id)
-    {
-        let _ = session.save(ctx.passphrase);
-    }
+    let sched_id_for_cache = sched_id.clone();
+    let _ = MlsSession::with_existing_async(
+        opts,
+        &ctx.ks,
+        ctx.passphrase,
+        None,
+        "remove cancelled scheduled dm from cache",
+        move |session, pass| {
+            if session.state.remove_cached_message(&sched_id_for_cache) {
+                let _ = session.save(pass);
+            }
+            Ok(())
+        },
+    )
+    .await;
     if opts.json_output {
         print_json(&resp)?;
     } else {

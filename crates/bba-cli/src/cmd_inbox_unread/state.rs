@@ -2504,7 +2504,7 @@ pub(crate) struct DmUnreadMarkers {
 }
 
 /// Read the `--unread` markers of one DM (`hgy dm read --unread`). Local, and changes nothing.
-pub(crate) fn read_dm_unread_markers(
+pub(crate) async fn read_dm_unread_markers(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     dm_id: &str,
@@ -2512,17 +2512,22 @@ pub(crate) fn read_dm_unread_markers(
     let Some(id) = UnreadStateIdentity::from_opts_and_keystore(opts, ks) else {
         return Ok(DmUnreadMarkers::default());
     };
-    let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let mut loaded = load_unread_state(&path, &id)?;
-    Ok(loaded
-        .state
-        .dms
-        .remove(dm_id)
-        .map(|marker| DmUnreadMarkers {
-            ack_event_id: marker.read_mls_event_id,
-            opening_acked: marker.opening_acked,
-        })
-        .unwrap_or_default())
+    let keystore_path = opts.keystore_path.clone();
+    let dm_id = dm_id.to_string();
+    run_blocking("read dm unread markers", move || {
+        let path = resolve_unread_state_path(&keystore_path)?;
+        let mut loaded = load_unread_state(&path, &id)?;
+        Ok(loaded
+            .state
+            .dms
+            .remove(&dm_id)
+            .map(|marker| DmUnreadMarkers {
+                ack_event_id: marker.read_mls_event_id,
+                opening_acked: marker.opening_acked,
+            })
+            .unwrap_or_default())
+    })
+    .await
 }
 
 /// Read the last message of one group acknowledged without a gap (`read_event_id`, never

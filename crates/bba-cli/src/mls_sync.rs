@@ -998,22 +998,6 @@ impl ReadOnlyMlsSnapshot {
         crate::stream_places::stream_agent_in(&self.stream_agents, channel_id)
     }
 
-    /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`,
-    /// strictly the requested `group_ids`, and the cached decrypted payloads of the messages
-    /// `cached_refs` names (`(channel_id, msg_id)`, read with [`Self::read_back_payload`]), and
-    /// immediately release the lock before returning. Returns `Ok(None)` without initializing a
-    /// new file when `mls-state.enc` does not exist.
-    pub fn open_if_exists_with_cached(
-        opts: &GlobalOpts,
-        ks: &LocalKeystoreState,
-        passphrase: &[u8],
-        group_ids: &std::collections::BTreeSet<String>,
-        cached_refs: &std::collections::BTreeSet<(String, String)>,
-    ) -> Result<Option<Self>, CliError> {
-        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
-        Self::open_if_exists_with_cached_params(&params, group_ids, cached_refs, None)
-    }
-
     /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`
     /// plus strictly the requested `group_ids` off Tokio worker threads (bounded by `max_wait`),
     /// and release `.bba-mls-state.lock` strictly before returning. Returns `Ok(None)` without
@@ -1037,9 +1021,12 @@ impl ReadOnlyMlsSnapshot {
         .await
     }
 
-    /// Async variant of [`Self::open_if_exists_with_cached`] bounded by `max_wait`, opening
-    /// `mls-state.enc`, selected `<grp_id>.enc` files, and requested cached decrypted payloads off
-    /// Tokio worker threads and releasing `.bba-mls-state.lock` strictly before returning.
+    /// Acquire `.bba-mls-state.lock`, load and verify an existing `mls-state.enc` + `index.enc`,
+    /// strictly the requested `group_ids`, and the cached decrypted payloads of the messages
+    /// `cached_refs` names (`(channel_id, msg_id)`, read with [`Self::read_back_payload`]) off
+    /// Tokio worker threads (bounded by `max_wait`), and immediately release the lock before
+    /// returning. Returns `Ok(None)` without initializing a new file when `mls-state.enc` does
+    /// not exist.
     pub(crate) async fn open_if_exists_with_cached_async(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -1162,29 +1149,13 @@ impl ReadOnlyMlsSnapshot {
         }))
     }
 
-    /// Read-only scan of `mls-state.enc`'s `cached_messages` returning the newest non-expired,
-    /// non-placeholder decrypted text message per requested group ID (skipping reactions and
-    /// malformed payloads), selected by numeric event ID (committed group message order) rather
-    /// than clock-skew-sensitive timestamps. Acquires `.bba-mls-state.lock` only long enough to
-    /// read `mls-state.enc`, opens zero `<grp_id>.enc` files, performs zero HTTP calls, and never
-    /// mutates any ratchet.
-    pub(crate) fn latest_cached_messages_for_groups(
-        opts: &GlobalOpts,
-        ks: &LocalKeystoreState,
-        passphrase: &[u8],
-        group_ids: &std::collections::BTreeSet<String>,
-        now_ms: u64,
-    ) -> Result<BTreeMap<String, LatestCachedMlsMessage>, CliError> {
-        if group_ids.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let params = MlsOpenParams::from_opts(opts, ks, passphrase);
-        Self::latest_cached_messages_for_groups_params(&params, group_ids, now_ms)
-    }
-
-    /// [`Self::latest_cached_messages_for_groups`] executed in a `spawn_blocking` leaf worker so
-    /// `mls-state.enc` I/O and cached payload decoding never run on Tokio worker threads.
-    #[allow(dead_code, reason = "used by #161 Landing 2c")]
+    /// Read-only scan of `mls-state.enc`'s `cached_messages` executed in a `spawn_blocking` leaf
+    /// worker so `mls-state.enc` I/O and cached payload decoding never run on Tokio worker
+    /// threads. Returns the newest non-expired, non-placeholder decrypted text message per
+    /// requested group ID (skipping reactions and malformed payloads), selected by numeric event
+    /// ID (committed group message order) rather than clock-skew-sensitive timestamps. Acquires
+    /// `.bba-mls-state.lock` only long enough to read `mls-state.enc`, opens zero `<grp_id>.enc`
+    /// files, performs zero HTTP calls, and never mutates any ratchet.
     pub(crate) async fn latest_cached_messages_for_groups_async(
         opts: &GlobalOpts,
         ks: &LocalKeystoreState,
@@ -3430,37 +3401,9 @@ impl MlsSession {
     /// Inspect whether `channel_id` holds an unsettled staged commit carrying (or potentially
     /// carrying, failing closed) at least one member or device removal — checking BOTH live
     /// OpenMLS staged state + `.pending.enc` and the compact `pending_commits` header so a
-    /// missing or stale header never lets send-class operations encrypt at a pre-removal epoch.
-    fn inspect_unsettled_staged_commit_removal(
-        &self,
-        channel_id: &str,
-    ) -> Option<(u64, u64, Option<PendingCommitReplayPayload>)> {
-        let canon = Self::canonical_channel_key(channel_id);
-        let disk_read = self
-            .group_store
-            .read_pending_commit(&canon)
-            .map_err(CliError::from);
-        let header = self.pending_commit_header(&canon);
-        let loaded_group = self
-            .channel_group_ids
-            .get(&canon)
-            .or_else(|| self.channel_group_ids.get(channel_id))
-            .filter(|gid| self.mls.has_loaded_group(gid))
-            .and_then(|gid| self.mls.load_group(gid).ok().flatten());
-        evaluate_unsettled_staged_commit_removal(
-            header,
-            loaded_group.as_ref(),
-            disk_read,
-            |group, commit_bytes| {
-                self.mls
-                    .commit_matches_pending_commit(group, commit_bytes)
-                    .unwrap_or(false)
-            },
-        )
-    }
-
-    /// [`Self::inspect_unsettled_staged_commit_removal`] with `.pending.enc` read, ratchet-tree
-    /// decode, and staged-commit verification all run inside a blocking worker.
+    /// missing or stale header never lets send-class operations encrypt at a pre-removal epoch —
+    /// with `.pending.enc` read, ratchet-tree decode, and staged-commit verification all run
+    /// inside a blocking worker.
     async fn inspect_unsettled_staged_commit_removal_async_checked(
         &self,
         channel_id: &str,
@@ -3497,9 +3440,8 @@ impl MlsSession {
         .await
     }
 
-    /// [`Self::inspect_unsettled_staged_commit_removal`] with `.pending.enc` read, ratchet-tree
-    /// decode, and staged-commit verification run inside a blocking worker, failing closed if the
-    /// lock was lost or the worker failed.
+    /// [`Self::inspect_unsettled_staged_commit_removal_async_checked`] failing closed if the lock
+    /// was lost or the worker failed.
     async fn inspect_unsettled_staged_commit_removal_async(
         &self,
         channel_id: &str,
@@ -3518,33 +3460,14 @@ impl MlsSession {
 
     /// Refuse send-class operations (`channel send`, `channel react`, `dm send`, `dm react`,
     /// `dm schedule`, `doc put`, `doc policy-put`, `doc rollback`, `social stream post`) while a
-    /// staged commit carrying member or device removals remains unsettled on `channel_id`.
+    /// staged commit carrying member or device removals remains unsettled on `channel_id`, with
+    /// `.pending.enc` read, ratchet-tree decode, and staged-commit verification executed inside a
+    /// blocking worker.
     ///
     /// OpenMLS permits encrypting application payloads and exporting doc keys at the pre-removal
     /// epoch while a pending commit is staged; blocking send-class commands until the removal is
     /// settled prevents newly written messages or docs from remaining readable by the departing
     /// member. Read commands and pure-Add staged commits remain observe-only.
-    pub(crate) fn refuse_if_unsettled_removal_commit(
-        &self,
-        channel_id: &str,
-        operation: &str,
-    ) -> Result<(), CliError> {
-        let Some((cur_ep, target_ep, staged_payload)) =
-            self.inspect_unsettled_staged_commit_removal(channel_id)
-        else {
-            return Ok(());
-        };
-        Err(build_unsettled_removal_refusal_error(
-            channel_id,
-            operation,
-            cur_ep,
-            target_ep,
-            staged_payload.as_ref(),
-        ))
-    }
-
-    /// [`Self::refuse_if_unsettled_removal_commit`] with `.pending.enc` read, ratchet-tree decode,
-    /// and staged-commit verification executed inside a blocking worker.
     pub(crate) async fn refuse_if_unsettled_removal_commit_async(
         &self,
         channel_id: &str,

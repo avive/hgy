@@ -534,7 +534,7 @@ pub(crate) async fn resolve_dm_for_read(
     raw_id: &str,
 ) -> Result<(ResolvedDmForRead, LocalKeystoreState), CliError> {
     let lookup = parse_dm_or_channel_lookup(raw_id)?;
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent = ctx
         .ks
         .agent_id
@@ -628,13 +628,16 @@ pub(crate) async fn render_pending_dm_read(
         err.body = err.body.with_hint(hint);
         return Err(err);
     }
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent = ctx
         .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+    let post_decrypt_cfg =
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false)
+            .await?
+            .and_then(|c| c.post_decrypt);
     let filter_engine = if no_filter {
         None
     } else {
@@ -728,35 +731,36 @@ pub(crate) async fn render_pending_dm_read(
         return Err(err);
     }
     if clean_opening_rendered {
-        match crate::mls_sync::MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase) {
-            Ok(mut session) => {
-                let ensure_core = if !session.state_path().exists() {
-                    session.save_core_only(ctx.passphrase)
-                } else {
-                    Ok(())
-                };
-                match ensure_core {
-                    Ok(()) => {
-                        if let Err(err) = session.group_store.record_dm_opening_read(
-                            &dm.dm_id,
-                            now_ms.max(crate::mls_sync::now_unix_ms()),
-                        ) {
-                            crate::cli_eprintln!(
-                                "warning: failed to record locally read DM opening for {}: {}",
-                                dm.dm_id,
-                                err.message
-                            );
-                        }
-                    }
-                    Err(err) => {
+        match crate::mls_sync::MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await {
+            Ok(mut session) => match session.ensure_store_key_on_disk(ctx.passphrase).await {
+                Ok(()) => {
+                    let dm_id = dm.dm_id.clone();
+                    let read_at = now_ms.max(crate::mls_sync::now_unix_ms());
+                    let store = session.group_store.for_worker();
+                    let record_res = session
+                        .run_locked_disk_op((), "record dm opening read", move |(), _lock| {
+                            store
+                                .record_dm_opening_read(&dm_id, read_at)
+                                .map_err(|e| CliError::local(e.code, e.message))
+                        })
+                        .await
+                        .and_then(|(inner, ())| inner);
+                    if let Err(err) = record_res {
                         crate::cli_eprintln!(
-                            "warning: failed to persist local MLS state before recording rendered DM opening for {}: {}",
+                            "warning: failed to record locally read DM opening for {}: {}",
                             dm.dm_id,
                             err.body.message
                         );
                     }
                 }
-            }
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "warning: failed to persist local MLS state before recording rendered DM opening for {}: {}",
+                        dm.dm_id,
+                        err.body.message
+                    );
+                }
+            },
             Err(err) => {
                 crate::cli_eprintln!(
                     "warning: could not open local MLS state to record rendered DM opening for {}: {}",

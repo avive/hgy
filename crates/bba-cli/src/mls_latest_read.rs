@@ -1303,7 +1303,7 @@ pub(crate) async fn run_mls_read_latest(
             }
         });
 
-    let mut handle = MlsReadCommitHandle::open_for_latest_finish(
+    let mut handle = MlsReadCommitHandle::open_for_latest_finish_async(
         ctx,
         target,
         drop_kept_ids,
@@ -1311,7 +1311,8 @@ pub(crate) async fn run_mls_read_latest(
         dm_opening_rendered_dm_id,
         now_unix_ms(),
         step1_failed_write_err.is_some(),
-    )?;
+    )
+    .await?;
 
     // What `--unread` hides was acknowledged, so it needs no pin.
     handle.release_latest_pins(|id| is_acked(id, unread_raw_bound));

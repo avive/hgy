@@ -919,21 +919,32 @@ impl InboxDecryptContext {
                                 {
                                     let promote_id = rfq_id.to_string();
                                     let promote_exp = rfq_view.expires_at_ms;
-                                    if let Ok((updated, ())) = update_keystore_if_changed(
-                                        &ctx.opts.keystore_path,
-                                        ctx.passphrase,
-                                        |latest| {
-                                            let changed = latest.promote_pending_rfq_key(
-                                                &fp_hex,
-                                                promote_id,
-                                                p_suite,
-                                                Vec::new(),
-                                                promote_exp,
-                                                now_ms,
-                                            );
-                                            Ok((changed, ()))
+                                    let keystore_path = ctx.opts.keystore_path.clone();
+                                    let passphrase = Zeroizing::new(ctx.passphrase.to_vec());
+                                    let fp_for_promote = fp_hex.clone();
+                                    if let Ok((updated, ())) = crate::blocking_io::run_blocking(
+                                        "promote pending rfq key",
+                                        move || {
+                                            update_keystore_if_changed(
+                                                &keystore_path,
+                                                &passphrase,
+                                                |latest| {
+                                                    let changed = latest.promote_pending_rfq_key(
+                                                        &fp_for_promote,
+                                                        promote_id,
+                                                        p_suite,
+                                                        Vec::new(),
+                                                        promote_exp,
+                                                        now_ms,
+                                                    );
+                                                    Ok((changed, ()))
+                                                },
+                                            )
+                                            .map_err(crate::keystore_err)
                                         },
-                                    ) {
+                                    )
+                                    .await
+                                    {
                                         ctx.ks = updated;
                                     }
                                     let verify_pk = if p_pk.is_empty() { rfq_pk } else { p_pk };
@@ -1797,12 +1808,21 @@ impl InboxDecryptContext {
                     Some(snap) => snap.group_name(ctx_id),
                     // No MLS item shared this inbox read, so no snapshot was opened: the record
                     // alone, as an announcement alert reads it.
-                    None => crate::group_name::cached_status_offline(
-                        ctx.opts,
-                        &ctx.ks,
-                        ctx.passphrase,
-                        ctx_id,
-                    ),
+                    None => {
+                        let gid = ctx_id.to_string();
+                        crate::mls_sync::MlsSession::with_existing_async(
+                            ctx.opts,
+                            &ctx.ks,
+                            ctx.passphrase,
+                            None,
+                            "read cached group name",
+                            move |session, _| Ok(crate::group_name::cached_status(session, &gid)),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(crate::group_name::GroupNameStatus::Unknown)
+                    }
                 };
                 let name_nl = name
                     .inline_line(ctx_id, ctx.opts.unsafe_raw)
@@ -3924,64 +3944,14 @@ impl MlsReadOnlyBatch {
         self
     }
 
-    /// Make sure a snapshot holding `group_id` is open. `Ok(false)` when the batch never waits
-    /// and another step holds the lock.
-    fn prepare(
-        &mut self,
-        opts: &GlobalOpts,
-        ks: &LocalKeystoreState,
-        pass: &[u8],
-        group_id: &str,
-    ) -> Result<bool, CliError> {
-        if self.attempted >= mls_in_memory_decrypts_per_batch() {
-            // Bound the clones' lifetime: start over, so later items are still decrypted.
-            self.snapshot = None;
-            self.groups.clear();
-            self.attempted = 0;
-        }
-        self.attempted += 1;
-        // A group the batch didn't expect: reopen the snapshot with it (the clones go with the
-        // snapshot they came from).
-        if !self.wanted_groups.contains(group_id) {
-            self.wanted_groups.insert(group_id.to_string());
-            if matches!(self.snapshot, Some(Some(_))) {
-                self.snapshot = None;
-                self.groups.clear();
-            }
-        }
-        self.lock_blocked = false;
-        if self.snapshot.is_none()
-            && self.never_wait
-            && (mls_state_lock_is_held(opts) || mls_state_lock_held_for_tests())
-        {
-            self.lock_blocked = true;
-            return Ok(false);
-        }
-        if self.snapshot.is_none() {
-            match ReadOnlyMlsSnapshot::open_if_exists_with_cached(
-                opts,
-                ks,
-                pass,
-                &self.wanted_groups,
-                &self.cached_refs,
-            ) {
-                Ok(snapshot) => self.snapshot = Some(snapshot),
-                Err(err) => {
-                    self.snapshot = Some(None);
-                    return Err(err);
-                }
-            }
-        }
-        Ok(true)
-    }
-
     /// The last item could not be read because another `hgy` step holds the MLS state lock.
     pub(crate) fn is_lock_blocked(&self) -> bool {
         self.lock_blocked
     }
 
-    /// Async variant of [`Self::prepare`] running lock probing and `ReadOnlyMlsSnapshot` loading
-    /// off Tokio worker threads.
+    /// Make sure a snapshot holding `group_id` is open, running lock probing and
+    /// `ReadOnlyMlsSnapshot` loading off Tokio worker threads. `Ok(false)` when the batch never
+    /// waits and another step holds the lock.
     async fn prepare_async(
         &mut self,
         opts: &GlobalOpts,
@@ -4112,25 +4082,7 @@ impl MlsReadOnlyBatch {
         pass: &[u8],
         item: &SealedInboxItemDto,
     ) -> Result<MlsReplayRawRead, CliError> {
-        if !is_mls_inbox_item(item) {
-            return Ok(MlsReplayRawRead::Passed);
-        }
-        let Some(group_id) = item
-            .context_id
-            .as_deref()
-            .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-        else {
-            return Ok(MlsReplayRawRead::Passed);
-        };
-        if !self.prepare(opts, ks, pass, group_id)? {
-            return Ok(MlsReplayRawRead::Unavailable);
-        }
-        let snapshot = self.snapshot.as_ref().and_then(Option::as_ref);
-        Ok(raw_outcome_to_replay_read(
-            &item.event_id,
-            snapshot.and_then(|snapshot| snapshot.stream_agent_of(group_id)),
-            try_decrypt_mls_channel_raw_read_only(item, snapshot, &mut self.groups).await,
-        ))
+        self.replay_sealed_raw_async(opts, ks, pass, item).await
     }
 
     /// Variant of [`Self::replay_sealed_raw_async`] for a targeted group copy `hgy watch` claimed
@@ -4279,8 +4231,6 @@ impl MlsReadOnlyBatch {
     }
 }
 
-/// `true` when another step holds this device's MLS state lock right now (checked without
-/// waiting; a missing lock file is free).
 /// Tests make `hgy watch` find the MLS state lock held (`HGY_TEST_WATCH_MLS_LOCK_HELD=1`), as when
 /// the groups worker is reading the same group.
 #[cfg(feature = "test-doubles")]
@@ -4294,14 +4244,8 @@ const fn mls_state_lock_held_for_tests() -> bool {
     false
 }
 
-fn mls_state_lock_is_held(opts: &GlobalOpts) -> bool {
-    let state_path = crate::mls_state::resolve_mls_state_path(
-        opts.mls_state_path.as_deref(),
-        &opts.keystore_path,
-    );
-    mls_state_lock_is_held_at(&state_path)
-}
-
+/// `true` when another step holds this device's MLS state lock right now (checked without
+/// waiting; a missing lock file is free).
 fn mls_state_lock_is_held_at(state_path: &std::path::Path) -> bool {
     let Some(lock_path) = state_path.parent().map(|p| p.join(".bba-mls-state.lock")) else {
         return false;

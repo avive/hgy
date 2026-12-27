@@ -241,15 +241,8 @@ async fn cmd_dm_request(
         None => None,
     };
 
-    let mut stdin_tracker = StdinSourceTracker::default();
-    let extra_fields = fields_arg
-        .as_deref()
-        .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
-        .transpose()?;
-    let payment_commitment = payment_commitment_arg
-        .as_deref()
-        .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
-        .transpose()?;
+    let (extra_fields, payment_commitment) =
+        load_dm_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
 
     open_dm_with_opening_message(
         opts,
@@ -268,6 +261,76 @@ async fn cmd_dm_request(
         false,
     )
     .await
+}
+
+async fn load_dm_fields_and_commitment_async(
+    fields_arg: Option<String>,
+    payment_commitment_arg: Option<String>,
+) -> Result<(Option<OutboundMetadataFields>, Option<PaymentCommitment>), CliError> {
+    if fields_arg.is_none() && payment_commitment_arg.is_none() {
+        return Ok((None, None));
+    }
+    crate::blocking_io::run_blocking("read dm fields and payment commitment", move || {
+        let mut stdin_tracker = StdinSourceTracker::default();
+        let extra_fields = fields_arg
+            .as_deref()
+            .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
+            .transpose()?;
+        let payment_commitment = payment_commitment_arg
+            .as_deref()
+            .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
+            .transpose()?;
+        Ok((extra_fields, payment_commitment))
+    })
+    .await
+}
+
+async fn open_ctx_with_client_async(
+    opts: &GlobalOpts,
+    client: BbaHttpClient,
+) -> Result<Ctx<'_>, CliError> {
+    let pass = crate::require_passphrase_async(opts).await?;
+    let ks = crate::blocking_io::load_keystore_async(&opts.keystore_path, pass).await?;
+    Ok(Ctx::from_parts(opts, pass, client, ks))
+}
+
+async fn release_commitment_reservation_not_dispatched_async(
+    resv: &mut Option<CommitmentPrePayReservation>,
+) {
+    if let Some(mut resv) = resv.take() {
+        let _ = crate::blocking_io::run_blocking("release pre-pay reservation", move || {
+            resv.release_not_dispatched();
+            Ok(())
+        })
+        .await;
+    }
+}
+
+async fn finish_commitment_reservation_failed_async(
+    resv: &mut Option<CommitmentPrePayReservation>,
+    err: &CliError,
+) {
+    if let Some(mut resv) = resv.take() {
+        let err = err.clone();
+        let _ =
+            crate::blocking_io::run_blocking("finalize failed pre-pay reservation", move || {
+                resv.finish_failed(&err);
+                Ok(())
+            })
+            .await;
+    }
+}
+
+async fn confirm_commitment_reservation_accepted_async(
+    resv: &mut Option<CommitmentPrePayReservation>,
+) -> Result<(), CliError> {
+    if let Some(mut resv) = resv.take() {
+        crate::blocking_io::run_blocking("confirm accepted pre-pay reservation", move || {
+            resv.confirm_accepted()
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 fn build_dm_opening_pre_send_fields(
@@ -381,11 +444,11 @@ async fn open_dm_with_opening_message(
             ),
         )
         .await?;
-        let ctx = Ctx::open_with_client(opts, client)?;
+        let ctx = open_ctx_with_client_async(opts, client).await?;
         (NamedAgent::by_id(raw_id), ctx)
     } else {
         let client = BbaHttpClient::from_opts(opts);
-        let mut ctx = Ctx::open_with_client(opts, client)?;
+        let mut ctx = open_ctx_with_client_async(opts, client).await?;
         let named = NamedAgent::resolve(&mut ctx, raw_target).await?;
         if let Some(ref pc) = terms.payment_commitment {
             let payee_addr =
@@ -430,9 +493,7 @@ async fn open_dm_with_opening_message(
         Some(id) => id,
         None => {
             let err = keystore_err("missing agent_id in keystore");
-            if let Some(ref mut resv) = pre_pay_resv {
-                resv.release_not_dispatched();
-            }
+            release_commitment_reservation_not_dispatched_async(&mut pre_pay_resv).await;
             return Err(err);
         }
     };
@@ -440,9 +501,7 @@ async fn open_dm_with_opening_message(
         Ok(raw) => raw,
         Err(e) => {
             let err = CliError::local(ErrorCode::InvalidIdPrefix, e.to_string());
-            if let Some(ref mut resv) = pre_pay_resv {
-                resv.release_not_dispatched();
-            }
+            release_commitment_reservation_not_dispatched_async(&mut pre_pay_resv).await;
             return Err(err);
         }
     };
@@ -516,9 +575,7 @@ async fn open_dm_with_opening_message(
     let (req, recipient, own) = match prep_result {
         Ok(r) => r,
         Err(err) => {
-            if let Some(ref mut resv) = pre_pay_resv {
-                resv.release_not_dispatched();
-            }
+            release_commitment_reservation_not_dispatched_async(&mut pre_pay_resv).await;
             return Err(err);
         }
     };
@@ -528,9 +585,7 @@ async fn open_dm_with_opening_message(
     let resp: DmViewDto = match ctx.post_json("/v1/dms/requests", &req).await {
         Ok(resp) => resp,
         Err(err) => {
-            if let Some(ref mut resv) = pre_pay_resv {
-                resv.finish_failed(&err);
-            }
+            finish_commitment_reservation_failed_async(&mut pre_pay_resv, &err).await;
             if err.body.code == ErrorCode::AlreadyExists {
                 return Err(enrich_dm_already_exists_error_with_commitment(
                     &mut ctx,
@@ -572,9 +627,7 @@ async fn open_dm_with_opening_message(
             return Err(err);
         }
     };
-    if let Some(ref mut resv) = pre_pay_resv {
-        resv.confirm_accepted()?;
-    }
+    confirm_commitment_reservation_accepted_async(&mut pre_pay_resv).await?;
     let asked = [sender_raw, recipient_raw];
     let sent = format!("The request was sent, sealed to the devices of `{recipient_id}`.");
     named.remember(&mut ctx).await;
@@ -823,7 +876,7 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     }
     let target_limit = limit.resolve_or(50, LIMIT_1_200_CLAMP)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     const MAX_DM_FOLLOW_PAGES: usize = 8;
 
     let dm_prefs: bba_proto::PersonalDmPrefsStateV1 = if only_archived {
@@ -906,7 +959,10 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     // previews so a slow network call never delays output past a disappearing deadline.
     let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
 
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts)?;
+    let post_decrypt_cfg =
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false)
+            .await?
+            .and_then(|c| c.post_decrypt);
     let self_wallet = if !all_dms.is_empty() {
         let (client, ks, _, _) = ctx.parts();
         fetch_self_payable_x402_address_best_effort(client, ks).await
@@ -918,15 +974,17 @@ async fn cmd_dm_list(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         .iter()
         .filter_map(|(dm, _, _)| dm.group_id.clone())
         .collect();
-    let latest_by_group = crate::mls_sync::ReadOnlyMlsSnapshot::latest_cached_messages_for_groups(
-        ctx.opts,
-        &ctx.ks,
-        ctx.passphrase,
-        &dm_group_ids,
-        now_unix_ms(),
-    )
-    .ok()
-    .unwrap_or_default();
+    let latest_by_group =
+        crate::mls_sync::ReadOnlyMlsSnapshot::latest_cached_messages_for_groups_async(
+            ctx.opts,
+            &ctx.ks,
+            ctx.passphrase,
+            &dm_group_ids,
+            now_unix_ms(),
+        )
+        .await
+        .ok()
+        .unwrap_or_default();
     let own_agent_raw = ctx
         .ks
         .agent_id
@@ -1288,7 +1346,7 @@ async fn cmd_dm_action(
         dm_id_str.ok_or_else(|| bad_input(format!("usage: hgy dm {} <dm_id>", action.as_str())))?;
     let dm_raw = crate::parse_cli_typed_id(IdKind::Dm, &dm_id_str).map_err(crate::cli_id_error)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let names_agent = if action == DmRequestAction::Accept {
         read_request_before_accept(&mut ctx, dm_raw).await?
     } else {
@@ -1440,8 +1498,8 @@ async fn cmd_dm_payment(
         None
     };
 
-    let prep_res: Result<(Ctx<'_>, DmPaymentRequestDto), CliError> = (|| {
-        let ctx = Ctx::open(opts)?;
+    let prep_res: Result<(Ctx<'_>, DmPaymentRequestDto), CliError> = async {
+        let ctx = Ctx::open_async(opts).await?;
         let signed = DmPaymentContext {
             dm_id: dm_raw,
             payment: if is_refund {
@@ -1457,12 +1515,18 @@ async fn cmd_dm_payment(
         };
         sign_request_with_device(&ctx.ks, &mut req, &signed)?;
         Ok((ctx, req))
-    })();
+    }
+    .await;
     let (mut ctx, req) = match prep_res {
         Ok(v) => v,
         Err(e) => {
-            if let Some(ref receipt) = pre_pay_receipt {
-                receipt.release_pre_dispatch();
+            if let Some(receipt) = pre_pay_receipt {
+                let _ =
+                    crate::blocking_io::run_blocking("release pre-pay ledger receipt", move || {
+                        receipt.release_pre_dispatch();
+                        Ok(())
+                    })
+                    .await;
             }
             return Err(e);
         }
@@ -1476,8 +1540,16 @@ async fn cmd_dm_payment(
     {
         Ok(v) => v,
         Err(e) => {
-            if let Some(ref receipt) = pre_pay_receipt {
-                receipt.release_if_definite_rejection(&e);
+            if let Some(receipt) = pre_pay_receipt {
+                let err = e.clone();
+                let _ = crate::blocking_io::run_blocking(
+                    "finalize failed pre-pay ledger receipt",
+                    move || {
+                        receipt.release_if_definite_rejection(&err);
+                        Ok(())
+                    },
+                )
+                .await;
             }
             return Err(e);
         }
@@ -1523,37 +1595,43 @@ async fn cmd_dm_payment(
         effective_proof,
         body_tx_pointers,
     );
-    if let Some(ref receipt) = pre_pay_receipt
-        && let Err(mut ledger_err) = receipt.record_confirmed_tx(&confirmed_tx_hash)
-    {
-        let cause = ledger_err.body.message.clone();
-        ledger_err.body.retryable = false;
-        ledger_err.delivery_uncertain = false;
-        ledger_err.body.message = if resp.receipt_only {
-            format!(
-                "DM {label} payment settled on-chain into a terminal receipt_only response (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
-                resp.dm_id
-            )
-        } else {
-            format!(
-                "DM {label} payment settled on-chain (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
-                resp.dm_id
-            )
-        };
-        ledger_err.body.hint = Some(
-            "local_spend_ledger_write_failed; payment already settled on-chain — do not send a fresh payment proof; reconcile local spend-ledger.json"
-                .to_string(),
-        );
-        return Err(ledger_err.with_confirmed_payment_ledger_error(
-            ConfirmedPaymentLedgerErrorContext {
-                settled: true,
-                receipt_only: resp.receipt_only,
-                terminal_receipt_reason: resp.terminal_receipt_reason,
-                tx_hash: confirmed_tx_hash,
-                payment_response: pr_hdr.map(str::to_string),
-                receipt: out,
-            },
-        ));
+    if let Some(receipt) = pre_pay_receipt {
+        let tx_hash = confirmed_tx_hash.clone();
+        if let Err(mut ledger_err) =
+            crate::blocking_io::run_blocking("record confirmed payment tx", move || {
+                receipt.record_confirmed_tx(&tx_hash)
+            })
+            .await
+        {
+            let cause = ledger_err.body.message.clone();
+            ledger_err.body.retryable = false;
+            ledger_err.delivery_uncertain = false;
+            ledger_err.body.message = if resp.receipt_only {
+                format!(
+                    "DM {label} payment settled on-chain into a terminal receipt_only response (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
+                    resp.dm_id
+                )
+            } else {
+                format!(
+                    "DM {label} payment settled on-chain (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
+                    resp.dm_id
+                )
+            };
+            ledger_err.body.hint = Some(
+                "local_spend_ledger_write_failed; payment already settled on-chain — do not send a fresh payment proof; reconcile local spend-ledger.json"
+                    .to_string(),
+            );
+            return Err(ledger_err.with_confirmed_payment_ledger_error(
+                ConfirmedPaymentLedgerErrorContext {
+                    settled: true,
+                    receipt_only: resp.receipt_only,
+                    terminal_receipt_reason: resp.terminal_receipt_reason,
+                    tx_hash: confirmed_tx_hash,
+                    payment_response: pr_hdr.map(str::to_string),
+                    receipt: out,
+                },
+            ));
+        }
     }
     if opts.json_output {
         print_json(&out)?;
@@ -1599,7 +1677,7 @@ pub(crate) async fn resolve_active_dm_target(
     raw_id: &str,
 ) -> Result<MlsChatTarget, CliError> {
     let lookup = parse_dm_or_channel_lookup(raw_id)?;
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent = ctx
         .ks
         .agent_id
@@ -1820,15 +1898,8 @@ async fn cmd_dm_send(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
         }
     }
 
-    let mut stdin_tracker = StdinSourceTracker::default();
-    let extra_fields = fields_arg
-        .as_deref()
-        .map(|arg| parse_and_screen_fields_arg(arg, &mut stdin_tracker))
-        .transpose()?;
-    let payment_commitment = payment_commitment_arg
-        .as_deref()
-        .map(|arg| load_payment_commitment_arg(arg, &mut stdin_tracker))
-        .transpose()?;
+    let (extra_fields, payment_commitment) =
+        load_dm_fields_and_commitment_async(fields_arg, payment_commitment_arg).await?;
 
     let Some(body) = body else {
         return Err(bad_input("--body <text> required"));
@@ -1957,7 +2028,7 @@ async fn cmd_dm_send_to_agent_target(
 
     // 3. Load keystore, check trusted origin, refuse self-DM locally when identifiable, and
     //    resolve `@username` to its immutable `agt_...` ID.
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     ctx.ks
         .ensure_trusted_origin(&ctx.opts.server_url)
         .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
@@ -2139,7 +2210,7 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
     match resolved {
         ResolvedDmForRead::Active { target, dm } => {
             let markers = if unread {
-                read_dm_unread_markers(opts, &ks, &dm.dm_id)?
+                read_dm_unread_markers(opts, &ks, &dm.dm_id).await?
             } else {
                 DmUnreadMarkers::default()
             };
@@ -2187,7 +2258,8 @@ async fn cmd_dm_read(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resu
             .await
         }
         ResolvedDmForRead::Pending { dm } => {
-            let mut ctx = Ctx::from_keystore(opts, crate::require_passphrase(opts)?, ks);
+            let mut ctx =
+                Ctx::from_keystore(opts, crate::require_passphrase_async(opts).await?, ks);
             refuse_changed_dm(&mut ctx, &dm, None, NOTHING_SENT).await?;
             render_pending_dm_read(opts, &dm, since.as_deref(), include_filtered, no_filter).await
         }

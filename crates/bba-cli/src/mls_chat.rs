@@ -1627,37 +1627,13 @@ impl MlsReadCommitHandle {
         &self.printed_timer_msg_ids
     }
 
-    /// Construct a commit handle holding `.bba-mls-state.lock` to complete post-ingest output,
-    /// Step 4 timer/recovery cleanup, foreground proof recording, and Living Doc re-sealing at
-    /// the end of a multi-page `hgy group/dm read --latest` run.
-    pub(crate) fn open_for_latest_finish(
-        ctx: Ctx<'_>,
-        target: &MlsChatTarget,
-        printed_timer_msg_ids: Vec<String>,
-        mls_server_clock: Option<crate::client::ServerClockAnchor>,
-        dm_opening_rendered_dm_id: Option<String>,
-        now_ms: u64,
-        step1_failed: bool,
-    ) -> Result<Self, CliError> {
-        let session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
-        Self::open_for_latest_finish_with_session(
-            ctx,
-            session,
-            target,
-            printed_timer_msg_ids,
-            mls_server_clock,
-            dm_opening_rendered_dm_id,
-            now_ms,
-            step1_failed,
-        )
-    }
-
-    /// [`Self::open_for_latest_finish`] with `MlsSession::open_async` executed in a
-    /// `spawn_blocking` leaf worker.
-    #[allow(dead_code, reason = "used by #161 mls_latest_read")]
+    /// Construct a commit handle holding `.bba-mls-state.lock` (opened via `MlsSession::open_async`
+    /// in a `spawn_blocking` leaf worker) to complete post-ingest output, Step 4 timer/recovery
+    /// cleanup, foreground proof recording, and Living Doc re-sealing at the end of a multi-page
+    /// `hgy group/dm read --latest` run.
     #[allow(
         clippy::too_many_arguments,
-        reason = "mirrors open_for_latest_finish parameters"
+        reason = "collects full post-ingest state needed to finalize a multi-page --latest read"
     )]
     pub(crate) async fn open_for_latest_finish_async(
         ctx: Ctx<'_>,
@@ -1683,7 +1659,7 @@ impl MlsReadCommitHandle {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "shared constructor for open_for_latest_finish and open_for_latest_finish_async"
+        reason = "helper for open_for_latest_finish_async"
     )]
     fn open_for_latest_finish_with_session(
         ctx: Ctx<'_>,

@@ -280,7 +280,7 @@ impl MlsSession {
         };
         // The comparison holds only at the newest epoch: before that, the statements in force here
         // can be older than the server's settings.
-        if Some(group.shown.mls_epoch) != self.local_group_epoch(channel_id) {
+        if Some(group.shown.mls_epoch) != self.local_group_epoch_async(channel_id).await {
             return Ok(RunEnd::LeftForNextCommand);
         }
         let catch_up = upkeep != Upkeep::WhenDue;
