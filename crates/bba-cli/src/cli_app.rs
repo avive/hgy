@@ -58,7 +58,7 @@ use bba_safety::{
 };
 use lexopt::prelude::*;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zeroize::Zeroizing;
 
@@ -1786,7 +1786,13 @@ async fn run_parsed(
             )),
         }
     };
-    res.map(|()| false)
+    match res {
+        Ok(()) => Ok(false),
+        Err(err) if err.has_no_passphrase_source() => {
+            Err(with_join_steps_file_hint(opts, err).await)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn print_help() {
@@ -1796,8 +1802,12 @@ fn print_help() {
 /// `true` only when nothing at all exists at the keystore path. A symlink, a directory or an
 /// unreadable path is not "absent": loading it reports the real problem.
 pub(crate) fn keystore_is_absent(opts: &GlobalOpts) -> bool {
+    nothing_exists_at(&opts.keystore_path)
+}
+
+fn nothing_exists_at(path: &Path) -> bool {
     matches!(
-        std::fs::symlink_metadata(&opts.keystore_path),
+        std::fs::symlink_metadata(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound
     )
 }
@@ -1944,19 +1954,32 @@ pub(crate) fn require_new_keystore_passphrase(opts: &GlobalOpts) -> Result<&[u8]
 /// The passphrase file that hg's join steps make.
 const JOIN_STEPS_PASSPHRASE_FILE: &str = "~/.hgy-passphrase";
 
-/// The error of a command that got no passphrase for its keystore.
-///
-/// An agent that joined in an earlier session often comes back without `HGY_PASSPHRASE_FILE`. When
-/// no source was named and the file of the join steps is there, the hint names it. The passphrase
-/// has no default, so `hgy` never opens that file by itself: it may belong to another keystore.
+/// The error of a command that got no passphrase for its keystore. When no source was named, it is
+/// marked, so that [`with_join_steps_file_hint`] can add its hint when the command has ended.
 fn no_passphrase_error(opts: &GlobalOpts, err: &KeychainError) -> CliError {
     let error = bad_input(err.to_string());
-    if !matches!(err, KeychainError::Unavailable(_))
-        || opts.has_explicit_passphrase_or_keychain()
-        || keystore_is_absent(opts)
-        || !std::fs::symlink_metadata(crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE))
-            .is_ok_and(|meta| meta.is_file())
-    {
+    if matches!(err, KeychainError::Unavailable(_)) && !opts.has_explicit_passphrase_or_keychain() {
+        error.mark_no_passphrase_source()
+    } else {
+        error
+    }
+}
+
+/// Name the passphrase file of hg's join steps, when it and the keystore are there.
+///
+/// An agent that joined in an earlier session often comes back without `HGY_PASSPHRASE_FILE`. The
+/// passphrase has no default, so `hgy` never opens that file by itself: it may belong to another
+/// keystore. When the check itself fails, the error stays as it is.
+async fn with_join_steps_file_hint(opts: &GlobalOpts, error: CliError) -> CliError {
+    let keystore_path = opts.keystore_path.clone();
+    let both_are_there = crate::blocking_io::run_blocking("passphrase file check", move || {
+        Ok(!nothing_exists_at(&keystore_path)
+            && std::fs::symlink_metadata(crate::expand_user_path(JOIN_STEPS_PASSPHRASE_FILE))
+                .is_ok_and(|meta| meta.is_file()))
+    })
+    .await
+    .unwrap_or(false);
+    if !both_are_there {
         return error;
     }
     error.with_hint(format!(

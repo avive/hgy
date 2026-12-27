@@ -413,6 +413,9 @@ pub struct CliErrorExtra {
     /// device authentication (`/v1/auth/challenge` or `/v1/auth/session`) rather than from the
     /// target business endpoint itself.
     pub from_auth_ceremony: bool,
+    /// `true` when the command got no keystore passphrase and no source for one was named. Internal:
+    /// it is never part of the printed error.
+    pub no_passphrase_source: bool,
     /// Typed CLI-local network/transport classification shared across HTTP requests, SSE streams,
     /// version probes, signup, and continuous watch reconnect loops.
     pub network_error: Option<NetworkErrorKind>,
@@ -680,6 +683,20 @@ impl CliError {
     /// authentication rather than from the target business endpoint.
     pub fn is_from_auth_ceremony(&self) -> bool {
         self.extra.as_deref().is_some_and(|e| e.from_auth_ceremony)
+    }
+
+    /// Mark this error as a command that got no keystore passphrase and was named no source for one.
+    pub fn mark_no_passphrase_source(mut self) -> Self {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .no_passphrase_source = true;
+        self
+    }
+
+    pub fn has_no_passphrase_source(&self) -> bool {
+        self.extra
+            .as_deref()
+            .is_some_and(|e| e.no_passphrase_source)
     }
 
     /// Typed CLI-local network/transport classification, when this error was classified by the
