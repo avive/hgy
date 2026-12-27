@@ -222,7 +222,7 @@ pub(crate) async fn run_mls_read_latest(
     ks: LocalKeystoreState,
 ) -> Result<(), CliError> {
     let pass = require_passphrase_async(opts).await?;
-    let _post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let _post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config_async(opts).await?;
     let mut ctx = Ctx::from_keystore(opts, pass, ks);
     let channel_id = target_channel_id(target).to_string();
     let unread_cursor = match args.unread_ack.as_deref() {
@@ -686,7 +686,9 @@ pub(crate) async fn run_mls_read_latest(
         let page_empty = page.server_page_empty;
         let page_drain_only = page.drain_local_pending_only;
 
-        page.commit_handle.settle_budget_reservation_only(pass);
+        page.commit_handle
+            .settle_budget_reservation_only(pass)
+            .await;
 
         if reads_new_rows
             && !page_step1_failed
@@ -1034,7 +1036,8 @@ pub(crate) async fn run_mls_read_latest(
                 opening_item = Some(json_open);
             }
         } else if let Some(ref dm_view) = args.opening_dm {
-            let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+            let post_decrypt_cfg =
+                crate::hooks_runtime::load_post_decrypt_config_async(opts).await?;
             let self_wallet = {
                 let (client, ks, _, _) = ctx.parts();
                 fetch_self_payable_x402_address_best_effort(client, ks).await

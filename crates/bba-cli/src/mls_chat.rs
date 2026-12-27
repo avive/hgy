@@ -1741,38 +1741,11 @@ impl MlsReadCommitHandle {
     }
 
     /// Release the exclusive local MLS state lock after settling only the device-wide `.budget`
-    /// reservation (Step 5), without dropping kept timer messages, draining recovered items,
-    /// recording foreground proof, or re-wrapping Living Docs. Used between multi-page `--latest`
-    /// catch-up iterations before final stdout emission.
-    pub(crate) fn settle_budget_reservation_only(mut self, pass: &[u8]) {
-        self.settle_budget_only_inner(pass);
-    }
-
-    fn settle_budget_only_inner(&mut self, pass: &[u8]) {
-        if let Some(ref handle) = self.budget_reservation {
-            let settle_now = now_unix_ms();
-            let kept = recount_kept_usage_from_state(&self.session.state, settle_now);
-            let (muted, other_m_items, other_m_bytes) =
-                if !self.mls_rec_agent_id.is_empty() && !self.mls_rec_device_id.is_empty() {
-                    let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                        keystore_path: &self.keystore_path,
-                        passphrase: pass,
-                        agent_id: &self.mls_rec_agent_id,
-                        device_id: &self.mls_rec_device_id,
-                        trusted_origin: &self.mls_rec_origin,
-                        now_ms: settle_now,
-                    };
-                    crate::inbox_recovery::snapshot_muted_usage_cached(
-                        &rec_ctx,
-                        Some(&mut self.recovery_key_cache),
-                    )
-                    .unwrap_or_default()
-                } else {
-                    Default::default()
-                };
-            let snap = build_device_usage_snapshot(&kept, &muted, other_m_items, other_m_bytes);
-            let _ = settle_group_read_budget(self.session.state_path(), handle, &snap, settle_now);
-        }
+    /// reservation (Step 5) in a blocking worker, without dropping kept timer messages, draining
+    /// recovered items, recording foreground proof, or re-wrapping Living Docs. Used between
+    /// multi-page `--latest` catch-up iterations before final stdout emission.
+    pub(crate) async fn settle_budget_reservation_only(mut self, pass: &[u8]) {
+        self.settle_budget_only_inner_async(pass).await;
     }
 
     async fn settle_budget_only_inner_async(&mut self, pass: &[u8]) {

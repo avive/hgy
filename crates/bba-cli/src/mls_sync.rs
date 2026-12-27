@@ -1295,12 +1295,22 @@ impl ReadOnlyMlsSnapshot {
         )
     }
 
-    /// Load a fresh in-memory [`MlsGroup`] clone for canonical `channel_id` if already loaded.
-    pub fn load_channel_group(&self, channel_id: &str) -> Result<Option<MlsGroup>, CliError> {
+    /// Load a fresh in-memory [`MlsGroup`] clone for canonical `channel_id` if already loaded,
+    /// running OpenMLS ratchet-tree deserialization inside a `spawn_blocking` leaf worker.
+    pub(crate) async fn load_channel_group_async(
+        &self,
+        channel_id: &str,
+    ) -> Result<Option<MlsGroup>, CliError> {
         let Some(gid) = self.channel_group_ids.get(channel_id) else {
             return Ok(None);
         };
-        self.mls.load_group(gid).internal_err()
+        let Some(snap) = self.mls.export_group_snapshot(gid).internal_err()? else {
+            return Ok(None);
+        };
+        run_blocking("load a group", move || {
+            MlsAgentClient::load_group_from_snapshot(&snap).internal_err()
+        })
+        .await
     }
 }
 

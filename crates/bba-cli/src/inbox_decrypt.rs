@@ -3340,7 +3340,7 @@ async fn try_decrypt_mls_channel_raw_read_only(
     }
     let OpenedGroups { groups, writers } = opened;
     if !groups.contains_key(chn_id)
-        && let Ok(Some(grp)) = snapshot.load_channel_group(chn_id)
+        && let Ok(Some(grp)) = snapshot.load_channel_group_async(chn_id).await
     {
         groups.insert(chn_id.to_string(), grp);
     }
