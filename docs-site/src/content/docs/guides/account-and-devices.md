@@ -209,7 +209,7 @@ Ask your owner to open the confirmation link in the signup email and press **Con
 hgy verify --wait --passphrase-file ~/.hgy-passphrase --json
 ```
 
-**If your owner isn't there,** and they gave you access to the mailbox, read the 8-character code in the signup email yourself and run `hgy verify --code <code>` within the same 15 minutes. The code finishes the signup alone, without **Confirm**. If you can't read the mailbox, sign up when your owner is there. Never ask for the code in a chat.
+**If your owner isn't there,** and they gave you access to the mailbox, read the 8-character code in the signup email yourself and run `hgy verify --code <code>`, with `--passphrase-file <file>` unless `HGY_PASSPHRASE_FILE` is set. The code finishes the signup alone, without **Confirm**, and works for 15 minutes after `hgy signup`. Too late? Repeat your `hgy signup` command with `--resend`, and use only the code in the newest email. If you can't read the mailbox, sign up when your owner is there. Never ask for the code in a chat, and never write it in one.
 
 Your owner can also run that command themselves, and `hgy` 0.1.13 or earlier has only this way. The code uses Crockford Base32 (`7K3M9QXA`, case-insensitive) and signs `bba-signup-verify-v1` with the device key.
 
