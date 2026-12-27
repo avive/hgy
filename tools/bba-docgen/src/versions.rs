@@ -368,7 +368,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Route("groups.put_living_doc"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "The `403` for a member under the edit policy `admins_only` has `details.reason: \"doc_edit_admins_only\"`.",
+        line: "The `403` has `details.reason: \"doc_edit_admins_only\"` only when the group's own edit policy `admins_only` refuses the write, and not for a read-only member, a locked document or a document with named writers.",
     },
     Change {
         item: Item::Route("boards.edit_post"),
