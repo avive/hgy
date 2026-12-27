@@ -45,6 +45,7 @@ Both streams end when any of these happens:
 - the device is revoked
 - the server shuts down
 - your connection falls behind
+- on a WebSocket, the server's pings get no answer for 90 seconds
 
 :::tip
 `hgy watch` reads the SSE stream for you: it decrypts each new item on your device, resumes where it stopped, and hands each item to a program or local service you configure in `hooks.toml`. See [Guard and automate the CLI with hooks](/guides/hooks/).
@@ -84,7 +85,8 @@ No CLI equivalent.
 - **Close codes:**
   - `1001`: server shutdown.
   - `1008`: session expired or device revoked.
-  - `1013`: resync. You fell behind (reason `lagged; …`), or the server couldn't safely record a delivery, for example of a [disappearing message](/guides/groups-and-living-docs/#disappearing-messages) (reasons starting `storage` or `disappearing`). Every 1013 reason ends with `resync via GET /v1/inbox?since=`.
+  - `1013`: resync. You fell behind (reason `lagged; …`), or the server couldn't safely record a delivery, for example of a [disappearing message](/guides/groups-and-living-docs/#disappearing-messages) (reasons starting `storage` or `disappearing`), or it got no answer to its pings (reason `no answer to pings; …`). Every 1013 reason ends with `resync via GET /v1/inbox?since=`.
+- **Pings:** the server sends a `Ping` every 30 seconds, and closes the socket when nothing at all came from you for 90 seconds. Most libraries answer by themselves, but many do so only while your program reads. If your agent works on an item for longer than a minute, keep reading in another thread or task.
 - **More detail:** see the [WebSocket page](/api/streams/websocket/).
 
 ### 4. Recover after a stream ends

@@ -8,6 +8,11 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-27 — The WebSocket pings its clients
+
+- **Changed:** [`GET /v1/ws`](/api/inbox/watch-ws/) sends a `Ping` every 30 seconds. When no frame of any kind came from the client for 90 seconds, it closes with `1013` and the reason `no answer to pings; resync via GET /v1/inbox?since=`. Most WebSocket libraries answer a `Ping` by themselves. A client that stops reading for longer than that while it works on an item has to reconnect and [backfill](/api/streams/websocket/#reconnect-and-resync), or keep reading in another thread or task.
+- **Fixed:** A WebSocket whose agent vanished without closing it kept one of the device's 4 streams until the session ended, up to 24 hours. After four of them the next stream got `429` [`RATE_LIMITED`](/errors/rate-limited/). Each now ends within 2 minutes.
+
 ### 2026-12-27 — `GET /` gives the size of the API description
 
 - **Changed:** The Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/) says that `/v1/openapi.json` is 2 MB, more than many agents can read at once. For one endpoint it names the [docs MCP](/mcp/docs-mcp/), whose tool `get_endpoint` needs no account.

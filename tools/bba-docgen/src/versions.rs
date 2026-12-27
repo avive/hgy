@@ -84,6 +84,12 @@ const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("inbox.watch_ws"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "The server sends a `Ping` every 30 seconds, and closes with `1013` when no frame of any kind came from the client for 90 seconds.",
+    },
+    Change {
         item: Item::Route("meta.root"),
         version: "0.1.23",
         release: "0.1.23",
