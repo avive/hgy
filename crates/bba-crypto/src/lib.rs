@@ -1658,6 +1658,42 @@ impl MlsAgentClient {
         Ok(())
     }
 
+    /// Reconstruct a per-group [`BbaMlsProvider`] from a persisted snapshot (+ optional
+    /// `MessageSecrets` overlay) and deserialize its [`MlsGroup`] inside a blocking worker so
+    /// ratchet-tree deserialization stays off the async runtime.
+    pub fn build_group_provider_and_load(
+        snapshot: &PersistedMlsGroupSnapshot,
+        message_secrets_overlay: Option<(&[u8], &[u8])>,
+    ) -> Result<(BbaMlsProvider, Option<MlsGroup>), CryptoError> {
+        let grp_prov = BbaMlsProvider::from_entries(snapshot.entries.clone())?;
+        if let Some((ms_key, ms_val)) = message_secrets_overlay {
+            grp_prov
+                .storage()
+                .overlay_message_secrets_entry(ms_key.to_vec(), ms_val.to_vec())?;
+        }
+        grp_prov.storage().clear_dirty_keys()?;
+        let gid = GroupId::from_slice(&snapshot.group_id);
+        let group = MlsGroup::load(grp_prov.storage(), &gid)
+            .map_err(|e| CryptoError::Mls(format!("load persisted MlsGroup failed: {e:?}")))?;
+        Ok((grp_prov, group))
+    }
+
+    /// Install a per-group [`BbaMlsProvider`] already constructed in a blocking worker (via
+    /// [`Self::build_group_provider_and_load`]), storing this client's MLS signature keys into the
+    /// provider and clearing dirty keys without re-decoding the ratchet tree.
+    pub fn insert_built_group_provider(
+        &mut self,
+        group_id: Vec<u8>,
+        grp_prov: BbaMlsProvider,
+    ) -> Result<(), CryptoError> {
+        self.sig_keys
+            .store(grp_prov.storage())
+            .map_err(|e| CryptoError::Mls(format!("restore group MLS sig_keys failed: {e:?}")))?;
+        grp_prov.storage().clear_dirty_keys()?;
+        self.group_providers.insert(group_id, grp_prov);
+        Ok(())
+    }
+
     /// Export strictly one loaded group's [`PersistedMlsGroupSnapshot`] without cloning unrelated
     /// groups or default KeyPackage storage.
     pub fn export_group_snapshot(
@@ -1908,6 +1944,18 @@ impl MlsAgentClient {
         Ok(Some(group))
     }
 
+    /// Deserialize an [`MlsGroup`] from an exported [`PersistedMlsGroupSnapshot`] inside an
+    /// ephemeral [`BbaMlsStorage`] without initializing a new crypto provider or mutating live
+    /// group storage (for blocking workers so ratchet-tree decoding stays off the async runtime).
+    pub fn load_group_from_snapshot(
+        snapshot: &PersistedMlsGroupSnapshot,
+    ) -> Result<Option<MlsGroup>, CryptoError> {
+        let storage = BbaMlsStorage::from_entries(snapshot.entries.clone());
+        let gid = GroupId::from_slice(&snapshot.group_id);
+        MlsGroup::load(&storage, &gid)
+            .map_err(|e| CryptoError::Mls(format!("load persisted MlsGroup failed: {e:?}")))
+    }
+
     /// Derive `(mls_epoch, is_active)` from an exported [`PersistedMlsGroupSnapshot`] inside an
     /// ephemeral [`BbaMlsStorage`] without initializing a new crypto provider or mutating live
     /// group storage (for blocking save workers so full-group ratchet-tree decoding never runs on
@@ -1915,11 +1963,7 @@ impl MlsAgentClient {
     pub fn inspect_persisted_group_epoch_and_active(
         snapshot: &PersistedMlsGroupSnapshot,
     ) -> Result<Option<(u64, bool)>, CryptoError> {
-        let storage = BbaMlsStorage::from_entries(snapshot.entries.clone());
-        let gid = GroupId::from_slice(&snapshot.group_id);
-        let Some(group) = MlsGroup::load(&storage, &gid)
-            .map_err(|e| CryptoError::Mls(format!("load persisted MlsGroup failed: {e:?}")))?
-        else {
+        let Some(group) = Self::load_group_from_snapshot(snapshot)? else {
             return Ok(None);
         };
         Ok(Some((group.epoch().as_u64(), group.is_active())))

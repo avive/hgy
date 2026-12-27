@@ -48,7 +48,7 @@ use super::types::{
 };
 use crate::private_file::replace;
 use bba_crypto::{
-    EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup,
+    BbaMlsProvider, EXTERNAL_STORE_KEY_FP_LEN, EXTERNAL_STORE_KEY_LEN, MlsAgentClient, MlsGroup,
     MlsStorageDirtyState, PersistedMlsClientSnapshot, PersistedMlsGroupSnapshot, RootIdentity,
     aes256_gcm_open, aes256_gcm_seal, constant_time_eq_bytes,
     derive_external_store_key_fingerprint, derive_external_store_subkey, random_bytes,
@@ -654,6 +654,16 @@ pub struct MlsGroupStore {
 pub(crate) struct GroupFiles {
     group_file: ChannelGroupStateFileV1,
     overlay: ResolvedSecretsOverlay,
+}
+
+/// Decrypted per-group provider and [`MlsGroup`] constructed inside a blocking worker so
+/// `MlsSession::load_channel_group_async` performs neither disk I/O nor ratchet-tree decoding on
+/// an async worker thread.
+pub(crate) struct PreparedGroupLoad {
+    group_id: Vec<u8>,
+    provider: BbaMlsProvider,
+    group: Option<MlsGroup>,
+    reconciled_entry: Option<ChannelGroupIndexEntry>,
 }
 
 /// One planned per-group file update collected from in-memory OpenMLS state before disk writes
@@ -3289,18 +3299,17 @@ impl MlsGroupStore {
         })
     }
 
-    /// Check a group's files against its `entry` in `index.enc`, and take them into memory.
-    pub(crate) fn insert_group_files(
+    /// Validate decrypted [`GroupFiles`] against `entry` (group ID match, rollback check, and
+    /// forward-reconciliation metadata) without mutating `index` or `mls`.
+    fn validate_group_files_against_entry(
         &self,
-        index: &mut ChannelGroupIndexFileV1,
-        mls: &mut MlsAgentClient,
         canon: &str,
         entry: &ChannelGroupIndexEntry,
-        files: GroupFiles,
-    ) -> Result<(Option<MlsGroup>, bool), MlsStateError> {
+        files: &GroupFiles,
+    ) -> Result<Option<ChannelGroupIndexEntry>, MlsStateError> {
         let GroupFiles {
             group_file,
-            overlay: (effective_ratchet_gen, overlay, updated_at_ms),
+            overlay: (effective_ratchet_gen, _, updated_at_ms),
         } = files;
         if group_file.group.group_id != entry.group_id {
             return Err(MlsStateError::new(
@@ -3314,7 +3323,7 @@ impl MlsGroupStore {
         let disk_ver = (
             group_file.mls_epoch,
             group_file.state_generation,
-            effective_ratchet_gen,
+            *effective_ratchet_gen,
         );
         let idx_ver = (
             entry.mls_epoch,
@@ -3330,17 +3339,90 @@ impl MlsGroupStore {
                 ),
             ));
         }
-        let mut reconciled = false;
         if disk_ver > idx_ver || group_file.is_active != entry.is_active {
+            let mut next = entry.clone();
+            next.mls_epoch = group_file.mls_epoch;
+            next.state_generation = group_file.state_generation;
+            next.ratchet_generation = *effective_ratchet_gen;
+            next.is_active = group_file.is_active;
+            next.updated_at_ms = *updated_at_ms;
+            Ok(Some(next))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Read, decrypt, validate, and deserialize an indexed group inside a blocking worker so
+    /// neither file I/O nor ratchet-tree decoding runs on the async runtime.
+    pub(crate) fn prepare_group_load_in_worker(
+        &self,
+        canon: &str,
+        entry: &ChannelGroupIndexEntry,
+    ) -> Result<PreparedGroupLoad, MlsStateError> {
+        let files = self.read_group_files(canon)?;
+        let reconciled_entry = self.validate_group_files_against_entry(canon, entry, &files)?;
+        let GroupFiles {
+            group_file,
+            overlay: (_, overlay, _),
+        } = files;
+        let snap = PersistedMlsGroupSnapshot {
+            group_id: group_file.group.group_id.clone(),
+            entries: group_file.group.entries.clone(),
+        };
+        let overlay_ref = overlay.as_ref().map(|(k, v)| (k.as_slice(), v.as_slice()));
+        let (provider, group) =
+            MlsAgentClient::build_group_provider_and_load(&snap, overlay_ref)
+                .map_err(|e| MlsStateError::new(ErrorCode::InvalidInput, e.to_string()))?;
+        Ok(PreparedGroupLoad {
+            group_id: entry.group_id.clone(),
+            provider,
+            group,
+            reconciled_entry,
+        })
+    }
+
+    /// Install a [`PreparedGroupLoad`] returned by [`Self::prepare_group_load_in_worker`] into
+    /// `index` and `mls` in O(1) without touching disk or re-decoding the ratchet tree.
+    pub(crate) fn install_prepared_group_load(
+        &self,
+        index: &mut ChannelGroupIndexFileV1,
+        mls: &mut MlsAgentClient,
+        canon: &str,
+        loaded: PreparedGroupLoad,
+    ) -> Result<(Option<MlsGroup>, bool), MlsStateError> {
+        let mut reconciled = false;
+        if let Some(next_entry) = loaded.reconciled_entry {
             if let Some(slot) = index.groups.get_mut(canon) {
-                slot.mls_epoch = group_file.mls_epoch;
-                slot.state_generation = group_file.state_generation;
-                slot.ratchet_generation = effective_ratchet_gen;
-                slot.is_active = group_file.is_active;
-                slot.updated_at_ms = updated_at_ms;
+                *slot = next_entry;
             }
             reconciled = true;
         }
+        mls.insert_built_group_provider(loaded.group_id, loaded.provider)
+            .map_err(|e| MlsStateError::new(ErrorCode::InvalidInput, e.to_string()))?;
+        Ok((loaded.group, reconciled))
+    }
+
+    /// Check a group's files against its `entry` in `index.enc`, and take them into memory.
+    pub(crate) fn insert_group_files(
+        &self,
+        index: &mut ChannelGroupIndexFileV1,
+        mls: &mut MlsAgentClient,
+        canon: &str,
+        entry: &ChannelGroupIndexEntry,
+        files: GroupFiles,
+    ) -> Result<(Option<MlsGroup>, bool), MlsStateError> {
+        let reconciled_entry = self.validate_group_files_against_entry(canon, entry, &files)?;
+        let mut reconciled = false;
+        if let Some(next_entry) = reconciled_entry {
+            if let Some(slot) = index.groups.get_mut(canon) {
+                *slot = next_entry;
+            }
+            reconciled = true;
+        }
+        let GroupFiles {
+            group_file,
+            overlay: (_, overlay, _),
+        } = files;
         let snap = PersistedMlsGroupSnapshot {
             group_id: group_file.group.group_id.clone(),
             entries: group_file.group.entries.clone(),

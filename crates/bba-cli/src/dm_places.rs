@@ -169,7 +169,7 @@ impl MlsSession {
         };
         self.dms_by_group.insert(group_id, place);
         let channel_id = format_typed_id(IdKind::Channel, group_id);
-        let Some(group) = self.load_channel_group(&channel_id)? else {
+        let Some(group) = self.load_channel_group_async(&channel_id).await? else {
             return Ok(());
         };
         let agents = group.members().filter_map(|member| {

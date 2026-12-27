@@ -2189,9 +2189,67 @@ impl MlsSession {
         Ok(grp)
     }
 
-    /// Take a group into memory with its files read in a blocking worker, for work beside other tasks
-    /// of `hgy watch`. [`Self::load_channel_group`] finds it there. Nothing for a group that this
-    /// device doesn't have.
+    /// [`Self::load_channel_group`] with disk decryption AND OpenMLS ratchet-tree decoding
+    /// offloaded to a blocking worker (`run_locked_disk_op` on first load, `run_blocking` when the
+    /// group provider is already in memory).
+    pub(crate) async fn load_channel_group_async(
+        &mut self,
+        channel_id: &str,
+    ) -> Result<Option<MlsGroup>, CliError> {
+        let lookup_key = if self.channel_group_ids.contains_key(channel_id) {
+            channel_id.to_string()
+        } else if let Ok(canon) = canonical_group_id(channel_id)
+            && self.channel_group_ids.contains_key(&canon)
+        {
+            canon
+        } else {
+            return Ok(None);
+        };
+        let Some(gid) = self.channel_group_ids.get(&lookup_key).cloned() else {
+            return Ok(None);
+        };
+        if self.mls.has_loaded_group(&gid) {
+            let _ = self.ensure_lock_held()?;
+            let Some(snap) = self.mls.export_group_snapshot(&gid).internal_err()? else {
+                return Ok(None);
+            };
+            return run_blocking("load a group", move || {
+                MlsAgentClient::load_group_from_snapshot(&snap).internal_err()
+            })
+            .await;
+        }
+        let canon = canonical_group_id(&lookup_key)?;
+        let Some(entry) = self.group_index.groups.get(&canon).cloned() else {
+            return Ok(None);
+        };
+        if entry.forgetting {
+            return Ok(None);
+        }
+        let store = self.group_store.for_worker();
+        let canon_worker = canon.clone();
+        let entry_worker = entry.clone();
+        let (loaded_res, ()) = self
+            .run_locked_disk_op((), "read a group", move |(), _lock| {
+                store
+                    .prepare_group_load_in_worker(&canon_worker, &entry_worker)
+                    .map_err(CliError::from)
+            })
+            .await?;
+        let loaded = loaded_res?;
+        let (grp, reconciled) = self.group_store.install_prepared_group_load(
+            &mut self.group_index,
+            &mut self.mls,
+            &canon,
+            loaded,
+        )?;
+        self.group_index_dirty |= reconciled;
+        Ok(grp)
+    }
+
+    /// Take a group into memory with its files read and decoded in a blocking worker, for work
+    /// beside other tasks of `hgy watch`. [`Self::load_channel_group`] and
+    /// [`Self::load_channel_group_async`] find it there. Nothing for a group that this device
+    /// doesn't have.
     pub(crate) async fn load_channel_group_in_worker(
         &mut self,
         channel_id: &str,
@@ -2205,19 +2263,21 @@ impl MlsSession {
             return Ok(());
         }
         let store = self.group_store.for_worker();
-        let name = canon.clone();
-        let (files_res, ()) = self
+        let canon_worker = canon.clone();
+        let entry_worker = entry.clone();
+        let (loaded_res, ()) = self
             .run_locked_disk_op((), "read a group", move |(), _lock| {
-                store.read_group_files(&name).map_err(CliError::from)
+                store
+                    .prepare_group_load_in_worker(&canon_worker, &entry_worker)
+                    .map_err(CliError::from)
             })
             .await?;
-        let files = files_res?;
-        let (_, reconciled) = self.group_store.insert_group_files(
+        let loaded = loaded_res?;
+        let (_, reconciled) = self.group_store.install_prepared_group_load(
             &mut self.group_index,
             &mut self.mls,
             &canon,
-            &entry,
-            files,
+            loaded,
         )?;
         self.group_index_dirty |= reconciled;
         Ok(())
@@ -2735,12 +2795,15 @@ impl MlsSession {
         expected_latest_msg_id: u64,
     ) -> Result<u64, CliError> {
         let canon = Self::canonical_channel_key(channel_id);
-        let group = self.load_channel_group(&canon)?.ok_or_else(|| {
-            CliError::local(
-                ErrorCode::NotFound,
-                format!("no local MLS group for marked conversation {canon}"),
-            )
-        })?;
+        let group = self
+            .load_channel_group_async(&canon)
+            .await?
+            .ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::NotFound,
+                    format!("no local MLS group for marked conversation {canon}"),
+                )
+            })?;
         let staged_doc_marks = if !is_dm {
             match self
                 .capture_live_doc_heads_at_current_epoch(ctx, &canon, &group, None, None)
@@ -2949,12 +3012,17 @@ impl MlsSession {
             // `<= cur_epoch` and a clean contiguous frontier via non-consuming `unread-meta` +
             // `?expected_latest_msg_id`, then External-Commit `E -> E+1` and pause for pack+replace.
             if claim.resync_before_send_groups.contains(&canon_channel) {
-                let cur_grp = self.load_channel_group(&canon_channel)?.ok_or_else(|| {
-                    CliError::local(
-                        ErrorCode::InternalError,
-                        format!("missing local MLS group for marked conversation {canon_channel}"),
-                    )
-                })?;
+                let cur_grp = self
+                    .load_channel_group_async(&canon_channel)
+                    .await?
+                    .ok_or_else(|| {
+                        CliError::local(
+                            ErrorCode::InternalError,
+                            format!(
+                                "missing local MLS group for marked conversation {canon_channel}"
+                            ),
+                        )
+                    })?;
                 let cur_epoch = cur_grp.epoch().as_u64();
                 let now_gate3 = now_unix_ms();
                 let _ = self.state.prune_expired_kept_for_channel_reporting(
@@ -3059,11 +3127,14 @@ impl MlsSession {
                 ));
             }
 
-            let group = self.load_channel_group(&canon_channel)?.ok_or_else(|| {
-                CliError::local(
-                    ErrorCode::InternalError,
-                    format!(
-                        "missing local MLS group for {canon_channel} after bundle pre-send gates"
+            let group = self
+                .load_channel_group_async(&canon_channel)
+                .await?
+                .ok_or_else(|| {
+                    CliError::local(
+                        ErrorCode::InternalError,
+                        format!(
+                            "missing local MLS group for {canon_channel} after bundle pre-send gates"
                     ),
                 )
             })?;
@@ -3575,8 +3646,7 @@ impl MlsSession {
             ));
         }
 
-        self.load_channel_group_in_worker(channel_id).await?;
-        let Some(group) = self.load_channel_group(channel_id)? else {
+        let Some(group) = self.load_channel_group_async(channel_id).await? else {
             if disk_file.is_some() {
                 return Err(CliError::local(
                     ErrorCode::InvalidInput,
@@ -5021,7 +5091,8 @@ impl MlsSession {
                     .get(&w.group_id)
                     .is_some_and(|existing_gid| existing_gid.as_slice() == verified_gid.as_slice())
                 {
-                    self.load_channel_group(&w.group_id)?
+                    self.load_channel_group_async(&w.group_id)
+                        .await?
                         .filter(|existing_grp| existing_grp.epoch().as_u64() < w.epoch)
                 } else {
                     None
@@ -5628,7 +5699,7 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         channel_id: &str,
     ) -> Result<JoinCommitProbeOutcome, CliError> {
-        let Some(group) = self.load_channel_group(channel_id)? else {
+        let Some(group) = self.load_channel_group_async(channel_id).await? else {
             return Ok(JoinCommitProbeOutcome::NeedsExternalResync(
                 "local MLS group is missing",
             ));
@@ -5728,7 +5799,7 @@ impl MlsSession {
                 .await?;
             cur_reconcile_mode = PendingCommitReconcileMode::ObserveOnly;
             merged += usize::from(reconciled);
-            let Some(group) = self.load_channel_group(channel_id)? else {
+            let Some(group) = self.load_channel_group_async(channel_id).await? else {
                 return Ok(CatchUpOutcome {
                     merged_commits: merged,
                     rejoined_via_external_commit: false,
@@ -5897,7 +5968,8 @@ impl MlsSession {
     ) -> Result<CatchUpOutcome, CliError> {
         let unread = options.unread;
         let pre_advance = self
-            .load_channel_group(channel_id)?
+            .load_channel_group_async(channel_id)
+            .await?
             .filter(|g| g.is_active())
             .map(|g| {
                 let ep = g.epoch().as_u64();
@@ -5916,7 +5988,8 @@ impl MlsSession {
             && outcome.merged_commits > 0
             && !outcome.rejoined_via_external_commit
             && let Some(new_epoch) = self
-                .load_channel_group(channel_id)?
+                .load_channel_group_async(channel_id)
+                .await?
                 .map(|g| g.epoch().as_u64())
             && new_epoch > prev_epoch
             && !(prev_epoch == 0 && new_epoch == 1 && !other_member_present)
@@ -5994,7 +6067,7 @@ impl MlsSession {
                 },
             )
             .await?;
-        let Some(mut group) = self.load_channel_group(channel_id)? else {
+        let Some(mut group) = self.load_channel_group_async(channel_id).await? else {
             return Ok(CatchUpOutcome::default());
         };
         if reconciled {
@@ -6152,7 +6225,7 @@ impl MlsSession {
                         Ok(mut wres) => {
                             if wres.adopted > 0
                                 && let Some(mut adopted_grp) =
-                                    self.load_channel_group(channel_id)?
+                                    self.load_channel_group_async(channel_id).await?
                                 && adopted_grp.is_active()
                             {
                                 self.apply_staged_doc_pending_marks(channel_id, &staged_doc_marks);
@@ -6541,7 +6614,8 @@ impl MlsSession {
                             // so any committed peer leaf (e.g. one active device added while a
                             // sibling device is keyless) is visible to the caller instead of
                             // returning a stale epoch-0 group.
-                            if let Some(updated) = self.load_channel_group(channel_id)? {
+                            if let Some(updated) = self.load_channel_group_async(channel_id).await?
+                            {
                                 g = updated;
                             }
                         }
@@ -6721,7 +6795,8 @@ impl MlsSession {
                 *joined_via_external_commit |= catch_up.rejoined_via_external_commit;
             }
         }
-        self.load_channel_group(channel_id)?
+        self.load_channel_group_async(channel_id)
+            .await?
             .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group"))
     }
 }

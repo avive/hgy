@@ -263,7 +263,7 @@ impl MlsSession {
         breaker: Option<&mut HookPassBreaker>,
         page_cache: Option<&mut Option<DocsListPageCache>>,
     ) -> Result<DocMarks, CliError> {
-        let Some(group) = self.load_channel_group(channel_id)? else {
+        let Some(group) = self.load_channel_group_async(channel_id).await? else {
             return Ok(DocMarks::new());
         };
         match self
@@ -292,7 +292,7 @@ impl MlsSession {
         // A group whose file is missing or damaged can't be loaded. It has no keys to decrypt anything
         // with, and the join repairs it, so go on.
         let mut agents_before = None;
-        if let Ok(Some(old)) = self.load_channel_group(channel_id) {
+        if let Ok(Some(old)) = self.load_channel_group_async(channel_id).await {
             agents_before = Some(agents_of(&old));
             if old.is_active() {
                 let _ = self

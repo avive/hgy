@@ -883,7 +883,8 @@ impl MlsSession {
         {
             ExternalJoinOutcome::ExternalCommit(group) => Ok(*group),
             ExternalJoinOutcome::AdoptedWelcome { .. } => self
-                .load_channel_group(channel_id)?
+                .load_channel_group_async(channel_id)
+                .await?
                 .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing synced group")),
         }
     }
@@ -1018,7 +1019,7 @@ impl MlsSession {
                 .await?;
             self.ensure_group_id_not_bound_to_other_channel(channel_id, &verified_gid)?;
             if expected_latest_msg_id.is_some()
-                && let Some(local_grp) = self.load_channel_group(channel_id)?
+                && let Some(local_grp) = self.load_channel_group_async(channel_id).await?
                 && expected_epoch != local_grp.epoch().as_u64()
             {
                 let mut stop = CliError::local(
@@ -1516,12 +1517,15 @@ impl MlsSession {
                         )
                         .await?
                     {
-                        *group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-                            CliError::local(
-                                ErrorCode::InternalError,
-                                "missing group after pending commit reconciliation",
-                            )
-                        })?;
+                        *group = self
+                            .load_channel_group_async(channel_id)
+                            .await?
+                            .ok_or_else(|| {
+                                CliError::local(
+                                    ErrorCode::InternalError,
+                                    "missing group after pending commit reconciliation",
+                                )
+                            })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
@@ -1551,9 +1555,15 @@ impl MlsSession {
                     let _ = self
                         .catch_up_commits(ctx, channel_id, CatchUpOptions::default())
                         .await?;
-                    *group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-                        CliError::local(ErrorCode::InternalError, "missing group after catch-up")
-                    })?;
+                    *group = self
+                        .load_channel_group_async(channel_id)
+                        .await?
+                        .ok_or_else(|| {
+                            CliError::local(
+                                ErrorCode::InternalError,
+                                "missing group after catch-up",
+                            )
+                        })?;
                     continue;
                 }
                 Err(err) if crate::mls_sync::is_definitive_non_cas_commit_refusal(&err) => {
@@ -1602,12 +1612,15 @@ impl MlsSession {
                         .await
                         && reconciled
                     {
-                        *group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-                            CliError::local(
-                                ErrorCode::InternalError,
-                                "missing group after pending commit reconciliation",
-                            )
-                        })?;
+                        *group = self
+                            .load_channel_group_async(channel_id)
+                            .await?
+                            .ok_or_else(|| {
+                                CliError::local(
+                                    ErrorCode::InternalError,
+                                    "missing group after pending commit reconciliation",
+                                )
+                            })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
@@ -1690,7 +1703,7 @@ impl MlsSession {
         if replayed_pending
             && let Some(ref prev_added) = pending_add_agents
             && target_strs.iter().all(|id| prev_added.contains(id))
-            && let Some(group) = self.load_channel_group(channel_id)?
+            && let Some(group) = self.load_channel_group_async(channel_id).await?
             && target_raws
                 .iter()
                 .all(|&aid| Self::group_has_agent_leaf(&group, aid))
@@ -1708,14 +1721,17 @@ impl MlsSession {
             ));
         }
 
-        let mut group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-            CliError::local(
-                ErrorCode::NotFound,
-                format!(
-                    "no local MLS group for {channel_id}; run `hgy group sync-mls {channel_id}` first"
-                ),
-            )
-        })?;
+        let mut group = self
+            .load_channel_group_async(channel_id)
+            .await?
+            .ok_or_else(|| {
+                CliError::local(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no local MLS group for {channel_id}; run `hgy group sync-mls {channel_id}` first"
+                    ),
+                )
+            })?;
         if !dm_peer_mode {
             self.refuse_waiting_right(ctx, channel_id, &[]).await?;
         }
@@ -2373,14 +2389,17 @@ impl MlsSession {
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
             replayed
         };
-        let mut group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-            hook_breaker.attach_skipped_capture_hint(CliError::local(
-                ErrorCode::NotFound,
-                format!(
-                    "no local MLS group for {channel_id}; run `hgy group sync-mls {channel_id}` first"
-                ),
-            ))
-        })?;
+        let mut group = self
+            .load_channel_group_async(channel_id)
+            .await?
+            .ok_or_else(|| {
+                hook_breaker.attach_skipped_capture_hint(CliError::local(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no local MLS group for {channel_id}; run `hgy group sync-mls {channel_id}` first"
+                    ),
+                ))
+            })?;
         self.refuse_waiting_right(ctx, channel_id, statements)
             .await
             .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
@@ -2614,12 +2633,15 @@ impl MlsSession {
                         )
                         .await?
                     {
-                        group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-                            CliError::local(
-                                ErrorCode::InternalError,
-                                "missing group after pending commit reconciliation",
-                            )
-                        })?;
+                        group = self
+                            .load_channel_group_async(channel_id)
+                            .await?
+                            .ok_or_else(|| {
+                                CliError::local(
+                                    ErrorCode::InternalError,
+                                    "missing group after pending commit reconciliation",
+                                )
+                            })?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
@@ -2664,12 +2686,15 @@ impl MlsSession {
                         )
                         .await
                         .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
-                    group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-                        hook_breaker.attach_skipped_capture_hint(CliError::local(
-                            ErrorCode::InternalError,
-                            "missing group after catch-up",
-                        ))
-                    })?;
+                    group = self
+                        .load_channel_group_async(channel_id)
+                        .await?
+                        .ok_or_else(|| {
+                            hook_breaker.attach_skipped_capture_hint(CliError::local(
+                                ErrorCode::InternalError,
+                                "missing group after catch-up",
+                            ))
+                        })?;
                     continue;
                 }
                 Err(err) if crate::mls_sync::is_definitive_non_cas_commit_refusal(&err) => {
@@ -2719,12 +2744,15 @@ impl MlsSession {
                         .await
                     {
                         Ok(true) => {
-                            group = self.load_channel_group(channel_id)?.ok_or_else(|| {
-                                CliError::local(
-                                    ErrorCode::InternalError,
-                                    "missing group after pending commit reconciliation",
-                                )
-                            })?;
+                            group = self
+                                .load_channel_group_async(channel_id)
+                                .await?
+                                .ok_or_else(|| {
+                                    CliError::local(
+                                        ErrorCode::InternalError,
+                                        "missing group after pending commit reconciliation",
+                                    )
+                                })?;
                             if self
                                 .apply_staged_doc_pending_marks(channel_id, &staged_pending_marks)
                             {
