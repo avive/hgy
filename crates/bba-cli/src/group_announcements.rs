@@ -216,7 +216,7 @@ pub(crate) async fn judge_announcements(
     ks: &mut LocalKeystoreState,
     ks_path: &Path,
     pass: &[u8],
-    store: &MlsGroupStore,
+    session: &mut crate::mls_sync::MlsSession,
     channel_id: &str,
     announceable_kind: bool,
     candidates: &[AnnouncementCandidate],
@@ -226,9 +226,16 @@ pub(crate) async fn judge_announcements(
     if candidates.is_empty() {
         return Ok(judgement);
     }
-    let mut file = store
-        .read_group_announcement_verdicts(channel_id)
-        .map_err(|e| CliError::local(e.code, e.message))?;
+    let store = session.group_store.for_worker();
+    let chn = channel_id.to_string();
+    let (file_res, ()) = session
+        .run_locked_disk_op((), "read announcement verdicts", move |(), _lock| {
+            store
+                .read_group_announcement_verdicts(&chn)
+                .map_err(|e| CliError::local(e.code, e.message))
+        })
+        .await?;
+    let mut file = file_res?;
     let mut fresh: Vec<&AnnouncementCandidate> = candidates
         .iter()
         .filter(|c| !file.verdicts.contains_key(&c.msg_id))
@@ -259,9 +266,16 @@ pub(crate) async fn judge_announcements(
                 .collect();
         }
         prune_verdicts(&mut file.verdicts, now_ms);
-        store
-            .write_group_announcement_verdicts(&file)
-            .map_err(|e| CliError::local(e.code, e.message))?;
+        let store = session.group_store.for_worker();
+        let (write_res, file_back) = session
+            .run_locked_disk_op(file, "write announcement verdicts", move |file, _lock| {
+                store
+                    .write_group_announcement_verdicts(file)
+                    .map_err(|e| CliError::local(e.code, e.message))
+            })
+            .await?;
+        write_res?;
+        file = file_back;
     }
     judgement.marked = candidates
         .iter()
@@ -1122,7 +1136,10 @@ async fn local_announcement_items(
         })
         .await?;
     let ids = ids_res?;
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(ctx.opts);
+    let post_decrypt_cfg =
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false)
+            .await
+            .map(|opt| opt.and_then(|c| c.post_decrypt));
     let filter_engine = if no_filter || ids.is_empty() {
         None
     } else {

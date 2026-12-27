@@ -509,6 +509,37 @@ impl<'a> CachedNameHookGate<'a> {
         }
         status
     }
+
+    /// Async variant of [`Self::screen`] that runs uncached `hooks.toml` discovery and parsing
+    /// off the Tokio worker thread on the first `GroupNameStatus::Set(_)` check, caching both
+    /// `Ok` and `Err` outcomes so a malformed `hooks.toml` never retries synchronously.
+    pub(crate) async fn screen_async(
+        &mut self,
+        group_id: &str,
+        status: GroupNameStatus,
+    ) -> GroupNameStatus {
+        if !matches!(status, GroupNameStatus::Set(_)) {
+            return status;
+        }
+        if self.cached_check.is_none() {
+            let result = match crate::hooks_runtime::load_hooks_config_for_opts_inner_async(
+                self.opts, false,
+            )
+            .await
+            {
+                Ok(_) => Ok(()),
+                Err(err) => Err((err.body.code.wire_name().to_string(), err.body.message)),
+            };
+            self.cached_check = Some(result);
+        }
+        if let Some(Err((code, message))) = &self.cached_check {
+            if self.warned_groups.insert(group_id.to_string()) {
+                report_hooks_config_load_withheld(group_id, code, message);
+            }
+            return GroupNameStatus::Unreadable;
+        }
+        status
+    }
 }
 
 /// The cached name of `group_id`, for a command that holds no MLS session: opens this device's

@@ -4220,7 +4220,7 @@ impl MlsSession {
         // outcome.
         let replay_payload = verified_payload;
 
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let (ks, channel, epoch) = (
             ctx.ks.clone(),
             channel_id.to_owned(),
@@ -4465,7 +4465,7 @@ impl MlsSession {
         ctx: &mut Ctx<'_>,
         raw_kps: &[(bool, Vec<u8>)],
     ) -> Result<UploadKeyPackagesResponseDto, CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let mut req = UploadKeyPackagesRequestDto {
             key_packages: raw_kps
                 .iter()
@@ -4881,7 +4881,7 @@ impl MlsSession {
         welcome_id: &str,
         discarded: bool,
     ) -> Result<(), CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let w_raw = parse_typed_id(IdKind::Event, welcome_id)?;
         let mut req = AckMlsWelcomeRequestDto {
             discarded,
@@ -6373,7 +6373,7 @@ impl MlsSession {
         channel_id: &str,
         new_group: Option<JoinSetting>,
     ) -> Result<MlsGroup, CliError> {
-        crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let first_statements = match new_group {
             Some(join) => {

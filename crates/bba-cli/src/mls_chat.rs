@@ -5553,7 +5553,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             ks,
             ks_path,
             pass,
-            &session.group_store,
+            &mut session,
             channel_id,
             announceable_kind,
             &candidates,

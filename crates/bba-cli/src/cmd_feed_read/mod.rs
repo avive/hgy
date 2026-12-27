@@ -1674,12 +1674,6 @@ pub(crate) async fn cmd_feed_read(
             Vec::new()
         };
         drop(session);
-        if cached_names
-            .iter()
-            .any(|status| matches!(status, crate::group_name::GroupNameStatus::Set(_)))
-        {
-            let _ = crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await;
-        }
         let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
         let mut names_iter = cached_names.into_iter();
         for rep in reports
@@ -1689,7 +1683,7 @@ pub(crate) async fn cmd_feed_read(
             let cached = names_iter
                 .next()
                 .unwrap_or(crate::group_name::GroupNameStatus::Unknown);
-            rep.group_name = Some(name_gate.screen(&rep.target_ref, cached));
+            rep.group_name = Some(name_gate.screen_async(&rep.target_ref, cached).await);
         }
     }
 
