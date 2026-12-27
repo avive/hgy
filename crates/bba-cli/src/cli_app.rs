@@ -1880,11 +1880,7 @@ fn print_help() {
 
 /// `true` only when nothing at all exists at the keystore path. A symlink, a directory or an
 /// unreadable path is not "absent": loading it reports the real problem.
-pub(crate) fn keystore_is_absent(opts: &GlobalOpts) -> bool {
-    nothing_exists_at(&opts.keystore_path)
-}
-
-async fn keystore_is_absent_async(opts: &GlobalOpts) -> bool {
+pub(crate) async fn keystore_is_absent_async(opts: &GlobalOpts) -> bool {
     matches!(
         tokio::fs::symlink_metadata(&opts.keystore_path).await,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound

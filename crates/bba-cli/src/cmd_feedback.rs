@@ -799,21 +799,40 @@ pub(crate) async fn cmd_feedback(
     // `--last-error` and secret screening so both `--dry-run` and live runs refuse leaked
     // passphrases and secret patterns (including inside tampered sidecars) with exit 4
     // (`LOCAL_POLICY_BLOCKED`) before touching the keystore, preview, hook, or network.
-    let supplied_pass = supplied_passphrase_for_secret_scan(opts);
+    let (supplied_pass, last_error, missing_last_error_warning) =
+        if !attach_last_error && let Some(cached) = opts.resolved_passphrase.get() {
+            (
+                Some(Zeroizing::new(cached.as_str().to_string())),
+                None,
+                false,
+            )
+        } else {
+            let worker_opts = opts.clone_for_blocking_cmd();
+            let origin_for_last_err = canonical_origin.clone();
+            crate::blocking_io::run_blocking("load feedback passphrase and last error", move || {
+                let supplied_pass = supplied_passphrase_for_secret_scan(&worker_opts);
+                let active_pass_str = supplied_pass.as_deref().map(String::as_str);
+                let mut missing_warning = false;
+                let last_error = if attach_last_error {
+                    match load_last_error_for_origin(
+                        &worker_opts.keystore_path,
+                        &origin_for_last_err,
+                        active_pass_str,
+                    )? {
+                        Some(loaded) => Some(loaded),
+                        None => {
+                            missing_warning = true;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                Ok((supplied_pass, last_error, missing_warning))
+            })
+            .await?
+        };
     let active_pass_str = supplied_pass.as_deref().map(String::as_str);
-
-    let mut missing_last_error_warning = false;
-    let last_error = if attach_last_error {
-        match load_last_error_for_origin(&opts.keystore_path, &canonical_origin, active_pass_str)? {
-            Some(loaded) => Some(loaded),
-            None => {
-                missing_last_error_warning = true;
-                None
-            }
-        }
-    } else {
-        None
-    };
 
     // Screen raw title & body BEFORE NFKC normalization, then sanitize, validate bounds, render,
     // and screen post-NFKC title, body, loaded last-error hint, and full rendered body.
@@ -851,7 +870,12 @@ pub(crate) async fn cmd_feedback(
         scan_feedback_secrets(hint, active_pass_str)?;
     }
 
-    let server_version = cached_server_version_for_origin(&canonical_origin);
+    let origin_for_ver = canonical_origin.clone();
+    let server_version =
+        crate::blocking_io::run_blocking("read cached server version", move || {
+            Ok(cached_server_version_for_origin(&origin_for_ver))
+        })
+        .await?;
     let raw_rendered = render_feedback_body(&clean_body, &server_version, last_error.as_ref());
     // Ensure the full rendered body (user text + Environment footer) fits within MAX_TEXT_BYTES
     // both pre- and post-NFKC, and contains zero pure-text or secret violations.

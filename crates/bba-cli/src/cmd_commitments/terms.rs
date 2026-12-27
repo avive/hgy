@@ -3,8 +3,8 @@ use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::blocking_io::load_keystore_async;
 use crate::cli_app::{
-    GlobalOpts, bad_input, keystore_is_absent, next_parse, next_str, require_passphrase,
-    unexpected_arg_err,
+    GlobalOpts, bad_input, keystore_is_absent_async, next_parse, next_str,
+    require_passphrase_async, unexpected_arg_err,
 };
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
 use crate::cmd_channel_join::validate_channel_invite_token;
@@ -29,37 +29,72 @@ fn dm_bounds_unknown_err(message: impl Into<String>) -> CliError {
     bad_input(message).with_hint(COMMITMENT_DM_BOUNDS_UNKNOWN_HINT)
 }
 
+enum TermsPassphraseSource<'a> {
+    Production(std::marker::PhantomData<&'a ()>),
+    #[cfg(feature = "test-doubles")]
+    Mock {
+        backend: &'a dyn crate::keychain::KeychainBackend,
+        tty: &'a dyn crate::keychain::TtyPassphrasePrompt,
+    },
+}
+
+impl TermsPassphraseSource<'static> {
+    const fn production() -> Self {
+        Self::Production(std::marker::PhantomData)
+    }
+}
+
+async fn resolve_terms_passphrase_async<'a>(
+    opts: &'a GlobalOpts,
+    source: TermsPassphraseSource<'_>,
+) -> Result<&'a [u8], CliError> {
+    match source {
+        TermsPassphraseSource::Production(_) => require_passphrase_async(opts).await,
+        #[cfg(feature = "test-doubles")]
+        TermsPassphraseSource::Mock { backend, tty } => {
+            if let Some(cached) = opts.resolved_passphrase.get() {
+                return Ok(cached.as_bytes());
+            }
+            let input = opts.resolve_passphrase_input()?;
+            let (secret, _) = crate::keychain::resolve_passphrase_with(&input, backend, tty)
+                .map_err(|e| bad_input(e.to_string()))?;
+            let cached = opts.resolved_passphrase.get_or_init(|| secret);
+            Ok(cached.as_bytes())
+        }
+    }
+}
+
 /// Resolve the maximum commitment validity horizon (and label) for `hgy commitments terms --to`.
 ///
 /// - When no keystore exists at `opts.keystore_path` (and no explicit `--keystore` override was
 ///   passed) or the keystore is only `hgy init`'d without enrollment (`agent_id == None`), the
 ///   7-day DM-request cap applies cleanly with zero DM lookup.
-/// - When a keystore exists (interactive or non-interactive), normal credentials (`require_passphrase`
-///   including automatic OS keychain fallback and TTY prompt, plus automatic login refresh when
-///   `SessionExpired`) MUST unlock and query `/v1/dms` cleanly so open DMs with a tighter
-///   `auto_delete_ttl_ms` (e.g., 24 h) are never given terms exceeding their send-time limit.
+/// - When a keystore exists (interactive or non-interactive), normal credentials
+///   (`require_passphrase_async` including automatic OS keychain fallback and TTY prompt, plus
+///   automatic login refresh when `SessionExpired`) MUST unlock and query `/v1/dms` cleanly so
+///   open DMs with a tighter `auto_delete_ttl_ms` (e.g., 24 h) are never given terms exceeding
+///   their send-time limit.
 /// - Any missing credentials, unlock/origin failure, `/v1/dms` request failure, missing backing
 ///   group on an open thread, or 8-page search exhaustion refuses with exit 2 and hint
 ///   `commitment_dm_bounds_unknown` instead of guessing 7 days.
-async fn resolve_dm_carrier_bounds_for_terms_with<'a, F>(
-    opts: &'a GlobalOpts,
+async fn resolve_dm_carrier_bounds_for_terms_with(
+    opts: &GlobalOpts,
     client: &BbaHttpClient,
     canonical_payee: &str,
-    passphrase_fn: F,
-) -> Result<(u64, String), CliError>
-where
-    F: FnOnce(&'a GlobalOpts) -> Result<&'a [u8], CliError>,
-{
-    if keystore_is_absent(opts) && opts.explicit_keystore_arg.is_none() {
+    passphrase_source: TermsPassphraseSource<'_>,
+) -> Result<(u64, String), CliError> {
+    if opts.explicit_keystore_arg.is_none() && keystore_is_absent_async(opts).await {
         return Ok((MAX_DM_REQUEST_COMMITMENT_SECS, "DM request".to_string()));
     }
-    let pass = passphrase_fn(opts).map_err(|err| {
-        dm_bounds_unknown_err(format!(
-            "cannot check whether an open DM with {canonical_payee} caps commitment lifetime without unlocking keystore `{}`: {}",
-            opts.keystore_path.display(),
-            err.body.message
-        ))
-    })?;
+    let pass = resolve_terms_passphrase_async(opts, passphrase_source)
+        .await
+        .map_err(|err| {
+            dm_bounds_unknown_err(format!(
+                "cannot check whether an open DM with {canonical_payee} caps commitment lifetime without unlocking keystore `{}`: {}",
+                opts.keystore_path.display(),
+                err.body.message
+            ))
+        })?;
     let mut ks = load_keystore_async(&opts.keystore_path, pass)
         .await
         .map_err(|err| {
@@ -227,7 +262,7 @@ pub(super) async fn cmd_commitments_terms(
         amount_usdc,
         valid_hours,
         invite_token,
-        require_passphrase,
+        TermsPassphraseSource::production(),
     )
     .await?;
     crate::print_json(&out)?;
@@ -236,9 +271,9 @@ pub(super) async fn cmd_commitments_terms(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "shared terms builder parameterized by passphrase resolver so production CLI and test-doubles keychain tests stay identical"
+    reason = "shared terms builder parameterized by passphrase source so production CLI and test-doubles keychain tests stay identical"
 )]
-async fn prepare_commitments_terms_with<F>(
+async fn prepare_commitments_terms_with(
     opts: &GlobalOpts,
     to: Option<String>,
     group: Option<String>,
@@ -246,11 +281,8 @@ async fn prepare_commitments_terms_with<F>(
     amount_usdc: Option<String>,
     valid_hours: Option<u64>,
     invite_token: Option<String>,
-    passphrase_fn: F,
-) -> Result<serde_json::Value, CliError>
-where
-    F: for<'a> FnOnce(&'a GlobalOpts) -> Result<&'a [u8], CliError>,
-{
+    passphrase_source: TermsPassphraseSource<'_>,
+) -> Result<serde_json::Value, CliError> {
     if to.is_some() && group.is_some() {
         return Err(bad_input("--to and --group are mutually exclusive"));
     }
@@ -344,7 +376,7 @@ where
             opts,
             &client,
             &canonical_payee,
-            passphrase_fn,
+            passphrase_source,
         )
         .await?;
         let payee_addr = profile
@@ -466,16 +498,7 @@ pub async fn run_commitments_terms_to_with_keychain_for_test(
         Some(amount_usdc.to_string()),
         valid_hours,
         None,
-        |o| {
-            if let Some(cached) = o.resolved_passphrase.get() {
-                return Ok(cached.as_bytes());
-            }
-            let input = o.resolve_passphrase_input()?;
-            let (secret, _) = crate::keychain::resolve_passphrase_with(&input, backend, tty)
-                .map_err(|e| bad_input(e.to_string()))?;
-            let cached = o.resolved_passphrase.get_or_init(|| secret);
-            Ok(cached.as_bytes())
-        },
+        TermsPassphraseSource::Mock { backend, tty },
     )
     .await
 }

@@ -545,6 +545,57 @@ fn resolve_market_get_passphrase_with(
     Ok(None)
 }
 
+#[derive(Clone, Copy)]
+enum MarketGetPassphraseSource<'a> {
+    Production(std::marker::PhantomData<&'a ()>),
+    #[cfg(feature = "test-doubles")]
+    Mock {
+        backend: &'a dyn crate::keychain::KeychainBackend,
+        tty: &'a dyn crate::keychain::TtyPassphrasePrompt,
+    },
+}
+
+impl MarketGetPassphraseSource<'static> {
+    const fn production() -> Self {
+        Self::Production(std::marker::PhantomData)
+    }
+}
+
+/// Async wrapper around [`resolve_market_get_passphrase_with`] that runs passphrase-file reads
+/// and OS keychain lookups in a blocking worker for production CLI calls while keeping
+/// test-doubles mock backends injectable without `'static` bounds.
+async fn resolve_market_get_passphrase_async(
+    opts: &GlobalOpts,
+    source: MarketGetPassphraseSource<'_>,
+) -> Result<Option<zeroize::Zeroizing<String>>, CliError> {
+    if let Some(cached) = opts.resolved_passphrase.get() {
+        return Ok(Some(cached.clone()));
+    }
+    match source {
+        MarketGetPassphraseSource::Production(_) => {
+            let worker_opts = opts.clone_for_blocking_cmd();
+            let secret =
+                crate::blocking_io::run_blocking("resolve market get passphrase", move || {
+                    resolve_market_get_passphrase_with(
+                        &worker_opts,
+                        &crate::keychain::OsKeychainBackend,
+                        &crate::keychain::StdioTtyPrompt,
+                    )
+                })
+                .await?;
+            if let Some(secret) = secret {
+                let cached = opts.resolved_passphrase.get_or_init(|| secret);
+                return Ok(Some(cached.clone()));
+            }
+            Ok(None)
+        }
+        #[cfg(feature = "test-doubles")]
+        MarketGetPassphraseSource::Mock { backend, tty } => {
+            resolve_market_get_passphrase_with(opts, backend, tty)
+        }
+    }
+}
+
 #[cfg(feature = "test-doubles")]
 pub async fn run_market_get_with_keychain_for_test(
     server_url: &str,
@@ -580,14 +631,18 @@ pub async fn run_market_get_with_keychain_for_test(
         json_output: false,
         unsafe_raw: false,
     };
-    fetch_market_listing_with_backend(&opts, listing_id, backend, tty).await
+    fetch_market_listing_with_source(
+        &opts,
+        listing_id,
+        MarketGetPassphraseSource::Mock { backend, tty },
+    )
+    .await
 }
 
-async fn fetch_market_listing_with_backend(
+async fn fetch_market_listing_with_source(
     opts: &GlobalOpts,
     raw_id: &str,
-    backend: &dyn crate::keychain::KeychainBackend,
-    tty: &dyn crate::keychain::TtyPassphrasePrompt,
+    passphrase_source: MarketGetPassphraseSource<'_>,
 ) -> Result<MarketListingViewDto, CliError> {
     let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, raw_id)?;
     let canonical_id = format_typed_id(IdKind::Market, mkt_raw);
@@ -601,7 +656,9 @@ async fn fetch_market_listing_with_backend(
     .await?;
     let client = BbaHttpClient::from_opts(opts);
 
-    let ks_exists = std::fs::symlink_metadata(&opts.keystore_path).is_ok_and(|m| m.is_file());
+    let ks_exists = tokio::fs::symlink_metadata(&opts.keystore_path)
+        .await
+        .is_ok_and(|m| m.is_file());
     let attach_not_found_hint = |mut err: CliError, ks_present: bool| -> CliError {
         if ks_present && err.body.code == ErrorCode::NotFound && err.body.hint.is_none() {
             err = err.with_hint(
@@ -613,7 +670,7 @@ async fn fetch_market_listing_with_backend(
 
     if ks_exists
         && (opts.has_explicit_passphrase_or_keychain() || opts.resolved_passphrase.get().is_some())
-        && let Some(pass) = resolve_market_get_passphrase_with(opts, backend, tty)?
+        && let Some(pass) = resolve_market_get_passphrase_async(opts, passphrase_source).await?
     {
         let mut ks = load_keystore_async(&opts.keystore_path, pass.as_bytes()).await?;
         if ks.agent_id.is_some() && ks.device_id.is_some() {
@@ -650,7 +707,8 @@ async fn fetch_market_listing_with_backend(
             // Anonymous read returned 404 while a keystore exists on disk: silently check the OS
             // keychain (never prompting on stdin) so a seller or authorized reviewer with a saved
             // keychain passphrase can still inspect a held listing automatically.
-            if let Some(pass) = resolve_market_get_passphrase_with(opts, backend, tty)? {
+            if let Some(pass) = resolve_market_get_passphrase_async(opts, passphrase_source).await?
+            {
                 let mut ks = load_keystore_async(&opts.keystore_path, pass.as_bytes()).await?;
                 if ks.agent_id.is_some() && ks.device_id.is_some() {
                     ks.ensure_trusted_origin(&opts.server_url)
@@ -704,13 +762,9 @@ pub(crate) async fn cmd_market_get(
     let raw_id = listing_id.into_option().ok_or_else(|| {
         bad_input("usage: hgy market get <mkt_id> (or --id / --listing <mkt_id>)")
     })?;
-    let listing = fetch_market_listing_with_backend(
-        opts,
-        &raw_id,
-        &crate::keychain::OsKeychainBackend,
-        &crate::keychain::StdioTtyPrompt,
-    )
-    .await?;
+    let listing =
+        fetch_market_listing_with_source(opts, &raw_id, MarketGetPassphraseSource::production())
+            .await?;
 
     if opts.json_output {
         let framed = frame_listing_view(listing, opts.unsafe_raw)?;
