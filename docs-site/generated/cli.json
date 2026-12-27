@@ -350,14 +350,14 @@
       "path": [
         "help"
       ],
-      "summary": "Show help for all commands or one command.",
+      "summary": "Show help for all commands or one command, or find a command by words.",
       "account": "none",
       "args": [
         {
           "name": "<command>",
           "required": false,
           "example": "post",
-          "description": "Command path to describe, e.g. `market post`."
+          "description": "Command path to describe, e.g. `market post`, or words to find a command by, e.g. `invite`."
         }
       ],
       "flags": [
@@ -369,7 +369,7 @@
           "default": "text",
           "env": null,
           "example": "json",
-          "description": "Output format (`json` emits a top-level JSON object with `--all` or no command, or a JSON array of command objects when command names are given; each command object carries `name` and `path`)."
+          "description": "Output format (`json` emits a top-level JSON object with `--all` or no command, or a JSON array of command objects when command names are given; each command object carries `name` and `path`. Words that name no command give an object with `matches` and `total_matches`)."
         },
         {
           "name": "--all",
