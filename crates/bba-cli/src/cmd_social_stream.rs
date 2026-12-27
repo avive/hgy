@@ -166,7 +166,7 @@ async fn cmd_stream_configure(
     let self_agent_raw = parse_typed_id(IdKind::Agent, &self_agent_id)?;
     if bootstrap_mls {
         // The stream's first statements are signed after the server has made it.
-        StatementSigner::required(&ctx.ks)?;
+        StatementSigner::required(&ctx.ks).await?;
     }
 
     // On `config` (update), fetch the current stream configuration first so omitted flags preserve

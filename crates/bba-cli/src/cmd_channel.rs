@@ -662,7 +662,7 @@ async fn cmd_channel_create(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))
         .and_then(|s| Ok(parse_typed_id(IdKind::Agent, s)?))?;
     // The group's first statements are signed after the server has made it.
-    StatementSigner::required(&ctx.ks)?;
+    StatementSigner::required(&ctx.ks).await?;
     if members.iter().any(|m| m.starts_with('@')) {
         ctx.ks
             .ensure_trusted_origin(&ctx.opts.server_url)

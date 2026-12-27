@@ -5904,7 +5904,13 @@ impl MlsSession {
         crate::hooks_runtime::load_hooks_config_for_opts(ctx.opts)?;
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let first_statements = match new_group {
-            Some(join) => StatementSigner::required(&ctx.ks)?.of_new_group(chn_raw, join)?,
+            Some(join) => {
+                let signer = StatementSigner::required(&ctx.ks).await?;
+                run_blocking("sign the first statements of a group", move || {
+                    signer.of_new_group(chn_raw, join)
+                })
+                .await?
+            }
             None => GroupStatementsInForce::default(),
         };
         let carried = CarriedParts {

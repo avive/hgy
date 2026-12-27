@@ -9,6 +9,7 @@
 //! after a refusal this command reads the newest statements again and makes its own change in those:
 //! a higher number on what it read before would undo the other change.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
 use crate::cmd_social_stream::{own_stream, stream_has_no_encryption};
 use crate::ctx::Ctx;
@@ -112,7 +113,7 @@ impl SettingsStatements {
         if change == SettingsChange::default() {
             return Ok(None);
         }
-        let signer = StatementSigner::required(&ctx.ks)?;
+        let signer = StatementSigner::required(&ctx.ks).await?;
         let opened = Self::open(ctx, signer, channel_raw, shown_in, change);
         opened.await.map(Some)
     }
@@ -129,7 +130,7 @@ impl SettingsStatements {
         secret: &[u8; GROUP_INVITE_SECRET_BYTES],
     ) -> Result<(Self, [u8; 48]), CliError> {
         let refuse = |code, why: String| CliError::local(code, format!("No link was made: {why}"));
-        let signer = StatementSigner::required(&ctx.ks)?;
+        let signer = StatementSigner::required(&ctx.ks).await?;
         let mut statements = Self::open(ctx, signer, channel_raw, ShownIn::Group, change).await?;
         let group = &statements.channel_id;
         let session = &mut statements.session;
@@ -300,7 +301,12 @@ impl SettingsStatements {
                 }
             }
             if let Some(next) = self.change.roles_after(roles, &self.new_admins) {
-                signed.roles = Some(self.signer.roles(next, owner_deletion.clone())?);
+                let (signer, owner_deletion) = (self.signer.clone(), owner_deletion.clone());
+                let roles = run_blocking("sign a group's roles", move || {
+                    signer.roles(next, owner_deletion)
+                })
+                .await?;
+                signed.roles = Some(roles);
             }
         }
         let roles = signed.roles.as_ref().map_or(roles, |next| &next.parsed);
@@ -309,7 +315,10 @@ impl SettingsStatements {
                 self.change
                     .join_rule_after(roles, &newest.in_force, self.signer.signing_device())
         {
-            signed.join_rule = Some(self.signer.join_rule(next)?);
+            let signer = self.signer.clone();
+            let rule =
+                run_blocking("sign a group's join rule", move || signer.join_rule(next)).await?;
+            signed.join_rule = Some(rule);
         }
         Ok(signed)
     }

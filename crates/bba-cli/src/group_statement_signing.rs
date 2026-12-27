@@ -66,10 +66,10 @@ impl StatementSigner {
         run_blocking("load this device's signer", move || Ok(Self::of(&ks))).await
     }
 
-    /// For a command that can't go on without a signature that counts. Nothing is changed on the
-    /// server before it.
-    pub(crate) fn required(ks: &LocalKeystoreState) -> Result<Self, CliError> {
-        Self::of(ks).ok_or_else(|| {
+    /// [`Self::of_in_worker`] for a command that can't go on without a signature that counts. Nothing
+    /// is changed on the server before it.
+    pub(crate) async fn required(ks: &LocalKeystoreState) -> Result<Self, CliError> {
+        Self::of_in_worker(ks).await?.ok_or_else(|| {
             CliError::local(
                 ErrorCode::Forbidden,
                 "this keystore holds no certificate from the agent's Root key, and the members of a group follow only what a device with one has signed. Run the whole `hgy device bind` command that `hgy device add` printed for this device: it brings the certificate.",
@@ -91,7 +91,8 @@ impl StatementSigner {
     }
 
     /// Sign `roles` as this device's. The group owner in them must be this device's agent.
-    /// `owner_deletion` is the one of the group owner before, when the group had another one.
+    /// `owner_deletion` is the one of the group owner before, when the group had another one. Call
+    /// inside a blocking worker.
     pub(crate) fn roles(
         &self,
         mut roles: GroupRoles,
@@ -106,7 +107,7 @@ impl StatementSigner {
         })
     }
 
-    /// Sign `rule` as this device's.
+    /// Sign `rule` as this device's. Call inside a blocking worker.
     pub(crate) fn join_rule(
         &self,
         mut rule: GroupJoinRule,
@@ -129,7 +130,8 @@ impl StatementSigner {
     }
 
     /// The two statements of a group that this agent has just made: it owns the group, there is no
-    /// admin, and `join` says who may join. Nothing in them is the server's word.
+    /// admin, and `join` says who may join. Nothing in them is the server's word. Call inside a
+    /// blocking worker.
     pub(crate) fn of_new_group(
         &self,
         group_id: u64,

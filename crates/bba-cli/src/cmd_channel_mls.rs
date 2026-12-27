@@ -2,6 +2,7 @@
 //! and stateful `remove-member`) backed by encrypted `~/.hgy/mls-state.enc`.
 
 use crate::admin_must_add::{explain_not_found, explained};
+use crate::blocking_io::load_keystore_async;
 use crate::client::{CliError, SettledAccessPassContext};
 use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
@@ -339,8 +340,8 @@ pub(crate) async fn join_again_by_invite(
     if !refused.parsed_from_api_error || refused.body.code != ErrorCode::NotFound {
         return Err(refused);
     }
-    let mut ctx = Ctx::open(opts)?;
-    let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
+    let mut ctx = Ctx::open_async(opts).await?;
+    let mut session = MlsSession::open_async(opts, &ctx.ks, ctx.passphrase).await?;
     if !session.accept_open_invite(&mut ctx, channel_id).await? {
         return Err(explained(&mut ctx, channel_id, None, refused).await);
     }
@@ -1996,7 +1997,7 @@ pub(crate) async fn cmd_channel_code(
     let channel_id = format_typed_id(IdKind::Channel, channel_raw);
 
     let passphrase = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, passphrase).map_err(keystore_err)?;
+    let ks = load_keystore_async(&opts.keystore_path, passphrase).await?;
     let mut groups = std::collections::BTreeSet::new();
     groups.insert(channel_id.clone());
     let snapshot = crate::mls_sync::ReadOnlyMlsSnapshot::open_if_exists_for_groups_async(
