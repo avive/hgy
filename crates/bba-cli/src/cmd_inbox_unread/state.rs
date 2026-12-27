@@ -2113,7 +2113,6 @@ pub(crate) struct LoadedUnreadState {
 pub(crate) fn load_unread_state(
     path: &Path,
     id: &UnreadStateIdentity,
-    _opts: &GlobalOpts,
 ) -> Result<LoadedUnreadState, CliError> {
     validate_unread_state_file_safety(path)?;
     let now_ms = now_unix_ms();
@@ -2514,7 +2513,7 @@ pub(crate) fn read_dm_unread_markers(
         return Ok(DmUnreadMarkers::default());
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let mut loaded = load_unread_state(&path, &id, opts)?;
+    let mut loaded = load_unread_state(&path, &id)?;
     Ok(loaded
         .state
         .dms
@@ -2538,7 +2537,7 @@ pub(crate) fn read_group_unread_ack(
         return Ok(None);
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let mut loaded = load_unread_state(&path, &id, opts)?;
+    let mut loaded = load_unread_state(&path, &id)?;
     Ok(loaded
         .state
         .groups
@@ -2871,7 +2870,7 @@ pub(crate) fn dm_id_of_group(
 ) -> Option<String> {
     let id = UnreadStateIdentity::from_opts_and_keystore(opts, ks)?;
     let path = resolve_unread_state_path(&opts.keystore_path).ok()?;
-    let loaded = load_unread_state(&path, &id, opts).ok()?;
+    let loaded = load_unread_state(&path, &id).ok()?;
     loaded
         .state
         .dms
@@ -2894,7 +2893,7 @@ pub(crate) fn load_target_ack_markers_read_only(
         return Ok((0, BTreeSet::new()));
     };
     let path = resolve_unread_state_path(&opts.keystore_path)?;
-    let loaded = load_unread_state(&path, &id, opts)?;
+    let loaded = load_unread_state(&path, &id)?;
     if !loaded.writable {
         return Err(CliError::local(
             ErrorCode::Conflict,

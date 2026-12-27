@@ -7,7 +7,6 @@ use crate::cmd_channel::set_channel_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
 use crate::keystore::LocalKeystoreState;
-use crate::mls_state::resolve_mls_state_path;
 use crate::mls_sync::MlsSession;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str, print_json,
@@ -48,7 +47,7 @@ pub(crate) async fn cmd_channel_leave(
 
     enforce_pre_send_hook(opts, "group leave", &group, json!({ "group_id": group })).await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_raw = ctx
         .ks
         .agent_id
@@ -139,13 +138,11 @@ async fn forget_local_group(
     passphrase: &[u8],
     group: &str,
 ) -> Result<(), CliError> {
-    let state_path = resolve_mls_state_path(opts.mls_state_path.as_deref(), &opts.keystore_path);
-    if !state_path.exists() {
+    let Some(mut session) = MlsSession::open_if_exists_async(opts, ks, passphrase, None).await?
+    else {
         return Ok(());
-    }
-    MlsSession::open(opts, ks, passphrase)?
-        .forget_group(group, passphrase)
-        .await
+    };
+    session.forget_group(group, passphrase).await
 }
 
 fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliError> {

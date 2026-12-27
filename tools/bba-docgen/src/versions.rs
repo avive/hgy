@@ -165,7 +165,7 @@ pub const CHANGED: &[Change] = &[
         item: Item::Command("group remove-member"),
         version: "0.1.22",
         release: "0.1.22",
-        line: "`--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded.",
+        line: "`--agent` (and alias `--member`) now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded. More than 2,000 different names stop it with `INVALID_INPUT` before it looks one up.",
     },
     Change {
         item: Item::Command("group update"),
@@ -262,6 +262,12 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.22",
         release: "0.1.22",
         line: KEY_CODE_LINE_NAMES_THE_CHECK,
+    },
+    Change {
+        item: Item::Command("group create"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: "With more than 50 different `@username`s in `--member`, stops with `INVALID_INPUT` before it looks one up. A `@username` that is given twice is looked up once.",
     },
     Change {
         item: Item::Command("group create"),

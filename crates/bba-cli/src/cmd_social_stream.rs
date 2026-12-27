@@ -2,6 +2,7 @@
 //! (`hgy social stream enable|config|show|join|post|read|evict-pending`), built directly on
 //! encrypted `~/.hgy/mls-state.enc` (`MlsSession`) and `bba.mls.payload.v1`.
 
+use crate::blocking_io::load_keystore_async;
 use crate::cli_app::sign_request_with_device;
 use crate::client::{
     ApiRequest, BbaHttpClient, CliError, CliResultExt as _, SettledAccessPassContext,
@@ -13,7 +14,6 @@ use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
 use crate::group_statement_changes::SettingsChange;
 use crate::group_statement_signing::StatementSigner;
-use crate::keystore::load_keystore;
 use crate::limit::{LIMIT_1_200_CLAMP, LimitFlag};
 use crate::mls_chat::{
     MlsChatTarget, MlsReadArgs, MlsSendArgs, push_notify_target, run_mls_read, run_mls_send,
@@ -396,7 +396,7 @@ async fn resolve_stream_view(
     local_state: LocalState,
 ) -> Result<ToFollowersStreamDto, CliError> {
     let asked = AskedStream::parse(target)?;
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     stream_of_asked_agent(&mut ctx, asked, local_state).await
 }
 
@@ -1229,7 +1229,7 @@ async fn cmd_stream_post(
     // because `reply_to` is encrypted inside `bba.mls.payload.v1`, non-owner followers may ONLY
     // send replies when `members_can_reply == true` and MUST pass `--reply-to <evt_id>`.
     let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let self_agent = ks
         .agent_id
         .as_deref()

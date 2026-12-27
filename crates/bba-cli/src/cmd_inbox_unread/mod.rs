@@ -12,14 +12,15 @@ pub(crate) mod scan;
 pub(crate) mod state;
 pub(crate) mod wait;
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::CliError;
 use crate::ctx::Ctx;
 use crate::dm_places::changed_dms_when_remembering;
 use crate::key_check::places::ShownDm;
 use crate::key_check::refusal;
-use crate::keystore::{LocalKeystoreState, load_keystore};
+use crate::keystore::LocalKeystoreState;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
-use crate::{GlobalOpts, bad_input, keystore_err, require_passphrase};
+use crate::{GlobalOpts, bad_input, require_passphrase};
 use bba_proto::{EncryptedGroupMessageViewDto, ErrorCode, IdKind, format_typed_id, parse_typed_id};
 use bba_safety::NonceFence;
 use scan::{
@@ -159,7 +160,7 @@ pub(crate) async fn run_inbox_unread(
         )
     })?;
     let state_path = resolve_unread_state_path(&opts.keystore_path)?;
-    let loaded = load_unread_state(&state_path, &identity, opts)?;
+    let loaded = load_unread_state(&state_path, &identity)?;
     let writable = loaded.writable;
     let first_run = loaded.first_run;
     if args.ack && !writable {
@@ -832,15 +833,22 @@ pub(crate) async fn run_inbox_ack(opts: &GlobalOpts, args: &InboxAckArgs) -> Res
         })?;
     }
     let pass = require_passphrase(opts)?;
-    let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
+    let ks = load_keystore_async(&opts.keystore_path, pass).await?;
     let identity = UnreadStateIdentity::from_opts_and_keystore(opts, &ks).ok_or_else(|| {
         CliError::local(
             ErrorCode::Unauthorized,
             "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
         )
     })?;
-    let state_path = resolve_unread_state_path(&opts.keystore_path)?;
-    let loaded = load_unread_state(&state_path, &identity, opts)?;
+    let (state_path, loaded) = {
+        let (keystore_path, id) = (opts.keystore_path.clone(), identity.clone());
+        run_blocking("load unread state", move || {
+            let path = resolve_unread_state_path(&keystore_path)?;
+            let loaded = load_unread_state(&path, &id)?;
+            Ok((path, loaded))
+        })
+        .await?
+    };
     if !loaded.writable {
         return Err(CliError::local(
             ErrorCode::Conflict,

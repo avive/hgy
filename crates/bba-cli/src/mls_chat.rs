@@ -815,9 +815,8 @@ async fn execute_mls_payload_send_inner(
     };
 
     let prep_result: Result<_, CliError> = async {
-        let pass = require_passphrase(opts)?;
-        let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
-        let mut ctx = Ctx::from_keystore(opts, pass, ks);
+        let mut ctx = Ctx::open_async(opts).await?;
+        let pass = ctx.passphrase;
         // Who in this group can't read what is sent now (members with no leaf in the tree,
         // invitees who haven't accepted) is named after the send, against the group it was
         // encrypted to. The roster is read before the MLS state lock is taken, so a slow server
@@ -827,7 +826,7 @@ async fn execute_mls_payload_send_inner(
         } else {
             None
         };
-        let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
+        let mut session = MlsSession::open_async(opts, &ctx.ks, pass).await?;
 
         let channel_id = target.channel_id();
         if let Some(cap) = announce_cap.as_deref() {

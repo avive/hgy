@@ -1,6 +1,7 @@
 //! Which Root key a command signs with: the one in the file that the agent's owner gave, or the one
 //! that the keystore may sign with.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
 use crate::keystore::{LocalKeystoreState, read_key_hex_file};
 use crate::{bad_input, keystore_err};
@@ -39,7 +40,23 @@ impl RootSeedFlag {
 /// A file that the agent's owner gave always counts. Without one, the keystore decides
 /// ([`LocalKeystoreState::root_identity_for_commands`]): a seed that isn't the agent's never signs
 /// for it. The error then names `flag`, which is the command's own flag for that file.
-pub(crate) fn root_key_for_command(
+///
+/// The file is read and the key derived in a `spawn_blocking` leaf worker. The keystore is copied for
+/// it only when no file is given, and the copy zeroizes its secrets when the worker ends.
+pub(crate) async fn root_key_for_command(
+    ks: Option<&LocalKeystoreState>,
+    seed_file: Option<&Path>,
+    flag: RootSeedFlag,
+) -> Result<RootIdentity, CliError> {
+    let ks = ks.filter(|_| seed_file.is_none()).cloned();
+    let seed_file = seed_file.map(Path::to_path_buf);
+    run_blocking("load Root key", move || {
+        load_root_key(ks.as_ref(), seed_file.as_deref(), flag)
+    })
+    .await
+}
+
+fn load_root_key(
     ks: Option<&LocalKeystoreState>,
     seed_file: Option<&Path>,
     flag: RootSeedFlag,

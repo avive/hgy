@@ -172,7 +172,7 @@ async fn fetch_and_verify_deletion_receipt(
     ks: &LocalKeystoreState,
     root_seed_file: Option<&Path>,
 ) -> Result<AccountDeletionReceiptDto, CliError> {
-    let root = load_root_identity_for_account(Some(ks), root_seed_file)?;
+    let root = load_root_identity_for_account(Some(ks), root_seed_file).await?;
     let mut req = AccountDeletionReceiptRequestDto {
         root_pubkey_b64: b64_encode(root.public_key_bytes()),
         ..Default::default()

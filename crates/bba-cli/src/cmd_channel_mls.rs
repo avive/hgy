@@ -169,7 +169,7 @@ pub(crate) async fn cmd_channel_send(
     .await;
     match sent {
         Err(err) if err.body.code == ErrorCode::NotFound => {
-            let mut ctx = Ctx::open(opts)?;
+            let mut ctx = Ctx::open_async(opts).await?;
             Err(explained(&mut ctx, target.channel_id(), None, err).await)
         }
         done => done,
@@ -1862,7 +1862,7 @@ async fn execute_stateful_channel_remove_member_with_ctx(
         )));
     }
     let outcome = {
-        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         session.set_removing_agents(remove_ids);
         let mut hook_breaker = crate::mls_doc_rewrap::HookPassBreaker::new();
         let bundle_managed = session.has_state_bundle().await?;

@@ -111,11 +111,11 @@ fn validate_hpke_pubkey_for_suite(suite: CipherSuiteId, pk: &[u8]) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn load_root_identity(
+pub(crate) async fn load_root_identity(
     ks: Option<&LocalKeystoreState>,
     root_backup_file: Option<&Path>,
 ) -> Result<RootIdentity, CliError> {
-    root_key_for_command(ks, root_backup_file, RootSeedFlag::RootBackupFile)
+    root_key_for_command(ks, root_backup_file, RootSeedFlag::RootBackupFile).await
 }
 
 /// `hgy device add` in text mode: one answer in one fence, as `hgy device list` prints a device,
@@ -437,7 +437,7 @@ async fn cmd_device_add(
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref())?;
+    let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref()).await?;
 
     let certificate = sign_device_certificate(&root, &dev_sig_pk, suite, &dev_hpke_pk)?;
     let cert = root
@@ -590,7 +590,7 @@ async fn cmd_device_bind(
                 "refusing to strip Root seed from an enrolled keystore without --root-backup-file <0600-path> matching the keystore's Root public key",
             )
         })?;
-        let backup_root = load_root_identity(None, Some(backup_path))?;
+        let backup_root = load_root_identity(None, Some(backup_path)).await?;
         let current_root = ks.root_identity().map_err(keystore_err)?;
         if backup_root.public_key_bytes() != current_root.public_key_bytes() {
             return Err(bad_input(
@@ -824,7 +824,7 @@ async fn cmd_device_revoke(
         keystore_err("keystore is not enrolled; run `hgy signup` and `hgy verify`")
     })?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
-    let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref())?;
+    let root = load_root_identity(Some(&ctx.ks), root_backup_file.as_deref()).await?;
 
     let req = sign_device_revocation(&root, agent_raw, target_device_raw)?;
     let resp: RevokeDeviceResponseDto = ctx
@@ -1206,7 +1206,7 @@ async fn cmd_device_recover(
             opts.keystore_path.display()
         )));
     }
-    let root = load_root_identity(existing_ks.as_ref(), root_backup_file.as_deref())?;
+    let root = load_root_identity(existing_ks.as_ref(), root_backup_file.as_deref()).await?;
 
     let effective_label = match clean_label_opt {
         Some(ref l) => l.clone(),

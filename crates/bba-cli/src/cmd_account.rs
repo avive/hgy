@@ -39,11 +39,11 @@ use zeroize::Zeroizing;
 
 const MAX_EMAIL_FILE_BYTES: u64 = 512;
 
-pub(crate) fn load_root_identity_for_account(
+pub(crate) async fn load_root_identity_for_account(
     ks: Option<&LocalKeystoreState>,
     root_seed_file: Option<&Path>,
 ) -> Result<RootIdentity, CliError> {
-    root_key_for_command(ks, root_seed_file, RootSeedFlag::RootSeedFile)
+    root_key_for_command(ks, root_seed_file, RootSeedFlag::RootSeedFile).await
 }
 
 pub(crate) fn normalize_confirm_username(raw: &str) -> Result<String, CliError> {
@@ -824,7 +824,7 @@ async fn cmd_account_delete_request_or_confirm(
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
     let mut ctx = Ctx::open_with_client(opts, client)?;
-    let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file)?;
+    let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -1096,7 +1096,7 @@ async fn cmd_account_delete_retry_notice(
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;
     let mut ctx = Ctx::open_with_client(opts, client)?;
-    let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file)?;
+    let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -1193,13 +1193,13 @@ async fn cmd_account_delete_cancel(
         let gen_u64 = parse_deletion_generation(raw_gen.trim()).map_err(bad_input)?;
         let clean_gen = format_deletion_generation(gen_u64).map_err(bad_input)?;
         let root = if root_seed_file.is_some() {
-            load_root_identity_for_account(None, root_seed_file)?
+            load_root_identity_for_account(None, root_seed_file).await?
         } else {
             let pass = require_passphrase(opts)?;
             let ks = load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?;
             ks.ensure_trusted_origin(&opts.server_url)
                 .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-            load_root_identity_for_account(Some(&ks), None)?
+            load_root_identity_for_account(Some(&ks), None).await?
         };
         let mut req = CancelAccountDeletionRequestDto {
             deletion_generation: clean_gen,
@@ -1226,7 +1226,7 @@ async fn cmd_account_delete_cancel(
         ctx.ks
             .ensure_trusted_origin(&opts.server_url)
             .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-        let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file)?;
+        let root = load_root_identity_for_account(Some(&ctx.ks), root_seed_file).await?;
         let agent_id_str =
             ctx.ks.agent_id.clone().ok_or_else(|| {
                 CliError::local(ErrorCode::Unauthorized, "keystore is not signed up")

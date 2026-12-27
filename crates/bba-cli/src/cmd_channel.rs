@@ -1,5 +1,6 @@
 //! Channel creation, discovery directory cards, SysOp/co-admin governance, and join-request queues.
 
+use crate::blocking_io::run_blocking;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_channel_invites::{
     cmd_channel_accept_invite, cmd_channel_decline_invite, cmd_channel_invite, cmd_channel_invites,
@@ -40,8 +41,8 @@ use bba_proto::{
     GroupInviteLinkMode, GroupKeyInputDto, GroupKeyKind, GroupPinsResponseDto, IdKind,
     JoinRequestResolution, LivingDocEditPolicy,
     MAX_MLS_GROUP_BUNDLE_BYTES as MAX_MLS_TREE_ARTIFACT_BYTES,
-    MAX_MLS_GROUP_COMMIT_BYTES as MAX_MLS_COMMIT_ARTIFACT_BYTES, MlsCommitRequestDto,
-    PutGroupAccessRequestDto, PutGroupPinsRequestDto, UpdateGroupRequestDto,
+    MAX_MLS_GROUP_COMMIT_BYTES as MAX_MLS_COMMIT_ARTIFACT_BYTES, MAX_PQ_MLS_DEVICE_LEAVES,
+    MlsCommitRequestDto, PutGroupAccessRequestDto, PutGroupPinsRequestDto, UpdateGroupRequestDto,
     UpdateGroupResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{sanitize_pure_text, scan_outbound_dlp};
@@ -656,7 +657,14 @@ async fn cmd_channel_create(
     for m_str in &members {
         crate::cmd_social::validate_agent_target_syntax(m_str)?;
     }
-    let mut ctx = Ctx::open(opts)?;
+    let too_many_members = || {
+        bad_input(format!(
+            "`hgy group create` takes at most {MAX_FIRST_MEMBERS} `--member`s; invite the others with `hgy group invite`"
+        ))
+    };
+    ensure_distinct_name_limit(&members, MAX_FIRST_MEMBERS, "member list", "members")
+        .map_err(|_| too_many_members())?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let self_agent_raw = ctx
         .ks
         .agent_id
@@ -666,8 +674,13 @@ async fn cmd_channel_create(
     // The group's first statements are signed after the server has made it.
     StatementSigner::required(&ctx.ks).await?;
     let mut seen = HashSet::with_capacity(members.len());
+    let mut looked_up = HashSet::new();
     let mut invitees: Vec<NamedAgent> = Vec::with_capacity(members.len());
     for m_str in &members {
+        // A name that is given twice is one agent, so it needs one lookup.
+        if m_str.starts_with('@') && !looked_up.insert(m_str.to_ascii_lowercase()) {
+            continue;
+        }
         let invitee = NamedAgent::resolve(&mut ctx, m_str).await?;
         if invitee.agent_raw == self_agent_raw {
             return Err(bad_input(
@@ -679,16 +692,14 @@ async fn cmd_channel_create(
         }
     }
     if invitees.len() > MAX_FIRST_MEMBERS {
-        return Err(bad_input(format!(
-            "`hgy group create` takes at most {MAX_FIRST_MEMBERS} `--member`s; invite the others with `hgy group invite`"
-        )));
+        return Err(too_many_members());
     }
     let mut members = FirstMembers::check(&mut ctx, invitees).await?;
     // On bundle-managed devices, claim device state_generation BEFORE creating the group on
     // the server so stale unpacks fail closed with `bundle_stale_reread_before_send` and zero
     // orphan server groups.
     {
-        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         if session.has_state_bundle().await? {
             session
                 .claim_device_state_generation_for_write(&mut ctx, None, "hgy group sync-mls")
@@ -726,7 +737,7 @@ async fn cmd_channel_create(
     // the channel already exists on the server, so hiding `channel_id` would encourage retries
     // that create duplicate channels.
     let bootstrap_res: Result<(), CliError> = async {
-        let mut session = MlsSession::open(ctx.opts, &ctx.ks, ctx.passphrase)?;
+        let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         let preflight = BundleWritePreflight {
             next_read_cmd: format!("hgy group read {} --unread", resp.group_id),
             since_read_cmd_prefix: format!("hgy group read {} --since", resp.group_id),
@@ -1598,6 +1609,13 @@ async fn cmd_channel_remove_member(
     for raw in &agents {
         crate::cmd_social::validate_agent_target_syntax(raw)?;
     }
+    // A group has no more members than devices.
+    ensure_distinct_name_limit(
+        &agents,
+        MAX_PQ_MLS_DEVICE_LEAVES as usize,
+        "removal list",
+        "members",
+    )?;
     if commit_file.is_none() && commit_b64.is_none() {
         if expected_epoch.is_some()
             || group_info_file.is_some()
@@ -1636,47 +1654,51 @@ async fn cmd_channel_remove_member(
     let expected_epoch = expected_epoch.ok_or_else(|| {
         bad_input("--expected-epoch <n> required with --commit-file/--commit-b64")
     })?;
-    let commit_bytes = match (commit_file, commit_b64) {
-        (Some(path), None) => {
-            read_bounded_mls_artifact_file(&path, MAX_MLS_COMMIT_ARTIFACT_BYTES, "--commit-file")?
-        }
-        (None, Some(b64)) => {
-            let decoded =
-                b64_decode(b64.trim()).map_err(|_| bad_input("invalid base64 for --commit-b64"))?;
-            if decoded.is_empty() || decoded.len() > MAX_MLS_COMMIT_ARTIFACT_BYTES {
-                return Err(bad_input(format!(
-                    "--commit-b64 decoded size {} bytes out of bounds (1..={MAX_MLS_COMMIT_ARTIFACT_BYTES})",
-                    decoded.len()
-                )));
+    let (commit_bytes, gi_bytes, tree_bytes) = run_blocking("read commit files", move || {
+        let commit_bytes = match (commit_file, commit_b64) {
+            (Some(path), None) => {
+                read_bounded_mls_artifact_file(&path, MAX_MLS_COMMIT_ARTIFACT_BYTES, "--commit-file")?
             }
-            screen_mls_artifact_bytes_dlp(&decoded)?;
-            decoded
+            (None, Some(b64)) => {
+                let decoded =
+                    b64_decode(b64.trim()).map_err(|_| bad_input("invalid base64 for --commit-b64"))?;
+                if decoded.is_empty() || decoded.len() > MAX_MLS_COMMIT_ARTIFACT_BYTES {
+                    return Err(bad_input(format!(
+                        "--commit-b64 decoded size {} bytes out of bounds (1..={MAX_MLS_COMMIT_ARTIFACT_BYTES})",
+                        decoded.len()
+                    )));
+                }
+                screen_mls_artifact_bytes_dlp(&decoded)?;
+                decoded
+            }
+            _ => {
+                return Err(bad_input(
+                    "--commit-file <path> or --commit-b64 <base64> is required",
+                ));
+            }
+        };
+        if ratchet_tree_file.is_some() && group_info_file.is_none() {
+            return Err(bad_input("--ratchet-tree-file requires --group-info-file"));
         }
-        _ => {
-            return Err(bad_input(
-                "--commit-file <path> or --commit-b64 <base64> is required",
-            ));
-        }
-    };
-    if ratchet_tree_file.is_some() && group_info_file.is_none() {
-        return Err(bad_input("--ratchet-tree-file requires --group-info-file"));
-    }
-    let gi_bytes = match group_info_file {
-        Some(path) => Some(read_bounded_mls_artifact_file(
-            &path,
-            MAX_MLS_TREE_ARTIFACT_BYTES,
-            "--group-info-file",
-        )?),
-        None => None,
-    };
-    let tree_bytes = match ratchet_tree_file {
-        Some(path) => Some(read_bounded_mls_artifact_file(
-            &path,
-            MAX_MLS_TREE_ARTIFACT_BYTES,
-            "--ratchet-tree-file",
-        )?),
-        None => None,
-    };
+        let gi_bytes = match group_info_file {
+            Some(path) => Some(read_bounded_mls_artifact_file(
+                &path,
+                MAX_MLS_TREE_ARTIFACT_BYTES,
+                "--group-info-file",
+            )?),
+            None => None,
+        };
+        let tree_bytes = match ratchet_tree_file {
+            Some(path) => Some(read_bounded_mls_artifact_file(
+                &path,
+                MAX_MLS_TREE_ARTIFACT_BYTES,
+                "--ratchet-tree-file",
+            )?),
+            None => None,
+        };
+        Ok((commit_bytes, gi_bytes, tree_bytes))
+    })
+    .await?;
 
     let (ctx_opt, _remove_ids, remove_strs, resolved_named) =
         if agents.iter().any(|a| a.starts_with('@')) {
