@@ -588,7 +588,8 @@ pub(crate) async fn reconcile_feed_pins(ctx: &mut Ctx<'_>, known: &NamedFeedsDoc
             .is_some_and(|feed| feed.sources.iter().any(|src| src.sid == sid))
     };
     let Ok(Some(mut session)) =
-        crate::mls_sync::MlsSession::open_if_exists(ctx.opts, &ctx.ks, ctx.passphrase)
+        crate::mls_sync::MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None)
+            .await
     else {
         return;
     };
@@ -603,14 +604,16 @@ pub(crate) async fn reconcile_feed_pins(ctx: &mut Ctx<'_>, known: &NamedFeedsDoc
     let Ok(Ok((live, _))) = fetched else {
         return;
     };
-    if session
+    let changed = session
         .state
-        .retain_feed_source_pins(|_, feed_id, sid| is_live(&live, feed_id, sid))
-        && let Err(err) = session.save_feed_pins()
-    {
-        crate::cli_eprintln!(
-            "warning: could not drop the feed pins of removed feeds and sources ({}); they are dropped at a later run",
-            err.body.message
-        );
+        .retain_feed_source_pins(|_, feed_id, sid| is_live(&live, feed_id, sid));
+    if changed {
+        let save_res = session.save_feed_pins_async().await;
+        if let Err(err) = save_res {
+            crate::cli_eprintln!(
+                "warning: could not drop the feed pins of removed feeds and sources ({}); they are dropped at a later run",
+                err.body.message
+            );
+        }
     }
 }

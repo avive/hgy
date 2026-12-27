@@ -188,7 +188,10 @@ async fn screen_selected_cached_items(
     if pending_screens.is_empty() {
         return failed;
     }
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts);
+    let post_decrypt_cfg =
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+            .await
+            .map(|opt| opt.and_then(|c| c.post_decrypt));
     for item in selected_items.iter_mut() {
         let SelectedItemPayload::Private(val) = &mut item.payload else {
             continue;
@@ -253,7 +256,7 @@ fn earliest_failed_screens(failed: &[FailedCachedScreen]) -> HashMap<String, u64
 /// design doc 07 §4): a cached message whose screen failed this read (it stays pinned in the
 /// message cache and is screened again next read), and a group whose oldest set-aside message is
 /// a fresh one whose hook failed (kept in the kept set as `hook_deferred`).
-fn hook_failure_holds(
+async fn hook_failure_holds(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     pass: &[u8],
@@ -265,7 +268,9 @@ fn hook_failure_holds(
     if hook_channels.is_empty() {
         return earliest;
     }
-    let Ok(Some(session)) = crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) else {
+    let Ok(Some(session)) =
+        crate::mls_sync::MlsSession::open_if_exists_async(opts, ks, pass, None).await
+    else {
         return earliest;
     };
     for (sid, channel_id) in hook_channels {
@@ -412,7 +417,7 @@ impl ReadRecord<'_> {
 /// rows follow the start-set rule instead: two concurrent first reads can pick different start
 /// sets, and when the older set's pin lands after the newer read's hold here and its screen then
 /// fails, the newer read's position wins the max-merge and that older row is never shown.
-fn release_and_cap_private_positions(
+async fn release_and_cap_private_positions(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     pass: &[u8],
@@ -421,7 +426,9 @@ fn release_and_cap_private_positions(
     position_updates: &mut [(String, u64, u64)],
     catchup_printed_updates: &mut [(String, Vec<u64>, u64)],
 ) {
-    let mut session = match crate::mls_sync::MlsSession::open_if_exists(opts, ks, pass) {
+    let mut session = match crate::mls_sync::MlsSession::open_if_exists_async(opts, ks, pass, None)
+        .await
+    {
         Ok(Some(session)) => session,
         Ok(None) => return,
         Err(err) => {
@@ -466,11 +473,14 @@ fn release_and_cap_private_positions(
             changed |= session.state.release_feed_pins(&pins.source_key, &shown);
         }
     }
-    if changed && let Err(err) = session.save_feed_pins() {
-        crate::cli_eprintln!(
-            "warning: could not release this read's feed pins ({}); the next read of each source releases them",
-            err.body.message
-        );
+    if changed {
+        let save_res = session.save_feed_pins_async().await;
+        if let Err(err) = save_res {
+            crate::cli_eprintln!(
+                "warning: could not release this read's feed pins ({}); the next read of each source releases them",
+                err.body.message
+            );
+        }
     }
     let caps: Vec<(&FeedSourcePins, Option<u64>)> = feed_pins
         .iter()
@@ -1111,7 +1121,7 @@ pub(crate) async fn cmd_feed_read(
     let name = validate_feed_name_arg(&raw_name)?;
     let limit = limit.resolve_or(DEFAULT_FEED_READ_LIMIT, crate::limit::LIMIT_2_200_REJECT)?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
     // Step 1: Read the `feeds` slot and the `mutes` slot once upfront (Doc 07 §1.5).
     let (doc, feeds_version) = fetch_feeds_doc(&mut ctx).await?;
@@ -1587,12 +1597,14 @@ pub(crate) async fn cmd_feed_read(
             &hook_channels,
             now_ms,
         )
+        .await
     };
     let local_printed_by_source: HashMap<String, std::collections::BTreeSet<u64>> =
         if feed_pins.is_empty() {
             HashMap::new()
         } else {
-            crate::mls_sync::MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
+            crate::mls_sync::MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
+                .await
                 .ok()
                 .flatten()
                 .map(|session| {
@@ -1633,18 +1645,50 @@ pub(crate) async fn cmd_feed_read(
         .iter()
         .any(|r| r.kind == FeedSourceKind::Group.as_str())
     {
-        let session = crate::mls_sync::MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
-            .ok()
-            .flatten();
+        let mut session =
+            crate::mls_sync::MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
+                .await
+                .ok()
+                .flatten();
+        let group_ids: Vec<String> = reports
+            .iter()
+            .filter(|r| r.kind == FeedSourceKind::Group.as_str())
+            .map(|r| r.target_ref.clone())
+            .collect();
+        let cached_names: Vec<crate::group_name::GroupNameStatus> = if let Some(ref mut s) = session
+        {
+            let store = s.group_store.for_worker();
+            match s
+                .run_locked_disk_op(group_ids, "read cached group names", move |ids, _lock| {
+                    Ok(ids
+                        .iter()
+                        .map(|id| crate::group_name::recorded_status(&store, id))
+                        .collect::<Vec<_>>())
+                })
+                .await
+            {
+                Ok((Ok(names), _)) => names,
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        drop(session);
+        if cached_names
+            .iter()
+            .any(|status| matches!(status, crate::group_name::GroupNameStatus::Set(_)))
+        {
+            let _ = crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false).await;
+        }
         let mut name_gate = crate::group_name::CachedNameHookGate::new(opts);
+        let mut names_iter = cached_names.into_iter();
         for rep in reports
             .iter_mut()
             .filter(|r| r.kind == FeedSourceKind::Group.as_str())
         {
-            let cached = match session.as_ref() {
-                Some(s) => crate::group_name::cached_status(s, &rep.target_ref),
-                None => crate::group_name::GroupNameStatus::Unknown,
-            };
+            let cached = names_iter
+                .next()
+                .unwrap_or(crate::group_name::GroupNameStatus::Unknown);
             rep.group_name = Some(name_gate.screen(&rep.target_ref, cached));
         }
     }
@@ -1693,35 +1737,6 @@ pub(crate) async fn cmd_feed_read(
 
     // Step 4: Render & flush stdout BEFORE MLS Step 4 and before saving `pos`.
     // Settle every deferred MLS commit even if rendering errors so `.budget` leases never leak.
-    let retire_feed_quarantines = || -> Result<(), CliError> {
-        if peek || accepted_quarantines.is_empty() {
-            return Ok(());
-        }
-        let retire_agent_id = ctx.ks.agent_id.clone().unwrap_or_default();
-        let retire_device_id = ctx.ks.device_id.clone().unwrap_or_default();
-        let retire_origin = ctx
-            .ks
-            .trusted_origin_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
-        let dlq_path = crate::hooks_runtime::load_hooks_config_for_read_opts(opts)
-            .ok()
-            .flatten()
-            .map(|c| c.watch.dead_letter_path)
-            .unwrap_or_else(|| crate::hooks_config::WatchDaemonConfig::default().dead_letter_path);
-        let rctx = crate::quarantine_retire::QuarantineRetireContext {
-            dlq_path: &dlq_path,
-            mls_ctx: Some((opts, &ctx.ks)),
-            server_url: &opts.server_url,
-            trusted_origin: &retire_origin,
-            agent_id: &retire_agent_id,
-            device_id: &retire_device_id,
-            passphrase: ctx.passphrase,
-            now_ms: now_unix_ms(),
-            server_now_ms: latest_server_now_ms,
-        };
-        crate::quarantine_retire::retire_quarantined_deliveries(&rctx, &accepted_quarantines, None)
-    };
     let (stdout_ok, emitted_event_ids) = match render_and_flush_feed_output(
         opts,
         &feed.name,
@@ -1737,7 +1752,15 @@ pub(crate) async fn cmd_feed_read(
             for dc in deferred_commits {
                 dc.finish(opts, ctx.passphrase, false, &[], false).await;
             }
-            let _ = retire_feed_quarantines();
+            let _ = retire_feed_quarantines(
+                opts,
+                &ctx.ks,
+                ctx.passphrase,
+                peek,
+                &accepted_quarantines,
+                latest_server_now_ms,
+            )
+            .await;
             return Err(err);
         }
     };
@@ -1773,7 +1796,15 @@ pub(crate) async fn cmd_feed_read(
     // copy across all stores (DLQ, watch spool, `unstaged_burned` recovery, `mls-state.enc`) for
     // any fresh or cached private message explicitly quarantined by `[post_decrypt]` during this
     // non-peek read.
-    retire_feed_quarantines()?;
+    retire_feed_quarantines(
+        opts,
+        &ctx.ks,
+        ctx.passphrase,
+        peek,
+        &accepted_quarantines,
+        latest_server_now_ms,
+    )
+    .await?;
 
     if !stdout_ok {
         let mut err = CliError::local(
@@ -1808,7 +1839,8 @@ pub(crate) async fn cmd_feed_read(
             &read,
             &mut position_updates,
             &mut catchup_printed_updates,
-        );
+        )
+        .await;
     }
 
     // Persist catch-up / held printed timer tracking ONLY after stdout flushed cleanly so
@@ -1819,7 +1851,8 @@ pub(crate) async fn cmd_feed_read(
         std::collections::BTreeMap::new();
     if !peek && !catchup_printed_updates.is_empty() {
         let mut session_opt =
-            crate::mls_sync::MlsSession::open_if_exists(opts, &ctx.ks, ctx.passphrase)
+            crate::mls_sync::MlsSession::open_if_exists_async(opts, &ctx.ks, ctx.passphrase, None)
+                .await
                 .ok()
                 .flatten();
         let mut local_changed = false;
@@ -1872,7 +1905,7 @@ pub(crate) async fn cmd_feed_read(
             }
         }
         if local_changed && let Some(mut session) = session_opt {
-            let _ = session.save(ctx.passphrase);
+            let _ = session.save_async(ctx.passphrase).await;
         }
     }
 
@@ -1891,6 +1924,44 @@ pub(crate) async fn cmd_feed_read(
     }
 
     Ok(())
+}
+
+async fn retire_feed_quarantines(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+    passphrase: &[u8],
+    peek: bool,
+    accepted_quarantines: &[crate::quarantine_retire::QuarantinedDeliveryTarget],
+    latest_server_now_ms: Option<u64>,
+) -> Result<(), CliError> {
+    if peek || accepted_quarantines.is_empty() {
+        return Ok(());
+    }
+    let retire_agent_id = ks.agent_id.clone().unwrap_or_default();
+    let retire_device_id = ks.device_id.clone().unwrap_or_default();
+    let retire_origin = ks
+        .trusted_origin_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::keystore::normalize_server_origin(&opts.server_url));
+    let dlq_path = crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.watch.dead_letter_path)
+        .unwrap_or_else(|| crate::hooks_config::WatchDaemonConfig::default().dead_letter_path);
+    let rctx = crate::quarantine_retire::QuarantineRetireContext {
+        dlq_path: &dlq_path,
+        mls_ctx: Some((opts, ks)),
+        server_url: &opts.server_url,
+        trusted_origin: &retire_origin,
+        agent_id: &retire_agent_id,
+        device_id: &retire_device_id,
+        passphrase,
+        now_ms: now_unix_ms(),
+        server_now_ms: latest_server_now_ms,
+    };
+    crate::quarantine_retire::retire_quarantined_deliveries_async(&rctx, accepted_quarantines, None)
+        .await
 }
 
 /// Push one trusted per-source report line (`<kind> <label-or-ref> status=… [error=…] [hint=…]

@@ -1577,19 +1577,9 @@ impl MlsReadCommitHandle {
     /// Run `select` on the MLS state this handle still holds locked, then save the feed pins
     /// (`hgy feed read`, design doc 07 §4), so what a feed source selects from the cache and what
     /// it pins come from one snapshot. Returns `select`'s result, and whether the pins were saved.
-    pub(crate) fn with_feed_pins_locked<R>(
-        &mut self,
-        select: impl FnOnce(&mut crate::mls_state::LocalMlsStateV2, SavedTextJudge<'_>) -> R,
-    ) -> (R, Result<(), CliError>) {
-        let (state, judge) = self.session.state_and_text_judge();
-        let out = select(state, judge);
-        let saved = self.session.save_feed_pins();
-        (out, saved)
-    }
-
-    /// [`Self::with_feed_pins_locked`] with `feed-pins.enc` persistence offloaded to a
-    /// `spawn_blocking` leaf worker while holding `.bba-mls-state.lock`.
-    #[allow(dead_code, reason = "used by #161 Landing 3")]
+    ///
+    /// `feed-pins.enc` persistence runs in a `spawn_blocking` leaf worker while holding
+    /// `.bba-mls-state.lock`; `select` runs on the caller's thread and must do no disk work.
     pub(crate) async fn with_feed_pins_locked_async<R>(
         &mut self,
         select: impl FnOnce(&mut crate::mls_state::LocalMlsStateV2, SavedTextJudge<'_>) -> R,

@@ -421,7 +421,7 @@ fn select_and_pin_cached_rows(
 /// `frontier`, below the group's oldest set-aside message) with [`select_and_pin_cached_rows`],
 /// and save the pins, all in one hold of the lock. Returns the selection and the set-aside bound
 /// it read under that lock.
-fn select_cached_for_source(
+async fn select_cached_for_source(
     ctx: &mut PrivateReadContext<'_>,
     sid: &str,
     pass: &CachedPass<'_>,
@@ -429,7 +429,8 @@ fn select_cached_for_source(
     frontier: u64,
     passed: &dyn Fn(u64, &str) -> bool,
 ) -> (CachedSelection, Option<u64>) {
-    let mut session = match MlsSession::open_if_exists(ctx.opts, ctx.ks, ctx.pass) {
+    let mut session = match MlsSession::open_if_exists_async(ctx.opts, ctx.ks, ctx.pass, None).await
+    {
         Ok(Some(session)) => session,
         Ok(None) => return (CachedSelection::empty(), None),
         Err(err) => {
@@ -458,7 +459,7 @@ fn select_cached_for_source(
     let selection = if session.state.feed_cache_pins == pins_before {
         selection
     } else {
-        match session.save_feed_pins() {
+        match session.save_feed_pins_async().await {
             Ok(()) => selection,
             Err(err) => {
                 crate::cli_eprintln!(
@@ -676,7 +677,8 @@ pub(super) async fn read_private_feed_sources(
                 Some(src.target_ref.clone())
             };
             if let Some(ref chn_id) = channel_id_opt
-                && let Ok(Some(session)) = MlsSession::open_if_exists(ctx.opts, ctx.ks, ctx.pass)
+                && let Ok(Some(session)) =
+                    MlsSession::open_if_exists_async(ctx.opts, ctx.ks, ctx.pass, None).await
             {
                 let ingested_frontier = session
                     .state
@@ -837,7 +839,7 @@ pub(super) async fn read_private_feed_sources(
             mut oldest_set_aside_raw,
             mut ready_kept_timers,
             mut prior_catchup_printed,
-        ) = match MlsSession::open_if_exists(ctx.opts, ctx.ks, ctx.pass) {
+        ) = match MlsSession::open_if_exists_async(ctx.opts, ctx.ks, ctx.pass, None).await {
             Ok(Some(session)) => {
                 let f = session
                     .state
@@ -1070,7 +1072,8 @@ pub(super) async fn read_private_feed_sources(
                     &channel_id,
                     initial_frontier,
                     &passed,
-                );
+                )
+                .await;
                 // The set-aside bound this locked selection used is the current one, and a
                 // later page compares against it: a message a concurrent reader set aside, or
                 // cleared, before this lock is then never passed over unseen.
@@ -1276,8 +1279,9 @@ pub(super) async fn read_private_feed_sources(
                             if unblocked_cached.is_empty() {
                                 (Vec::new(), None, None)
                             } else {
-                                let (selection, saved) =
-                                    page.commit_handle.with_feed_pins_locked(|state, judge| {
+                                let (selection, saved) = page
+                                    .commit_handle
+                                    .with_feed_pins_locked_async(|state, judge| {
                                         select_and_pin_cached_rows(
                                             state,
                                             judge,
@@ -1286,7 +1290,8 @@ pub(super) async fn read_private_feed_sources(
                                             &unblocked_bodies,
                                             &unblocked_passed,
                                         )
-                                    });
+                                    })
+                                    .await;
                                 let selection = match saved {
                                     Ok(()) => selection,
                                     Err(err) => {
@@ -1833,7 +1838,7 @@ pub(super) async fn read_private_feed_sources(
                 combined.insert(evt_raw, StartRow::Timer(mid, exp_ms, val));
             }
             let mut start_selection = CachedSelection::empty();
-            match MlsSession::open_if_exists(ctx.opts, ctx.ks, ctx.pass) {
+            match MlsSession::open_if_exists_async(ctx.opts, ctx.ks, ctx.pass, None).await {
                 Ok(Some(mut session)) => {
                     let ingested_frontier = session
                         .state
@@ -1929,7 +1934,7 @@ pub(super) async fn read_private_feed_sources(
                     start_selection = if session.state.feed_cache_pins == pins_before {
                         selection
                     } else {
-                        match session.save_feed_pins() {
+                        match session.save_feed_pins_async().await {
                             Ok(()) => selection,
                             Err(err) => {
                                 crate::cli_eprintln!(

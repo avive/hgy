@@ -2136,16 +2136,8 @@ impl MlsSession {
 
     /// Persist this device's feed pins (`feed-pins.enc`) under the lock this session holds: the
     /// cached messages `hgy feed read` selected and hasn't shown yet, which no ingestion evicts.
-    pub fn save_feed_pins(&self) -> Result<(), CliError> {
-        let _ = self.ensure_lock_held()?;
-        self.group_store
-            .write_feed_pins(&self.state.feed_cache_pins)?;
-        Ok(())
-    }
-
-    /// [`Self::save_feed_pins`] with disk I/O executed in a `spawn_blocking` leaf worker while
-    /// holding `.bba-mls-state.lock`.
-    #[allow(dead_code, reason = "used by #161 Landing 2b and Landing 3")]
+    ///
+    /// Disk I/O executes in a `spawn_blocking` leaf worker while holding `.bba-mls-state.lock`.
     pub(crate) async fn save_feed_pins_async(&mut self) -> Result<(), CliError> {
         let pins = self.state.feed_cache_pins.clone();
         let store = self.group_store.for_worker();
