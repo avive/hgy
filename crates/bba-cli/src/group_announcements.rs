@@ -885,10 +885,21 @@ impl AnnounceSendCap {
     /// [`MAX_GROUP_ANNOUNCEMENTS_PER_WINDOW`] marked announcements, its own included, in the
     /// last 24 hours by the server's clock. The server's 429 on the alert stays the backstop for
     /// ones this device hasn't read.
-    pub(crate) fn check(&self, store: &MlsGroupStore, group_id: &str) -> Result<(), CliError> {
-        let file = store
-            .read_group_announcement_verdicts(group_id)
-            .map_err(|e| CliError::local(e.code, e.message))?;
+    pub(crate) async fn check(
+        &self,
+        session: &mut crate::mls_sync::MlsSession,
+        group_id: &str,
+    ) -> Result<(), CliError> {
+        let store = session.group_store.for_worker();
+        let group_id_bg = group_id.to_string();
+        let (file_res, ()) = session
+            .run_locked_disk_op((), "read announcement cap verdicts", move |(), _lock| {
+                store
+                    .read_group_announcement_verdicts(&group_id_bg)
+                    .map_err(|e| CliError::local(e.code, e.message))
+            })
+            .await?;
+        let file = file_res?;
         let now = self.server_now_ms();
         let window_start = now.saturating_sub(GROUP_ANNOUNCEMENT_WINDOW_MS);
         let mut recent: Vec<u64> = file
@@ -918,32 +929,43 @@ impl AnnounceSendCap {
     /// the right, so the message counts toward its cap and shows as an announcement here.
     /// `server_created_at_ms` is the send answer's `created_at_ms`, absent from a replayed answer
     /// or an older server; the server's clock stands in. Best effort: the message is sent.
-    pub(crate) fn record_sent(
+    pub(crate) async fn record_sent(
         &self,
-        store: &MlsGroupStore,
+        session: &mut crate::mls_sync::MlsSession,
         group_id: &str,
         msg_id: &str,
         server_created_at_ms: Option<u64>,
     ) {
         let now = self.server_now_ms();
-        let recorded = store
-            .read_group_announcement_verdicts(group_id)
-            .and_then(|mut file| {
-                file.verdicts.insert(
-                    msg_id.to_string(),
-                    GroupAnnouncementVerdict {
-                        marked: true,
-                        created_at_ms: server_created_at_ms.unwrap_or(now),
-                    },
+        let store = session.group_store.for_worker();
+        let group_id_bg = group_id.to_string();
+        let msg_id_bg = msg_id.to_string();
+        let recorded = session
+            .run_locked_disk_op((), "record sent announcement verdict", move |(), _lock| {
+                store
+                    .read_group_announcement_verdicts(&group_id_bg)
+                    .and_then(|mut file| {
+                        file.verdicts.insert(
+                            msg_id_bg,
+                            GroupAnnouncementVerdict {
+                                marked: true,
+                                created_at_ms: server_created_at_ms.unwrap_or(now),
+                            },
+                        );
+                        prune_verdicts(&mut file.verdicts, now);
+                        store.write_group_announcement_verdicts(&file)
+                    })
+                    .map_err(CliError::from)
+            })
+            .await;
+        match recorded {
+            Ok((Ok(()), ())) => {}
+            Ok((Err(err), ())) | Err(err) => {
+                crate::cli_eprintln!(
+                    "hgy group: sent {msg_id}, but could not record it as this device's announcement ({})",
+                    err.body.message
                 );
-                prune_verdicts(&mut file.verdicts, now);
-                store.write_group_announcement_verdicts(&file)
-            });
-        if let Err(err) = recorded {
-            crate::cli_eprintln!(
-                "hgy group: sent {msg_id}, but could not record it as this device's announcement ({})",
-                err.message
-            );
+            }
         }
     }
 }

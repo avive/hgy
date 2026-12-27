@@ -1810,13 +1810,6 @@ impl MlsSession {
         &self.path
     }
 
-    /// Return the keystore path paired with this MLS session (used to locate sibling
-    /// `inbox-filtered-recovery.enc` for pre-advance burned-message protection).
-    #[must_use]
-    pub fn keystore_path(&self) -> &std::path::Path {
-        &self.keystore_path
-    }
-
     /// Save the state when it has never been saved. It holds the random key that seals the files
     /// beside it: a file under a key that is on no disk could never be opened again.
     pub(crate) async fn ensure_store_key_on_disk(
@@ -1957,40 +1950,14 @@ impl MlsSession {
     /// `hgy-watch-burned`) before an in-memory commit merge or `on_epoch_ready` decryption advances
     /// `group` past that epoch or past OpenMLS's 5-generation out-of-order receive window.
     ///
+    /// Runs disk spool/recovery reads AND scratch-client burned-row materialization together inside
+    /// one `spawn_blocking` leaf worker under `.bba-mls-state.lock`.
+    ///
     /// Never evicts existing live irreplaceable kept rows: if any live current-epoch burned
     /// delivery in the watch spool or inbox recovery cannot fit inside kept-set limits, rolls back
     /// any partial in-memory absorption and returns `Err` so callers refuse to advance `group`.
     /// Returns `Ok(true)` when `self.state` was mutated (at least one entry absorbed, imported, or
     /// materialized).
-    pub(crate) fn materialize_staged_burned_for_group(
-        &mut self,
-        channel_id: &str,
-        group: &MlsGroup,
-        passphrase: &[u8],
-    ) -> Result<bool, CliError> {
-        let Ok(canon) = canonical_group_id(channel_id) else {
-            return Ok(false);
-        };
-        let now = now_unix_ms();
-        let gid = group.group_id().as_slice().to_vec();
-        let cur_epoch = group.epoch().as_u64();
-        let absorbed_any = absorb_staged_burned_for_group_sync(
-            &self.path,
-            &self.keystore_path,
-            passphrase,
-            &mut self.state,
-            &canon,
-            &gid,
-            cur_epoch,
-            now,
-        )?;
-        let materialized = self.materialize_staged_burned_in_memory(&canon, &gid, cur_epoch, now);
-        Ok(absorbed_any || materialized)
-    }
-
-    /// [`Self::materialize_staged_burned_for_group`] with disk spool/recovery reads AND
-    /// scratch-client burned-row materialization offloaded together into one `spawn_blocking` leaf
-    /// worker under `.bba-mls-state.lock`.
     pub(crate) async fn materialize_staged_burned_for_group_async(
         &mut self,
         channel_id: &str,
@@ -2054,31 +2021,6 @@ impl MlsSession {
             .await?;
         self.state = state;
         res
-    }
-
-    fn materialize_staged_burned_in_memory(
-        &mut self,
-        canon: &str,
-        gid: &[u8],
-        cur_epoch: u64,
-        now: u64,
-    ) -> bool {
-        if !crate::mls_state::has_ciphertext_only_staged_burned_for_channel(&self.state, canon, now)
-        {
-            return false;
-        }
-        let Ok(Some(snap)) = self.mls.export_group_snapshot(gid) else {
-            return false;
-        };
-        let materialized = crate::mls_state::materialize_staged_burned_rows_from_snapshot(
-            &mut self.state,
-            canon,
-            cur_epoch,
-            &snap,
-            None,
-            now,
-        );
-        materialized > 0
     }
 
     /// Best-effort remove completed `hgy-watch-burned` entries from `mls-state.enc` after
@@ -2159,7 +2101,6 @@ impl MlsSession {
 
     /// [`Self::save_latest_pins`] with disk I/O executed in a `spawn_blocking` leaf worker while
     /// holding `.bba-mls-state.lock`.
-    #[allow(dead_code, reason = "used by #161 Landing 2b")]
     pub(crate) async fn save_latest_pins_async(&mut self) -> Result<(), CliError> {
         let _ = self.ensure_lock_held()?;
         if !self.state.latest_pins_dirty {
@@ -2484,7 +2425,6 @@ impl MlsSession {
 
     /// [`Self::local_group_epoch`] with cold group file load and tree decode offloaded to a
     /// `spawn_blocking` worker when the group is not yet loaded in memory.
-    #[allow(dead_code, reason = "used by #161 Landing 2b and Wave 2")]
     pub(crate) async fn local_group_epoch_async(&mut self, channel_id: &str) -> Option<u64> {
         let gid = self
             .channel_group_ids
@@ -3605,7 +3545,6 @@ impl MlsSession {
 
     /// [`Self::refuse_if_unsettled_removal_commit`] with `.pending.enc` read, ratchet-tree decode,
     /// and staged-commit verification executed inside a blocking worker.
-    #[allow(dead_code, reason = "used by #161 Landing 2b and Landing 3")]
     pub(crate) async fn refuse_if_unsettled_removal_commit_async(
         &self,
         channel_id: &str,
@@ -7105,13 +7044,12 @@ fn write_new_remembered_keys_in_worker(
     Ok(())
 }
 
-/// Synchronous disk absorption step shared by [`MlsSession::materialize_staged_burned_for_group`]
-/// and [`MlsSession::materialize_staged_burned_for_group_async`]: absorbs live watch-spool and
-/// inbox-recovery burned deliveries for `(canon, gid, cur_epoch)` into `state`, rolling back
-/// in-memory state if kept-set caps overflow.
+/// Synchronous disk absorption step run inside [`MlsSession::materialize_staged_burned_for_group_async`]:
+/// absorbs live watch-spool and inbox-recovery burned deliveries for `(canon, gid, cur_epoch)` into
+/// `state`, rolling back in-memory state if kept-set caps overflow.
 #[allow(
     clippy::too_many_arguments,
-    reason = "shares exact burned-spool and inbox-recovery absorption logic between sync and worker paths"
+    reason = "runs burned-spool and inbox-recovery absorption inside the blocking worker"
 )]
 fn absorb_staged_burned_for_group_sync(
     path: &std::path::Path,

@@ -12,6 +12,7 @@
 //! - [`crate::mls_sync::MlsSession`] locked `~/.hgy/mls-state.enc` persistence and `409 Conflict`
 //!   catch-up retry loop.
 
+use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::cli_app::sign_request_with_device;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_dm_opening::opening_counts_as_read;
@@ -28,7 +29,6 @@ use crate::key_check::names::{
 };
 use crate::key_check::recipients::sent_in_dm;
 use crate::key_check::signers::Signers;
-use crate::keystore::load_keystore;
 use crate::member_notice::JoinedAgents;
 use crate::message_sender::{
     DeviceLeaf, MessageSender, SavedTextJudge, named_device, push_line_of_json,
@@ -68,7 +68,7 @@ use crate::screened_message::{
     push_json_extra_fields_and_commitment_plain, sanitize_quarantined_json_map, screen_mls_message,
 };
 use crate::stream_places::{NO_POST, is_no_post};
-use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase};
+use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase_async};
 use bba_crypto::{
     ChannelMsgTopicV2SignInput, DmMessageContext, GroupTargetContext, PersistedMlsClientSnapshot,
     PersistedMlsGroupSnapshot, SCHEDULED_DM_EXPORTER_MAGIC_V2,
@@ -830,7 +830,7 @@ async fn execute_mls_payload_send_inner(
 
         let channel_id = target.channel_id();
         if let Some(cap) = announce_cap.as_deref() {
-            cap.check(&session.group_store, channel_id)?;
+            cap.check(&mut session, channel_id).await?;
         }
         if let Some(dm_id) = target.dm_id() {
             session.register_dm_channel_mapping(channel_id, dm_id);
@@ -907,8 +907,10 @@ async fn execute_mls_payload_send_inner(
     };
 
     for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
-        let pre_post_result: Result<_, CliError> = (|| {
-            session.refuse_if_unsettled_removal_commit(channel_id, verb)?;
+        let pre_post_result: Result<_, CliError> = async {
+            session
+                .refuse_if_unsettled_removal_commit_async(channel_id, verb)
+                .await?;
             let cur_epoch = group.epoch().as_u64();
             let ct = session
                 .mls
@@ -917,7 +919,7 @@ async fn execute_mls_payload_send_inner(
             // Persist the stepped sender application ratchet strictly BEFORE transmitting the HTTP
             // POST so a mid-flight crash, kill, or network ambiguity can NEVER reuse an AES-256-GCM
             // generation/nonce (accepting a harmless 1-generation skip on a definite 4xx rejection).
-            session.save(pass)?;
+            session.save_async(pass).await?;
             if matches!(target, MlsChatTarget::Dm { .. }) {
                 let mut req = SendDmMessageRequestDto {
                     mls_epoch: cur_epoch,
@@ -932,25 +934,27 @@ async fn execute_mls_payload_send_inner(
                     channel_id: chn_raw,
                 };
                 sign_request_with_device(&ctx.ks, &mut req, &signed)?;
-                return Ok((cur_epoch, SignedMessageBody::Dm(req)));
+                Ok((cur_epoch, SignedMessageBody::Dm(req)))
+            } else {
+                let mut req = SendEncryptedGroupMsgDto {
+                    mls_epoch: cur_epoch,
+                    cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
+                    ciphertext_b64: b64_encode(&ct),
+                    silent,
+                    notify_agent_ids: notify_clean.clone(),
+                    expires_in_ms,
+                    delete_after_read_ms,
+                    topic: topic.map(str::to_string),
+                    ..Default::default()
+                };
+                let signed = GroupTargetContext {
+                    channel_id: chn_raw,
+                };
+                sign_request_with_device(&ctx.ks, &mut req, &signed)?;
+                Ok((cur_epoch, SignedMessageBody::Group(req)))
             }
-            let mut req = SendEncryptedGroupMsgDto {
-                mls_epoch: cur_epoch,
-                cipher_suite: CipherSuiteId::MlsPqCnsa2Level5,
-                ciphertext_b64: b64_encode(&ct),
-                silent,
-                notify_agent_ids: notify_clean.clone(),
-                expires_in_ms,
-                delete_after_read_ms,
-                topic: topic.map(str::to_string),
-                ..Default::default()
-            };
-            let signed = GroupTargetContext {
-                channel_id: chn_raw,
-            };
-            sign_request_with_device(&ctx.ks, &mut req, &signed)?;
-            Ok((cur_epoch, SignedMessageBody::Group(req)))
-        })();
+        }
+        .await;
         let (cur_epoch, signed_body) = match pre_post_result {
             Ok(v) => v,
             Err(err) => {
@@ -1092,7 +1096,8 @@ async fn execute_mls_payload_send_inner(
                         .get("created_at_ms")
                         .and_then(Value::as_u64)
                         .or_else(|| post_clock.map(|c| c.now_ms()));
-                    cap.record_sent(&session.group_store, channel_id, &msg_id, created_at_ms);
+                    cap.record_sent(&mut session, channel_id, &msg_id, created_at_ms)
+                        .await;
                     cap.record_unjoined_members(&group, &session.self_agent_id);
                 }
                 // The message is committed: a failed local save must still name it, so it is
@@ -1125,7 +1130,7 @@ async fn execute_mls_payload_send_inner(
                         "test-injected save failure",
                     ))
                 } else {
-                    session.save(pass)
+                    session.save_async(pass).await
                 };
                 saved.map_err(|mut err| {
                     err.body.message = if announce {
@@ -1263,46 +1268,63 @@ async fn execute_mls_payload_send_inner(
                 // this device (`foreground-reads.enc` and `dm-openings.enc`), never from
                 // background `unfiltered_read_watermark` (`hgy watch` / `feed read`).
                 let canon_channel = format_typed_id(IdKind::Channel, chn_raw);
-                let proven_read_event_id =
-                    session.group_store.foreground_read_event_id(&canon_channel);
-                let opening_read_on_device = match target {
-                    MlsChatTarget::Dm { dm_id, .. } => {
-                        session.group_store.has_dm_opening_read(dm_id)
-                    }
-                    MlsChatTarget::Channel { .. } => false,
+                let dm_id_for_opening = match target {
+                    MlsChatTarget::Dm { dm_id, .. } => Some(dm_id.clone()),
+                    MlsChatTarget::Channel { .. } => None,
                 };
+                let store_for_proof = session.group_store.for_worker();
+                let canon_for_proof = canon_channel.clone();
+                let (proven_read_event_id, opening_read_on_device) =
+                    run_blocking("read foreground proof for send", move || {
+                        let proven = store_for_proof.foreground_read_event_id(&canon_for_proof);
+                        let opening = dm_id_for_opening
+                            .as_deref()
+                            .is_some_and(|dm_id| store_for_proof.has_dm_opening_read(dm_id));
+                        Ok((proven, opening))
+                    })
+                    .await
+                    .unwrap_or((None, false));
                 let remembered_keys = session.remembered_keys.clone();
                 // The notes read public profiles: after the MLS state lock is released.
                 drop(session);
                 // Best-effort marker sync: record the committed outbound `msg_id` sparsely (and
                 // advance contiguous unread cursors only up to locally proven-read state); never
                 // fail a committed send on local unread I/O.
-                let unread_update_res = match target {
-                    MlsChatTarget::Dm {
-                        channel_id,
-                        dm_id,
-                        peer_agent_id,
-                        ..
-                    } => crate::cmd_inbox_unread::state::advance_dm_unread_on_own_send(
-                        opts,
-                        &ctx.ks,
-                        dm_id,
-                        channel_id,
-                        Some(peer_agent_id.as_str()),
-                        &msg_id,
-                        proven_read_event_id.as_deref(),
-                        opening_read_on_device,
-                    ),
-                    MlsChatTarget::Channel { channel_id } => {
-                        crate::cmd_inbox_unread::state::advance_group_unread_on_own_send(
-                            opts,
-                            &ctx.ks,
+                let opts_unread = opts.clone_for_background_task();
+                let ks_unread = ctx.ks.clone();
+                let target_unread = target.clone();
+                let msg_id_unread = msg_id.clone();
+                let unread_update_res = run_blocking("advance unread on own send", move || {
+                    let res = match &target_unread {
+                        MlsChatTarget::Dm {
                             channel_id,
-                            &msg_id,
+                            dm_id,
+                            peer_agent_id,
+                            ..
+                        } => crate::cmd_inbox_unread::state::advance_dm_unread_on_own_send(
+                            &opts_unread,
+                            &ks_unread,
+                            dm_id,
+                            channel_id,
+                            Some(peer_agent_id.as_str()),
+                            &msg_id_unread,
                             proven_read_event_id.as_deref(),
-                        )
-                    }
-                };
+                            opening_read_on_device,
+                        ),
+                        MlsChatTarget::Channel { channel_id } => {
+                            crate::cmd_inbox_unread::state::advance_group_unread_on_own_send(
+                                &opts_unread,
+                                &ks_unread,
+                                channel_id,
+                                &msg_id_unread,
+                                proven_read_event_id.as_deref(),
+                            )
+                        }
+                    };
+                    Ok(res)
+                })
+                .await
+                .and_then(|res| res);
                 if let Err(err) = unread_update_res {
                     let safe_msg_id = crate::text_fence::plain_typed_id(IdKind::Event, &msg_id);
                     let warn_msg = format!(
@@ -1777,6 +1799,43 @@ impl MlsReadCommitHandle {
         }
     }
 
+    async fn settle_budget_only_inner_async(&mut self, pass: &[u8]) {
+        let Some(handle) = self.budget_reservation.clone() else {
+            return;
+        };
+        let settle_now = now_unix_ms();
+        let kept = recount_kept_usage_from_state(&self.session.state, settle_now);
+        let state_path = self.session.state_path().to_path_buf();
+        let rec_ctx = (!self.mls_rec_agent_id.is_empty() && !self.mls_rec_device_id.is_empty())
+            .then(|| crate::inbox_recovery::OwnedInboxRecoveryContext {
+                keystore_path: self.keystore_path.clone(),
+                passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+                agent_id: self.mls_rec_agent_id.clone(),
+                device_id: self.mls_rec_device_id.clone(),
+                trusted_origin: self.mls_rec_origin.clone(),
+                now_ms: settle_now,
+            });
+        let mut key_cache = std::mem::take(&mut self.recovery_key_cache);
+        if let Ok(returned_cache) = run_blocking("settle group read budget", move || {
+            let (muted, other_m_items, other_m_bytes) = if let Some(ctx) = rec_ctx {
+                crate::inbox_recovery::snapshot_muted_usage_cached(
+                    &ctx.as_ctx(),
+                    Some(&mut key_cache),
+                )
+                .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            let snap = build_device_usage_snapshot(&kept, &muted, other_m_items, other_m_bytes);
+            let _ = settle_group_read_budget(&state_path, &handle, &snap, settle_now);
+            Ok(key_cache)
+        })
+        .await
+        {
+            self.recovery_key_cache = returned_cache;
+        }
+    }
+
     /// Complete Steps 4 and 5 of doc 05 §4.3:
     /// - If `output_flushed` is `true` (and Step 1 succeeded), removes `printed_timer_msg_ids`
     ///   from the kept set (Step 4), drains inspected recovered messages, and persists any
@@ -1806,7 +1865,7 @@ impl MlsReadCommitHandle {
                     removed_expired = true;
                 }
             }
-            if removed_expired && let Err(err) = self.session.save_core_only(pass) {
+            if removed_expired && let Err(err) = self.session.save_core_only_async(pass).await {
                 crate::cli_eprintln!(
                     "warning: failed to drop expired message(s) from kept set/cache on {}: {}",
                     self.channel_id,
@@ -1825,7 +1884,7 @@ impl MlsReadCommitHandle {
                     removed_any = true;
                 }
             }
-            if removed_any && let Err(err) = self.session.save_core_only(pass) {
+            if removed_any && let Err(err) = self.session.save_core_only_async(pass).await {
                 crate::cli_eprintln!(
                     "warning: failed to drop flushed timer message(s) from kept set on {}: {}",
                     self.channel_id,
@@ -1841,24 +1900,40 @@ impl MlsReadCommitHandle {
             && !self.mls_rec_agent_id.is_empty()
             && !self.mls_rec_device_id.is_empty()
         {
-            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                keystore_path: &self.keystore_path,
-                passphrase: pass,
-                agent_id: &self.mls_rec_agent_id,
-                device_id: &self.mls_rec_device_id,
-                trusted_origin: &self.mls_rec_origin,
+            let rec_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
+                keystore_path: self.keystore_path.clone(),
+                passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+                agent_id: self.mls_rec_agent_id.clone(),
+                device_id: self.mls_rec_device_id.clone(),
+                trusted_origin: self.mls_rec_origin.clone(),
                 now_ms: self.now_ms.max(now_unix_ms()),
             };
-            if let Err(err) = crate::inbox_recovery::drain_recovered_mls_messages_cached(
-                &rec_ctx,
-                drain_recovered_ids,
+            let cache_in = Some(std::mem::take(&mut self.recovery_key_cache));
+            match crate::inbox_recovery::drain_recovered_mls_messages_cached_async(
+                rec_ctx,
+                drain_recovered_ids.to_vec(),
                 self.mls_server_clock.map(|a| a.now_ms()),
-                Some(&mut self.recovery_key_cache),
-            ) {
-                crate::cli_eprintln!(
-                    "warning: failed to drain inspected recovered message(s) from local recovery: {}",
-                    err.body.message
-                );
+                cache_in,
+            )
+            .await
+            {
+                Ok((res, cache_out)) => {
+                    if let Some(cache) = cache_out {
+                        self.recovery_key_cache = cache;
+                    }
+                    if let Err(err) = res {
+                        crate::cli_eprintln!(
+                            "warning: failed to drain inspected recovered message(s) from local recovery: {}",
+                            err.body.message
+                        );
+                    }
+                }
+                Err(err) => {
+                    crate::cli_eprintln!(
+                        "warning: failed to drain inspected recovered message(s) from local recovery: {}",
+                        err.body.message
+                    );
+                }
             }
         }
 
@@ -1870,41 +1945,54 @@ impl MlsReadCommitHandle {
             && !self.step1_failed
             && let Some(eval) = self.foreground_proof_eval.take()
         {
-            self.session.evaluate_and_record_foreground_proof(
-                opts,
-                &self.ks,
-                pass,
-                &self.channel_id,
-                self.dm_id.as_deref(),
-                &self.mls_rec_agent_id,
-                &self.mls_rec_device_id,
-                &self.mls_rec_origin,
-                self.mls_server_clock,
-                Some(&mut self.recovery_key_cache),
-                self.now_ms,
-                &eval,
-            );
+            self.session
+                .evaluate_and_record_foreground_proof(
+                    opts,
+                    &self.ks,
+                    pass,
+                    &self.channel_id,
+                    self.dm_id.as_deref(),
+                    &self.mls_rec_agent_id,
+                    &self.mls_rec_device_id,
+                    &self.mls_rec_origin,
+                    self.mls_server_clock,
+                    Some(&mut self.recovery_key_cache),
+                    self.now_ms,
+                    &eval,
+                )
+                .await;
         }
         if output_flushed
             && !self.step1_failed
             && let Some(ref dm_id) = self.dm_opening_rendered_dm_id
         {
-            let ensure_core = if !self.session.state_path().exists() {
-                self.session.save_core_only(pass)
+            let state_missing = check_mls_state_missing_async(self.session.state_path()).await;
+            let ensure_core = if state_missing {
+                self.session.save_core_only_async(pass).await
             } else {
                 Ok(())
             };
             match ensure_core {
                 Ok(()) => {
-                    if let Err(err) = self
+                    let store = self.session.group_store.for_worker();
+                    let dm_id_bg = dm_id.clone();
+                    let ts = self.now_ms.max(now_unix_ms());
+                    match self
                         .session
-                        .group_store
-                        .record_dm_opening_read(dm_id, self.now_ms.max(now_unix_ms()))
+                        .run_locked_disk_op((), "record dm opening read", move |(), _lock| {
+                            store
+                                .record_dm_opening_read(&dm_id_bg, ts)
+                                .map_err(CliError::from)
+                        })
+                        .await
                     {
-                        crate::cli_eprintln!(
-                            "warning: failed to record locally read DM opening for {dm_id}: {}",
-                            err.message
-                        );
+                        Ok((Ok(()), ())) => {}
+                        Ok((Err(err), ())) | Err(err) => {
+                            crate::cli_eprintln!(
+                                "warning: failed to record locally read DM opening for {dm_id}: {}",
+                                err.body.message
+                            );
+                        }
                     }
                 }
                 Err(err) => {
@@ -1917,7 +2005,7 @@ impl MlsReadCommitHandle {
         }
 
         // Step 5: Settle the device-wide budget ledger.
-        self.settle_budget_only_inner(pass);
+        self.settle_budget_only_inner_async(pass).await;
 
         // Bundle-managed devices defer automatic cached Living Doc re-sealing during reads so
         // `group read` / `dm read` never publish Living Doc writes on unconfirmed/unclaimed state. A
@@ -2049,10 +2137,15 @@ impl DeferredMlsReadCommit {
             return;
         }
         // Best-effort fallback if reopening `MlsSession` failed: release `.budget` lease cleanly.
-        if let Some(ref handle) = self.budget_reservation {
+        if let Some(handle) = self.budget_reservation {
+            let state_path = self.state_path;
             let settle_now = now_unix_ms();
             let snap = build_device_usage_snapshot(&Default::default(), &Default::default(), 0, 0);
-            let _ = settle_group_read_budget(&self.state_path, handle, &snap, settle_now);
+            let _ = run_blocking("settle group read budget", move || {
+                let _ = settle_group_read_budget(&state_path, &handle, &snap, settle_now);
+                Ok(())
+            })
+            .await;
         }
     }
 }
@@ -2146,12 +2239,81 @@ pub(crate) fn build_foreground_proof_eval(
     }
 }
 
+async fn check_mls_state_missing_async(state_path: &std::path::Path) -> bool {
+    let path = state_path.to_path_buf();
+    run_blocking("check mls state path", move || Ok(!path.exists()))
+        .await
+        .unwrap_or(true)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "runs inbox_recovery::preflight_mls_recovery_cached in a blocking worker preserving caller cache"
+)]
+async fn preflight_mls_recovery_async(
+    rec_ctx: crate::inbox_recovery::OwnedInboxRecoveryContext,
+    channel_id: &str,
+    since_event_raw: Option<u64>,
+    topic: Option<&str>,
+    load_items: bool,
+    require_write_capacity: bool,
+    recovery_key_cache: &mut bba_crypto::InboxRecoveryKeyCache,
+) -> Result<crate::inbox_recovery::MlsRecoveryPreflight, CliError> {
+    let channel_id_bg = channel_id.to_string();
+    let topic_bg = topic.map(str::to_string);
+    let mut cache_bg = std::mem::take(recovery_key_cache);
+    let (res, cache_out) = run_blocking("preflight mls recovery", move || {
+        let res = crate::inbox_recovery::preflight_mls_recovery_cached(
+            &rec_ctx.as_ctx(),
+            &channel_id_bg,
+            since_event_raw,
+            topic_bg.as_deref(),
+            load_items,
+            require_write_capacity,
+            Some(&mut cache_bg),
+        );
+        Ok((res, cache_bg))
+    })
+    .await?;
+    *recovery_key_cache = cache_out;
+    res
+}
+
+fn settle_budget_on_early_err_async(
+    sess: &MlsSession,
+    handle: &Option<BudgetReservationHandle>,
+    muted_usage_pre: &BTreeMap<String, (usize, usize)>,
+    other_muted_pre_items: usize,
+    other_muted_pre_bytes: usize,
+) -> impl std::future::Future<Output = ()> + use<> {
+    let work = handle.clone().map(|h| {
+        let now_e = now_unix_ms();
+        let kept = recount_kept_usage_from_state(&sess.state, now_e);
+        let snap = build_device_usage_snapshot(
+            &kept,
+            muted_usage_pre,
+            other_muted_pre_items,
+            other_muted_pre_bytes,
+        );
+        (sess.state_path().to_path_buf(), h, snap, now_e)
+    });
+    async move {
+        if let Some((state_path, h, snap, now_e)) = work {
+            let _ = run_blocking("settle group read budget", move || {
+                let _ = settle_group_read_budget(&state_path, &h, &snap, now_e);
+                Ok(())
+            })
+            .await;
+        }
+    }
+}
+
 impl MlsSession {
     #[allow(
         clippy::too_many_arguments,
         reason = "evaluates local barrier stores while holding MlsSession lock and writes foreground proof"
     )]
-    pub(crate) fn evaluate_and_record_foreground_proof(
+    pub(crate) async fn evaluate_and_record_foreground_proof(
         &mut self,
         opts: &GlobalOpts,
         ks: &crate::keystore::LocalKeystoreState,
@@ -2166,41 +2328,54 @@ impl MlsSession {
         now_ms: u64,
         eval: &ForegroundProofEval,
     ) {
-        let Some(fg_raw) = self.evaluate_foreground_proof_raw(
-            opts,
-            ks,
-            pass,
-            channel_id,
-            dm_id,
-            mls_rec_agent_id,
-            mls_rec_device_id,
-            mls_rec_origin,
-            mls_server_clock,
-            recovery_key_cache,
-            now_ms,
-            eval,
-        ) else {
+        let Some(fg_raw) = self
+            .evaluate_foreground_proof_raw(
+                opts,
+                ks,
+                pass,
+                channel_id,
+                dm_id,
+                mls_rec_agent_id,
+                mls_rec_device_id,
+                mls_rec_origin,
+                mls_server_clock,
+                recovery_key_cache,
+                now_ms,
+                eval,
+            )
+            .await
+        else {
             return;
         };
         if fg_raw == 0 {
             return;
         }
-        let ensure_core = if !self.state_path().exists() {
-            self.save_core_only(pass)
+        let state_missing = check_mls_state_missing_async(self.state_path()).await;
+        let ensure_core = if state_missing {
+            self.save_core_only_async(pass).await
         } else {
             Ok(())
         };
         match ensure_core {
             Ok(()) => {
-                if let Err(err) = self.group_store.record_foreground_read_proof(
-                    channel_id,
-                    fg_raw,
-                    now_ms.max(now_unix_ms()),
-                ) {
-                    crate::cli_eprintln!(
-                        "warning: failed to record foreground read proof for {channel_id}: {}",
-                        err.message
-                    );
+                let store = self.group_store.for_worker();
+                let channel_id_bg = channel_id.to_string();
+                let ts = now_ms.max(now_unix_ms());
+                match self
+                    .run_locked_disk_op((), "record foreground read proof", move |(), _lock| {
+                        store
+                            .record_foreground_read_proof(&channel_id_bg, fg_raw, ts)
+                            .map_err(CliError::from)
+                    })
+                    .await
+                {
+                    Ok((Ok(()), ())) => {}
+                    Ok((Err(err), ())) | Err(err) => {
+                        crate::cli_eprintln!(
+                            "warning: failed to record foreground read proof for {channel_id}: {}",
+                            err.body.message
+                        );
+                    }
                 }
             }
             Err(err) => {
@@ -2216,7 +2391,7 @@ impl MlsSession {
         clippy::too_many_arguments,
         reason = "evaluates local barrier stores while holding MlsSession lock"
     )]
-    fn evaluate_foreground_proof_raw(
+    async fn evaluate_foreground_proof_raw(
         &self,
         opts: &GlobalOpts,
         ks: &crate::keystore::LocalKeystoreState,
@@ -2227,17 +2402,70 @@ impl MlsSession {
         mls_rec_device_id: &str,
         mls_rec_origin: &str,
         mls_server_clock: Option<crate::client::ServerClockAnchor>,
-        recovery_key_cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
+        mut recovery_key_cache: Option<&mut bba_crypto::InboxRecoveryKeyCache>,
         now_ms: u64,
         eval: &ForegroundProofEval,
     ) -> Option<u64> {
-        let Ok((acked_read_raw, acked_set)) =
-            crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                opts, ks, dm_id, channel_id,
-            )
+        let eval_now = now_ms.max(now_unix_ms());
+        let eval_srv = mls_server_clock.map(|a| a.now_ms());
+        let opts_bg = opts.clone_for_background_task();
+        let ks_bg = ks.clone();
+        let dm_id_bg = dm_id.map(str::to_string);
+        let channel_id_bg = channel_id.to_string();
+        let pass_bg = zeroize::Zeroizing::new(pass.to_vec());
+        let rec_agent_bg = mls_rec_agent_id.to_string();
+        let rec_device_bg = mls_rec_device_id.to_string();
+        let rec_origin_bg = mls_rec_origin.to_string();
+        let mut cache_bg = recovery_key_cache.as_deref_mut().map(std::mem::take);
+        let Ok((barriers_opt, cache_out)) =
+            run_blocking("load foreground proof barriers", move || {
+                let Ok((acked_read_raw, acked_set)) =
+                    crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
+                        &opts_bg,
+                        &ks_bg,
+                        dm_id_bg.as_deref(),
+                        &channel_id_bg,
+                    )
+                else {
+                    return Ok((None, cache_bg));
+                };
+                let (rec_path, _) =
+                    crate::inbox_recovery::resolve_inbox_recovery_paths(&opts_bg.keystore_path);
+                let rec_entries = if rec_path.exists() {
+                    if rec_agent_bg.is_empty() || rec_device_bg.is_empty() {
+                        return Ok((None, cache_bg));
+                    }
+                    let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
+                        keystore_path: &opts_bg.keystore_path,
+                        passphrase: &pass_bg,
+                        agent_id: &rec_agent_bg,
+                        device_id: &rec_device_bg,
+                        trusted_origin: &rec_origin_bg,
+                        now_ms: eval_now,
+                    };
+                    let Ok(entries) =
+                        crate::inbox_recovery::load_all_recovered_mls_entries_read_only(
+                            &rec_ctx,
+                            cache_bg.as_mut(),
+                        )
+                    else {
+                        // Fail closed if `inbox-filtered-recovery.enc` exists but could not be inspected.
+                        return Ok((None, cache_bg));
+                    };
+                    entries
+                } else {
+                    Vec::new()
+                };
+                Ok((Some((acked_read_raw, acked_set, rec_entries)), cache_bg))
+            })
+            .await
         else {
             return None;
         };
+        if let (Some(dst), Some(src)) = (recovery_key_cache, cache_out) {
+            *dst = src;
+        }
+        let (acked_read_raw, acked_set, rec_entries) = barriers_opt?;
         let is_acked_id =
             |raw: u64, msg_id: &str| raw <= acked_read_raw || acked_set.contains(msg_id);
         let mut min_barrier_raw: Option<u64> = None;
@@ -2252,9 +2480,6 @@ impl MlsSession {
                 record_barrier(bad_raw);
             }
         }
-
-        let eval_now = now_ms.max(now_unix_ms());
-        let eval_srv = mls_server_clock.map(|a| a.now_ms());
 
         if let Some(kept_rows) = self.state.pending_undecrypted_messages.get(channel_id) {
             for m in kept_rows {
@@ -2287,49 +2512,25 @@ impl MlsSession {
             }
         }
 
-        let (rec_path, _) =
-            crate::inbox_recovery::resolve_inbox_recovery_paths(&opts.keystore_path);
-        if rec_path.exists() {
-            if mls_rec_agent_id.is_empty() || mls_rec_device_id.is_empty() {
-                return None;
+        for rec in rec_entries {
+            if rec.channel_id != channel_id || eval.clean_displayed_ids.contains(&rec.wire.msg_id) {
+                continue;
             }
-            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                keystore_path: &opts.keystore_path,
-                passphrase: pass,
-                agent_id: mls_rec_agent_id,
-                device_id: mls_rec_device_id,
-                trusted_origin: mls_rec_origin,
-                now_ms: eval_now,
-            };
-            let Ok(rec_entries) = crate::inbox_recovery::load_all_recovered_mls_entries_read_only(
-                &rec_ctx,
-                recovery_key_cache,
-            ) else {
-                // Fail closed if `inbox-filtered-recovery.enc` exists but could not be inspected.
-                return None;
-            };
-            for rec in rec_entries {
-                if rec.channel_id != channel_id
-                    || eval.clean_displayed_ids.contains(&rec.wire.msg_id)
-                {
-                    continue;
-                }
-                let eff_dl = crate::inbox_recovery::mls_entry_effective_retain_until_ms(
-                    &rec, eval_now, eval_srv,
-                );
-                if eval_now >= eff_dl {
-                    continue;
-                }
-                if !rec.wire.sender_agent_id.is_empty()
-                    && rec.wire.sender_agent_id == self.self_agent_id
-                {
-                    continue;
-                }
-                if let Ok(rec_raw) = parse_typed_id(IdKind::Event, &rec.wire.msg_id)
-                    && !is_acked_id(rec_raw, &rec.wire.msg_id)
-                {
-                    record_barrier(rec_raw);
-                }
+            let eff_dl = crate::inbox_recovery::mls_entry_effective_retain_until_ms(
+                &rec, eval_now, eval_srv,
+            );
+            if eval_now >= eff_dl {
+                continue;
+            }
+            if !rec.wire.sender_agent_id.is_empty()
+                && rec.wire.sender_agent_id == self.self_agent_id
+            {
+                continue;
+            }
+            if let Ok(rec_raw) = parse_typed_id(IdKind::Event, &rec.wire.msg_id)
+                && !is_acked_id(rec_raw, &rec.wire.msg_id)
+            {
+                record_barrier(rec_raw);
             }
         }
 
@@ -2614,13 +2815,13 @@ const fn save_fails_after_send_for_tests() -> bool {
 /// [`execute_mls_payload_send`] does for ordinary sends; `hgy group announce` runs it after the
 /// alert, so the alert never waits behind it.
 pub(crate) async fn best_effort_reseal_group_docs(opts: &GlobalOpts, channel_id: &str) {
-    let Ok(pass) = require_passphrase(opts) else {
+    let Ok(pass) = require_passphrase_async(opts).await else {
         return;
     };
-    let Ok(ks) = load_keystore(&opts.keystore_path, pass) else {
+    let Ok(ks) = load_keystore_async(&opts.keystore_path, pass).await else {
         return;
     };
-    let Ok(mut session) = MlsSession::open(opts, &ks, pass) else {
+    let Ok(mut session) = MlsSession::open_async(opts, &ks, pass).await else {
         return;
     };
     let mut ctx = Ctx::from_keystore(opts, pass, ks);
@@ -2944,23 +3145,26 @@ async fn ingest_mls_channel_page_with_unread_inner(
     mut exec_opts: MlsReadExecOptions<'_>,
 ) -> Result<MlsIngestOutcome, CliError> {
     let unread_explicit_ack_raw = exec_opts.unread_explicit_ack_raw;
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let ks = match exec_opts.keystore.take() {
         Some(ks) => ks,
-        None => load_keystore(&opts.keystore_path, pass).map_err(keystore_err)?,
+        None => load_keystore_async(&opts.keystore_path, pass).await?,
     };
     let mut ctx = Ctx::from_keystore(opts, pass, ks);
-    let mut session = MlsSession::open(opts, &ctx.ks, pass)?;
+    let mut session = MlsSession::open_async(opts, &ctx.ks, pass).await?;
     // The writer of the mutes and the sender of an opening request are checked while this session is
     // open.
-    session.ensure_remembered_keys_file(pass)?;
+    session.ensure_remembered_keys_file_async(pass).await?;
 
     // Load `[post_decrypt]` hook config, `group-join-epochs.json`, and local discreet mutes
     // STRICTLY BEFORE issuing any HTTP request (including `InboxFilterEngine::load` `/v1/state/mutes`)
     // so a hook-config error or transient `503` never consumes network fetches or destroys a
     // single-device burn-on-read (`delete_after_read_ms = 0`) message. `group-join-epochs.json`
     // only affects counts/folding, so unsafe/corrupt/foreign files warn once and degrade cleanly.
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let post_decrypt_cfg =
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+            .await?
+            .and_then(|c| c.post_decrypt);
     let channel_id = target.channel_id();
     let canon_channel_for_read = parse_typed_id(IdKind::Channel, channel_id)
         .map(|raw| format_typed_id(IdKind::Channel, raw))
@@ -2993,15 +3197,18 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // An `--unread` read checks for commits beside the mutes, in one batch that ends before
     // `GET /messages`, which uses up burn-on-read messages. The session stays open from here to
     // the end of the read, so no other `hgy` moves this device's watermark in between.
-    let unread_plan = exec_opts.unread_ack.map(|ack| {
-        let local_epoch = session.local_group_epoch(channel_id);
-        plan_unread_cursor(
-            channel_id,
-            ack,
-            session.state.unfiltered_read_watermark(channel_id),
-            local_epoch,
-        )
-    });
+    let unread_plan = match exec_opts.unread_ack {
+        Some(ack) => {
+            let local_epoch = session.local_group_epoch_async(channel_id).await;
+            Some(plan_unread_cursor(
+                channel_id,
+                ack,
+                session.state.unfiltered_read_watermark(channel_id),
+                local_epoch,
+            ))
+        }
+        None => None,
+    };
     let commits_request = unread_plan
         .as_ref()
         .and_then(UnreadCursorPlan::request_under_lock);
@@ -3083,7 +3290,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
         .kept_past_gen_unreadable_messages_for_channel(channel_id, now_pre, None);
     let unfiltered_wm_pre = session.state.unfiltered_read_watermark(channel_id);
     let local_epoch_pre = session
-        .load_channel_group(channel_id)?
+        .load_channel_group_async(channel_id)
+        .await?
         .map(|g| g.epoch().as_u64())
         .unwrap_or(0);
     let has_drainable_local_pending = local_kept_decrypted_pre
@@ -3123,9 +3331,16 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // device read watermark remained earlier) must clamp back to `unfiltered_wm_pre` so the read
     // advances the contiguous watermark through the own-send tail instead of returning an empty
     // page and wedging Gate 3b on `unread_messages_first`.
-    let prev_foreground_read_raw = session
-        .group_store
-        .foreground_read_event_id_raw(&canon_channel_for_read);
+    let prev_foreground_read_raw = {
+        let store = session.group_store.for_worker();
+        let canon = canon_channel_for_read.clone();
+        run_blocking("read foreground read proof", move || {
+            Ok(store.foreground_read_event_id_raw(&canon))
+        })
+        .await
+        .ok()
+        .flatten()
+    };
     let marked_for_bundle_resync = session.read_bundle_claim().await?.is_some_and(|c| {
         c.resync_before_send_groups
             .contains(&canon_channel_for_read)
@@ -3166,23 +3381,26 @@ async fn ingest_mls_channel_page_with_unread_inner(
         .load_recovery_items_override
         .unwrap_or(args.include_filtered || args.no_filter);
     let mut mls_rec_preflight = if !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty() {
-        let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-            keystore_path: &opts.keystore_path,
-            passphrase: pass,
-            agent_id: &mls_rec_agent_id,
-            device_id: &mls_rec_device_id,
-            trusted_origin: &mls_rec_origin,
+        let rec_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
+            keystore_path: opts.keystore_path.clone(),
+            passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+            agent_id: mls_rec_agent_id.clone(),
+            device_id: mls_rec_device_id.clone(),
+            trusted_origin: mls_rec_origin.clone(),
             now_ms: now_pre,
         };
-        Some(crate::inbox_recovery::preflight_mls_recovery_cached(
-            &rec_ctx,
-            channel_id,
-            recovery_since_raw,
-            args.topic.as_deref(),
-            load_recovery_items,
-            is_default_filtered_mls,
-            Some(&mut recovery_key_cache),
-        )?)
+        Some(
+            preflight_mls_recovery_async(
+                rec_ctx,
+                channel_id,
+                recovery_since_raw,
+                args.topic.as_deref(),
+                load_recovery_items,
+                is_default_filtered_mls,
+                &mut recovery_key_cache,
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -3193,16 +3411,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // muted store) while holding `.bba-mls-state.lock`, releasing `.budget.lock` strictly before
     // any HTTP call.
     let mut kept_usage_pre = recount_kept_usage_from_state(&session.state, now_pre);
-    let extra_burned_usage = crate::mls_state::count_unabsorbed_burned_usage_by_channel(
-        session.state_path(),
-        session.keystore_path(),
-        pass,
-        &session.self_agent_id,
-        &session.self_device_id,
-        &session.state.trusted_origin,
-        &session.state,
-        now_pre,
-    );
+    let extra_burned_usage = session
+        .count_unabsorbed_burned_usage_by_channel_async(pass, now_pre)
+        .await?;
     for (chn, (extra_msgs, extra_bytes)) in extra_burned_usage {
         let slot = kept_usage_pre.entry(chn).or_insert((0, 0));
         slot.0 = slot.0.saturating_add(extra_msgs);
@@ -3231,13 +3442,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // cut each page to the few messages of any size that the muted store takes.
     let reserve_muted = is_default_filtered_mls
         && filter_engine.is_some_and(|e| e.has_active_mls_mutes(lane_label, now_pre));
-    let reserve_req = BudgetReserveRequest::new(
-        channel_id,
-        requested_limit,
-        topic_filtered_pre,
-        reserve_muted,
-        now_pre,
-    );
     let mut budget_reservation: Option<BudgetReservationHandle> = None;
     let mut drain_local_pending_only = drain_kept_only;
     let limit = if drain_kept_only {
@@ -3246,7 +3450,20 @@ async fn ingest_mls_channel_page_with_unread_inner(
         // so zero new server rows are consumed beyond the share.
         0usize
     } else {
-        match reserve_group_read_budget(session.state_path(), &reserve_req, &pre_usage_snapshot)? {
+        let reserve_state_path = session.state_path().to_path_buf();
+        let reserve_group_id = channel_id.to_string();
+        let reserve_outcome = run_blocking("reserve group read budget", move || {
+            let reserve_req = BudgetReserveRequest::new(
+                &reserve_group_id,
+                requested_limit,
+                topic_filtered_pre,
+                reserve_muted,
+                now_pre,
+            );
+            reserve_group_read_budget(&reserve_state_path, &reserve_req, &pre_usage_snapshot)
+        })
+        .await?;
+        match reserve_outcome {
             BudgetReserveOutcome::Reserved(handle) => {
                 let allowed = handle.allowed_msgs.max(1);
                 budget_reservation = Some(handle);
@@ -3266,7 +3483,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         .evict_forward_distance_pending_for_channel(channel_id)
                         > 0
                     {
-                        let _ = session.save(pass);
+                        let _ = session.save_async(pass).await;
                     }
                     if mode == MlsIngestMode::NonInteractiveFeedOrWatch {
                         return Ok(MlsIngestOutcome::NoSpace {
@@ -3340,19 +3557,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // Helper closure to settle our reservation cleanly if sync or `GET /messages` fails before
     // Step 1 finishes.
     let settle_on_early_err = |sess: &MlsSession, handle: &Option<BudgetReservationHandle>| {
-        if let Some(h) = handle {
-            let now_e = now_unix_ms();
-            let kept = recount_kept_usage_from_state(&sess.state, now_e);
-            let snap = build_device_usage_snapshot(
-                &kept,
-                &muted_usage_pre,
-                other_muted_pre_items,
-                other_muted_pre_bytes,
-            );
-            let _ = settle_group_read_budget(sess.state_path(), h, &snap, now_e);
-        }
+        settle_budget_on_early_err_async(
+            sess,
+            handle,
+            &muted_usage_pre,
+            other_muted_pre_items,
+            other_muted_pre_bytes,
+        )
     };
-
     let already_joined = session.channel_group_ids.contains_key(channel_id);
     if !drain_kept_only && !already_joined {
         let bundle_dm_opening = matches!(target, MlsChatTarget::Dm { .. })
@@ -3385,12 +3597,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
                         match unread_meta_group_is_empty(&mut ctx, channel_id, None).await {
                             Ok(empty) => empty,
                             Err(meta_err) => {
-                                settle_on_early_err(&session, &budget_reservation);
+                                settle_on_early_err(&session, &budget_reservation).await;
                                 return Err(meta_err);
                             }
                         };
                     if !history_empty {
-                        settle_on_early_err(&session, &budget_reservation);
+                        settle_on_early_err(&session, &budget_reservation).await;
                         return Err(err);
                     }
                     let opening_item: Option<Value> = if !exec_opts.suppress_opening_message
@@ -3418,7 +3630,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                                 rendered.map(|o| crate::cmd_dm_opening::dm_opening_to_json(&o))
                             }
                             Err(open_err) => {
-                                settle_on_early_err(&session, &budget_reservation);
+                                settle_on_early_err(&session, &budget_reservation).await;
                                 return Err(open_err);
                             }
                         }
@@ -3506,7 +3718,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     })));
                 }
                 Err(err) => {
-                    settle_on_early_err(&session, &budget_reservation);
+                    settle_on_early_err(&session, &budget_reservation).await;
                     return Err(err);
                 }
             }
@@ -3526,7 +3738,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 )
                 .await
             {
-                settle_on_early_err(&session, &budget_reservation);
+                settle_on_early_err(&session, &budget_reservation).await;
                 return Err(err);
             }
         }
@@ -3545,14 +3757,14 @@ async fn ingest_mls_channel_page_with_unread_inner(
             )
             .await
         {
-            settle_on_early_err(&session, &budget_reservation);
+            settle_on_early_err(&session, &budget_reservation).await;
             return Err(err);
         }
-        let needs_welcome_sync = match session.load_channel_group(channel_id) {
+        let needs_welcome_sync = match session.load_channel_group_async(channel_id).await {
             Ok(Some(g)) => !g.is_active(),
             Ok(None) => false,
             Err(err) => {
-                settle_on_early_err(&session, &budget_reservation);
+                settle_on_early_err(&session, &budget_reservation).await;
                 return Err(err);
             }
         };
@@ -3560,7 +3772,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             // Local group was deactivated (e.g., kicked and re-added via Welcome); adopt any
             // pending Welcome for this channel BEFORE reading or falling back to External Commit.
             if let Err(err) = session.sync_welcomes(&mut ctx, Some(channel_id)).await {
-                settle_on_early_err(&session, &budget_reservation);
+                settle_on_early_err(&session, &budget_reservation).await;
                 return Err(err);
             }
         }
@@ -3586,7 +3798,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         let (msgs, resp_headers, resp_clock) = match fetched {
             Ok(v) => v,
             Err(err) => {
-                settle_on_early_err(&session, &budget_reservation);
+                settle_on_early_err(&session, &budget_reservation).await;
                 return Err(err);
             }
         };
@@ -3649,7 +3861,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         {
             Ok(v) => v,
             Err(err) => {
-                settle_on_early_err(&session, &budget_reservation);
+                settle_on_early_err(&session, &budget_reservation).await;
                 return Err(err);
             }
         };
@@ -3671,16 +3883,16 @@ async fn ingest_mls_channel_page_with_unread_inner(
         }
         direct_since_is_contiguous = true;
         if load_recovery_items && !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty() {
-            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                keystore_path: &opts.keystore_path,
-                passphrase: pass,
-                agent_id: &mls_rec_agent_id,
-                device_id: &mls_rec_device_id,
-                trusted_origin: &mls_rec_origin,
+            let rec_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
+                keystore_path: opts.keystore_path.clone(),
+                passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+                agent_id: mls_rec_agent_id.clone(),
+                device_id: mls_rec_device_id.clone(),
+                trusted_origin: mls_rec_origin.clone(),
                 now_ms: now_pre,
             };
-            if let Ok(refreshed_pf) = crate::inbox_recovery::preflight_mls_recovery_cached(
-                &rec_ctx,
+            if let Ok(refreshed_pf) = preflight_mls_recovery_async(
+                rec_ctx,
                 channel_id,
                 exec_opts
                     .recovery_since_override
@@ -3688,8 +3900,10 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 args.topic.as_deref(),
                 true,
                 is_default_filtered_mls,
-                Some(&mut recovery_key_cache),
-            ) {
+                &mut recovery_key_cache,
+            )
+            .await
+            {
                 mls_rec_preflight = Some(refreshed_pf);
             }
         }
@@ -3800,7 +4014,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
             recorded_step1 = true;
         }
         if recorded_step1 {
-            if let Err(err) = session.save_core_only(pass) {
+            if let Err(err) = session.save_core_only_async(pass).await {
                 step1_failed_write_err = Some(err);
             } else {
                 state_mutated = true;
@@ -3846,7 +4060,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
     }
     let unfiltered_wm = session.state.unfiltered_read_watermark(channel_id);
     let local_epoch_for_merge = session
-        .load_channel_group(channel_id)?
+        .load_channel_group_async(channel_id)
+        .await?
         .map(|g| g.epoch().as_u64())
         .unwrap_or(0);
 
@@ -4121,26 +4336,42 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 }
             }
             if !observed_mls_tightenings.is_empty() || needs_server_clock_prune {
-                let tighten_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                    keystore_path: &opts.keystore_path,
-                    passphrase: pass,
-                    agent_id: &mls_rec_agent_id,
-                    device_id: &mls_rec_device_id,
-                    trusted_origin: &mls_rec_origin,
+                let tighten_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
+                    keystore_path: opts.keystore_path.clone(),
+                    passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+                    agent_id: mls_rec_agent_id.clone(),
+                    device_id: mls_rec_device_id.clone(),
+                    trusted_origin: mls_rec_origin.clone(),
                     now_ms: mls_tighten_now,
                 };
-                if let Err(err) =
-                    crate::inbox_recovery::tighten_existing_recovered_mls_deadlines_cached(
-                        &tighten_ctx,
-                        &observed_mls_tightenings,
-                        server_now_at_fetch,
-                        Some(&mut recovery_key_cache),
-                    )
+                let mut cache_bg = std::mem::take(&mut recovery_key_cache);
+                match run_blocking("tighten recovered mls deadlines", move || {
+                    let res =
+                        crate::inbox_recovery::tighten_existing_recovered_mls_deadlines_cached(
+                            &tighten_ctx.as_ctx(),
+                            &observed_mls_tightenings,
+                            server_now_at_fetch,
+                            Some(&mut cache_bg),
+                        );
+                    Ok((res, cache_bg))
+                })
+                .await
                 {
-                    crate::cli_eprintln!(
-                        "warning: failed to persist tightened recovery deadline(s) for {channel_id}: {}",
-                        err.body.message
-                    );
+                    Ok((res, cache_out)) => {
+                        recovery_key_cache = cache_out;
+                        if let Err(err) = res {
+                            crate::cli_eprintln!(
+                                "warning: failed to persist tightened recovery deadline(s) for {channel_id}: {}",
+                                err.body.message
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        crate::cli_eprintln!(
+                            "warning: failed to persist tightened recovery deadline(s) for {channel_id}: {}",
+                            err.body.message
+                        );
+                    }
                 }
             }
         }
@@ -4430,7 +4661,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     };
 
     let (local_epoch_before_sync, solo_epoch_zero_before_sync) = if let Some(mut local_group) =
-        session.load_channel_group(channel_id)?
+        session.load_channel_group_async(channel_id).await?
     {
         let ep = local_group.epoch().as_u64();
         let solo_ep0 = local_group.is_active()
@@ -4454,7 +4685,6 @@ async fn ingest_mls_channel_page_with_unread_inner(
             if has_uncached_at_epoch
                 && let Some(gid) = session.channel_group_ids.get(channel_id).cloned()
             {
-                let dev_signer = ctx.ks.device_signer().map_err(keystore_err)?;
                 let live_snap = session
                     .mls
                     .export_single_group_snapshot(&gid)
@@ -4480,17 +4710,27 @@ async fn ingest_mls_channel_page_with_unread_inner(
                 } else {
                     live_snap.clone()
                 };
-                let topic_mls = bba_crypto::MlsAgentClient::from_bound_snapshot(
-                    session.self_agent_raw,
-                    session.self_device_raw,
-                    &dev_signer,
-                    &topic_snap,
-                )
-                .internal_err()?;
-                let mut active_topic_mls = topic_mls;
+                let self_agent_raw = session.self_agent_raw;
+                let self_device_raw = session.self_device_raw;
+                let ks_topic = ctx.ks.clone();
+                let gid_bg = gid.clone();
+                let (mut active_topic_mls, topic_group_opt, dev_signer) =
+                    run_blocking("load topic mls snapshot", move || {
+                        let dev_signer = ks_topic.device_signer().map_err(keystore_err)?;
+                        let mls = bba_crypto::MlsAgentClient::from_bound_snapshot(
+                            self_agent_raw,
+                            self_device_raw,
+                            &dev_signer,
+                            &topic_snap,
+                        )
+                        .internal_err()?;
+                        let grp = mls.load_group(&gid_bg).internal_err()?;
+                        Ok((mls, grp, dev_signer))
+                    })
+                    .await?;
                 let mut topic_decrypted = false;
                 let mut topic_deferred: BTreeSet<usize> = BTreeSet::new();
-                if let Some(mut topic_group) = active_topic_mls.load_group(&gid).internal_err()? {
+                if let Some(mut topic_group) = topic_group_opt {
                     drain_epoch(
                         &active_topic_mls,
                         &mut session.state,
@@ -4508,18 +4748,23 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     .enumerate()
                     .any(|(i, m)| decrypted_by_idx[i].is_none() && m.mls_epoch == ep);
                 if had_persisted_topic && still_uncached_at_epoch {
-                    let live_clone_mls = bba_crypto::MlsAgentClient::from_bound_snapshot(
-                        session.self_agent_raw,
-                        session.self_device_raw,
-                        &dev_signer,
-                        &live_snap,
-                    )
-                    .internal_err()?;
+                    let gid_live = gid.clone();
+                    let (live_clone_mls, live_clone_group_opt) =
+                        run_blocking("load live clone mls snapshot", move || {
+                            let mls = bba_crypto::MlsAgentClient::from_bound_snapshot(
+                                self_agent_raw,
+                                self_device_raw,
+                                &dev_signer,
+                                &live_snap,
+                            )
+                            .internal_err()?;
+                            let grp = mls.load_group(&gid_live).internal_err()?;
+                            Ok((mls, grp))
+                        })
+                        .await?;
                     let mut live_clone_decrypted = false;
                     let mut live_clone_deferred: BTreeSet<usize> = BTreeSet::new();
-                    if let Some(mut live_clone_group) =
-                        live_clone_mls.load_group(&gid).internal_err()?
-                    {
+                    if let Some(mut live_clone_group) = live_clone_group_opt {
                         drain_epoch(
                             &live_clone_mls,
                             &mut session.state,
@@ -4574,7 +4819,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
             // envelopes) at `local_group`'s current epoch BEFORE `drain_epoch` decrypts later
             // messages and advances `local_group`'s receive ratchet in memory.
             if step1_failed_write_err.is_none()
-                && session.materialize_staged_burned_for_group(channel_id, &local_group, pass)?
+                && session
+                    .materialize_staged_burned_for_group_async(channel_id, &local_group, pass)
+                    .await?
             {
                 state_mutated = true;
             }
@@ -4742,7 +4989,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
         }
     }
     let group_epoch_after = session
-        .load_channel_group(channel_id)?
+        .load_channel_group_async(channel_id)
+        .await?
         .map(|g| g.epoch().as_u64())
         .unwrap_or(local_epoch_before_sync);
 
@@ -6147,27 +6395,43 @@ async fn ingest_mls_channel_page_with_unread_inner(
         if should_save_mls_recovery && !mls_rec_agent_id.is_empty() && !mls_rec_device_id.is_empty()
         {
             let save_now_ms = now.max(now_unix_ms());
-            let rec_ctx = crate::inbox_recovery::InboxRecoveryContext {
-                keystore_path: &opts.keystore_path,
-                passphrase: pass,
-                agent_id: &mls_rec_agent_id,
-                device_id: &mls_rec_device_id,
-                trusted_origin: &mls_rec_origin,
+            let rec_ctx = crate::inbox_recovery::OwnedInboxRecoveryContext {
+                keystore_path: opts.keystore_path.clone(),
+                passphrase: zeroize::Zeroizing::new(pass.to_vec()),
+                agent_id: mls_rec_agent_id.clone(),
+                device_id: mls_rec_device_id.clone(),
+                trusted_origin: mls_rec_origin.clone(),
                 now_ms: save_now_ms,
             };
-            let mls_to_save: &[crate::inbox_recovery::RecoveredSuppressedMlsMessage] =
-                if is_default_filtered_mls {
-                    &newly_suppressed_mls
-                } else {
-                    &[]
-                };
-            match crate::inbox_recovery::save_suppressed_mls_messages_with_fingerprints_cached(
-                &rec_ctx,
-                mls_to_save,
-                &newly_suppressed_mls_fps,
-                mls_server_clock.map(|a| a.now_ms()),
-                Some(&mut recovery_key_cache),
-            ) {
+            let mls_to_save_nonempty = is_default_filtered_mls && !newly_suppressed_mls.is_empty();
+            let mls_to_save_bg = if is_default_filtered_mls {
+                std::mem::take(&mut newly_suppressed_mls)
+            } else {
+                Vec::new()
+            };
+            let fps_bg = std::mem::take(&mut newly_suppressed_mls_fps);
+            let srv_now_save = mls_server_clock.map(|a| a.now_ms());
+            let mut cache_bg = std::mem::take(&mut recovery_key_cache);
+            let save_res = run_blocking("save suppressed mls recovery", move || {
+                let res =
+                    crate::inbox_recovery::save_suppressed_mls_messages_with_fingerprints_cached(
+                        &rec_ctx.as_ctx(),
+                        &mls_to_save_bg,
+                        &fps_bg,
+                        srv_now_save,
+                        Some(&mut cache_bg),
+                    );
+                Ok((res, cache_bg))
+            })
+            .await;
+            let save_outcome = match save_res {
+                Ok((res, cache_out)) => {
+                    recovery_key_cache = cache_out;
+                    res
+                }
+                Err(err) => Err(err),
+            };
+            match save_outcome {
                 Ok(outcome) => {
                     let dropped_ids: BTreeSet<&str> = outcome
                         .capacity_dropped_ids
@@ -6197,7 +6461,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     }
                 }
                 Err(mut err) => {
-                    if !mls_to_save.is_empty() {
+                    if mls_to_save_nonempty {
                         err.body.retryable = false;
                         err.body.message = format!(
                             "failed to persist muted disappearing message(s) to encrypted local recovery ({}); visible unmuted messages (if any) were still emitted",
@@ -6223,9 +6487,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
         // the group's ratchet state LAST (Step 3) WITHOUT aborting before stdout emission so
         // consumed burn-on-read messages are always emitted before surfacing any local save error.
         if state_mutated {
-            if let Err(err) = session.save_core_only(pass) {
+            if let Err(err) = session.save_core_only_async(pass).await {
                 save_error = Some(err);
-            } else if let Err(err) = session.save(pass) {
+            } else if let Err(err) = session.save_async(pass).await {
                 save_error = Some(err);
             }
         }
@@ -6785,7 +7049,7 @@ pub(crate) async fn emit_and_finish_mls_read(
     handle.set_foreground_proof_eval(fg_proof_eval);
     if stdout_ok && !handle.step1_failed {
         handle.release_latest_pins(|id| surviving_ids.contains(id));
-        if let Err(err) = handle.session.save_latest_pins() {
+        if let Err(err) = handle.session.save_latest_pins_async().await {
             crate::cli_eprintln!(
                 "warning: could not release the printed messages on {} ({}); a later read releases them",
                 input.channel_id,
@@ -6810,7 +7074,8 @@ pub(crate) async fn emit_and_finish_mls_read(
     if let Some((ks_retire, agt_retire, dev_retire, orig_retire, srv_now_retire)) =
         quarantine_retire_meta
     {
-        let dlq_path = crate::hooks_runtime::load_hooks_config_for_read_opts(opts)
+        let dlq_path = crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+            .await
             .ok()
             .flatten()
             .map(|c| c.watch.dead_letter_path)
@@ -6826,11 +7091,13 @@ pub(crate) async fn emit_and_finish_mls_read(
             now_ms: now_unix_ms(),
             server_now_ms: srv_now_retire,
         };
-        if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries(
+        if let Err(err) = crate::quarantine_retire::retire_quarantined_deliveries_async(
             &rctx,
             &accepted_quarantines,
             None,
-        ) {
+        )
+        .await
+        {
             quarantine_retire_err = Some(err);
         }
     }
@@ -6876,7 +7143,7 @@ pub(crate) async fn run_mls_read_with_options(
     args: &MlsReadArgs,
     exec_opts: MlsReadExecOptions<'_>,
 ) -> Result<(), CliError> {
-    let pass = require_passphrase(opts)?;
+    let pass = require_passphrase_async(opts).await?;
     let mut page = match ingest_mls_channel_page_with_options(
         opts,
         target,
@@ -7838,7 +8105,7 @@ fn remove_burned_inbox_pending_message(
 
 /// Drop the kept copy of a burned message that has nothing more to show, and save. After an
 /// earlier failed write nothing is touched. Returns the first error.
-fn drop_burned_copy(
+async fn drop_burned_copy_async(
     session: &mut MlsSession,
     pass: &[u8],
     channel_id: &str,
@@ -7849,7 +8116,7 @@ fn drop_burned_copy(
         return earlier_error;
     }
     let _ = remove_burned_inbox_pending_message(&mut session.state, channel_id, msg_id);
-    session.save_core_only(pass).err()
+    session.save_core_only_async(pass).await.err()
 }
 
 /// Decrypt a burned-on-read (`burned_on_read == Some(true)`) `mls_group` inbox item for
@@ -7898,7 +8165,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         return Ok(default_untouched());
     }
 
-    let mut session = match MlsSession::open_if_exists(opts, ks, pass) {
+    let mut session = match MlsSession::open_if_exists_async(opts, ks, pass, None).await {
         Ok(Some(s)) => s,
         Ok(None) => return Ok(default_untouched()),
         Err(err) => {
@@ -7924,7 +8191,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     let existing_kept_wire = existing_kept.as_ref().and_then(|e| {
         serde_json::from_slice::<EncryptedGroupMessageViewDto>(&e.wire_dto_json).ok()
     });
-    let mut group_opt = match session.load_channel_group(channel_id) {
+    let mut group_opt = match session.load_channel_group_async(channel_id).await {
         Ok(g) => g,
         Err(err) => {
             if existing_kept
@@ -8043,7 +8310,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     ErrorCode::InternalError,
                     "kept-set capacity full; emitted burned inbox message in memory without advancing persisted MLS ratchet",
                 ));
-            } else if let Err(err) = session.save_core_only(pass) {
+            } else if let Err(err) = session.save_core_only_async(pass).await {
                 step1_failed_write_err = Some(err);
             }
         }
@@ -8104,7 +8371,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                     &item.event_id,
                 )
             {
-                let _ = session.save_core_only(pass);
+                let _ = session.save_core_only_async(pass).await;
             }
             if let Some(obj) = view.as_object_mut() {
                 obj.remove("next_command");
@@ -8183,7 +8450,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
                         &item.event_id,
                     )
                 {
-                    let _ = session.save_core_only(pass);
+                    let _ = session.save_core_only_async(pass).await;
                 }
                 if let Some(obj) = view.as_object_mut() {
                     obj.remove("next_command");
@@ -8262,13 +8529,14 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     ) {
         Ok(ren) => ren,
         Err(_) => {
-            let save_error = drop_burned_copy(
+            let save_error = drop_burned_copy_async(
                 &mut session,
                 pass,
                 channel_id,
                 &item.event_id,
                 step1_failed_write_err,
-            );
+            )
+            .await;
             if let Some(obj) = view.as_object_mut() {
                 obj.remove("next_command");
                 obj.insert("decrypt_status".into(), json!("malformed"));
@@ -8283,13 +8551,14 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     // Pre-hook expiry recheck (doc 05 §4.3).
     let pre_hook_now = now_unix_ms();
     if output_deadline.is_some_and(|d| pre_hook_now > d) {
-        let save_error = drop_burned_copy(
+        let save_error = drop_burned_copy_async(
             &mut session,
             pass,
             channel_id,
             &item.event_id,
             step1_failed_write_err,
-        );
+        )
+        .await;
         return Ok(BurnedInboxIngestResult::expired(
             output_deadline,
             save_error,
@@ -8356,13 +8625,14 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
     // past its expiry.
     let post_hook_now = now_unix_ms();
     if output_deadline.is_some_and(|d| post_hook_now > d) {
-        let save_error = drop_burned_copy(
+        let save_error = drop_burned_copy_async(
             &mut session,
             pass,
             channel_id,
             &item.event_id,
             step1_failed_write_err,
-        );
+        )
+        .await;
         return Ok(BurnedInboxIngestResult::expired(
             output_deadline,
             save_error,
@@ -8418,7 +8688,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
         // disk, so it can't push the same sender's earlier unread messages past OpenMLS's
         // out-of-order tolerance for a later `hgy dm read`; the server deleted the burned
         // ciphertext on delivery, so no read ever needs that generation.
-        if let Err(err) = session.save_core_only(pass) {
+        if let Err(err) = session.save_core_only_async(pass).await {
             save_error = Some(err);
         }
     }
