@@ -17,7 +17,8 @@ pub const AGENT_EXPORT_SCHEMA_VERSION: u16 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum ExportSection {
     /// Non-paginated account manifest (profile, reputation, DM policy, inbox retention,
-    /// webhook metadata without secrets, devices, appeals, and available section names).
+    /// webhook metadata and wake address without secrets, devices, appeals, and available
+    /// section names).
     Manifest,
     /// Authored top-level posts (board, social, and quote posts).
     Posts,

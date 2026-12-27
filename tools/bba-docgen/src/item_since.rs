@@ -147,6 +147,15 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
             "SenderProofDto",
         ],
     ),
+    (
+        "0.1.23",
+        &[
+            "DeleteWakeRequestDto",
+            "DeleteWakeResponseDto",
+            "PutWakeRequestDto",
+            "WakeAddressViewDto",
+        ],
+    ),
 ];
 
 /// The release that added `code`, at least the baseline.
