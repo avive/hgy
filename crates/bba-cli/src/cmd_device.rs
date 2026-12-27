@@ -331,7 +331,7 @@ async fn cmd_device_add(
         }
     }
 
-    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Add)?;
+    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Add).await?;
 
     let raw_label = label.ok_or_else(|| bad_input("--label <label> is required"))?;
     let clean_label = validate_device_label_cli(&raw_label)?;
@@ -799,7 +799,7 @@ async fn cmd_device_revoke(
         }
     }
 
-    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Revoke)?;
+    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Revoke).await?;
 
     let raw_device = device_id.ok_or_else(|| {
         bad_input("usage: hgy device revoke <dev_id> [--root-backup-file <0600-path>]")
@@ -974,7 +974,7 @@ async fn cmd_device_recover(
         }
     }
 
-    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Recover)?;
+    enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Recover).await?;
 
     if keep_device_key && hpke_suite.is_some() {
         return Err(bad_input(

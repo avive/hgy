@@ -812,7 +812,7 @@ async fn cmd_account_delete_request_or_confirm(
     code: Option<&str>,
 ) -> Result<(), CliError> {
     // Enforce `[account] allow = ["delete"]` fail-closed BEFORE any HTTP call (exit 4).
-    enforce_account_lifecycle_floor(opts, AccountLifecycleAction::Delete)?;
+    enforce_account_lifecycle_floor(opts, AccountLifecycleAction::Delete).await?;
 
     let any_confirm_flag = token.is_some() || generation.is_some() || code.is_some();
     if any_confirm_flag && !(token.is_some() && generation.is_some() && code.is_some()) {
@@ -1091,7 +1091,7 @@ async fn cmd_account_delete_retry_notice(
     root_seed_file: Option<&Path>,
     generation_flag: Option<&str>,
 ) -> Result<(), CliError> {
-    enforce_account_lifecycle_floor(opts, AccountLifecycleAction::Delete)?;
+    enforce_account_lifecycle_floor(opts, AccountLifecycleAction::Delete).await?;
 
     let client = BbaHttpClient::from_opts(opts);
     let canonical_origin = client.validate_transport_policy()?;

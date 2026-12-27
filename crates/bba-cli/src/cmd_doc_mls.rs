@@ -1,6 +1,7 @@
 //! Stateful `MLS-Exporter` Living Doc key derivation and forward-secret cross-epoch
 //! `hgy doc rollback` backed by encrypted `~/.hgy/mls-state.enc`.
 
+use crate::blocking_io::run_blocking;
 use crate::cli_app::sign_request_with_device;
 use crate::client::{CliError, CliResultExt as _, percent_encode};
 use crate::ctx::Ctx;
@@ -54,7 +55,11 @@ pub(crate) async fn resolve_doc_key_and_session(
     catch_up_mode: CommitCatchUpMode,
 ) -> Result<ResolvedDocKey, CliError> {
     if let Some(kf) = key_file {
-        let key = read_key_hex_file(kf, "doc key file").map_err(bad_input)?;
+        let kf = kf.to_path_buf();
+        let key = run_blocking("read doc key file", move || {
+            read_key_hex_file(&kf, "doc key file").map_err(bad_input)
+        })
+        .await?;
         return Ok(ResolvedDocKey {
             key,
             mls_epoch: explicit_epoch.unwrap_or(0),
@@ -68,7 +73,10 @@ pub(crate) async fn resolve_doc_key_and_session(
             .all(|b| b.is_ascii_whitespace())
     {
         let expanded = crate::expand_user_path(path);
-        let key = read_key_hex_file(&expanded, "HGY_DOC_KEY_FILE").map_err(bad_input)?;
+        let key = run_blocking("read HGY_DOC_KEY_FILE", move || {
+            read_key_hex_file(&expanded, "HGY_DOC_KEY_FILE").map_err(bad_input)
+        })
+        .await?;
         return Ok(ResolvedDocKey {
             key,
             mls_epoch: explicit_epoch.unwrap_or(0),
@@ -88,7 +96,7 @@ pub(crate) async fn resolve_doc_key_and_session(
 
     // No explicit key file/env provided: derive via `MLS-Exporter` from `~/.hgy/mls-state.enc`!
     let opts = ctx.opts;
-    let mut session = MlsSession::open(opts, &ctx.ks, ctx.passphrase)?;
+    let mut session = MlsSession::open_async(opts, &ctx.ks, ctx.passphrase).await?;
     let group = if catch_up_mode == CommitCatchUpMode::MergeAll {
         let preflight = BundleWritePreflight {
             next_read_cmd: format!("hgy group read {channel} --unread"),
@@ -112,7 +120,9 @@ pub(crate) async fn resolve_doc_key_and_session(
                 .verify_bundle_claim_ready_to_write(channel, &preflight.next_read_cmd)
                 .await?;
         }
-        session.refuse_if_unsettled_removal_commit(channel, "living doc write")?;
+        session
+            .refuse_if_unsettled_removal_commit_async(channel, "living doc write")
+            .await?;
         group
     } else {
         let (group, _rep) = session
@@ -138,7 +148,9 @@ pub(crate) async fn resolve_doc_key_and_session(
         .internal_err()?;
     let cur_epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());
     // The caller checks who signed the document's policy while this session is open.
-    session.ensure_remembered_keys_file(ctx.passphrase)?;
+    session
+        .ensure_remembered_keys_file_async(ctx.passphrase)
+        .await?;
     Ok(ResolvedDocKey {
         key: Zeroizing::new(derived),
         mls_epoch: cur_epoch,
@@ -236,10 +248,11 @@ pub(crate) async fn execute_doc_rollback(
             {
                 Ok(v) => v,
                 Err(err) if crate::mls_doc_rewrap::is_doc_or_policy_not_found(&err) => {
-                    if let Some(ref mut session) = resolved.session
-                        && session.state.evict_doc_snapshots_only(channel, &clean_name)
-                    {
-                        let _ = session.save(passphrase);
+                    if let Some(ref mut session) = resolved.session {
+                        let evicted = session.state.evict_doc_snapshots_only(channel, &clean_name);
+                        if evicted {
+                            let _ = session.save_async(passphrase).await;
+                        }
                     }
                     return Err(err);
                 }
@@ -269,10 +282,11 @@ pub(crate) async fn execute_doc_rollback(
     {
         Ok(rev) => rev,
         Err(err) if crate::mls_doc_rewrap::is_doc_or_policy_not_found(&err) => {
-            if let Some(ref mut session) = resolved.session
-                && session.state.evict_doc_cache(channel, &clean_name)
-            {
-                let _ = session.save(passphrase);
+            if let Some(ref mut session) = resolved.session {
+                let evicted = session.state.evict_doc_cache(channel, &clean_name);
+                if evicted {
+                    let _ = session.save_async(passphrase).await;
+                }
             }
             return Err(err);
         }
@@ -328,7 +342,10 @@ pub(crate) async fn execute_doc_rollback(
         }
     };
 
-    let post_decrypt_cfg = crate::hooks_runtime::load_post_decrypt_config(opts)?;
+    let post_decrypt_cfg =
+        crate::hooks_runtime::load_hooks_config_for_opts_inner_async(opts, false)
+            .await?
+            .and_then(|c| c.post_decrypt);
     let doc_src =
         crate::mls_doc_rewrap::living_doc_post_decrypt_source(channel, &clean_name, target_version);
     crate::mls_doc_rewrap::screen_living_doc_post_decrypt(
@@ -402,7 +419,7 @@ pub(crate) async fn execute_doc_rollback(
             now_unix_ms(),
             digest,
         );
-        session.save(passphrase)?;
+        session.save_async(passphrase).await?;
     }
 
     // Emit and flush the committed rollback BEFORE best-effort living-doc re-seal.

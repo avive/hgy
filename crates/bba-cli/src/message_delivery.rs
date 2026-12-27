@@ -254,14 +254,14 @@ impl DeliveryStore {
         Ok(())
     }
 
-    /// The group whose keys decrypt a burn-on-read message. `None`: there is nothing to protect,
-    /// also when this device has no `mls-state.enc`, because only its keys could move on.
-    fn burned_group_id(&self, item: &SealedInboxItemDto) -> Option<String> {
+    /// The group whose keys decrypt a burn-on-read message. `None`: there is nothing to protect.
+    /// Existence of `mls-state.enc` is checked inside the blocking worker so non-burned items
+    /// return early without disk I/O on the async executor.
+    fn burned_group_id(item: &SealedInboxItemDto) -> Option<String> {
         item.context_id
             .clone()
             .filter(|_| item.burned_on_read == Some(true))
             .filter(|g| parse_typed_id(IdKind::Channel, g).is_ok())
-            .filter(|_| std::fs::symlink_metadata(&self.account.mls_path).is_ok())
     }
 
     /// Protect a burn-on-read message whose row keeps the sealed envelope, so that a read in
@@ -272,8 +272,7 @@ impl DeliveryStore {
         item: &SealedInboxItemDto,
         group_msg_id: Option<String>,
     ) -> Result<Option<BurnedMessage>, String> {
-        let Some(group_id) = self
-            .burned_group_id(item)
+        let Some(group_id) = Self::burned_group_id(item)
             .filter(|_| matches!(row.mls_replay, Some(DlqMlsReplay::SealedItem { .. })))
         else {
             return Ok(None);
@@ -290,11 +289,16 @@ impl DeliveryStore {
             item: item.clone(),
         };
         let account = Arc::clone(&self.account);
-        run_blocking_with_cache(
+        let protected = run_blocking_with_cache(
             "protect burn-on-read message",
             Some(&mut self.copy_key),
             |err| err.body.message,
             move |cache| {
+                // When this device has no `mls-state.enc`, only its keys could move on, so there
+                // is nothing to protect.
+                if std::fs::symlink_metadata(&account.mls_path).is_err() {
+                    return Ok(false);
+                }
                 crate::mls_state::append_burned_watch_spool_entry(
                     &account.mls_path,
                     &account.pass,
@@ -304,11 +308,12 @@ impl DeliveryStore {
                     entry,
                     now_ms,
                     cache,
-                )
+                )?;
+                Ok(true)
             },
         )
         .await?;
-        Ok(Some((group_id, item.event_id.clone())))
+        Ok(protected.then_some((group_id, item.event_id.clone())))
     }
 
     /// The sealed `row` of a protected message is on disk. [`Self::release_burned`] removes it.
@@ -364,17 +369,12 @@ impl DeliveryStore {
         .await;
         // A `hgy dm read` or `hgy group read` that ran during the hook call may have taken the copy
         // into `mls-state.enc`. Wait only briefly: another command can hold its lock for seconds.
-        let account = Arc::clone(&self.account);
-        let _ = tokio::time::timeout(
-            Duration::from_millis(250),
-            tokio::task::spawn_blocking(move || {
-                MlsSession::drain_burned_watch_kept_entries(
-                    &account.opts,
-                    &account.ks,
-                    &account.pass,
-                    &messages,
-                );
-            }),
+        MlsSession::drain_burned_watch_kept_entries_async(
+            &self.account.opts,
+            &self.account.ks,
+            &self.account.pass,
+            &messages,
+            Some(Duration::from_millis(250)),
         )
         .await;
     }
@@ -430,9 +430,8 @@ impl DeliveryStore {
         (retain_until_ms, server_retain_until_ms): (u64, Option<u64>),
         now_ms: u64,
     ) -> Result<bool, String> {
-        let Some(group_id) = self
-            .burned_group_id(item)
-            .filter(|_| crate::inbox_decrypt::is_mls_inbox_item(item))
+        let Some(group_id) =
+            Self::burned_group_id(item).filter(|_| crate::inbox_decrypt::is_mls_inbox_item(item))
         else {
             return Ok(false);
         };
@@ -445,11 +444,16 @@ impl DeliveryStore {
             item: item.clone(),
         };
         let account = Arc::clone(&self.account);
-        run_blocking_with_cache(
+        let protected = run_blocking_with_cache(
             "protect suppressed burn-on-read message",
             Some(&mut self.copy_key),
             |err| err.body.message,
             move |cache| {
+                // When this device has no `mls-state.enc`, only its keys could move on, so there
+                // is nothing to protect.
+                if std::fs::symlink_metadata(&account.mls_path).is_err() {
+                    return Ok(false);
+                }
                 crate::mls_state::append_burned_watch_spool_filtered_entry(
                     &account.mls_path,
                     &account.pass,
@@ -459,11 +463,12 @@ impl DeliveryStore {
                     entry,
                     now_ms,
                     cache,
-                )
+                )?;
+                Ok(true)
             },
         )
         .await?;
-        Ok(true)
+        Ok(protected)
     }
 
     /// Undo [`Self::protect_suppressed`].

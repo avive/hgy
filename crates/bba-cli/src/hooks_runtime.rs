@@ -189,11 +189,11 @@ pub(crate) async fn load_hooks_config_for_opts_inner_async(
 /// (`/etc/hgy/hooks.toml` or real OS passwd-home `~/.config/hgy/hooks.toml`) explicitly grants
 /// `action` under `[devices].allow`. Never grantable via `--hooks-config`, `HGY_HOOKS_CONFIG`,
 /// `XDG_CONFIG_HOME`, or spoofed `HOME`.
-pub fn enforce_device_lifecycle_floor(
+pub async fn enforce_device_lifecycle_floor(
     opts: &GlobalOpts,
     action: DeviceLifecycleAction,
 ) -> Result<(), CliError> {
-    let cfg = load_hooks_config_for_opts(opts)?;
+    let cfg = load_hooks_config_for_opts_inner_async(opts, false).await?;
     if cfg.as_ref().is_some_and(|c| c.allows_device_action(action)) {
         return Ok(());
     }
@@ -230,11 +230,11 @@ pub fn enforce_device_lifecycle_floor(
 /// (`/etc/hgy/hooks.toml` or real OS passwd-home `~/.config/hgy/hooks.toml`) explicitly grants
 /// `action` under `[account].allow`. Never grantable via `--hooks-config`, `HGY_HOOKS_CONFIG`,
 /// `XDG_CONFIG_HOME`, or spoofed `HOME`.
-pub fn enforce_account_lifecycle_floor(
+pub async fn enforce_account_lifecycle_floor(
     opts: &GlobalOpts,
     action: AccountLifecycleAction,
 ) -> Result<(), CliError> {
-    let cfg = load_hooks_config_for_opts(opts)?;
+    let cfg = load_hooks_config_for_opts_inner_async(opts, false).await?;
     if cfg
         .as_ref()
         .is_some_and(|c| c.allows_account_action(action))

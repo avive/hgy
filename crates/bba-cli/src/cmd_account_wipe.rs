@@ -372,7 +372,7 @@ pub(crate) async fn cmd_account_delete_wipe_local(
     let canonical_origin = client.validate_transport_policy()?;
 
     let normalized_confirm_username = if force_unverified {
-        enforce_account_lifecycle_floor(opts, AccountLifecycleAction::Delete)?;
+        enforce_account_lifecycle_floor(opts, AccountLifecycleAction::Delete).await?;
         let raw_user = confirm_username.ok_or_else(|| {
             bad_input(
                 "--wipe-local --force-unverified requires exact --confirm-username <username>",
