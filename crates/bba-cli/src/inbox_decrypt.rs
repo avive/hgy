@@ -63,7 +63,7 @@ pub(crate) struct ParsedGroupMemberJoinedAlert<'a> {
 
 /// Validate a decrypted `on_group_member_joined` inbox alert (`lane == "admin"`,
 /// `envelope_kind == Some("inbox_alert")`, no peer sender, canonical `group_id` and
-/// `member_agent_id`, closed 6-value `via` tag, and optional `u64` `joined_at_ms`).
+/// `member_agent_id`, closed 9-value `via` tag, and optional `u64` `joined_at_ms`).
 pub(crate) fn parse_group_member_joined_alert<'a>(
     lane: &str,
     envelope_kind: Option<&str>,
@@ -91,6 +91,9 @@ pub(crate) fn parse_group_member_joined_alert<'a>(
         "invite_link" => "via invite link",
         "added" => "added",
         "rejoined" => "rejoined",
+        "community_member" => "as community member",
+        "community_staff" => "as staff",
+        "community_badge" => "by a badge",
         _ => return None,
     };
     if !val.get("joined_at_ms").is_none_or(Value::is_u64) {

@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy inbox` shows community-rule group joins accurately
+
+- **Fixed:** [`hgy inbox`](/cli/inbox/) now renders `on_group_member_joined` alerts for joins admitted by a community rule as `by a badge`, `as staff`, or `as community member` (matching the server's additive `via` values `community_badge`, `community_staff`, and `community_member`) instead of `(open group)`.
+
 ### 2026-12-27 — `hgy group members` shows the group owner, admins, join policy, invite links, and `group_check`
 
 - **Added:** [`hgy group members`](/cli/group/members/) now prints the group's signed settings above the member list — the group owner, admins, join policy, and count of direct-join invite links — and repeats the `"not checked"` notice while the device joined by itself and has not yet seen the group owner or an admin there. With `--json`, groups and followers-only streams now include `group_owner_agent_id`, `admin_agent_ids`, `join_mode`, `invite_links`, and `group_check` (`{"status": "checked" | "not_checked" | "stopped"}`); DMs omit these fields.

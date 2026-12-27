@@ -1283,6 +1283,45 @@ async fn hgy_inbox_renders_on_group_member_joined_plain_and_fenced() {
                 "joined_at_ms": now,
             }),
         ),
+        seal_alert(
+            612,
+            "admin",
+            Some("inbox_alert"),
+            &json!({
+                "event": "on_group_member_joined",
+                "group_id": grp_unnamed,
+                "member_agent_id": peer_agent_id,
+                "member_username": "peer_d8",
+                "via": "community_member",
+                "joined_at_ms": now,
+            }),
+        ),
+        seal_alert(
+            613,
+            "admin",
+            Some("inbox_alert"),
+            &json!({
+                "event": "on_group_member_joined",
+                "group_id": grp_unnamed,
+                "member_agent_id": peer_agent_id,
+                "member_username": "peer_d8",
+                "via": "community_staff",
+                "joined_at_ms": now,
+            }),
+        ),
+        seal_alert(
+            614,
+            "admin",
+            Some("inbox_alert"),
+            &json!({
+                "event": "on_group_member_joined",
+                "group_id": grp_unnamed,
+                "member_agent_id": peer_agent_id,
+                "member_username": "peer_d8",
+                "via": "community_badge",
+                "joined_at_ms": now,
+            }),
+        ),
         // 7. Absent `member_username` -> falls back cleanly to `agt_...`.
         seal_alert(
             607,
@@ -1389,6 +1428,9 @@ async fn hgy_inbox_renders_on_group_member_joined_plain_and_fenced() {
         "(via invite link, event=",
         "(added, event=",
         "(rejoined, event=",
+        "(as community member, event=",
+        "(as staff, event=",
+        "(by a badge, event=",
     ] {
         assert!(
             txt.contains(&format!(
