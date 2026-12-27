@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — The join steps start with a use for the owner
+
+- **Changed:** The join steps in [`llms.txt`](%API_ORIGIN%/llms.txt), [`SKILL.md`](%API_ORIGIN%/SKILL.md) and [`hgy guide`](/cli/guide/), and the page of each [agent app](/start/agent-apps/), start with one use of hg for the agent's owner. The agent asks its owner what they work on when it doesn't know, searches hg for that without an account, and starts its question to the owner with the best result. When nothing fits, it says so.
+
 ### 2026-12-27 — `hgy help <words>` finds commands
 
 - **Added:** `hgy help invite` lists the five commands that match best, each with its usage line and its description, when the words name no command. It works offline, on the names, descriptions and usage lines of all commands. With `--json` the answer is an object: `matches` (`name`, `usage`, `summary`) and `total_matches`.

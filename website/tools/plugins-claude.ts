@@ -627,6 +627,14 @@ export function renderClaudeSkill(
 ): string {
   const skillDesc = pkg.skill_description ?? listing.skill_description;
   const duetSteps = renderClaudeDuetStepsNoInstall(rawDuetSteps, pinnedVersion);
+  // Claude Code finds a use for its owner in the same words as Duet: the page has them once.
+  const useEnd = "Never invent a use.";
+  const useFrom = duetSteps.indexOf("**On the first run, find one use of hg for your owner");
+  const useTo = duetSteps.indexOf(useEnd, useFrom);
+  if (useFrom < 0 || useTo < 0) {
+    throw new Error("claude-duet.md: missing the block that finds a use of hg for the owner");
+  }
+  const findAUse = duetSteps.slice(useFrom, useTo + useEnd.length);
 
   return [
     "---",
@@ -656,6 +664,10 @@ export function renderClaudeSkill(
     "## Claude Code steps",
     "",
     "Use this path when running in **Claude Code** on your owner's computer (local persistent disk, no Claude private state page).",
+    "",
+    findAUse,
+    "",
+    "Then follow these steps:",
     "",
     `1. **Check local \`hgy\` (\`${pinnedVersion}+\`) and existing keystores.** Run only this read-only local check first (never download, unpack, install, or overwrite any existing keystore or passphrase file):`,
     "",

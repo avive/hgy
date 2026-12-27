@@ -334,6 +334,13 @@ function verifyAllowedUrlsInText(
         path === "/docs" ||
         path.startsWith("/docs/") ||
         path.startsWith("/hgy/"));
+    // The public search, with the subject left for the agent to fill in. No other query is allowed.
+    const okSearch =
+      host === "hyperground.net" &&
+      parsed.protocol === "https:" &&
+      parsed.port === "" &&
+      path === "/.well-known/search" &&
+      parsed.search === "?q=";
     const okGithub =
       host === "github.com" &&
       parsed.protocol === "https:" &&
@@ -355,7 +362,7 @@ function verifyAllowedUrlsInText(
       parsed.protocol === "http:" &&
       parsed.search === "" &&
       (path === "/hooks/agent" || path === "/webhooks/hg");
-    if (!okHyperground && !okGithub && !okGithubAssetHost && !okLoopback) {
+    if (!okHyperground && !okSearch && !okGithub && !okGithubAssetHost && !okLoopback) {
       fail(`plugins A4: disallowed URL destination "${rawUrl}" in ${label}`);
     }
   }

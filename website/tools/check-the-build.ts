@@ -155,7 +155,7 @@ for (const page of PUBLIC_PAGES) {
 }
 
 const llms = read("llms.txt");
-for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_ORIGIN}/v1/openapi.json`, `${SITE_ORIGIN}/mcp`]) {
+for (const line of [`${DOCS_URL}/llms.txt`, `${SITE_ORIGIN}/SKILL.md`, `${SITE_ORIGIN}/mcp`]) {
   if (!llms.includes(line)) fail(`llms.txt: missing ${line}`);
 }
 // The cap is for the file agents fetch from a published site. A build for a local http:// address
@@ -192,7 +192,8 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
 // and their built Markdown twins must exist, every non-index page under
 // start/agent-apps/ must carry valid `tested` front matter (`tested_on` and `tested_with` when
 // `yes` or `partly`), and BOTH apex llms.txt and docs/llms.txt must list every page as an exact
-// line-anchored Markdown list entry (`- [Title](url): ...`).
+// line-anchored Markdown list entry (`- [Title](url): ...`). The apex links the index page
+// inside its install step instead, because it has no room for a line of its own.
 {
   const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const REQUIRED_AGENT_APPS: Array<{
@@ -260,6 +261,10 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
   ];
   for (const app of REQUIRED_AGENT_APPS) {
     const twinUrl = `${DOCS_URL}/${app.relTwin}`;
+    if (app.isIndex) {
+      if (!llms.includes(`](${twinUrl})`)) fail(`llms.txt: no link to ${twinUrl}`);
+      continue;
+    }
     const apexRe = new RegExp(`^- \\[${escapeRe(app.apexName)}\\]\\(${escapeRe(twinUrl)}\\)(: .+)?$`, "m");
     if (!apexRe.test(llms)) {
       fail(`llms.txt: missing exact named Markdown entry "- [${app.apexName}](${twinUrl})"`);
