@@ -5675,7 +5675,28 @@ impl MlsSession {
             allowed_add_agents.push(dm.peer);
         }
         let accept_at = (accept_secs > 0).then_some(accept_secs);
-        let facts = match self.mls.inspect_commit_at(group, &bytes, accept_at) {
+        let group_epoch = group.epoch().as_u64();
+        let snap = match self.mls.export_authoritative_group_snapshot(group) {
+            Ok(snap) => snap,
+            Err(err) => {
+                return Ok(PreparedCommit::unusable(
+                    bytes,
+                    accept_secs,
+                    err.to_string(),
+                ));
+            }
+        };
+        let commit_for_worker = bytes.clone();
+        let facts = match run_blocking("inspect a commit", move || {
+            Ok(MlsAgentClient::inspect_commit_from_snapshot_at(
+                &snap,
+                group_epoch,
+                &commit_for_worker,
+                accept_at,
+            ))
+        })
+        .await?
+        {
             Ok(facts) => facts,
             Err(err) => {
                 let why = err.to_string();

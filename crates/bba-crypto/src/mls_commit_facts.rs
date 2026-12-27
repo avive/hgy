@@ -6,11 +6,11 @@
 
 use crate::mls_wire::{
     MAX_MLS_COMMIT_WIRE_BYTES, validate_allowed_commit_proposals,
-    validate_private_message_outer_envelope_for_group,
+    validate_private_message_outer_envelope_for_id_and_epoch,
 };
 use crate::{
     BbaMlsProvider, CryptoError, MlsAgentClient, MlsDeviceBindingCredential, MlsParts,
-    SigningDevice, decode_commit_parts, verify_bound_mls_credential,
+    PersistedMlsGroupSnapshot, SigningDevice, decode_commit_parts, verify_bound_mls_credential,
 };
 use openmls::prelude::tls_codec::Deserialize as _;
 use openmls::prelude::*;
@@ -137,6 +137,19 @@ impl CommitFacts {
 }
 
 impl MlsAgentClient {
+    /// Export the authoritative single-group snapshot for `group`, enforcing the same
+    /// `provider_for_group` group-ID and epoch binding check as [`Self::inspect_commit_at`].
+    pub fn export_authoritative_group_snapshot(
+        &self,
+        group: &MlsGroup,
+    ) -> Result<PersistedMlsGroupSnapshot, CryptoError> {
+        let prov = self.provider_for_group(group)?;
+        Ok(PersistedMlsGroupSnapshot {
+            group_id: group.group_id().as_slice().to_vec(),
+            entries: prov.storage().export_entries()?,
+        })
+    }
+
     /// Read what a commit does to `group`, on a copy of the group's state. Key packages in the commit
     /// must have been valid at `accept_secs`, or without it now.
     pub fn inspect_commit_at(
@@ -145,16 +158,36 @@ impl MlsAgentClient {
         commit_bytes: &[u8],
         accept_secs: Option<u64>,
     ) -> Result<CommitFacts, CryptoError> {
-        let prov = self.provider_for_group(group)?;
-        validate_private_message_outer_envelope_for_group(
-            group,
+        let snapshot = self.export_authoritative_group_snapshot(group)?;
+        Self::inspect_commit_from_snapshot_at(
+            &snapshot,
+            group.epoch().as_u64(),
+            commit_bytes,
+            accept_secs,
+        )
+    }
+
+    /// Read what a commit does to an exported single-group snapshot at `expected_epoch`, on a
+    /// staging copy of the group's state (for blocking workers so ratchet-tree loading and MLS
+    /// commit processing stay off the async runtime). Key packages in the commit must have been
+    /// valid at `accept_secs`, or without it now.
+    pub fn inspect_commit_from_snapshot_at(
+        snapshot: &PersistedMlsGroupSnapshot,
+        expected_epoch: u64,
+        commit_bytes: &[u8],
+        accept_secs: Option<u64>,
+    ) -> Result<CommitFacts, CryptoError> {
+        validate_private_message_outer_envelope_for_id_and_epoch(
+            &snapshot.group_id,
+            expected_epoch,
             commit_bytes,
             3,
             MAX_MLS_COMMIT_WIRE_BYTES,
         )?;
         crate::mls_inspect::validate_commit_message_wire_bounds(commit_bytes, false)?;
-        let staging_prov = BbaMlsProvider::from_entries(prov.storage().export_entries()?)?;
-        let mut staging_group = MlsGroup::load(staging_prov.storage(), group.group_id())
+        let staging_prov = BbaMlsProvider::from_entries(snapshot.entries.clone())?;
+        let gid = GroupId::from_slice(&snapshot.group_id);
+        let mut staging_group = MlsGroup::load(staging_prov.storage(), &gid)
             .map_err(|e| CryptoError::Mls(format!("load staging group failed: {e:?}")))?
             .ok_or_else(|| CryptoError::Mls("staging group missing from cloned provider".into()))?;
         let msg_in = MlsMessageIn::tls_deserialize_exact(commit_bytes)

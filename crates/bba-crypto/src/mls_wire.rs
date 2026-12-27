@@ -57,6 +57,22 @@ pub(crate) fn validate_private_message_outer_envelope_for_group(
     expected_content_type: u8,
     max_bytes: usize,
 ) -> Result<(), CryptoError> {
+    validate_private_message_outer_envelope_for_id_and_epoch(
+        group.group_id().as_slice(),
+        group.epoch().as_u64(),
+        wire_bytes,
+        expected_content_type,
+        max_bytes,
+    )
+}
+
+pub(crate) fn validate_private_message_outer_envelope_for_id_and_epoch(
+    group_id: &[u8],
+    epoch: u64,
+    wire_bytes: &[u8],
+    expected_content_type: u8,
+    max_bytes: usize,
+) -> Result<(), CryptoError> {
     if wire_bytes.len() > max_bytes {
         return Err(CryptoError::Mls(format!(
             "MLS message exceeds maximum size ({max_bytes} bytes)"
@@ -70,16 +86,15 @@ pub(crate) fn validate_private_message_outer_envelope_for_group(
     }
     let parsed =
         crate::mls_inspect::validate_private_message_envelope(wire_bytes, expected_content_type)?;
-    if parsed.group_id != group.group_id().as_slice() {
+    if parsed.group_id != group_id {
         return Err(CryptoError::Mls(
             "PrivateMessage group_id does not match target group".into(),
         ));
     }
-    if parsed.epoch != group.epoch().as_u64() {
+    if parsed.epoch != epoch {
         return Err(CryptoError::Mls(format!(
             "PrivateMessage epoch {} does not match group epoch {}",
-            parsed.epoch,
-            group.epoch().as_u64()
+            parsed.epoch, epoch
         )));
     }
     Ok(())
