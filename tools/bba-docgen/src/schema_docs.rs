@@ -428,9 +428,10 @@ impl SchemaDocs {
             d + "."
         };
         let (live_since_fm, live_since_body) = if one_version {
+            let since = crate::item_since::schema_since(name);
             (
-                format!("release {}", crate::versions::BASELINE_RELEASE),
-                format!("release {} or later", crate::versions::BASELINE_RELEASE),
+                format!("release {since}"),
+                format!("release {since} or later"),
             )
         } else {
             (

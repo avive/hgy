@@ -990,9 +990,10 @@ fn render_error(
     let retryable = if c.default_retryable() { "yes" } else { "no" };
     let planned_since = crate::planned::planned_error(c);
     let (live_since_fm, live_since_body) = if one_version {
+        let since = crate::item_since::error_since(c);
         (
-            format!("release {}", crate::versions::BASELINE_RELEASE),
-            format!("release {} or later", crate::versions::BASELINE_RELEASE),
+            format!("release {since}"),
+            format!("release {since} or later"),
         )
     } else {
         (
