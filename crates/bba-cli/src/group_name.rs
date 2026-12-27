@@ -1300,7 +1300,9 @@ async fn resolve_for_write(
                 .prepare_channel_group_for_write(ctx, group_id, &preflight, None)
                 .await?;
             if bundle_managed {
-                session.verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)?;
+                session
+                    .verify_bundle_claim_ready_to_write(group_id, &preflight.next_read_cmd)
+                    .await?;
             }
             group
         }
@@ -1309,10 +1311,9 @@ async fn resolve_for_write(
                 .prepare_channel_group_for_initial_setup(ctx, group_id, &preflight, None)
                 .await?;
             if bundle_managed {
-                session.verify_bundle_claim_ready_for_initial_setup(
-                    group_id,
-                    &preflight.next_read_cmd,
-                )?;
+                session
+                    .verify_bundle_claim_ready_for_initial_setup(group_id, &preflight.next_read_cmd)
+                    .await?;
             }
             group
         }

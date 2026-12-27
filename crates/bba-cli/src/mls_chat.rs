@@ -834,7 +834,9 @@ async fn execute_mls_payload_send_inner(
         // Final pre-encrypt invariant check on state-bundle-managed devices (also catches an epoch
         // that `dm_ready_to_send` just made).
         if bundle_managed {
-            session.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
+            session
+                .verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+                .await?;
         }
 
         let mut notify_clean = Vec::with_capacity(notify_agent_ids.len());
@@ -3007,7 +3009,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
     let prev_foreground_read_raw = session
         .group_store
         .foreground_read_event_id_raw(&canon_channel_for_read);
-    let marked_for_bundle_resync = session.read_bundle_claim()?.is_some_and(|c| {
+    let marked_for_bundle_resync = session.read_bundle_claim().await?.is_some_and(|c| {
         c.resync_before_send_groups
             .contains(&canon_channel_for_read)
     });

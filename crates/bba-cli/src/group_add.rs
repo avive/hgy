@@ -157,7 +157,8 @@ impl MlsSession {
             .prepare_channel_group_for_write(ctx, channel_id, &preflight, None)
             .await?;
         if bundle_managed {
-            self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
+            self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+                .await?;
         }
         Ok(group)
     }

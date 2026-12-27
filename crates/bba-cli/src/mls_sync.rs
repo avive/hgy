@@ -1954,7 +1954,7 @@ impl MlsSession {
         if self.mls.has_loaded_group(&entry.group_id) {
             return Ok(());
         }
-        let store = self.group_store.for_reading();
+        let store = self.group_store.for_worker();
         let name = canon.clone();
         let files =
             run_blocking("read a group", move || Ok(store.read_group_files(&name)?)).await?;
@@ -1970,17 +1970,17 @@ impl MlsSession {
     }
 
     /// Delete this device's keys, cached messages and cached Living Documents of a group it left.
-    pub(crate) fn forget_group(
+    pub(crate) async fn forget_group(
         &mut self,
         channel_id: &str,
         passphrase: &[u8],
     ) -> Result<(), CliError> {
         let canon = Self::canonical_channel_key(channel_id);
-        if let Some(mut claim) = self.read_bundle_claim()?
+        if let Some(mut claim) = self.read_bundle_claim().await?
             && (claim.unconfirmed_epoch_groups.remove(&canon)
                 | claim.resync_before_send_groups.remove(&canon))
         {
-            self.write_bundle_claim(&claim)?;
+            self.write_bundle_claim(&claim).await?;
         }
         let _ = self.channel_group_ids.remove(&canon);
         self.group_store
@@ -2100,7 +2100,7 @@ impl MlsSession {
         &self,
         canon: &str,
     ) -> Result<Option<ChannelPendingCommitFileV1>, CliError> {
-        let store = self.group_store.for_reading();
+        let store = self.group_store.for_worker();
         let canon = canon.to_owned();
         run_blocking("read the staged commit", move || {
             Ok(store.read_pending_commit(&canon)?)
@@ -2131,7 +2131,7 @@ impl MlsSession {
     ///
     /// `promoted_payload` is what [`Self::take_last_promoted_pending_commit`] gives to a command that
     /// finds its own earlier commit done.
-    pub(crate) fn finish_merged_pending_commit(
+    pub(crate) async fn finish_merged_pending_commit(
         &mut self,
         channel_id: &str,
         passphrase: &[u8],
@@ -2140,7 +2140,9 @@ impl MlsSession {
         let canon = Self::canonical_channel_key(channel_id);
         // Pre-fence `bundle-claim.enc` strictly BEFORE publishing the promoted epoch to disk so a
         // failed sidecar write or crash in between can never leave an unmarked new epoch on disk.
-        let _ = self.mark_unconfirmed_epoch_if_bundle_managed(&canon)?;
+        let _ = self
+            .mark_unconfirmed_epoch_if_bundle_managed(&canon)
+            .await?;
         let _ = self.take_last_promoted_pending_commit(&canon);
         if let Some(payload) = promoted_payload {
             self.last_promoted_pending_commits
@@ -2167,65 +2169,69 @@ impl MlsSession {
         self.state
             .mark_cached_docs_pending_rewrap_below_epoch(channel_id, group.epoch().as_u64());
         self.finish_merged_pending_commit(channel_id, ctx.passphrase, promoted_payload)
+            .await
     }
 
-    /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices).
-    pub fn read_bundle_claim(&self) -> Result<Option<BundleClaimStateV1>, CliError> {
-        self.group_store.read_bundle_claim().map_err(CliError::from)
-    }
-
-    /// Atomically persist `bundle-claim.enc` under this session's `.bba-mls-state.lock`.
-    pub fn write_bundle_claim(&self, claim: &BundleClaimStateV1) -> Result<(), CliError> {
-        self.group_store
-            .write_bundle_claim(claim)
-            .map_err(CliError::from)
-    }
-
-    /// Whether this device keeps its state in a bundle (`bundle-claim.enc` exists). The file is read
-    /// in a blocking worker.
-    pub(crate) async fn has_state_bundle(&self) -> Result<bool, CliError> {
-        let store = self.group_store.for_reading();
+    /// Read optional `bundle-claim.enc` (`None` on standard persistent-disk devices) in a blocking
+    /// worker.
+    pub async fn read_bundle_claim(&self) -> Result<Option<BundleClaimStateV1>, CliError> {
+        let store = self.group_store.for_worker();
         run_blocking("read the bundle claim", move || {
-            Ok(store.read_bundle_claim()?.is_some())
+            Ok(store.read_bundle_claim()?)
         })
         .await
     }
 
-    /// How this device keeps its state for a group, with the file read in a blocking worker.
+    /// Atomically persist `bundle-claim.enc` in a blocking worker, under this session's
+    /// `.bba-mls-state.lock`.
+    pub async fn write_bundle_claim(&self, claim: &BundleClaimStateV1) -> Result<(), CliError> {
+        let (store, claim) = (self.group_store.for_worker(), claim.clone());
+        run_blocking("write the bundle claim", move || {
+            Ok(store.write_bundle_claim(&claim)?)
+        })
+        .await
+    }
+
+    /// Whether this device keeps its state in a bundle (`bundle-claim.enc` exists).
+    pub(crate) async fn has_state_bundle(&self) -> Result<bool, CliError> {
+        Ok(self.read_bundle_claim().await?.is_some())
+    }
+
+    /// How this device keeps its state for a group.
     pub(crate) async fn bundle_standing(
         &self,
         channel_id: &str,
     ) -> Result<BundleStanding, CliError> {
-        let store = self.group_store.for_reading();
         let canon = Self::canonical_channel_key(channel_id);
-        run_blocking("read the bundle claim", move || {
-            Ok(match store.read_bundle_claim()? {
-                None => BundleStanding::NoBundle,
-                Some(claim) if claim.unconfirmed_epoch_groups.contains(&canon) => {
-                    BundleStanding::NeedsNewBundle
-                }
-                Some(_) => BundleStanding::UpToDate,
-            })
+        Ok(match self.read_bundle_claim().await? {
+            None => BundleStanding::NoBundle,
+            Some(claim) if claim.unconfirmed_epoch_groups.contains(&canon) => {
+                BundleStanding::NeedsNewBundle
+            }
+            Some(_) => BundleStanding::UpToDate,
         })
-        .await
     }
 
     /// Centralized new-epoch durability hook for state-bundle-managed devices: record `channel_id`
     /// in `claim.unconfirmed_epoch_groups` whenever this device mints or promotes a new MLS epoch
     /// (bootstrap, External Commit, or own pending commit merge) so no application message can leave
     /// this device until the new epoch has been packed, durably saved, and unpacked.
-    pub(crate) fn mark_unconfirmed_epoch_if_bundle_managed(
+    pub(crate) async fn mark_unconfirmed_epoch_if_bundle_managed(
         &self,
         channel_id: &str,
     ) -> Result<bool, CliError> {
-        let Some(mut claim) = self.read_bundle_claim()? else {
-            return Ok(false);
-        };
+        let store = self.group_store.for_worker();
         let canon = Self::canonical_channel_key(channel_id);
-        if claim.unconfirmed_epoch_groups.insert(canon) {
-            self.write_bundle_claim(&claim)?;
-        }
-        Ok(true)
+        run_blocking("mark a new epoch in the bundle claim", move || {
+            let Some(mut claim) = store.read_bundle_claim()? else {
+                return Ok(false);
+            };
+            if claim.unconfirmed_epoch_groups.insert(canon) {
+                store.write_bundle_claim(&claim)?;
+            }
+            Ok(true)
+        })
+        .await
     }
 
     /// Execute strictly durable MLS bookkeeping (`hgy group sync-mls --bookkeeping-only`):
@@ -2242,14 +2248,14 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
     ) -> Result<BundleBookkeepingReport, CliError> {
-        let Some(claim) = self.read_bundle_claim()? else {
+        let Some(claim) = self.read_bundle_claim().await? else {
             return Ok(BundleBookkeepingReport::default());
         };
         let mut uploaded_key_packages = 0usize;
         if self.state.pending_key_packages_upload.is_some() && claim.pending_kp_ready_to_publish {
             uploaded_key_packages = self.ensure_key_packages_uploaded(ctx, true).await?;
         }
-        let mut claim = self.read_bundle_claim()?.unwrap_or(claim);
+        let mut claim = self.read_bundle_claim().await?.unwrap_or(claim);
         let pending_acks: Vec<String> = claim.deferred_welcome_acks.iter().cloned().collect();
         let mut acked_welcome_ids: Vec<String> = Vec::with_capacity(pending_acks.len());
         let mut retired_welcome_ids: Vec<String> = Vec::new();
@@ -2258,7 +2264,7 @@ impl MlsSession {
             match self.ack_welcome(ctx, &welcome_id).await {
                 Ok(()) => {
                     claim.deferred_welcome_acks.remove(&welcome_id);
-                    self.write_bundle_claim(&claim)?;
+                    self.write_bundle_claim(&claim).await?;
                     acked_welcome_ids.push(welcome_id);
                 }
                 Err(err) if is_terminal_deferred_welcome_ack_miss(&err) => {
@@ -2269,7 +2275,7 @@ impl MlsSession {
                         err.body.message
                     );
                     claim.deferred_welcome_acks.remove(&welcome_id);
-                    self.write_bundle_claim(&claim)?;
+                    self.write_bundle_claim(&claim).await?;
                     retired_welcome_ids.push(welcome_id);
                 }
                 Err(err)
@@ -2330,7 +2336,7 @@ impl MlsSession {
         target_channel: Option<&str>,
         next_read_command: &str,
     ) -> Result<BundleClaimStateV1, CliError> {
-        let mut claim = self.read_bundle_claim()?.ok_or_else(|| {
+        let mut claim = self.read_bundle_claim().await?.ok_or_else(|| {
             CliError::local(
                 ErrorCode::InternalError,
                 "bundle-claim.enc disappeared during send preflight",
@@ -2378,7 +2384,7 @@ impl MlsSession {
             Ok(view) => {
                 claim.state_generation = view.generation;
                 claim.claim_open = true;
-                self.write_bundle_claim(&claim)?;
+                self.write_bundle_claim(&claim).await?;
                 Ok(claim)
             }
             Err(err)
@@ -2412,7 +2418,7 @@ impl MlsSession {
                 claim.resync_unadopted_welcomes_before_send = true;
                 claim.state_generation = server_gen;
                 claim.claim_open = false;
-                self.write_bundle_claim(&claim)?;
+                self.write_bundle_claim(&claim).await?;
 
                 Err(bundle_stale_conflict_error(
                     expected_generation,
@@ -2525,7 +2531,7 @@ impl MlsSession {
         let next_read_cmd = preflight.next_read_cmd.as_str();
 
         if bundle_managed {
-            let mut claim = self.read_bundle_claim()?.ok_or_else(|| {
+            let mut claim = self.read_bundle_claim().await?.ok_or_else(|| {
                 CliError::local(
                     ErrorCode::InternalError,
                     "bundle-claim.enc disappeared during send preflight",
@@ -2605,7 +2611,7 @@ impl MlsSession {
                         breaker,
                     )
                     .await?;
-                claim = self.read_bundle_claim()?.ok_or_else(|| {
+                claim = self.read_bundle_claim().await?.ok_or_else(|| {
                     CliError::local(
                         ErrorCode::InternalError,
                         "bundle-claim.enc disappeared after group join",
@@ -2743,7 +2749,7 @@ impl MlsSession {
                         expected_latest_msg_id,
                     )
                     .await?;
-                let mut updated_claim = self.read_bundle_claim()?.ok_or_else(|| {
+                let mut updated_claim = self.read_bundle_claim().await?.ok_or_else(|| {
                     CliError::local(
                         ErrorCode::InternalError,
                         "bundle-claim.enc disappeared after External Commit resync",
@@ -2755,7 +2761,7 @@ impl MlsSession {
                 updated_claim
                     .unconfirmed_epoch_groups
                     .insert(canon_channel.clone());
-                self.write_bundle_claim(&updated_claim)?;
+                self.write_bundle_claim(&updated_claim).await?;
                 crate::cli_eprintln!(
                     "hgy bundle: resynced {canon_channel} to epoch {new_ep} via External Commit; pack and save bundle before sending"
                 );
@@ -2832,33 +2838,35 @@ impl MlsSession {
     /// Final pre-encrypt / pre-write invariant check on state-bundle-managed devices (for instance
     /// after `commit_add_agents` runs for a missing DM counterparty leaf or pre-remove checks):
     /// refuses if `unconfirmed_epoch_groups`, `!claim_open`, or `resync_before_send_groups` is set.
-    pub(crate) fn verify_bundle_claim_ready_to_write(
+    pub(crate) async fn verify_bundle_claim_ready_to_write(
         &self,
         channel_id: &str,
         next_read_cmd: &str,
     ) -> Result<(), CliError> {
         self.verify_bundle_claim_ready_inner(channel_id, next_read_cmd, false)
+            .await
     }
 
     /// Variant of [`Self::verify_bundle_claim_ready_to_write`] used exclusively by initial epoch-0
     /// `.hg/group-name` setup right after `hgy group create` bootstrapped epoch 0: still requires
     /// `claim_open == true` and `!resync_before_send_groups` before key derivation and PUT, while
     /// leaving `unconfirmed_epoch_groups` intact so subsequent writes pause until `pack -> unpack`.
-    pub(crate) fn verify_bundle_claim_ready_for_initial_setup(
+    pub(crate) async fn verify_bundle_claim_ready_for_initial_setup(
         &self,
         channel_id: &str,
         next_read_cmd: &str,
     ) -> Result<(), CliError> {
         self.verify_bundle_claim_ready_inner(channel_id, next_read_cmd, true)
+            .await
     }
 
-    fn verify_bundle_claim_ready_inner(
+    async fn verify_bundle_claim_ready_inner(
         &self,
         channel_id: &str,
         next_read_cmd: &str,
         allow_unconfirmed_epoch_for_initial_setup: bool,
     ) -> Result<(), CliError> {
-        let Some(final_claim) = self.read_bundle_claim()? else {
+        let Some(final_claim) = self.read_bundle_claim().await? else {
             return Ok(());
         };
         let canon_channel = Self::canonical_channel_key(channel_id);
@@ -4057,7 +4065,7 @@ impl MlsSession {
         let now_ms = now_unix_ms();
         let now_secs = now_ms / 1_000;
 
-        let mut bundle_claim = self.read_bundle_claim()?;
+        let mut bundle_claim = self.read_bundle_claim().await?;
 
         // Discard any persisted pending batch that is empty or whose KeyPackages already expired
         // locally (e.g. after months offline) so we never loop forever retrying an un-uploadable
@@ -4078,7 +4086,7 @@ impl MlsSession {
                     && claim.pending_kp_ready_to_publish
                 {
                     claim.pending_kp_ready_to_publish = false;
-                    self.write_bundle_claim(claim)?;
+                    self.write_bundle_claim(claim).await?;
                 }
             }
         }
@@ -4133,7 +4141,7 @@ impl MlsSession {
                     // in the same scratch run: defer publication until `pack` -> durable save ->
                     // `unpack` sets `pending_kp_ready_to_publish = true`.
                     claim.pending_kp_ready_to_publish = false;
-                    self.write_bundle_claim(claim)?;
+                    self.write_bundle_claim(claim).await?;
                     return Ok(0);
                 }
                 generated
@@ -4148,7 +4156,7 @@ impl MlsSession {
                     && claim.pending_kp_ready_to_publish
                 {
                     claim.pending_kp_ready_to_publish = false;
-                    self.write_bundle_claim(claim)?;
+                    self.write_bundle_claim(claim).await?;
                 }
                 Ok(resp.uploaded_ids.len())
             }
@@ -4168,7 +4176,7 @@ impl MlsSession {
                         && claim.pending_kp_ready_to_publish
                     {
                         claim.pending_kp_ready_to_publish = false;
-                        self.write_bundle_claim(claim)?;
+                        self.write_bundle_claim(claim).await?;
                     }
                     return Ok(0);
                 }
@@ -4781,7 +4789,7 @@ impl MlsSession {
                             if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                                 let _ = self.save(ctx.passphrase);
                             }
-                            let skip_ack = self.read_bundle_claim()?.is_some_and(|c| {
+                            let skip_ack = self.read_bundle_claim().await?.is_some_and(|c| {
                                 c.pending_pack_welcome_acks.contains(&w.welcome_id)
                             });
                             if !skip_ack {
@@ -4812,14 +4820,15 @@ impl MlsSession {
                         // BEFORE persisting the joined group to `<grp>.enc` so a crash or sidecar
                         // write failure between `self.save` and Step 3 can never leave
                         // `claim_open == true` or drop the stale-resync mark for this group.
-                        let bundle_claim = if let Some(mut claim) = self.read_bundle_claim()? {
+                        let bundle_claim = if let Some(mut claim) = self.read_bundle_claim().await?
+                        {
                             claim.claim_open = false;
                             if claim.resync_unadopted_welcomes_before_send {
                                 claim
                                     .resync_before_send_groups
                                     .insert(Self::canonical_channel_key(&w.group_id));
                             }
-                            self.write_bundle_claim(&claim)?;
+                            self.write_bundle_claim(&claim).await?;
                             Some(claim)
                         } else {
                             None
@@ -4856,7 +4865,7 @@ impl MlsSession {
                             // the next Welcome sweep hits `AlreadyJoined` and records
                             // `w.welcome_id` in `pending_pack_welcome_acks` without ACKing on hg.
                             claim.pending_pack_welcome_acks.insert(w.welcome_id.clone());
-                            self.write_bundle_claim(&claim)?;
+                            self.write_bundle_claim(&claim).await?;
                         } else {
                             let _ = self.ack_welcome(ctx, &w.welcome_id).await;
                         }
@@ -4866,7 +4875,7 @@ impl MlsSession {
                         if self.state.clear_welcome_transient_failure(&w.welcome_id) {
                             let _ = self.save(ctx.passphrase);
                         }
-                        if let Some(mut claim) = self.read_bundle_claim()? {
+                        if let Some(mut claim) = self.read_bundle_claim().await? {
                             // On bundle-managed devices, only ACK an `AlreadyJoined` Welcome when
                             // `deferred_welcome_acks` proves its joined group already survived
                             // `pack` -> durable save -> `unpack`. Otherwise retain it in
@@ -4875,7 +4884,7 @@ impl MlsSession {
                             if claim.deferred_welcome_acks.contains(&w.welcome_id) {
                                 if self.ack_welcome(ctx, &w.welcome_id).await.is_ok() {
                                     claim.deferred_welcome_acks.remove(&w.welcome_id);
-                                    let _ = self.write_bundle_claim(&claim);
+                                    let _ = self.write_bundle_claim(&claim).await;
                                 }
                             } else {
                                 let mut changed = false;
@@ -4887,7 +4896,7 @@ impl MlsSession {
                                     changed = true;
                                 }
                                 if changed {
-                                    self.write_bundle_claim(&claim)?;
+                                    self.write_bundle_claim(&claim).await?;
                                 }
                             }
                         } else {
@@ -4913,11 +4922,11 @@ impl MlsSession {
             && filter_channel.is_none()
             && paused_channels.is_empty()
             && early_stop_channels.is_empty()
-            && let Some(mut claim) = self.read_bundle_claim()?
+            && let Some(mut claim) = self.read_bundle_claim().await?
             && claim.resync_unadopted_welcomes_before_send
         {
             claim.resync_unadopted_welcomes_before_send = false;
-            self.write_bundle_claim(&claim)?;
+            self.write_bundle_claim(&claim).await?;
         }
         Ok(WelcomeSyncResult {
             adopted,
@@ -5947,7 +5956,10 @@ impl MlsSession {
                 // Pre-fence `bundle-claim.enc` strictly BEFORE persisting the bootstrapped epoch
                 // to `<grp>.enc` so a failed sidecar write or crash in between can never leave an
                 // unmarked new epoch on disk.
-                let kept = match self.mark_unconfirmed_epoch_if_bundle_managed(channel_id) {
+                let kept = match self
+                    .mark_unconfirmed_epoch_if_bundle_managed(channel_id)
+                    .await
+                {
                     Ok(_) => {
                         self.keep_statements(ctx, channel_id, &first_statements)
                             .await

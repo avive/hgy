@@ -108,7 +108,9 @@ pub(crate) async fn resolve_doc_key_and_session(
             .prepare_channel_group_for_write(ctx, channel, &preflight, None)
             .await?;
         if bundle_managed {
-            session.verify_bundle_claim_ready_to_write(channel, &preflight.next_read_cmd)?;
+            session
+                .verify_bundle_claim_ready_to_write(channel, &preflight.next_read_cmd)
+                .await?;
         }
         session.refuse_if_unsettled_removal_commit(channel, "living doc write")?;
         group

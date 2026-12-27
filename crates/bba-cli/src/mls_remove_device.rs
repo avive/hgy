@@ -65,7 +65,9 @@ impl MlsSession {
             // On an error the commit stays staged, and the next send or read moves on.
             self.merge_own_accepted_commit(ctx, channel_id, group, UnreadOnLeave::Keep)
                 .await?;
-            return self.finish_merged_pending_commit(channel_id, ctx.passphrase, None);
+            return self
+                .finish_merged_pending_commit(channel_id, ctx.passphrase, None)
+                .await;
         };
         if is_definitive_non_cas_commit_refusal(&refused) {
             let landed = self

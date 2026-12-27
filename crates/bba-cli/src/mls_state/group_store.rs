@@ -654,9 +654,9 @@ pub(crate) struct GroupFiles {
 }
 
 impl MlsGroupStore {
-    /// The same store for a blocking worker that only reads. It doesn't know whether a commit of this
-    /// session was left half written, so it must not write.
-    pub(crate) fn for_reading(&self) -> Self {
+    /// The same store for a blocking worker that reads, or that writes `bundle-claim.enc`. It doesn't
+    /// know whether a commit of this session was left half written, so it must write no other file.
+    pub(crate) fn for_worker(&self) -> Self {
         Self {
             mls_state_path: self.mls_state_path.clone(),
             groups_root: self.groups_root.clone(),

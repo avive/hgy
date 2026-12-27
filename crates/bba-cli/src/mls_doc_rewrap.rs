@@ -2347,9 +2347,11 @@ impl MlsSession {
         if self.has_state_bundle().await? {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if allow_just_committed_unconfirmed_epoch {
-                self.verify_bundle_claim_ready_for_initial_setup(channel_id, &read_hint)?;
+                self.verify_bundle_claim_ready_for_initial_setup(channel_id, &read_hint)
+                    .await?;
             } else {
-                self.verify_bundle_claim_ready_to_write(channel_id, &read_hint)?;
+                self.verify_bundle_claim_ready_to_write(channel_id, &read_hint)
+                    .await?;
             }
             if self.has_pending_commit(channel_id) {
                 return Err(crate::mls_sync::bundle_send_conflict(
@@ -2618,6 +2620,7 @@ impl MlsSession {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if self
                 .verify_bundle_claim_ready_to_write(channel_id, &read_hint)
+                .await
                 .is_err()
                 || self.has_pending_commit(channel_id)
             {
@@ -3099,6 +3102,7 @@ impl MlsSession {
             let read_hint = format!("hgy group read {channel_id} --unread");
             if self
                 .verify_bundle_claim_ready_to_write(channel_id, &read_hint)
+                .await
                 .is_err()
                 || self.has_pending_commit(channel_id)
             {

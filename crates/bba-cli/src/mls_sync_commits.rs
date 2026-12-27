@@ -1185,7 +1185,9 @@ impl MlsSession {
                     // Pre-fence `bundle-claim.enc` strictly BEFORE publishing the External Commit
                     // epoch to `<grp>.enc` so a failed sidecar write or crash in between can never
                     // leave an unmarked new epoch on disk.
-                    let _ = self.mark_unconfirmed_epoch_if_bundle_managed(channel_id)?;
+                    let _ = self
+                        .mark_unconfirmed_epoch_if_bundle_managed(channel_id)
+                        .await?;
                     self.keep_joined(
                         ctx,
                         channel_id,
@@ -1477,7 +1479,8 @@ impl MlsSession {
                         });
                     }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
-                    self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)?;
+                    self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)
+                        .await?;
                     let (rewrapped, rewrap_error) = if dm_peer_mode {
                         (Vec::new(), None)
                     } else {
@@ -2303,6 +2306,7 @@ impl MlsSession {
         let replayed_pending = if bundle_managed {
             let next_read_cmd = format!("hgy group read {channel_id} --unread");
             self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+                .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
             if self.has_pending_commit(channel_id) {
                 return Err(hook_breaker.attach_skipped_capture_hint(
@@ -2559,7 +2563,8 @@ impl MlsSession {
                         });
                     }
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
-                    self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)?;
+                    self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)
+                        .await?;
                     // Re-seal verified live Living Doc heads and `edit_instructions` policies into
                     // the post-kick epoch with exact CAS pins so legitimate unread edits survive
                     // the epoch boundary while admins can still run cross-epoch `hgy doc rollback`

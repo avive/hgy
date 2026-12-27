@@ -107,7 +107,7 @@ pub(crate) async fn cmd_channel_leave(
         Err(err) => return Err(err),
     };
 
-    if let Err(err) = forget_local_group(opts, &ctx.ks, ctx.passphrase, &group) {
+    if let Err(err) = forget_local_group(opts, &ctx.ks, ctx.passphrase, &group).await {
         crate::cli_eprintln!(
             "warn: you left {group}, but this device's local copy of it could not be deleted ({}); run `hgy group leave {group}` again to delete it",
             err.body.message
@@ -133,7 +133,7 @@ async fn confirmed_out(ctx: &mut Ctx<'_>, group: &str) -> Option<GroupMembership
         .filter(|m| !m.member && m.state.as_deref() != Some("lapsed"))
 }
 
-fn forget_local_group(
+async fn forget_local_group(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     passphrase: &[u8],
@@ -143,7 +143,9 @@ fn forget_local_group(
     if !state_path.exists() {
         return Ok(());
     }
-    MlsSession::open(opts, ks, passphrase)?.forget_group(group, passphrase)
+    MlsSession::open(opts, ks, passphrase)?
+        .forget_group(group, passphrase)
+        .await
 }
 
 fn print_left(opts: &GlobalOpts, group: &str, left: &Left) -> Result<(), CliError> {

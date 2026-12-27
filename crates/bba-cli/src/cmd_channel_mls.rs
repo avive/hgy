@@ -1865,6 +1865,7 @@ pub(crate) async fn execute_stateful_channel_remove_member(
     if bundle_managed {
         session
             .verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+            .await
             .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
     }
     session

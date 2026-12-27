@@ -220,10 +220,12 @@ async fn cmd_stream_configure(
                 .prepare_channel_group_for_write(&mut ctx, &existing.group_id, &preflight, None)
                 .await?;
             if bundle_managed {
-                session.verify_bundle_claim_ready_to_write(
-                    &existing.group_id,
-                    &preflight.next_read_cmd,
-                )?;
+                session
+                    .verify_bundle_claim_ready_to_write(
+                        &existing.group_id,
+                        &preflight.next_read_cmd,
+                    )
+                    .await?;
             }
         } else if session.has_state_bundle().await? {
             session
@@ -1406,6 +1408,7 @@ async fn cmd_stream_evict_pending(
     if bundle_managed {
         session
             .verify_bundle_claim_ready_to_write(&view.group_id, &next_read_cmd)
+            .await
             .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
     }
     let (lapsed, severed): (Vec<_>, Vec<_>) = pending

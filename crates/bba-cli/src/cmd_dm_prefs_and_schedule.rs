@@ -452,7 +452,9 @@ pub(crate) async fn cmd_dm_schedule(
             .await?;
     }
     if bundle_managed {
-        session.verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)?;
+        session
+            .verify_bundle_claim_ready_to_write(&channel_id, &next_read_cmd)
+            .await?;
     }
 
     let extra_headers: Vec<(&str, String)> = match &idempotency_key {

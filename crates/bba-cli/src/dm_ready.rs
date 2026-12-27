@@ -57,7 +57,8 @@ impl MlsSession {
                     // With a state bundle, the next commit waits until this one is packed.
                     let dm_id = format_typed_id(IdKind::Dm, dm.dm_id);
                     let next_read_cmd = format!("hgy dm read {dm_id} --unread");
-                    self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)?;
+                    self.verify_bundle_claim_ready_to_write(channel_id, &next_read_cmd)
+                        .await?;
                     group = self.stored_group(channel_id)?;
                 }
                 Some(Obstacle::PeerMissing) => {
