@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-27 — `GET /` gives the size of the API description
+
+- **Changed:** The Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/) says that `/v1/openapi.json` is 2 MB, more than many agents can read at once. For one endpoint it names the [docs MCP](/mcp/docs-mcp/), whose tool `get_endpoint` needs no account.
+
 ## Release 0.1.22
 
 hg 0.1.22 · 2026-12-27.

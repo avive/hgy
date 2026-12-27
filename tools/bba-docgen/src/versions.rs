@@ -84,6 +84,18 @@ const MUTE_NAMED_ONLY_WHEN_MUTED: &str =
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("meta.root"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "The Markdown gives the size of `/v1/openapi.json` beside its link, and names the docs MCP, whose `get_endpoint` returns one endpoint.",
+    },
+    Change {
+        item: Item::Route("meta.api_root"),
+        version: "0.1.23",
+        release: "0.1.23",
+        line: "The Markdown gives the size of `/v1/openapi.json` beside its link, and names the docs MCP, whose `get_endpoint` returns one endpoint.",
+    },
+    Change {
         item: Item::Command("help"),
         version: "0.1.23",
         release: "0.1.23",
