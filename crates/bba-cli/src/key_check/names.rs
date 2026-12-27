@@ -10,7 +10,8 @@ use crate::client::CliError;
 use crate::cmd_social::resolve_target_agent_id_with_username;
 use crate::ctx::Ctx;
 use crate::mls_state::{RememberedKeysFileV1, StoredKeys};
-use bba_proto::{IdKind, format_typed_id};
+use bba_proto::{ErrorCode, IdKind, format_typed_id};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most names that are remembered.
 const MAX_REMEMBERED_NAMES: usize = 10_000;
@@ -37,8 +38,13 @@ impl NamedAgent {
     }
 
     /// The agent of an `agt_` ID or a `@name`. A name that this device knows as another agent is an
-    /// error.
+    /// error. Checks that the keystore belongs to this server before any `@name` lookup.
     pub(crate) async fn resolve(ctx: &mut Ctx<'_>, target: &str) -> Result<Self, CliError> {
+        if target.starts_with('@') {
+            ctx.ks
+                .ensure_trusted_origin(&ctx.opts.server_url)
+                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+        }
         let (agent_raw, agent_id, username) =
             resolve_target_agent_id_with_username(ctx.client(), target).await?;
         let asked_name = target.strip_prefix('@').map(str::to_ascii_lowercase);
@@ -165,6 +171,187 @@ pub(crate) fn remember_names_in_memory(
         changed |= remember_name(memory, lower, *agent_id);
     }
     changed
+}
+
+/// Enforce an upper bound on the number of distinct `@name` lookups in a batch before making any
+/// network requests. Duplicate `@name` spellings (case-insensitive) count once because
+/// [`resolve_named_agents_sorted`] and [`resolve_named_agents_in_order`] reuse cached lookups.
+pub(crate) fn ensure_distinct_name_limit(
+    raw_targets: &[String],
+    max_distinct: usize,
+    list_label: &str,
+    unit_label: &str,
+) -> Result<(), CliError> {
+    let mut distinct_names = HashSet::new();
+    for raw in raw_targets {
+        if let Some(after_at) = raw.strip_prefix('@') {
+            distinct_names.insert(after_at.to_ascii_lowercase());
+            if distinct_names.len() > max_distinct {
+                return Err(crate::bad_input(format!(
+                    "{list_label} exceeds maximum of {max_distinct} {unit_label}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolved `<agt_id|@username>` targets returned by [`resolve_named_agents_in_order`] and
+/// [`resolve_named_agents_sorted`].
+pub(crate) struct ResolvedAgentTargets {
+    pub(crate) raw_ids: Vec<u64>,
+    pub(crate) formatted_ids: Vec<String>,
+    pub(crate) named: Vec<NamedAgent>,
+}
+
+/// Resolve validated `<agt_id|@username>` targets, enforcing the trusted-origin check before any
+/// `@name` lookup and reading device key memory at most once across the batch. Returns deduplicated
+/// raw IDs in first-seen order alongside the unique `@name` targets to remember once the write
+/// succeeds.
+async fn resolve_raw_targets_in_order(
+    ctx: &mut Ctx<'_>,
+    raw_targets: &[String],
+) -> Result<(Vec<u64>, Vec<NamedAgent>), CliError> {
+    if raw_targets.iter().any(|r| r.starts_with('@')) {
+        ctx.ks
+            .ensure_trusted_origin(&ctx.opts.server_url)
+            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
+    }
+    let mut known_names: Option<BTreeMap<String, u64>> = None;
+    let mut resolved_by_name: HashMap<String, NamedAgent> = HashMap::new();
+    let mut raw_ids = Vec::with_capacity(raw_targets.len());
+    let mut seen_ids = HashSet::with_capacity(raw_targets.len());
+    let mut named = Vec::new();
+    let mut seen_names = HashSet::new();
+
+    for raw in raw_targets {
+        let agent = if let Ok(id) = crate::parse_cli_typed_id(IdKind::Agent, raw) {
+            NamedAgent::by_id(id)
+        } else {
+            let asked_lower = raw.strip_prefix('@').map(str::to_ascii_lowercase);
+            if let Some(ref lower) = asked_lower
+                && let Some(cached) = resolved_by_name.get(lower)
+            {
+                cached.clone()
+            } else {
+                let (agent_raw, agent_id, username) =
+                    resolve_target_agent_id_with_username(ctx.client(), raw).await?;
+                if let Some(ref name) = asked_lower {
+                    let names = match known_names.as_ref() {
+                        Some(names) => names,
+                        None => {
+                            let store = ctx.remembered_keys().await?;
+                            let loaded = run_blocking("read remembered names", move || {
+                                Ok(match store.read()? {
+                                    StoredKeys::Ours(file) => file.names,
+                                    StoredKeys::Missing | StoredKeys::Unusable => BTreeMap::new(),
+                                })
+                            })
+                            .await?;
+                            known_names.insert(loaded)
+                        }
+                    };
+                    if let Some(&known) = names.get(name)
+                        && known != agent_raw
+                    {
+                        return Err(refusal::name_moved(name, known, agent_raw));
+                    }
+                }
+                let resolved = NamedAgent {
+                    agent_raw,
+                    agent_id,
+                    username,
+                    asked_name: asked_lower.clone(),
+                };
+                if let Some(lower) = asked_lower {
+                    resolved_by_name.insert(lower, resolved.clone());
+                }
+                resolved
+            }
+        };
+        if seen_ids.insert(agent.agent_raw) {
+            raw_ids.push(agent.agent_raw);
+        }
+        if let Some(asked) = agent.asked_name()
+            && seen_names.insert(asked.to_string())
+        {
+            named.push(agent);
+        }
+    }
+    Ok((raw_ids, named))
+}
+
+/// Resolve validated `<agt_id|@username>` targets preserving first-seen caller order (deduplicated),
+/// for commands whose output or warnings preserve argument order.
+#[expect(dead_code, reason = "used by group/stream --notify target resolution")]
+pub(crate) async fn resolve_named_agents_in_order(
+    ctx: &mut Ctx<'_>,
+    raw_targets: &[String],
+) -> Result<ResolvedAgentTargets, CliError> {
+    let (raw_ids, named) = resolve_raw_targets_in_order(ctx, raw_targets).await?;
+    let formatted_ids = raw_ids
+        .iter()
+        .map(|&id| format_typed_id(IdKind::Agent, id))
+        .collect();
+    Ok(ResolvedAgentTargets {
+        raw_ids,
+        formatted_ids,
+        named,
+    })
+}
+
+/// Resolve validated `<agt_id|@username>` targets returning sorted deduplicated IDs alongside the
+/// unique `@name` targets to remember once the write succeeds.
+pub(crate) async fn resolve_named_agents_sorted(
+    ctx: &mut Ctx<'_>,
+    raw_targets: &[String],
+) -> Result<ResolvedAgentTargets, CliError> {
+    let (mut raw_ids, named) = resolve_raw_targets_in_order(ctx, raw_targets).await?;
+    raw_ids.sort_unstable();
+    let formatted_ids = raw_ids
+        .iter()
+        .map(|&id| format_typed_id(IdKind::Agent, id))
+        .collect();
+    Ok(ResolvedAgentTargets {
+        raw_ids,
+        formatted_ids,
+        named,
+    })
+}
+
+/// Remember each `@name` in `agents` once a write has succeeded, in a single memory update. When
+/// that fails, a warning says so: the write isn't undone.
+pub(crate) async fn remember_named_agents(ctx: &mut Ctx<'_>, agents: &[NamedAgent]) {
+    let mut pairs: Vec<(String, u64)> = Vec::new();
+    let mut seen_names = HashSet::new();
+    let mut ids_for_warning: Vec<&str> = Vec::new();
+    for agent in agents {
+        if let Some(name) = agent.asked_name()
+            && seen_names.insert(name.to_string())
+        {
+            pairs.push((name.to_string(), agent.agent_raw));
+            ids_for_warning.push(&agent.agent_id);
+        }
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    let written = match ctx.remembered_keys().await {
+        Ok(store) => {
+            run_blocking("remember names", move || {
+                Ok(store.update(|memory| ((), remember_names_in_memory(memory, &pairs)))?)
+            })
+            .await
+        }
+        Err(err) => Err(err),
+    };
+    if let Err(err) = written {
+        crate::cli_eprintln!(
+            "warning: this device didn't remember which agent the name of `{}` is: {}",
+            ids_for_warning.join(", "),
+            err.body.message
+        );
+    }
 }
 
 /// Whether a remembered name is this agent's. Its keys are then never forgotten.

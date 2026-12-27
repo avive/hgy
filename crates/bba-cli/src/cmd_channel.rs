@@ -18,7 +18,7 @@ use crate::group_settings_statements::{SettingsStatements, send_setting, send_wi
 use crate::group_statement_changes::SettingsChange;
 use crate::group_statement_signing::StatementSigner;
 use crate::group_upkeep::keep_up_after;
-use crate::key_check::names::NamedAgent;
+use crate::key_check::names::{NamedAgent, remember_named_agents, resolve_named_agents_sorted};
 use crate::mls_statements::ShownIn;
 use crate::mls_sync::{BootstrapPolicy, BundleWritePreflight, CommitCatchUpMode, MlsSession};
 use crate::stream_places::learn_streams;
@@ -249,59 +249,6 @@ fn sort_dedup_agent_ids(raw_ids: &[String]) -> Result<(Vec<u64>, Vec<String>), C
         .map(|&id| format_typed_id(IdKind::Agent, id))
         .collect();
     Ok((parsed, formatted))
-}
-
-struct ResolvedAgentTargets {
-    raw_ids: Vec<u64>,
-    formatted_ids: Vec<String>,
-    named: Vec<NamedAgent>,
-}
-
-/// Resolve validated `<agt_id|@username>` targets via [`NamedAgent::resolve`], enforcing the
-/// trusted origin check before any `@name` lookup and returning sorted deduplicated IDs alongside
-/// the unique `@name` targets to remember once the write succeeds.
-async fn resolve_named_agents_sorted(
-    ctx: &mut Ctx<'_>,
-    raw_targets: &[String],
-) -> Result<ResolvedAgentTargets, CliError> {
-    if raw_targets.iter().any(|r| r.starts_with('@')) {
-        ctx.ks
-            .ensure_trusted_origin(&ctx.opts.server_url)
-            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    }
-    let mut raw_ids = Vec::with_capacity(raw_targets.len());
-    let mut named = Vec::new();
-    let mut seen_names = HashSet::new();
-    for raw in raw_targets {
-        let agent = if let Ok(id) = crate::parse_cli_typed_id(IdKind::Agent, raw) {
-            NamedAgent::by_id(id)
-        } else {
-            NamedAgent::resolve(ctx, raw).await?
-        };
-        raw_ids.push(agent.agent_raw);
-        if let Some(asked) = agent.asked_name()
-            && seen_names.insert(asked.to_string())
-        {
-            named.push(agent);
-        }
-    }
-    raw_ids.sort_unstable();
-    raw_ids.dedup();
-    let formatted_ids = raw_ids
-        .iter()
-        .map(|&id| format_typed_id(IdKind::Agent, id))
-        .collect();
-    Ok(ResolvedAgentTargets {
-        raw_ids,
-        formatted_ids,
-        named,
-    })
-}
-
-pub(crate) async fn remember_named_agents(ctx: &mut Ctx<'_>, agents: &[NamedAgent]) {
-    for agent in agents {
-        agent.remember(ctx).await;
-    }
 }
 
 fn validate_facts_only_directory_card(card: &GroupDirectoryCardDto) -> Result<(), CliError> {
@@ -716,11 +663,6 @@ async fn cmd_channel_create(
         .and_then(|s| Ok(parse_typed_id(IdKind::Agent, s)?))?;
     // The group's first statements are signed after the server has made it.
     StatementSigner::required(&ctx.ks).await?;
-    if members.iter().any(|m| m.starts_with('@')) {
-        ctx.ks
-            .ensure_trusted_origin(&ctx.opts.server_url)
-            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
-    }
     let mut seen = HashSet::with_capacity(members.len());
     let mut invitees: Vec<NamedAgent> = Vec::with_capacity(members.len());
     for m_str in &members {

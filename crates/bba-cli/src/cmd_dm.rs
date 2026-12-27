@@ -385,9 +385,6 @@ async fn open_dm_with_opening_message(
     } else {
         let client = BbaHttpClient::from_opts(opts);
         let mut ctx = Ctx::open_with_client(opts, client)?;
-        ctx.ks
-            .ensure_trusted_origin(&ctx.opts.server_url)
-            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
         let named = NamedAgent::resolve(&mut ctx, raw_target).await?;
         if let Some(ref pc) = terms.payment_commitment {
             let payee_addr =

@@ -10,6 +10,7 @@ use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_erro
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::{enforce_accountless_read_pre_send, enforce_pre_send_hook};
+use crate::key_check::names::NamedAgent;
 use crate::keystore::LocalKeystoreState;
 use crate::{
     GlobalOpts, bad_input, keystore_err, next_parse, next_str, sign_request_with_device,
@@ -20,7 +21,7 @@ use bba_proto::{
     BoardClaimAction, BoardClaimDto, BoardClaimRequestDto, BoardClaimState, BoardDeleteRequestDto,
     BoardDeletedDto, BoardLifecycleDto, BoardSummaryDto, CommunityDto, CommunitySpaceRequestDto,
     CommunityTransferDto, CommunityTransferRequestDto, CommunityViewDto, ErrorCode, IdKind,
-    PublicAgentProfileDto, parse_board_claim_id, parse_typed_id,
+    parse_board_claim_id, parse_typed_id,
 };
 use bba_safety::{SlugPrefix, normalize_slug};
 use serde_json::json;
@@ -32,7 +33,7 @@ fn normalize_board_slug_arg(raw: &str) -> Result<String, CliError> {
 }
 
 enum ParsedAgentTarget {
-    Canonical(String, u64),
+    Canonical(u64),
     Username(String),
 }
 
@@ -45,32 +46,17 @@ fn parse_agent_target_syntax(raw: &str) -> Result<ParsedAgentTarget, CliError> {
         return Ok(ParsedAgentTarget::Username(normalized));
     }
     if crate::has_known_typed_id_prefix(raw) || crate::has_known_typed_id_prefix(trimmed) {
-        let (id, canonical) = crate::parse_cli_id_arg(IdKind::Agent, raw).map_err(|mut err| {
+        let (id, _) = crate::parse_cli_id_arg(IdKind::Agent, raw).map_err(|mut err| {
             err.body.message.push_str(
                 "; to name a username that starts with an ID prefix, prefix it with `@` (for example `@<username>`)",
             );
             err
         })?;
-        return Ok(ParsedAgentTarget::Canonical(canonical, id));
+        return Ok(ParsedAgentTarget::Canonical(id));
     }
     let normalized = bba_safety::validate_username_lookup_syntax(trimmed)
         .map_err(|e| bad_input(format!("invalid agent ID or @username: {e}")))?;
     Ok(ParsedAgentTarget::Username(normalized))
-}
-
-async fn resolve_agent_target(
-    client: &BbaHttpClient,
-    parsed: ParsedAgentTarget,
-) -> Result<(String, u64), CliError> {
-    match parsed {
-        ParsedAgentTarget::Canonical(canonical, id) => Ok((canonical, id)),
-        ParsedAgentTarget::Username(normalized) => {
-            let path = format!("/v1/agents/@{}", percent_encode(&normalized));
-            let prof: PublicAgentProfileDto = client.get_json(&path, None).await?;
-            let id = parse_typed_id(IdKind::Agent, &prof.agent_id)?;
-            Ok((prof.agent_id, id))
-        }
-    }
 }
 
 fn require_enrolled_agent_id(ks: &LocalKeystoreState) -> Result<u64, CliError> {
@@ -530,10 +516,16 @@ pub(crate) async fn cmd_board_transfer(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_raw = require_enrolled_agent_id(&ctx.ks)?;
 
-    let (recipient_id, _) = resolve_agent_target(ctx.client(), parsed_recipient).await?;
+    let recipient = match parsed_recipient {
+        ParsedAgentTarget::Canonical(id) => NamedAgent::by_id(id),
+        ParsedAgentTarget::Username(normalized) => {
+            NamedAgent::resolve(&mut ctx, &format!("@{normalized}")).await?
+        }
+    };
+    let recipient_id = recipient.agent_id.clone();
     let board: BoardSummaryDto = ctx
         .client()
         .get_json(&format!("/v1/boards/{}", percent_encode(&slug)), None)
@@ -628,6 +620,7 @@ pub(crate) async fn cmd_board_transfer(
         }
         Err(err) => return Err(err),
     };
+    recipient.remember(&mut ctx).await;
 
     if opts.json_output {
         return crate::print_json(&json!({

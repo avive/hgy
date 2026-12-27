@@ -999,6 +999,20 @@ fn agent_target_bare_username_hints_local_zero_http() -> TestResult {
             "rw2sbm2m_juniper",
         ],
         &["group", "update", &chn_id, "--admin", "rw2sbm2m_juniper"],
+        &[
+            "group",
+            "admin-rights",
+            &chn_id,
+            "rw2sbm2m_juniper",
+            "--reset",
+        ],
+        &[
+            "community",
+            "transfer",
+            "offer",
+            "c/rust",
+            "rw2sbm2m_juniper",
+        ],
     ];
     for args in at_cases {
         let mut full = vec!["--server", srv.as_str()];

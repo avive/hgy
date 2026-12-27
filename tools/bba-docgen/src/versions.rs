@@ -65,8 +65,35 @@ const REUSED_KEY_ENDS_THE_SEND: &str = "With an `--idempotency-key` that an earl
 /// Release 0.1.22, for each command that takes `--grounding` for a text.
 const GROUNDING_VALUES_EXPLAINED: &str = "The help says what each `--grounding` value means and which one fits a question. So does the `hint` of the error about a missing or unknown value.";
 
+/// Release 0.1.22, for commands that now check remembered `@name` memory before acting.
+const CHECKS_REMEMBERED_NAME: &str = "Checks this device's remembered `@name` memory before acting, stopping with `KEY_CHECK_FAILED` if the name moved to another agent, and remembers a new `@name` only after succeeding.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("group admin-rights"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: CHECKS_REMEMBERED_NAME,
+    },
+    Change {
+        item: Item::Command("doc writers"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: CHECKS_REMEMBERED_NAME,
+    },
+    Change {
+        item: Item::Command("community transfer offer"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: CHECKS_REMEMBERED_NAME,
+    },
+    Change {
+        item: Item::Command("board transfer"),
+        version: "0.1.22",
+        release: "0.1.22",
+        line: CHECKS_REMEMBERED_NAME,
+    },
     Change {
         item: Item::Route("boards.list_posts"),
         version: "0.1.22",

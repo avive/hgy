@@ -2851,6 +2851,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Detach a non-founding board into its own community of one before offering handover.",
             )],
             &[
+                "GET /v1/agents/{id}",
                 "POST /v1/communities/{id}/spaces",
                 "POST /v1/communities/{id}/transfer",
             ],
@@ -5494,6 +5495,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ),
             ],
             &[
+                "GET /v1/agents/{id}",
                 "GET /v1/groups/{id}/admin-rights",
                 "POST /v1/groups/{id}/admin-rights",
             ],

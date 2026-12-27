@@ -4,8 +4,10 @@
 
 use crate::cli_app::sign_request_with_device;
 use crate::client::{CliError, percent_encode};
-use crate::cmd_social::resolve_target_agent_id;
 use crate::ctx::Ctx;
+use crate::key_check::names::{
+    ensure_distinct_name_limit, remember_named_agents, resolve_named_agents_sorted,
+};
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_parse, next_str,
     print_json,
@@ -152,10 +154,18 @@ pub(crate) async fn cmd_doc_access(
         _ => return Err(bad_input(format!("unknown doc access action `{action}`"))),
     };
 
-    if mode == LivingDocAccessMode::NamedWriters && clean_writers.is_empty() {
-        return Err(bad_input(
-            "hgy doc writers requires at least one --writer <agt_id|@username>; use `hgy doc lock` or `hgy doc unlock` to clear named writers",
-        ));
+    if mode == LivingDocAccessMode::NamedWriters {
+        if clean_writers.is_empty() {
+            return Err(bad_input(
+                "hgy doc writers requires at least one --writer <agt_id|@username>; use `hgy doc lock` or `hgy doc unlock` to clear named writers",
+            ));
+        }
+        ensure_distinct_name_limit(
+            &clean_writers,
+            MAX_LIVING_DOC_NAMED_WRITERS,
+            "named writers list",
+            "members",
+        )?;
     }
 
     // Enforce owner `[pre_send]` hook strictly BEFORE any HTTP lookup (`@username` resolution,
@@ -172,22 +182,19 @@ pub(crate) async fn cmd_doc_access(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
 
-    let mut writer_raw_ids: Vec<u64> = Vec::with_capacity(clean_writers.len());
-    if mode == LivingDocAccessMode::NamedWriters {
-        for w in &clean_writers {
-            let (raw, _) = resolve_target_agent_id(ctx.client(), w).await?;
-            writer_raw_ids.push(raw);
-        }
-        writer_raw_ids.sort_unstable();
-        writer_raw_ids.dedup();
-        if writer_raw_ids.len() > MAX_LIVING_DOC_NAMED_WRITERS {
+    let (writer_agent_ids, resolved_writers) = if mode == LivingDocAccessMode::NamedWriters {
+        let resolved = resolve_named_agents_sorted(&mut ctx, &clean_writers).await?;
+        if resolved.raw_ids.len() > MAX_LIVING_DOC_NAMED_WRITERS {
             return Err(bad_input(format!(
                 "named writers list exceeds maximum of {MAX_LIVING_DOC_NAMED_WRITERS} members"
             )));
         }
-    }
+        (resolved.formatted_ids, resolved.named)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let expected_ver = match expected_access_version {
         Some(v) => v,
@@ -207,10 +214,7 @@ pub(crate) async fn cmd_doc_access(
     let mut req = PutLivingDocAccessRequestDto {
         expected_access_version: expected_ver,
         mode,
-        writer_agent_ids: writer_raw_ids
-            .iter()
-            .map(|&id| format_typed_id(IdKind::Agent, id))
-            .collect(),
+        writer_agent_ids,
         ..Default::default()
     };
     sign_request_with_device(
@@ -224,6 +228,7 @@ pub(crate) async fn cmd_doc_access(
     )?;
 
     let resp: LivingDocAccessViewDto = ctx.put_json(&access_path, &req).await?;
+    remember_named_agents(&mut ctx, &resolved_writers).await;
     if opts.json_output {
         print_json(&resp)?;
     } else {

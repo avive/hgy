@@ -223,9 +223,6 @@ pub(crate) async fn cmd_channel_invite(
         (NamedAgent::by_id(raw_id), ctx)
     } else {
         let mut ctx = Ctx::open(opts)?;
-        ctx.ks
-            .ensure_trusted_origin(&opts.server_url)
-            .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
         let invitee = NamedAgent::resolve(&mut ctx, &raw_target).await?;
         enforce_pre_send_hook(
             opts,

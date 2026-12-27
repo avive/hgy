@@ -4,7 +4,7 @@
 use crate::admin_must_add::{explain_not_found, explained};
 use crate::blocking_io::load_keystore_async;
 use crate::client::{CliError, SettledAccessPassContext};
-use crate::cmd_channel::{remember_named_agents, set_channel_arg, set_channel_arg_with_hint};
+use crate::cmd_channel::{set_channel_arg, set_channel_arg_with_hint};
 use crate::cmd_inbox_unread::state::{explicit_ack_raw, read_group_unread_ack};
 use crate::community_grant_join::JoinCheckSurface;
 use crate::ctx::Ctx;
@@ -12,7 +12,7 @@ use crate::group_add::Added;
 use crate::group_invite_check::{InviteUse, check_open_invite};
 use crate::group_upkeep::{Upkeep, print_commit_waits};
 use crate::invite_link::{InviteLinkFlags, say_that_a_payment_holds};
-use crate::key_check::names::NamedAgent;
+use crate::key_check::names::{NamedAgent, remember_named_agents};
 use crate::keystore::load_keystore;
 use crate::limit::{BoundedCountFlag, LIMIT_1_200_CLAMP, LIMIT_1_200_REJECT, LimitFlag};
 use crate::mls_chat::{

@@ -2,10 +2,10 @@
 
 use crate::client::{CliError, percent_encode};
 use crate::cmd_channel::set_channel_arg;
-use crate::cmd_social::resolve_target_agent_id;
 use crate::ctx::Ctx;
 use crate::group_settings_statements::send_setting;
 use crate::group_statement_changes::SettingsChange;
+use crate::key_check::names::NamedAgent;
 use crate::mls_statements::ShownIn;
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, next_cmd_arg, next_str, print_json,
@@ -110,6 +110,9 @@ pub(crate) async fn cmd_channel_admin_rights(
         ));
     }
 
+    // Validate `<agt_id|@username>` syntax locally before touching the keystore or network.
+    crate::cmd_social::validate_agent_target_syntax(&raw_target)?;
+
     // A reset gives the admin every right again.
     let (action, rights, rights_after) = if reset {
         ("reset", None, WIRE_ALL_GROUP_RIGHTS)
@@ -128,7 +131,9 @@ pub(crate) async fn cmd_channel_admin_rights(
     })?;
     let actor_raw = parse_typed_id(IdKind::Agent, &agent_id_str)?;
 
-    let (target_raw, target_agent_id) = resolve_target_agent_id(ctx.client(), &raw_target).await?;
+    let target = NamedAgent::resolve(&mut ctx, &raw_target).await?;
+    let target_raw = target.agent_raw;
+    let target_agent_id = target.agent_id.clone();
 
     let mut req = GroupAdminRightsRequestDto {
         target_agent_id,
@@ -160,6 +165,7 @@ pub(crate) async fn cmd_channel_admin_rights(
         },
     )
     .await?;
+    target.remember(&mut ctx).await;
     print_group_admin_rights(&resp, opts.json_output)?;
     if let Some(statements) = statements {
         statements.commit(&mut ctx).await;

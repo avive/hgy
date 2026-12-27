@@ -1052,9 +1052,6 @@ pub(crate) async fn cmd_channel_resolve_join(
         let applicant = if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &agent) {
             NamedAgent::by_id(raw_id)
         } else {
-            ctx.ks
-                .ensure_trusted_origin(&opts.server_url)
-                .map_err(|e| CliError::local(ErrorCode::Forbidden, e))?;
             NamedAgent::resolve(&mut ctx, &agent).await?
         };
         (ctx, applicant)

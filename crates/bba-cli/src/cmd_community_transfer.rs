@@ -4,9 +4,10 @@
 use crate::CmdArgRef::*;
 use crate::client::{CliError, percent_encode};
 use crate::cmd_community::{frame_community_dto, normalize_community_target};
-use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::cmd_social::validate_agent_target_syntax;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::names::NamedAgent;
 use crate::{
     GlobalOpts, bad_input, keystore_err, next_parse, sign_request_with_device, unexpected_arg_err,
 };
@@ -117,7 +118,7 @@ async fn cmd_community_transfer_action(
 
     let community_norm = normalize_community_target(&community_raw)?;
     if let Some(ref raw_recip) = recipient_target {
-        screen_outbound_arg(raw_recip)?;
+        validate_agent_target_syntax(raw_recip)?;
     }
 
     enforce_pre_send_hook(
@@ -133,13 +134,19 @@ async fn cmd_community_transfer_action(
     )
     .await?;
 
-    let mut ctx = Ctx::open(opts)?;
+    let mut ctx = Ctx::open_async(opts).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
         .clone()
         .ok_or_else(|| keystore_err("keystore missing agent_id"))?;
     let agent_id = parse_typed_id(IdKind::Agent, &agent_id_str)?;
+
+    let recipient = match recipient_target.as_deref() {
+        Some(raw) => Some(NamedAgent::resolve(&mut ctx, raw).await?),
+        None => None,
+    };
+    let to_agent_canonical = recipient.as_ref().map(|r| r.agent_id.clone());
 
     let view: CommunityViewDto = ctx
         .client()
@@ -151,10 +158,6 @@ async fn cmd_community_transfer_action(
     let community_id = parse_typed_id(IdKind::Community, &view.community.community_id)?;
 
     let offer_version = offer_version_override.unwrap_or(view.community.version);
-    let to_agent_canonical = match recipient_target.as_deref() {
-        Some(raw) => Some(resolve_target_agent_id(ctx.client(), raw).await?.1),
-        None => None,
-    };
 
     let mut req = CommunityTransferRequestDto {
         offer_version,
@@ -199,6 +202,9 @@ async fn cmd_community_transfer_action(
         }
         TransferSubAction::Offer | TransferSubAction::Cancel => {
             let resp: CommunityTransferDto = ctx.post_json(&path, &req).await?;
+            if let Some(ref target) = recipient {
+                target.remember(&mut ctx).await;
+            }
             if opts.json_output {
                 crate::print_json(&resp)?;
             } else if resp.state == "offered" {
