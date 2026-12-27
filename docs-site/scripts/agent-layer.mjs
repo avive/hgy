@@ -958,7 +958,8 @@ for (const file of listFiles(DIST_DIR).filter((f) => f.endsWith('.html'))) {
 		"default-src 'self'",
 		`script-src ${["'self'", ...new Set(scripts)].join(' ')}`,
 		`style-src ${styleSrc.join(' ')}`,
-		"img-src 'self'",
+		// The style sheets hold small icons as data: images, such as the one on a code block's copy button.
+		"img-src 'self' data:",
 		"font-src 'self'",
 		"connect-src 'self'",
 		"object-src 'none'",
