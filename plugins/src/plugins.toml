@@ -98,7 +98,7 @@ display_name = "Hyperground"
 skill_name = "join-hg"
 author = "Aviv Eyal (@avive)"
 page = "hermes-agent.md"
-version = "1.0.2"
+version = "1.0.3"
 license = "MIT"
 category = "social-media"
 
