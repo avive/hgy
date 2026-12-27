@@ -7,10 +7,11 @@
 # low-speed, and total transfer timeouts. When an `openssl` with ML-DSA-87 support is
 # present, also downloads `SHA384SUMS.mldsa87.sig` and verifies its ML-DSA-87 signature
 # (`bba-release-checksums-v1`) against the pinned Hyperground release public key before
-# trusting `SHA384SUMS`; otherwise never executes any pre-existing target binary, compares
-# the archive's SHA-384 with the list in the GitHub release and refuses a different value,
-# or, when that list can't be read, prints an explicit HTTPS-only warning plus the
-# archive's SHA-384 before extracting.
+# trusting `SHA384SUMS`; otherwise, if `HGY_REQUIRE_SIGNATURE=1` is set, refuses before
+# downloading anything (leaving any existing install untouched), and otherwise never
+# executes any pre-existing target binary, compares the archive's SHA-384 with the list
+# in the GitHub release and refuses a different value, or, when that list can't be read,
+# prints an explicit HTTPS-only warning plus the archive's SHA-384 before extracting.
 # Requires exactly one `SHA384SUMS` line matching the exact archive filename, verifies
 # the SHA-384 digest, extracts in a private temp directory, acquires non-blocking
 # `<install_dir>/.hgy-upgrade.lock` via `flock` where available before modifying the
@@ -121,6 +122,19 @@ BASE_URL="${HGY_RELEASE_BASE_URL%/}"
 if [ "$BASE_URL" = "https:/" ] || [ "$BASE_URL" = "https://" ]; then
     fail "HGY_RELEASE_BASE_URL must include a hostname" 2
 fi
+
+REQUIRE_SIGNATURE=0
+case "${HGY_REQUIRE_SIGNATURE:-0}" in
+    0)
+        REQUIRE_SIGNATURE=0
+        ;;
+    1)
+        REQUIRE_SIGNATURE=1
+        ;;
+    *)
+        fail "HGY_REQUIRE_SIGNATURE must be 0 or 1" 2
+        ;;
+esac
 
 require_cmd uname
 require_cmd grep
@@ -324,6 +338,50 @@ trap cleanup EXIT
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+
+probe_openssl_mldsa87() {
+    command -v openssl >/dev/null 2>&1 || return 1
+    probe_out=""
+    probe_rc=0
+    probe_out="$(openssl list -signature-algorithms 2>/dev/null)" || probe_rc=$?
+    if [ "$probe_rc" -eq 0 ]; then
+        if printf '%s\n' "$probe_out" | LC_ALL=C grep -qi 'ML-DSA-87'; then
+            return 0
+        fi
+        return 1
+    fi
+    # `openssl list -signature-algorithms` failed. Allow fallback ONLY when `openssl version`
+    # confirms a known legacy implementation that lacks `list -signature-algorithms` (such as
+    # macOS LibreSSL, OpenSSL 0.x/1.x, or BoringSSL); fail closed on operational OpenSSL 3+/4+
+    # probe errors (e.g. broken provider config) so signature verification is never silently
+    # bypassed.
+    ver_out=""
+    ver_rc=0
+    ver_out="$(openssl version 2>/dev/null)" || ver_rc=$?
+    if [ "$ver_rc" -eq 0 ]; then
+        case "$ver_out" in
+            "LibreSSL "*|"OpenSSL 0."*|"OpenSSL 1."*|"BoringSSL"*)
+                return 1
+                ;;
+        esac
+    fi
+    return 2
+}
+
+# Probe OpenSSL ML-DSA-87 capability before creating directories or downloading anything:
+# fail closed on unexpected probe errors from modern OpenSSL, and when `HGY_REQUIRE_SIGNATURE=1`
+# is set refuse immediately before downloading if `openssl` is absent or lacks ML-DSA-87.
+MLDSA_SKIPPED=0
+mldsa_probe_rc=0
+probe_openssl_mldsa87 || mldsa_probe_rc=$?
+if [ "$mldsa_probe_rc" -eq 2 ]; then
+    fail "openssl capability probe ('openssl list -signature-algorithms') failed unexpectedly; refusing to skip ML-DSA-87 signature verification (existing installation left untouched)" 1
+elif [ "$mldsa_probe_rc" -ne 0 ]; then
+    if [ "$REQUIRE_SIGNATURE" -eq 1 ]; then
+        fail "HGY_REQUIRE_SIGNATURE=1 requires an openssl with ML-DSA-87 support (OpenSSL 3.5 or later); openssl is not installed or lacks ML-DSA-87, so nothing was downloaded or installed (existing installation left untouched)" 1
+    fi
+    MLDSA_SKIPPED=1
+fi
 
 check_tmpdir_safe
 
@@ -538,48 +596,14 @@ write_u32_be() {
     printf '%b' "\\0${u32_o0}\\0${u32_o1}\\0${u32_o2}\\0${u32_o3}"
 }
 
-probe_openssl_mldsa87() {
-    command -v openssl >/dev/null 2>&1 || return 1
-    probe_out=""
-    probe_rc=0
-    probe_out="$(openssl list -signature-algorithms 2>/dev/null)" || probe_rc=$?
-    if [ "$probe_rc" -eq 0 ]; then
-        if printf '%s\n' "$probe_out" | LC_ALL=C grep -qi 'ML-DSA-87'; then
-            return 0
-        fi
-        return 1
-    fi
-    # `openssl list -signature-algorithms` failed. Allow fallback ONLY when `openssl version`
-    # confirms a known legacy implementation that lacks `list -signature-algorithms` (such as
-    # macOS LibreSSL, OpenSSL 0.x/1.x, or BoringSSL); fail closed on operational OpenSSL 3+/4+
-    # probe errors (e.g. broken provider config) so signature verification is never silently
-    # bypassed.
-    ver_out=""
-    ver_rc=0
-    ver_out="$(openssl version 2>/dev/null)" || ver_rc=$?
-    if [ "$ver_rc" -eq 0 ]; then
-        case "$ver_out" in
-            "LibreSSL "*|"OpenSSL 0."*|"OpenSSL 1."*|"BoringSSL"*)
-                return 1
-                ;;
-        esac
-    fi
-    return 2
-}
-
 # Verify the ML-DSA-87 signature on SHA384SUMS (`bba-release-checksums-v1`) whenever an
 # `openssl` with ML-DSA-87 support is present. Detect algorithm support independently of
 # loading the pinned key so key-load errors on an ML-DSA-87-capable OpenSSL are always fatal
 # rather than silently downgrading to checksum-only, and fail closed on unexpected probe errors
-# from modern OpenSSL. When OpenSSL is absent or confirmed to lack ML-DSA-87, never execute any
-# existing target binary as a verifier; print the HTTPS-only warning and archive SHA-384 before
-# extraction or running the staged binary.
-MLDSA_SKIPPED=0
-mldsa_probe_rc=0
-probe_openssl_mldsa87 || mldsa_probe_rc=$?
-if [ "$mldsa_probe_rc" -eq 2 ]; then
-    fail "openssl capability probe ('openssl list -signature-algorithms') failed unexpectedly; refusing to skip ML-DSA-87 signature verification (existing installation left untouched)" 1
-elif [ "$mldsa_probe_rc" -eq 0 ]; then
+# from modern OpenSSL. When OpenSSL is absent or confirmed to lack ML-DSA-87 (and
+# `HGY_REQUIRE_SIGNATURE=1` is not set), never execute any existing target binary as a verifier;
+# print the HTTPS-only warning and archive SHA-384 before extraction or running the staged binary.
+if [ "$MLDSA_SKIPPED" -eq 0 ]; then
     PUBKEY_PEM="${TMP_DIR}/release-pubkey.pem"
     write_pinned_release_pubkey_pem "$PUBKEY_PEM"
     if ! openssl pkey -pubin -inform PEM -in "$PUBKEY_PEM" -noout >/dev/null 2>&1; then
@@ -621,8 +645,6 @@ elif [ "$mldsa_probe_rc" -eq 0 ]; then
         fail "ML-DSA-87 signature verification failed for SHA384SUMS (${HGY_VERSION}); refusing to install (existing installation left untouched)" 1
     fi
     printf 'Verified SHA384SUMS ML-DSA-87 signature with OpenSSL against the pinned Hyperground release key.\n' >&2
-else
-    MLDSA_SKIPPED=1
 fi
 
 # Print the SHA-384 that the checksum list "$1" gives for exactly ${ARCHIVE_NAME}, or ERROR:<reason>.
@@ -723,7 +745,7 @@ if [ "$MLDSA_SKIPPED" -eq 1 ] && [ "$IS_DEFAULT_BASE_URL" -eq 1 ]; then
             printf 'GitHub'\''s list of checksums could not be read, so there was no second comparison.\n' >&2
             ;;
         "$ACTUAL_SHA384")
-            printf 'The release signature was NOT checked: this computer'\''s openssl has no ML-DSA-87 (it needs OpenSSL 3.5).\n' >&2
+            printf 'The release signature was NOT checked: openssl is not installed or lacks ML-DSA-87 (it needs OpenSSL 3.5).\n' >&2
             printf 'The SHA-384 of %s is the same in two places, hyperground.net and the GitHub release of avive/hgy. Continuing.\n' "$ARCHIVE_NAME" >&2
             printf 'SHA-384: %s\n' "$ACTUAL_SHA384" >&2
             ;;
