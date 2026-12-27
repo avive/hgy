@@ -5840,7 +5840,7 @@ async fn cmd_post(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<
                 && c < b
             {
                 return Err(bad_input(
-                    "poll close time must be at or after the blind round end",
+                    "poll close time must be at or after the blind first round end",
                 ));
             }
             Ok((closes, blind))

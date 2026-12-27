@@ -775,6 +775,16 @@ async fn poll_and_blind_relative_duration_flags_validation_and_dry_run()
         );
         let err = parse_err_body(&out)?;
         assert_eq!(err.code, ErrorCode::InvalidInput, "argv={argv:?}");
+        if argv.contains(&"--poll-closes-in") && argv.contains(&"--blind-for") {
+            let lower = err.message.to_ascii_lowercase();
+            assert!(
+                err.message.contains("blind first round")
+                    && !lower.contains("delphi")
+                    && !lower.contains("blind round"),
+                "expected blind first round wording in error message, got: {}",
+                err.message
+            );
+        }
     }
 
     // `1m` applies a 65s transit-skew floor in `--dry-run`, while upper bounds (`365d`/`30d`) stay exact.
