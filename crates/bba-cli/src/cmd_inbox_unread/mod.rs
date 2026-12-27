@@ -28,8 +28,8 @@ use scan::{
 };
 use serde_json::{Value, json};
 use state::{
-    STORED_INBOX_LANES, UnreadStateFile, UnreadStateIdentity, is_event_acked, load_unread_state,
-    resolve_unread_state_path, save_unread_state_merged_async,
+    ActiveGroupPruning, STORED_INBOX_LANES, UnreadStateFile, UnreadStateIdentity, is_event_acked,
+    load_unread_state, resolve_unread_state_path, save_unread_state_merged_async,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -242,7 +242,10 @@ pub(crate) async fn run_inbox_unread(
         let acked_messages = save_unread_state_merged_async(
             state_path,
             identity,
-            (!runtime.group_inventory_truncated).then_some(runtime.active_group_ids),
+            (!runtime.group_inventory_truncated).then_some(ActiveGroupPruning {
+                active_group_ids: runtime.active_group_ids,
+                own_stream_group_ids: runtime.own_stream_group_ids,
+            }),
             move |disk, now_ms| {
                 let _ = apply_unread_scan_persistence(
                     disk,

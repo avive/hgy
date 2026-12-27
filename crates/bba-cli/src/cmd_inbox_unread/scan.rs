@@ -255,6 +255,10 @@ pub(crate) struct UnreadReport {
 pub(crate) struct UnreadScanRuntime {
     pub(crate) identity: UnreadStateIdentity,
     pub(crate) active_group_ids: BTreeSet<String>,
+    /// Group IDs of the agent's own followers-only streams (`is_to_followers && role == "owner"`).
+    /// Kept apart from `active_group_ids` (which scopes message-scanned regular groups) so
+    /// `enforce_bounds` preserves `pending.acked_join_requests` for own streams across saves.
+    pub(crate) own_stream_group_ids: BTreeSet<String>,
     pub(crate) group_inventory_truncated: bool,
     pub(crate) include_filtered: bool,
     pub(crate) no_filter: bool,
@@ -686,12 +690,12 @@ pub(crate) async fn run_unread_scan(
     let mut active_group_ids: BTreeSet<String> = BTreeSet::new();
     let mut group_roles: HashMap<String, String> = HashMap::new();
     let mut non_stream_groups: Vec<ExportGroupMembershipDto> = Vec::new();
-    let mut own_stream_group_ids: Vec<String> = Vec::new();
+    let mut own_stream_group_ids: BTreeSet<String> = BTreeSet::new();
     for m in memberships {
         if m.is_to_followers {
             if m.role == "owner" {
                 group_roles.insert(m.group_id.clone(), m.role.clone());
-                own_stream_group_ids.push(m.group_id);
+                own_stream_group_ids.insert(m.group_id);
             }
             continue;
         }
@@ -3024,6 +3028,7 @@ pub(crate) async fn run_unread_scan(
     let runtime = UnreadScanRuntime {
         identity,
         active_group_ids,
+        own_stream_group_ids,
         group_inventory_truncated,
         include_filtered,
         no_filter,

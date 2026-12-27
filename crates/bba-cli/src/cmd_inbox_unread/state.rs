@@ -1700,6 +1700,18 @@ impl PendingAckState {
     }
 }
 
+/// Live group inventories used by [`UnreadStateFile::enforce_bounds`] to prune state for groups
+/// the agent is no longer in.
+///
+/// Regular message-scanned groups (`active_group_ids`) and the agent's own followers-only streams
+/// (`own_stream_group_ids`) stay separate so own streams are never tracked in `state.groups` while
+/// their `pending.acked_join_requests` entries survive every save.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ActiveGroupPruning {
+    pub(crate) active_group_ids: BTreeSet<String>,
+    pub(crate) own_stream_group_ids: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct UnreadStateFile {
     pub(crate) schema_version: u16,
@@ -1747,12 +1759,13 @@ impl UnreadStateFile {
             && self.device_id == id.device_id
     }
 
-    pub(crate) fn enforce_bounds(&mut self, active_group_ids: Option<&BTreeSet<String>>) {
-        if let Some(active) = active_group_ids {
-            self.groups.retain(|gid, _| active.contains(gid));
-            self.pending
-                .acked_join_requests
-                .retain(|gid, _| active.contains(gid));
+    pub(crate) fn enforce_bounds(&mut self, active_groups: Option<&ActiveGroupPruning>) {
+        if let Some(active) = active_groups {
+            self.groups
+                .retain(|gid, _| active.active_group_ids.contains(gid));
+            self.pending.acked_join_requests.retain(|gid, _| {
+                active.active_group_ids.contains(gid) || active.own_stream_group_ids.contains(gid)
+            });
         }
         if self.dms.len() > MAX_DMS_TRACKED {
             let mut candidates: Vec<(u64, String)> = self
@@ -2237,7 +2250,7 @@ fn seed_cold_start(state: &mut UnreadStateFile, id: &UnreadStateIdentity) {
 pub(crate) fn save_unread_state_merged(
     path: &Path,
     id: &UnreadStateIdentity,
-    active_group_ids: Option<&BTreeSet<String>>,
+    active_groups: Option<&ActiveGroupPruning>,
     mutate: impl FnOnce(&mut UnreadStateFile, u64) -> bool,
 ) -> Result<(), CliError> {
     validate_unread_state_file_safety(path)?;
@@ -2275,7 +2288,7 @@ pub(crate) fn save_unread_state_merged(
             return Ok(());
         }
         disk_state.updated_at_ms = disk_state.updated_at_ms.max(now_ms);
-        disk_state.enforce_bounds(active_group_ids);
+        disk_state.enforce_bounds(active_groups);
         let bytes = serde_json::to_vec_pretty(&disk_state)
             .map_err(|e| format!("encode unread state: {e}"))?;
         if bytes.len() > MAX_UNREAD_STATE_BYTES {
@@ -2294,7 +2307,7 @@ pub(crate) fn save_unread_state_merged(
 pub(crate) async fn save_unread_state_merged_async<T, F>(
     path: PathBuf,
     id: UnreadStateIdentity,
-    active_group_ids: Option<BTreeSet<String>>,
+    active_groups: Option<ActiveGroupPruning>,
     mutate: F,
 ) -> Result<T, CliError>
 where
@@ -2303,7 +2316,7 @@ where
 {
     run_blocking("save unread state", move || {
         let mut result = T::default();
-        save_unread_state_merged(&path, &id, active_group_ids.as_ref(), |disk, now_ms| {
+        save_unread_state_merged(&path, &id, active_groups.as_ref(), |disk, now_ms| {
             let (write, val) = mutate(disk, now_ms);
             result = val;
             write

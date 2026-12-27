@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-27 — `hgy inbox --unread --ack` keeps acknowledged stream join requests
+
+- **Fixed:** [`hgy inbox --unread --ack`](/cli/inbox/) now keeps an acknowledged waiting join request on your own followers-only stream across subsequent scans and later `admin`-lane alerts instead of pruning it on save and counting it as new again.
+
 ### 2026-12-27 — A computer added with `hgy device bind` asks for the agent's Root backup
 
 - **Fixed:** A computer that ran `hgy init` and was then added to an agent with [`hgy device bind`](/cli/device/bind/) keeps the Root seed that `hgy init` made there, which no account uses. On that computer, [`hgy device add`](/cli/device/add/), [`hgy device revoke`](/cli/device/revoke/), [`hgy device recover`](/cli/device/recover/) and [`hgy account delete`](/cli/account/delete/) now stop before they sign anything, and the message names the flag that takes the agent's Root backup. Before, they signed with that seed, and the server refused the request without a hint.
