@@ -70,9 +70,52 @@ pub(super) fn effective_expiry_ms(entry: &PendingSignup) -> u64 {
         .max(entry.recovery_expires_at_ms.unwrap_or(0))
 }
 
+/// When (ms) the server has surely forgotten a signup that a `verify` at `now_ms` may finish: it
+/// keeps the receipt for 24 hours, and the answer can get lost. A signup can't finish later than
+/// 24 hours after its link ended, so later tries don't keep it for ever.
+fn recovery_end_ms(entry: &PendingSignup, now_ms: u64) -> u64 {
+    let last_finish_ms = entry.expires_at_ms.saturating_add(recovery_ttl_ms());
+    now_ms.min(last_finish_ms).saturating_add(recovery_ttl_ms())
+}
+
+/// Note on `entry` that a `verify` is about to be sent to `origin`.
+fn note_attempt(entry: &mut PendingSignup, origin: String, now_ms: u64, mode: PendingVerifyMode) {
+    entry.origin = Some(origin);
+    entry.last_verify_mode = Some(PendingVerifyMode::combine(entry.last_verify_mode, mode));
+    entry.verify_attempted_at_ms.get_or_insert(now_ms);
+    entry.recovery_expires_at_ms = entry
+        .recovery_expires_at_ms
+        .max(Some(recovery_end_ms(entry, now_ms)));
+}
+
+/// The entry of a token that came with `--token` and is not in the keystore.
+fn entry_of_explicit_token(token: &str, now_ms: u64) -> PendingSignup {
+    PendingSignup {
+        token: token.to_string(),
+        username: String::new(),
+        origin: None,
+        expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
+        verify_attempted_at_ms: None,
+        recovery_expires_at_ms: None,
+        last_verify_mode: None,
+    }
+}
+
 /// Return `true` while the server may still finish or recover `entry`.
 pub(super) fn is_active(entry: &PendingSignup, now_ms: u64) -> bool {
     now_ms < effective_expiry_ms(entry)
+}
+
+/// Name the path flags that a printed command had to leave out. Empty when it has them all.
+pub(super) fn repass_flags_note(omitted_path_flags: &[&'static str]) -> String {
+    if omitted_path_flags.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (also re-pass your explicit {} flags)",
+            omitted_path_flags.join(", ")
+        )
+    }
 }
 
 /// Format token-less recovery guidance for an active `pending_signup_override` created via
@@ -113,14 +156,7 @@ pub(super) fn check_no_active_pending_signup(
         .pending_signup_override
         .as_ref()
         .filter(|ov| is_active(ov, now_ms));
-    let omitted_suffix = if omitted_path_flags.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " (also re-pass your explicit {} flags)",
-            omitted_path_flags.join(", ")
-        )
-    };
+    let omitted_suffix = repass_flags_note(omitted_path_flags);
     let Some(pending) = active_pending else {
         let Some(ov) = active_override else {
             return Ok(());
@@ -164,7 +200,7 @@ pub(super) fn check_no_active_pending_signup(
             String::new()
         };
         format!(
-            "the confirmation link of the pending signup ({target_label}) stopped working at {link_ends_iso}, and the original verification code expired before that; if your owner pressed Confirm in time, run `{verify_wait_cmd}` to finish (possible until {expiry_iso} at the latest){code_clause}; if not, repeat your original `hgy signup` arguments with `--resend` to request a new email{override_clause}{omitted_suffix}"
+            "the confirmation link of the pending signup ({target_label}) stopped working at {link_ends_iso}, and the original verification code expired before that; if your owner pressed Confirm in time, run `{verify_wait_cmd}` to finish, or to recover a signup that is finished already (possible until {expiry_iso} at the latest){code_clause}; if not, repeat your original `hgy signup` arguments with `--resend` to request a new email{override_clause}{omitted_suffix}"
         )
     } else if was_attempted {
         let same_method_guidance = match pending.last_verify_mode {
@@ -455,14 +491,7 @@ pub(super) fn already_enrolled_verify_error(
         (None, Some(a)) => format!("already verified ({a})"),
         (None, None) => "already verified".to_string(),
     };
-    let omitted_suffix = if omitted_path_flags.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " (also re-pass your explicit {} flags)",
-            omitted_path_flags.join(", ")
-        )
-    };
+    let omitted_suffix = repass_flags_note(omitted_path_flags);
     let mut err = crate::bad_input(format!(
         "{subject}; run `{whoami_cmd}` or `{device_list_cmd}`{omitted_suffix}"
     ));
@@ -499,9 +528,9 @@ pub(super) fn signup_expired_error(has_active_override: bool) -> CliError {
 }
 
 /// Record that `POST /v1/signup/verify` is about to be transmitted for `selected_token` against
-/// `target_origin`, stamping `verify_attempted_at_ms` and the 24-hour `recovery_expires_at_ms`
-/// BEFORE sending the HTTP request. Preserves the original attempt timestamp and recovery deadline
-/// across retries of the same token so retries cannot extend the local window indefinitely.
+/// `target_origin`, stamping `verify_attempted_at_ms` and `recovery_expires_at_ms` BEFORE sending the
+/// HTTP request. A retry of the same token keeps the first timestamp and moves the recovery deadline
+/// as far as [`recovery_end_ms`] allows, because each try may be the one that finishes the signup.
 ///
 /// When an active `pending_signup` holds a different token (for example, an agent re-runs an
 /// older printed `hgy verify --token <old>` command after `hgy signup --resend` stored a newer
@@ -518,92 +547,39 @@ pub(super) fn record_verify_attempt(
     if let Some(existing) = latest.pending_signup.as_mut()
         && existing.token == selected_token
     {
-        existing.origin = Some(normalized_origin);
-        existing.last_verify_mode = Some(PendingVerifyMode::combine(
-            existing.last_verify_mode,
-            verify_mode,
-        ));
-        if existing.verify_attempted_at_ms.is_none() {
-            existing.verify_attempted_at_ms = Some(now_ms);
-            existing.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
-        } else if existing.recovery_expires_at_ms.is_none() {
-            existing.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
-        }
+        note_attempt(existing, normalized_origin, now_ms, verify_mode);
         return;
     }
+    let same_token_override = if latest
+        .pending_signup_override
+        .as_ref()
+        .is_some_and(|entry| entry.token == selected_token)
+    {
+        latest.pending_signup_override.take()
+    } else {
+        None
+    };
+    let mut entry =
+        same_token_override.unwrap_or_else(|| entry_of_explicit_token(selected_token, now_ms));
+    note_attempt(&mut entry, normalized_origin, now_ms, verify_mode);
     if latest
         .pending_signup
         .as_ref()
         .is_some_and(|existing| is_active(existing, now_ms))
     {
-        if let Some(existing_override) = latest.pending_signup_override.as_mut()
-            && existing_override.token == selected_token
-        {
-            existing_override.origin = Some(normalized_origin);
-            existing_override.last_verify_mode = Some(PendingVerifyMode::combine(
-                existing_override.last_verify_mode,
-                verify_mode,
-            ));
-            if existing_override.verify_attempted_at_ms.is_none() {
-                existing_override.verify_attempted_at_ms = Some(now_ms);
-                existing_override.recovery_expires_at_ms =
-                    Some(now_ms.saturating_add(recovery_ttl_ms()));
-            } else if existing_override.recovery_expires_at_ms.is_none() {
-                existing_override.recovery_expires_at_ms =
-                    Some(now_ms.saturating_add(recovery_ttl_ms()));
-            }
-            return;
-        }
         latest.clear_pending_signup_override();
-        latest.pending_signup_override = Some(PendingSignup {
-            token: selected_token.to_string(),
-            username: String::new(),
-            origin: Some(normalized_origin),
-            expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
-            verify_attempted_at_ms: Some(now_ms),
-            recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
-            last_verify_mode: Some(verify_mode),
-        });
+        latest.pending_signup_override = Some(entry);
         return;
     }
     latest.clear_pending_signup();
-    let promoted_override = if latest
+    if latest
         .pending_signup_override
         .as_ref()
-        .is_some_and(|ov| ov.token == selected_token)
+        .is_some_and(|other| !is_active(other, now_ms))
     {
-        latest.pending_signup_override.take()
-    } else {
-        if latest
-            .pending_signup_override
-            .as_ref()
-            .is_some_and(|ov| !is_active(ov, now_ms))
-        {
-            latest.clear_pending_signup_override();
-        }
-        None
-    };
-    let mut promoted = promoted_override.unwrap_or_else(|| PendingSignup {
-        token: selected_token.to_string(),
-        username: String::new(),
-        origin: Some(normalized_origin.clone()),
-        expires_at_ms: now_ms.saturating_add(pending_ttl_ms(0)),
-        verify_attempted_at_ms: Some(now_ms),
-        recovery_expires_at_ms: Some(now_ms.saturating_add(recovery_ttl_ms())),
-        last_verify_mode: None,
-    });
-    promoted.origin = Some(normalized_origin);
-    promoted.last_verify_mode = Some(PendingVerifyMode::combine(
-        promoted.last_verify_mode,
-        verify_mode,
-    ));
-    if promoted.verify_attempted_at_ms.is_none() {
-        promoted.verify_attempted_at_ms = Some(now_ms);
+        latest.clear_pending_signup_override();
     }
-    if promoted.recovery_expires_at_ms.is_none() {
-        promoted.recovery_expires_at_ms = Some(now_ms.saturating_add(recovery_ttl_ms()));
-    }
-    latest.pending_signup = Some(promoted);
+    latest.pending_signup = Some(entry);
 }
 
 /// Clear `pending_signup` and/or `pending_signup_override` strictly when the stored token matches

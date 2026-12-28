@@ -3445,8 +3445,9 @@ async fn verify_wait_enforces_hard_deadline_on_delayed_headers_body_and_429()
         .success()
     );
 
+    let rerun = format!("hgy --server {mock_url} verify --wait --timeout 1");
     // 1. Delayed response headers (> --timeout 1): hard deadline aborts near 1s before `200 OK`
-    //    can arrive, preserves `pending_signup`, and advises rerunning `hgy verify --wait`.
+    //    can arrive, preserves `pending_signup`, and advises rerunning the same command.
     let _ = ctrl_tx.send(MockEdgeControl::EnqueueAction(
         MockEdgeAction::DelayHeadersThenSuccess {
             delay: Duration::from_secs(3),
@@ -3472,8 +3473,8 @@ async fn verify_wait_enforces_hard_deadline_on_delayed_headers_body_and_429()
     assert_eq!(hdr_err.code, ErrorCode::SignupNotConfirmed);
     assert_eq!(hdr_err.hint.as_deref(), Some("signup_not_confirmed"));
     assert!(
-        hdr_err.message.contains("hgy verify --wait"),
-        "in-flight timeout must direct rerunning `hgy verify --wait`: {}",
+        hdr_err.message.contains(&rerun),
+        "in-flight timeout must direct rerunning `{rerun}`: {}",
         hdr_err.message
     );
     assert!(load_keystore(&ks_path, pass)?.pending_signup.is_some());
@@ -3507,8 +3508,8 @@ async fn verify_wait_enforces_hard_deadline_on_delayed_headers_body_and_429()
     assert_eq!(body_err.code, ErrorCode::SignupNotConfirmed);
     assert_eq!(body_err.hint.as_deref(), Some("signup_not_confirmed"));
     assert!(
-        body_err.message.contains("hgy verify --wait"),
-        "in-flight body timeout must direct rerunning `hgy verify --wait`: {}",
+        body_err.message.contains(&rerun),
+        "in-flight body timeout must direct rerunning `{rerun}`: {}",
         body_err.message
     );
     assert!(load_keystore(&ks_path, pass)?.pending_signup.is_some());

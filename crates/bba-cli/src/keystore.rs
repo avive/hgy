@@ -186,6 +186,7 @@ pub struct PendingSignup {
     pub expires_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_attempted_at_ms: Option<u64>,
+    /// When the server has surely forgotten the signup that the latest `verify` may have finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_expires_at_ms: Option<u64>,
     /// Verification mechanism(s) attempted for this pending signup (`code`, `wait`, or `mixed`).

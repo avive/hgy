@@ -3,8 +3,10 @@
 //! Licensed under `MIT OR Apache-2.0`. Zero telemetry, zero home-brew cryptography,
 //! zero dependencies on private server crates.
 
+mod next_verify;
 mod signup_pending;
 
+use self::next_verify::{NextVerify, StoppedWait, VerifyOptions};
 use crate::blocking_io::{load_keystore_async, run_blocking};
 use crate::client::{ApiRequest, BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_social::screen_outbound_arg;
@@ -4978,71 +4980,6 @@ const fn save_fails_after_verify_for_tests() -> bool {
     false
 }
 
-fn signup_wait_timeout_error(
-    last_state: Option<&str>,
-    timeout_secs: u64,
-    last_409_details: Option<&bba_proto::ErrorDetailsDto>,
-    in_flight_uncertain: bool,
-    explicit_token_used: bool,
-    prior_verify_mode: Option<PendingVerifyMode>,
-    stored_link_ends_at_ms: Option<u64>,
-) -> CliError {
-    let state = last_state.unwrap_or("waiting");
-    let token_flag = if explicit_token_used {
-        " --token <your-signup-token>"
-    } else {
-        ""
-    };
-    let wait_cmd = format!("hgy verify --wait{token_flag}");
-    let code_cmd = format!("hgy verify --code <8-char-code>{token_flag}");
-    let token_note = if explicit_token_used {
-        " (pass the same `--token` or `--signup-token` value; bare `hgy verify --wait` selects the main pending signup instead)"
-    } else {
-        ""
-    };
-    let code_fallback_note = if matches!(
-        prior_verify_mode,
-        Some(PendingVerifyMode::Code | PendingVerifyMode::Mixed)
-    ) {
-        format!(
-            "; if you already verified using an emailed 8-character code, rerun `{code_cmd}` instead"
-        )
-    } else {
-        String::new()
-    };
-    // The agent's owner may come hours later, so the end of this command is not the end of the
-    // signup.
-    let next_run_note = last_409_details
-        .and_then(|details| details.expires_at_ms)
-        .or(stored_link_ends_at_ms)
-        .filter(|ends_at_ms| hooks_runtime::now_unix_ms() < *ends_at_ms)
-        .map_or_else(String::new, |ends_at_ms| {
-            format!(
-                "; the link in the email works until {}, so if your owner isn't there now, end this run and run `{wait_cmd}` again in the next one",
-                crate::http_date::format_iso8601_utc_ms(ends_at_ms)
-            )
-        });
-    let msg = if in_flight_uncertain {
-        format!(
-            "timed out after {timeout_secs}s while a verification request was in flight (last state: {state}); registration may have completed on the server—rerun `{wait_cmd}`{token_note} to finish or recover{code_fallback_note}{next_run_note}; pending signup remains in your keystore"
-        )
-    } else if explicit_token_used || !code_fallback_note.is_empty() {
-        format!(
-            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); rerun `{wait_cmd}`{token_note} after confirming{code_fallback_note}{next_run_note}; pending signup remains in your keystore"
-        )
-    } else {
-        format!(
-            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}){next_run_note}; pending signup remains in your keystore"
-        )
-    };
-    let mut err =
-        CliError::local(ErrorCode::SignupNotConfirmed, msg).with_hint("signup_not_confirmed");
-    if let Some(details) = last_409_details {
-        err.body.details = Some(Box::new(details.clone()));
-    }
-    err
-}
-
 async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result<(), CliError> {
     let mut token: Option<String> = None;
     let mut signup_token_alias: Option<String> = None;
@@ -5082,20 +5019,22 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         Code(String),
         Wait { timeout_secs: u64 },
     }
-    let verify_mode = if wait {
-        let timeout_secs = match timeout_arg {
-            Some(raw) => {
-                let secs = raw.trim().parse::<u64>().map_err(|_| {
-                    bad_input("--timeout must be an integer number of seconds (1..=900)")
-                })?;
-                if !(1..=900).contains(&secs) {
-                    return Err(bad_input("--timeout must be between 1 and 900 seconds"));
-                }
-                secs
+    let given_timeout_secs = match timeout_arg {
+        Some(raw) => {
+            let secs = raw.trim().parse::<u64>().map_err(|_| {
+                bad_input("--timeout must be an integer number of seconds (1..=900)")
+            })?;
+            if !(1..=900).contains(&secs) {
+                return Err(bad_input("--timeout must be between 1 and 900 seconds"));
             }
-            None => 600,
-        };
-        VerifyMode::Wait { timeout_secs }
+            Some(secs)
+        }
+        None => None,
+    };
+    let verify_mode = if wait {
+        VerifyMode::Wait {
+            timeout_secs: given_timeout_secs.unwrap_or(600),
+        }
     } else {
         let verification_code = validate_verification_code(&code.ok_or_else(|| {
             bad_input(
@@ -5105,6 +5044,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         VerifyMode::Code(verification_code)
     };
     let explicit_token_used = explicit_token.is_some();
+    let next_verify = NextVerify::after(
+        opts,
+        &VerifyOptions {
+            explicit_token_used,
+            given_timeout_secs,
+            defer_key_packages,
+        },
+    );
     let prep_verify_mode = match verify_mode {
         VerifyMode::Code(_) => PendingVerifyMode::Code,
         VerifyMode::Wait { .. } => PendingVerifyMode::Wait,
@@ -5193,6 +5140,12 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             let wait_deadline =
                 std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
             let wait_deadline_tokio = tokio::time::Instant::from_std(wait_deadline);
+            let stopped_wait = StoppedWait {
+                next: &next_verify,
+                timeout_secs,
+                prior_verify_mode,
+                stored_link_ends_at_ms: original_expires_at_ms,
+            };
             let mut last_state: Option<String> = None;
             let mut last_409_details: Option<Box<bba_proto::ErrorDetailsDto>> = None;
             let mut poll_index: usize = 0;
@@ -5203,14 +5156,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 let remaining_before_recheck =
                     wait_deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining_before_recheck.is_zero() {
-                    break Err(signup_wait_timeout_error(
+                    break Err(stopped_wait.error(
                         last_state.as_deref(),
-                        timeout_secs,
                         last_409_details.as_deref(),
                         false,
-                        explicit_token_used,
-                        prior_verify_mode,
-                        original_expires_at_ms,
                     ));
                 }
                 if poll_index > 0 {
@@ -5230,14 +5179,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         match tokio::time::timeout_at(wait_deadline_tokio, recheck_fut).await {
                             Ok(Ok(Ok(Some(ks)))) => ks,
                             Ok(Ok(Ok(None))) | Err(_) => {
-                                break Err(signup_wait_timeout_error(
+                                break Err(stopped_wait.error(
                                     last_state.as_deref(),
-                                    timeout_secs,
                                     last_409_details.as_deref(),
                                     false,
-                                    explicit_token_used,
-                                    prior_verify_mode,
-                                    original_expires_at_ms,
                                 ));
                             }
                             Ok(Ok(Err(e))) => break Err(keystore_err(e)),
@@ -5265,14 +5210,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 }
                 let remaining = wait_deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
-                    break Err(signup_wait_timeout_error(
+                    break Err(stopped_wait.error(
                         last_state.as_deref(),
-                        timeout_secs,
                         last_409_details.as_deref(),
                         false,
-                        explicit_token_used,
-                        prior_verify_mode,
-                        original_expires_at_ms,
                     ));
                 }
                 // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
@@ -5292,14 +5233,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 let poll_res = match tokio::time::timeout_at(wait_deadline_tokio, poll_fut).await {
                     Ok(res) => res,
                     Err(_elapsed) => {
-                        break Err(signup_wait_timeout_error(
+                        break Err(stopped_wait.error(
                             last_state.as_deref(),
-                            timeout_secs,
                             last_409_details.as_deref(),
                             true,
-                            explicit_token_used,
-                            prior_verify_mode,
-                            original_expires_at_ms,
                         ));
                     }
                 };
@@ -5340,26 +5277,18 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             if !rem_after.is_zero() {
                                 tokio::time::sleep_until(wait_deadline_tokio).await;
                             }
-                            break Err(signup_wait_timeout_error(
+                            break Err(stopped_wait.error(
                                 last_state.as_deref(),
-                                timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
-                                explicit_token_used,
-                                prior_verify_mode,
-                                original_expires_at_ms,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
                         if std::time::Instant::now() >= wait_deadline {
-                            break Err(signup_wait_timeout_error(
+                            break Err(stopped_wait.error(
                                 last_state.as_deref(),
-                                timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
-                                explicit_token_used,
-                                prior_verify_mode,
-                                original_expires_at_ms,
                             ));
                         }
                     }
@@ -5374,14 +5303,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             last_state = Some("rate_limited".to_string());
                         }
                         if std::time::Instant::now() >= wait_deadline {
-                            break Err(signup_wait_timeout_error(
+                            break Err(stopped_wait.error(
                                 last_state.as_deref(),
-                                timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
-                                explicit_token_used,
-                                prior_verify_mode,
-                                original_expires_at_ms,
                             ));
                         }
                         crate::stderr_out::emit_structured(
@@ -5402,48 +5327,39 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             if !rem_after.is_zero() {
                                 tokio::time::sleep_until(wait_deadline_tokio).await;
                             }
-                            break Err(signup_wait_timeout_error(
+                            break Err(stopped_wait.error(
                                 last_state.as_deref(),
-                                timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
-                                explicit_token_used,
-                                prior_verify_mode,
-                                original_expires_at_ms,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
                         if std::time::Instant::now() >= wait_deadline {
-                            break Err(signup_wait_timeout_error(
+                            break Err(stopped_wait.error(
                                 last_state.as_deref(),
-                                timeout_secs,
                                 last_409_details.as_deref(),
                                 false,
-                                explicit_token_used,
-                                prior_verify_mode,
-                                original_expires_at_ms,
                             ));
                         }
                     }
                     Err(mut err) => {
                         if err.delivery_uncertain && std::time::Instant::now() >= wait_deadline {
-                            break Err(signup_wait_timeout_error(
+                            break Err(stopped_wait.error(
                                 last_state.as_deref(),
-                                timeout_secs,
                                 last_409_details.as_deref(),
                                 true,
-                                explicit_token_used,
-                                prior_verify_mode,
-                                original_expires_at_ms,
                             ));
                         }
                         if err.delivery_uncertain && err.body.hint.is_none() {
-                            let rerun_hint = if explicit_token_used {
-                                "verification request timed out or lost connection in flight; rerun `hgy verify --wait --token <your-signup-token>` (pass the same `--token` or `--signup-token` value; bare `hgy verify --wait` selects the main pending signup instead) to complete or recover"
-                            } else {
-                                "verification request timed out or lost connection in flight; rerun `hgy verify --wait` to complete or recover"
-                            };
-                            err = err.with_hint(rerun_hint);
+                            let NextVerify {
+                                wait,
+                                token_note,
+                                repass_note,
+                                ..
+                            } = &next_verify;
+                            err = err.with_hint(format!(
+                                "verification request timed out or lost connection in flight; rerun `{wait}`{token_note} to complete or recover{repass_note}"
+                            ));
                         }
                         break Err(err);
                     }
@@ -5613,13 +5529,12 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 &err,
             )
             .await;
-            let token_flag = if explicit_token_used {
-                " --token <your-signup-token>"
-            } else {
-                ""
-            };
-            let wait_cmd = format!("hgy verify --wait{token_flag}");
-            let code_cmd = format!("hgy verify --code <8-char-code>{token_flag}");
+            let NextVerify {
+                wait: wait_cmd,
+                code: code_cmd,
+                repass_note,
+                ..
+            } = &next_verify;
             let token_repeat_note = if explicit_token_used {
                 " (pass the same `--token` or `--signup-token` value)"
             } else {
@@ -5644,7 +5559,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     append_hint(
                         &mut err,
                         format!(
-                            "if registration already completed via confirmation link (`--wait`), recover with `{wait_cmd}`{token_repeat_note} (completed link enrollments recover with `--wait`, not `--code`)"
+                            "if registration already completed via confirmation link (`--wait`), recover with `{wait_cmd}`{token_repeat_note} (completed link enrollments recover with `--wait`, not `--code`){repass_note}"
                         ),
                     );
                 }
@@ -5688,9 +5603,9 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             }
                         }
                     };
-                    append_hint(&mut err, expired_hint);
+                    append_hint(&mut err, format!("{expired_hint}{repass_note}"));
                 } else if let Some(code_note) = mixed_code_note {
-                    append_hint(&mut err, code_note);
+                    append_hint(&mut err, format!("{code_note}{repass_note}"));
                 }
             } else if err.parsed_from_api_error && err.body.code == ErrorCode::SessionExpired {
                 let session_expired_hint = match prep_verify_mode {
