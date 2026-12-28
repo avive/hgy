@@ -972,25 +972,14 @@ impl CommitmentPrePayReservation {
     }
 
     /// Mark an intermediate retry attempt uncertain (e.g., HTTP timeout or 5xx on commit retry) so
-    /// a later retry rejection cannot release the reservation.
+    /// a later retry rejection, connect refusal, or auth error cannot release the reservation.
     pub fn note_attempt_error(&mut self, err: &CliError) {
-        if !err.is_pre_dispatch_network_error() {
-            let definite_4xx = err
-                .server_http_status
-                .is_some_and(|st| (400..500).contains(&st) && st != 408)
-                && !matches!(
-                    err.body.code,
-                    ErrorCode::ServiceUnavailable
-                        | ErrorCode::InternalError
-                        | ErrorCode::ClassifierUnavailable
-                );
-            if !definite_4xx {
-                self.uncertain_latched = true;
-            } else {
+        if err.is_definite_payment_non_settlement() {
+            if !self.uncertain_latched {
                 self.dispatched = false;
             }
         } else {
-            self.dispatched = false;
+            self.uncertain_latched = true;
         }
     }
 

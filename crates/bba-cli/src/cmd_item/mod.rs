@@ -1695,6 +1695,7 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
     };
 
     let mut attempt = 0usize;
+    let mut prior_attempt_uncertain = false;
     let (resp, resp_headers): (ItemRefundReceiptDto, _) = loop {
         let refund = match sign_request_with_device(&ctx.ks, &mut req, &sign_ctx)
             .and_then(|()| ApiRequest::json(Method::POST, &path, &req))
@@ -1702,10 +1703,10 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
             Ok(req) => req,
             Err(e) => {
                 if let Some(ref r) = pre_pay_receipt {
-                    if attempt == 0 {
-                        r.release_pre_dispatch_async().await;
-                    } else {
+                    if prior_attempt_uncertain {
                         r.mark_uncertain_async().await;
+                    } else {
+                        r.release_pre_dispatch_async().await;
                     }
                 }
                 return Err(e);
@@ -1721,12 +1722,17 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
                 if let Some(wait_ms) = settlement_pending_retry_ms(&err)
                     && attempt < MAX_SETTLEMENT_PENDING_RETRIES
                 {
+                    prior_attempt_uncertain = true;
                     attempt += 1;
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                     continue;
                 }
                 if let Some(ref r) = pre_pay_receipt {
-                    r.release_if_definite_rejection_async(&err).await;
+                    if prior_attempt_uncertain {
+                        r.mark_uncertain_async().await;
+                    } else {
+                        r.release_if_definite_rejection_async(&err).await;
+                    }
                 }
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::PaymentRequired

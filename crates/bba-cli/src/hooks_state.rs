@@ -1514,28 +1514,16 @@ impl PrePayLedgerReceipt {
         self.finish_attempt_outcome(true);
     }
 
-    /// Release THIS attempt's hold ONLY when the failure is either a classified pre-dispatch
-    /// network error (proving the payment request never reached the origin server) or a definite
-    /// non-timeout HTTP `4xx` pre-settlement rejection (`400..500`, excluding `408`), AND no
-    /// sibling attempt remains active AND no prior attempt latched `uncertain_dispatched`. On
-    /// uncertain outcomes (`5xx`, `408`, timeout, post-connect transport error), latches
-    /// `uncertain_dispatched = true` so the hold stays counted against `max_monthly_usdc_cents`
-    /// until promoted by `200 OK`.
+    /// Release THIS attempt's hold ONLY when the failure proves this single attempt did not settle
+    /// on the server ([`CliError::is_definite_payment_non_settlement`]: classified proxy/TLS
+    /// pre-dispatch failure, direct TCP/TLS pre-connect failure, prerequisite/refresh `/v1/auth/*`
+    /// failure, or definite non-timeout HTTP `4xx` pre-settlement rejection), AND no sibling
+    /// attempt remains active AND no prior attempt latched `uncertain_dispatched`. On uncertain
+    /// outcomes (`5xx`, `408`, `409 OPERATION_PENDING` settlement holds, timeout, post-connect
+    /// transport error), latches `uncertain_dispatched = true` so the hold stays counted against
+    /// `max_monthly_usdc_cents` until promoted by `200 OK`.
     pub fn release_if_definite_rejection(&self, err: &CliError) {
-        if err.is_pre_dispatch_network_error() {
-            self.release_pre_dispatch();
-            return;
-        }
-        let definite_4xx = err
-            .server_http_status
-            .is_some_and(|st| (400..500).contains(&st) && st != 408)
-            && !matches!(
-                err.body.code,
-                ErrorCode::ServiceUnavailable
-                    | ErrorCode::InternalError
-                    | ErrorCode::ClassifierUnavailable
-            );
-        self.finish_attempt_outcome(!definite_4xx);
+        self.finish_attempt_outcome(!err.is_definite_payment_non_settlement());
     }
 
     /// Async variant of [`Self::record_confirmed_tx`] running spend-ledger locking and atomic

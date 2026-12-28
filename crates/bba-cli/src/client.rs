@@ -419,6 +419,10 @@ pub struct CliErrorExtra {
     /// Typed CLI-local network/transport classification shared across HTTP requests, SSE streams,
     /// version probes, signup, and continuous watch reconnect loops.
     pub network_error: Option<NetworkErrorKind>,
+    /// `true` when the transport failed strictly before establishing a TCP/TLS connection
+    /// (`hyper_util::client::legacy::Error::is_connect()`), proving zero request bytes left this
+    /// machine for that single transport attempt.
+    pub pre_connect_failure: bool,
     /// Sanitized, length-capped **unverified** peer leaf certificate issuer captured when a TLS
     /// handshake fails with `UnknownIssuer` (either behind a proxy as `tls_intercepted` or on a
     /// direct connection with no proxy).
@@ -712,6 +716,19 @@ impl CliError {
             .network_error = Some(kind);
     }
 
+    /// `true` when this error came from a direct TCP/TLS connect failure (`is_connect()`) proving
+    /// zero request bytes left this machine for that single transport attempt.
+    pub fn is_pre_connect_failure(&self) -> bool {
+        self.extra.as_deref().is_some_and(|e| e.pre_connect_failure)
+    }
+
+    /// Mark this error as a direct pre-connect transport failure (`is_connect()`).
+    pub fn set_pre_connect_failure(&mut self) {
+        self.extra
+            .get_or_insert_with(|| Box::new(CliErrorExtra::default()))
+            .pre_connect_failure = true;
+    }
+
     /// Sanitized **unverified** peer leaf certificate issuer observed on a `tls_intercepted`
     /// handshake failure, if present.
     pub fn unverified_tls_issuer(&self) -> Option<&TlsLeafIssuer> {
@@ -752,6 +769,44 @@ impl CliError {
         !self.delivery_uncertain
             && self.server_http_status.is_none()
             && self.network_error().is_some()
+    }
+
+    /// Returns `true` when a single payment HTTP attempt's failure proves that attempt did not
+    /// settle on the server:
+    /// - a classified proxy/TLS pre-dispatch error (`is_pre_dispatch_network_error()`),
+    /// - a definite direct TCP/TLS connection failure before any request bytes left this machine
+    ///   (`!delivery_uncertain && server_http_status.is_none() && is_pre_connect_failure()`),
+    /// - a prerequisite or `401 SESSION_EXPIRED`-refresh `/v1/auth/*` failure
+    ///   (`is_from_auth_ceremony()`), or a local keystore-changed conflict during session save
+    ///   (`is_keystore_changed_conflict()`), or
+    /// - a definite non-timeout HTTP `4xx` pre-settlement rejection (`400..500`, excluding `408`,
+    ///   server-side error codes, and `409 OPERATION_PENDING` / `settlement_pending=true` holds).
+    ///
+    /// Callers that loop across multiple POST attempts (such as `settlement_pending` or MLS epoch
+    /// retries) MUST NOT use this to release a reservation once an earlier POST left this machine
+    /// with an uncertain outcome: an earlier uncertain POST stays pinned even if a later retry
+    /// fails before connecting or authenticating.
+    pub(crate) fn is_definite_payment_non_settlement(&self) -> bool {
+        if self.is_pre_dispatch_network_error()
+            || (!self.delivery_uncertain
+                && self.server_http_status.is_none()
+                && self.is_pre_connect_failure())
+            || self.is_from_auth_ceremony()
+            || self.is_keystore_changed_conflict()
+        {
+            return true;
+        }
+        if crate::mls_sync_commits::is_settlement_pending_conflict(self) {
+            return false;
+        }
+        self.server_http_status
+            .is_some_and(|st| (400..500).contains(&st) && st != 408)
+            && !matches!(
+                self.body.code,
+                ErrorCode::ServiceUnavailable
+                    | ErrorCode::InternalError
+                    | ErrorCode::ClassifierUnavailable
+            )
     }
 
     /// Validated server `X-Request-Id` header captured from the failed HTTP response, if present.
@@ -1196,7 +1251,9 @@ impl SharedHttpsClient {
         if let Some(unknown_issuer) = unknown_issuer {
             cli_err.set_unverified_tls_issuer(unknown_issuer.issuer.clone());
         }
-        if !err.is_connect() {
+        if err.is_connect() {
+            cli_err.set_pre_connect_failure();
+        } else {
             cli_err.delivery_uncertain = true;
         }
         cli_err
@@ -2575,7 +2632,7 @@ impl BbaHttpClient {
         let chal: AuthChallengeResponseDto = match deadline {
             Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), chal_fut)
                 .await
-                .map_err(|_| Self::client_deadline_timeout_error())?,
+                .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
             None => chal_fut.await,
         }
         .map_err(CliError::mark_from_auth_ceremony)?;
@@ -2618,7 +2675,7 @@ impl BbaHttpClient {
         let sess: AuthSessionResponseDto = match deadline {
             Some(dl) => tokio::time::timeout_at(tokio::time::Instant::from_std(dl), sess_fut)
                 .await
-                .map_err(|_| Self::client_deadline_timeout_error())?,
+                .unwrap_or_else(|_| Err(Self::client_deadline_timeout_error())),
             None => sess_fut.await,
         }
         .map_err(CliError::mark_from_auth_ceremony)?;
@@ -2856,7 +2913,11 @@ impl BbaHttpClient {
             .ensure_session_with_deadline(ks, ks_path, passphrase, req.deadline)
             .await?;
         match self.send(req, Some(&token)).await {
-            Err(err) if err.body.code == ErrorCode::SessionExpired => {
+            Err(err)
+                if err.parsed_from_api_error
+                    && err.server_http_status == Some(401)
+                    && err.body.code == ErrorCode::SessionExpired =>
+            {
                 ks.clear_session();
                 if req.deadline.is_some_and(|dl| Instant::now() >= dl) {
                     return Err(Self::client_deadline_timeout_error());
