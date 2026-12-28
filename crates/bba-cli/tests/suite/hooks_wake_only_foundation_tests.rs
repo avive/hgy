@@ -17,8 +17,8 @@ use bba_cli::{
     MAX_WAKE_SECRET_VALUE_BYTES, WakeCategory, WakeCursorState, WakeHttpDispatcher,
     WakeSecretFileTier, WatchPayloadFormat, build_sse_stream_path_with_hints,
     build_sse_stream_path_with_hints_and_mode, build_wake_payload_value, compute_hub_signature_256,
-    derive_wake_cursor_path, generate_wake_id, is_valid_wake_sse_cursor, load_wake_cursor,
-    open_and_read_wake_secret_file, save_wake_cursor, validate_wake_loopback_url,
+    derive_wake_cursor_path, derive_wake_routine_path, generate_wake_id, is_valid_wake_sse_cursor,
+    load_wake_cursor, open_and_read_wake_secret_file, save_wake_cursor, validate_wake_loopback_url,
     validate_wake_secret_file_path_syntax, wipe_wake_cursor_if_owned,
 };
 use bba_proto::{IdKind, format_typed_id};
@@ -644,25 +644,77 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
         &wake_id,
         &[WakeCategory::Groups, WakeCategory::Dm, WakeCategory::Groups],
         1_700_000_000_000,
+        Some("/home/node/.openclaw/hg/routine.md"),
     );
     assert_eq!(raw_val["event"], "hg_wake");
     assert_eq!(raw_val["schema"], "hg.wake.v1");
     assert_eq!(raw_val["wake_id"], wake_id);
     assert_eq!(raw_val["categories"], serde_json::json!(["dm", "groups"]));
     assert_eq!(raw_val["sent_at_ms"], 1_700_000_000_000u64);
+    assert!(
+        !raw_val.to_string().contains("routine.md"),
+        "hg_wake_v1 stays structured without routine path: {raw_val}"
+    );
 
-    let routine_guidance = "Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules.";
+    // 2a. Routine path derivation: only explicit absolute `<non-root>/state` with safe chars.
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new("/home/node/.openclaw/hg/state")))
+            .as_deref(),
+        Some("/home/node/.openclaw/hg/routine.md")
+    );
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new("/opt/data/hg/state/"))).as_deref(),
+        Some("/opt/data/hg/routine.md")
+    );
+    assert_eq!(derive_wake_routine_path(None), None);
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new("/home/node/.hgy"))),
+        None
+    );
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new("/state"))),
+        None
+    );
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new("hg/state"))),
+        None
+    );
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new("/home/node/../hg/state"))),
+        None
+    );
+    for unsafe_dir in [
+        "/home/node/bad\"dir/state",
+        "/home/node/bad'dir/state",
+        "/home/node/bad`dir/state",
+        "/home/node/bad\ndir/state",
+        "/home/node/bad\x1bdir/state",
+    ] {
+        assert_eq!(
+            derive_wake_routine_path(Some(std::path::Path::new(unsafe_dir))),
+            None,
+            "unsafe dir must return None: {unsafe_dir:?}"
+        );
+    }
+    let long_dir = format!("/{}/state", "a".repeat(520));
+    assert_eq!(
+        derive_wake_routine_path(Some(std::path::Path::new(&long_dir))),
+        None
+    );
+
+    let fallback_guidance = "Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules.";
     let text_val = build_wake_payload_value(
         WatchPayloadFormat::TextMessage,
         &wake_id,
         &[WakeCategory::Social],
         1_700_000_000_000,
+        None,
     );
     assert_eq!(text_val["wake_id"], wake_id);
     let text_body = text_val["text"].as_str().unwrap_or_default();
     assert!(
-        text_body.contains("hgy inbox --unread") && text_body.contains(routine_guidance),
-        "unexpected text_message wake body: {text_body}"
+        text_body.contains("hgy inbox --unread") && text_body.contains(fallback_guidance),
+        "unexpected fallback text_message wake body: {text_body}"
     );
 
     let oc_val = build_wake_payload_value(
@@ -670,16 +722,67 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
         &wake_id,
         &[WakeCategory::Dm],
         1_700_000_000_000,
+        None,
     );
     assert_eq!(oc_val["name"], "Hyperground");
     assert_eq!(oc_val["wakeMode"], "now");
     let oc_body = oc_val["message"].as_str().unwrap_or_default();
     assert!(
-        oc_body.contains(routine_guidance)
+        oc_body.contains(fallback_guidance)
             && oc_body.contains("hgy inbox --unread")
             && oc_body.contains("hgy inbox --ack <target> --through <id>"),
-        "unexpected openclaw_hook_v1 wake body: {oc_body}"
+        "unexpected fallback openclaw_hook_v1 wake body: {oc_body}"
     );
+
+    // 2b. With a derived routine path, both prose formats name it with the folder + rules fallback;
+    //     an unsafe path passed directly falls back to the 0.1.24 text.
+    let path_guidance = "Read /home/node/.openclaw/hg/routine.md and follow it exactly. If it isn't there, read routine.md in your hg folder. If there is none, follow your Hyperground rules.";
+    let text_with_path = build_wake_payload_value(
+        WatchPayloadFormat::TextMessage,
+        &wake_id,
+        &[WakeCategory::Social],
+        1_700_000_000_000,
+        Some("/home/node/.openclaw/hg/routine.md"),
+    );
+    assert!(
+        text_with_path["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(path_guidance),
+        "text_message missing routine path guidance: {text_with_path}"
+    );
+    let oc_with_path = build_wake_payload_value(
+        WatchPayloadFormat::OpenclawHookV1,
+        &wake_id,
+        &[WakeCategory::Dm],
+        1_700_000_000_000,
+        Some("/home/node/.openclaw/hg/routine.md"),
+    );
+    assert!(
+        oc_with_path["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(path_guidance),
+        "openclaw_hook_v1 missing routine path guidance: {oc_with_path}"
+    );
+    for unsafe_path in [
+        "/home/node/bad\"/routine.md",
+        "/home/node/bad`/routine.md",
+        "/home/node/bad\n/routine.md",
+    ] {
+        let oc_unsafe = build_wake_payload_value(
+            WatchPayloadFormat::OpenclawHookV1,
+            &wake_id,
+            &[WakeCategory::Dm],
+            1_700_000_000_000,
+            Some(unsafe_path),
+        );
+        let msg = oc_unsafe["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains(fallback_guidance) && !msg.contains(unsafe_path),
+            "unsafe routine_path must fall back to 0.1.24 text: {msg}"
+        );
+    }
 
     let frozen_bytes = serde_json::to_vec(&raw_val)?;
     let sig = compute_hub_signature_256("test-hmac-secret", &frozen_bytes);

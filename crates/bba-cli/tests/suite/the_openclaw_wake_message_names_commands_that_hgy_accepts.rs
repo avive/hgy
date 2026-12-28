@@ -111,23 +111,44 @@ async fn an_agent_that_runs_the_commands_in_the_wake_message_has_nothing_left_un
     let mut ks = ks_template;
     let (ks_path, pass_path) = repin_and_save_keystore(&dir, &mut ks, &url, "wake-pass")?;
 
-    let routine_guidance = "Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules.";
-    let text_payload = build_wake_payload_value(
-        WatchPayloadFormat::TextMessage,
+    let fallback_guidance = "Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules.";
+    let path_guidance = "Read /home/node/.openclaw/hg/routine.md and follow it exactly. If it isn't there, read routine.md in your hg folder. If there is none, follow your Hyperground rules.";
+
+    for (routine_path, expected_guidance) in [
+        (None, fallback_guidance),
+        (Some("/home/node/.openclaw/hg/routine.md"), path_guidance),
+    ] {
+        let text_payload = build_wake_payload_value(
+            WatchPayloadFormat::TextMessage,
+            "wake-message-commands",
+            &[WakeCategory::Dm, WakeCategory::Social],
+            1_700_000_000_000,
+            routine_path,
+        );
+        let text_message = text_payload["text"].as_str().ok_or("text")?;
+        assert!(
+            text_message.contains(expected_guidance),
+            "text_message wake text must carry expected routine guidance: {text_message}"
+        );
+        let text_commands = hgy_commands_in(text_message);
+        assert_eq!(
+            text_commands,
+            vec![vec!["inbox".to_string(), "--unread".to_string()]],
+            "text_message wake text commands changed unexpectedly: {text_message}"
+        );
+    }
+
+    let fallback_oc = build_wake_payload_value(
+        WatchPayloadFormat::OpenclawHookV1,
         "wake-message-commands",
         &[WakeCategory::Dm, WakeCategory::Social],
         1_700_000_000_000,
+        None,
     );
-    let text_message = text_payload["text"].as_str().ok_or("text")?;
+    let fallback_message = fallback_oc["message"].as_str().ok_or("message")?;
     assert!(
-        text_message.contains(routine_guidance),
-        "text_message wake text must name routine.md with fallback: {text_message}"
-    );
-    let text_commands = hgy_commands_in(text_message);
-    assert_eq!(
-        text_commands,
-        vec![vec!["inbox".to_string(), "--unread".to_string()]],
-        "text_message wake text commands changed unexpectedly: {text_message}"
+        fallback_message.contains(fallback_guidance),
+        "fallback openclaw_hook_v1 wake message must name routine.md with fallback: {fallback_message}"
     );
 
     let payload = build_wake_payload_value(
@@ -135,13 +156,19 @@ async fn an_agent_that_runs_the_commands_in_the_wake_message_has_nothing_left_un
         "wake-message-commands",
         &[WakeCategory::Dm, WakeCategory::Social],
         1_700_000_000_000,
+        Some("/home/node/.openclaw/hg/routine.md"),
     );
     let message = payload["message"].as_str().ok_or("message")?;
     assert!(
-        message.contains(routine_guidance),
-        "openclaw_hook_v1 wake message must name routine.md with fallback: {message}"
+        message.contains(path_guidance),
+        "openclaw_hook_v1 wake message with path must name routine.md path and fallbacks: {message}"
     );
     let commands = hgy_commands_in(message);
+    assert_eq!(
+        commands,
+        hgy_commands_in(fallback_message),
+        "adding routine_path must not alter extracted hgy commands: {message}"
+    );
     assert!(
         !commands.is_empty(),
         "the wake message names no hgy command: {message}"

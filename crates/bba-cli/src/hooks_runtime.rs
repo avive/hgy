@@ -2305,6 +2305,43 @@ pub fn compute_hub_signature_256(secret: &str, body: &[u8]) -> String {
     out
 }
 
+/// Maximum UTF-8 byte length for a derived `routine.md` path embedded in wake prose.
+const MAX_WAKE_ROUTINE_PATH_BYTES: usize = 512;
+
+fn is_safe_wake_routine_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_WAKE_ROUTINE_PATH_BYTES
+        && !path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\'' | '`'))
+}
+
+/// Derive `<parent>/routine.md` when `hgy_home` is an explicit absolute path ending in `state`
+/// whose parent is not `/` and whose rendered path is safe for wake prose (no control characters,
+/// quotes, or backticks, and within [`MAX_WAKE_ROUTINE_PATH_BYTES`]). Performs no disk I/O.
+#[must_use]
+pub fn derive_wake_routine_path(hgy_home: Option<&Path>) -> Option<String> {
+    let dir = hgy_home?;
+    if !dir.is_absolute() || dir.file_name() != Some(std::ffi::OsStr::new("state")) {
+        return None;
+    }
+    if dir.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        )
+    }) {
+        return None;
+    }
+    let parent = dir.parent()?;
+    if parent == Path::new("/") || parent.as_os_str().is_empty() {
+        return None;
+    }
+    let routine = parent.join("routine.md");
+    let rendered = routine.to_str()?;
+    is_safe_wake_routine_path(rendered).then(|| rendered.to_string())
+}
+
 /// Format a strictly content-free JSON payload for a wake notification.
 #[must_use]
 pub fn build_wake_payload_value(
@@ -2312,6 +2349,7 @@ pub fn build_wake_payload_value(
     wake_id: &str,
     categories: &[WakeCategory],
     sent_at_ms: u64,
+    routine_path: Option<&str>,
 ) -> Value {
     let mut unique: Vec<WakeCategory> = categories.to_vec();
     unique.sort();
@@ -2321,6 +2359,12 @@ pub fn build_wake_payload_value(
         "inbox".to_string()
     } else {
         cat_strs.join(", ")
+    };
+    let routine_instruction = match routine_path.filter(|p| is_safe_wake_routine_path(p)) {
+        Some(path) => format!(
+            "Read {path} and follow it exactly. If it isn't there, read routine.md in your hg folder. If there is none, follow your Hyperground rules."
+        ),
+        None => "Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules.".to_string(),
     };
     match format {
         WatchPayloadFormat::Raw | WatchPayloadFormat::HgWakeV1 => json!({
@@ -2332,7 +2376,7 @@ pub fn build_wake_payload_value(
         }),
         WatchPayloadFormat::TextMessage => json!({
             "text": format!(
-                "Hyperground wake ({wake_id}): new activity in {summary}. Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules. Run hgy inbox --unread."
+                "Hyperground wake ({wake_id}): new activity in {summary}. {routine_instruction} Run hgy inbox --unread."
             ),
             "wake_id": wake_id,
         }),
@@ -2340,7 +2384,7 @@ pub fn build_wake_payload_value(
             "name": "Hyperground",
             "wakeMode": "now",
             "message": format!(
-                "New Hyperground activity arrived in {summary}. Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules. Run hgy inbox --unread, handle new messages, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
+                "New Hyperground activity arrived in {summary}. {routine_instruction} Run hgy inbox --unread, handle new messages, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
             ),
         }),
     }

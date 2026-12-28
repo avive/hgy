@@ -23,7 +23,7 @@ use crate::hooks_config::{
 };
 use crate::hooks_runtime::{
     WakeCategory, WakeHttpDispatcher, build_wake_payload_value, compute_hub_signature_256,
-    generate_wake_id, now_unix_ms,
+    derive_wake_routine_path, generate_wake_id, now_unix_ms,
 };
 use crate::keystore::LocalKeystoreState;
 use crate::secret_file::open_and_read_wake_secret_file;
@@ -137,12 +137,18 @@ impl FrozenWake {
         pending: PendingWakeBatch,
         payload_format: WatchPayloadFormat,
         hmac_secret: Option<&str>,
+        routine_path: Option<&str>,
     ) -> Result<Self, CliError> {
         let wake_id = generate_wake_id().internal_err()?;
         let sent_at_ms = now_unix_ms();
         let categories: Vec<WakeCategory> = pending.categories.into_iter().collect();
-        let payload_value =
-            build_wake_payload_value(payload_format, &wake_id, &categories, sent_at_ms);
+        let payload_value = build_wake_payload_value(
+            payload_format,
+            &wake_id,
+            &categories,
+            sent_at_ms,
+            routine_path,
+        );
         let raw_bytes = serde_json::to_vec(&payload_value).map_err(|e| {
             CliError::local(
                 ErrorCode::InternalError,
@@ -865,7 +871,7 @@ pub(crate) async fn run_wake_watch(
     let secret_tier = route_cfg.secret_file_tier();
     let bearer_path = route_cfg.bearer_token_file.clone();
     let hmac_path = route_cfg.hmac_secret_file.clone();
-    let (bearer_token, hmac_secret) = tokio::task::spawn_blocking(move || {
+    let (bearer_token, hmac_secret, routine_path) = tokio::task::spawn_blocking(move || {
         let bearer = bearer_path
             .as_deref()
             .map(|p| open_and_read_wake_secret_file(p, secret_tier, "bearer_token_file"))
@@ -874,7 +880,9 @@ pub(crate) async fn run_wake_watch(
             .as_deref()
             .map(|p| open_and_read_wake_secret_file(p, secret_tier, "hmac_secret_file"))
             .transpose()?;
-        Ok::<_, CliError>((bearer, hmac))
+        let hgy_home = crate::hooks_config::configured_hgy_home_candidate()?;
+        let routine = derive_wake_routine_path(hgy_home.as_deref());
+        Ok::<_, CliError>((bearer, hmac, routine))
     })
     .await
     .map_err(|e| {
@@ -1059,6 +1067,7 @@ pub(crate) async fn run_wake_watch(
                         batch,
                         route_cfg.payload_format,
                         hmac_secret.as_deref().map(String::as_str),
+                        routine_path.as_deref(),
                     )?;
                     frontier.check_projected_cursor_size(
                         &opts.server_url,
@@ -1721,6 +1730,7 @@ pub(crate) async fn run_wake_watch(
                 batch,
                 route_cfg.payload_format,
                 hmac_secret.as_deref().map(String::as_str),
+                routine_path.as_deref(),
             )?;
             frontier.check_projected_cursor_size(
                 &opts.server_url,

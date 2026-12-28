@@ -214,8 +214,8 @@ pub use hooks_config::{
 pub use hooks_runtime::{
     PostDecryptOutcome, ResolvedPaymentDetails, WakeCategory, WakeHttpDispatcher,
     apply_post_decrypt_hook, build_wake_payload_value, compute_hub_signature_256,
-    dispatch_watch_route, generate_wake_id, resolve_authoritative_payment_details,
-    resolve_watch_route_name,
+    derive_wake_routine_path, dispatch_watch_route, generate_wake_id,
+    resolve_authoritative_payment_details, resolve_watch_route_name,
 };
 pub use inbox_decrypt::{
     InboxDecryptContext, is_mls_past_generation_error, is_mls_secret_reuse_or_own_error,
