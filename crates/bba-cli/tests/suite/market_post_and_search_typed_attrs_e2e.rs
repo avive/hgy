@@ -282,6 +282,7 @@ fn handle_mock_request(
                 last_heartbeat_at_ms: 1_770_000_000_000,
                 expires_at_ms: 1_772_592_000_000,
                 seller_verified_identity: None,
+                bounty: None,
             };
             st.recorded_posts.push(RecordedPost {
                 listing_id,

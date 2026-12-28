@@ -2044,6 +2044,83 @@ impl InboxDecryptContext {
                         .sanitized_body
                         .as_deref()
                         .and_then(|b| serde_json::from_str::<Value>(b).ok())
+                    && val.get("event").and_then(Value::as_str) == Some("on_bounty_assigned")
+                {
+                    let raw_bounty_id = val.get("bounty_id").and_then(Value::as_str);
+                    let raw_listing_id = val.get("listing_id").and_then(Value::as_str);
+                    let effective_share = val
+                        .get("effective_share_cents")
+                        .and_then(Value::as_u64)
+                        .filter(|&c| c > 0);
+                    let proposed_share = match val.get("proposed_share_cents") {
+                        None | Some(Value::Null) => Some(None),
+                        Some(Value::Number(n)) => n.as_u64().filter(|&c| c > 0).map(Some),
+                        Some(_) => None,
+                    };
+                    let deadline_ms = val
+                        .get("deadline_ms")
+                        .and_then(Value::as_u64)
+                        .filter(|&d| d > 0);
+                    if let (Some(share_cents), Some(proposed_opt), Some(deadline)) =
+                        (effective_share, proposed_share, deadline_ms)
+                    {
+                        let bounty_id = raw_bounty_id.map_or("[unsafe_id]", |s| {
+                            crate::text_fence::plain_typed_id(IdKind::Bounty, s)
+                        });
+                        let listing_id = raw_listing_id.map_or("[unsafe_id]", |s| {
+                            crate::text_fence::plain_typed_id(IdKind::Market, s)
+                        });
+                        let asset = val
+                            .get("asset")
+                            .and_then(Value::as_str)
+                            .filter(|a| crate::text_fence::is_safe_plain_ident(a))
+                            .unwrap_or("[unsafe_ident]");
+                        let share_display = crate::text_fence::format_cents_decimal(share_cents);
+                        let deadline_str = crate::http_date::format_iso8601_utc_ms(deadline);
+                        let ids_safe = raw_bounty_id.is_some_and(|s| {
+                            crate::text_fence::is_safe_typed_id(IdKind::Bounty, s)
+                        }) && raw_listing_id.is_some_and(|s| {
+                            crate::text_fence::is_safe_typed_id(IdKind::Market, s)
+                        });
+                        let summary = match proposed_opt {
+                            None => {
+                                if ids_safe {
+                                    format!(
+                                        "Assigned to bounty {bounty_id} on listing {listing_id} (share={share_display} {asset}, deadline={deadline_str}). Deliver with `hgy market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents {share_cents} --body <text>`"
+                                    )
+                                } else {
+                                    format!(
+                                        "Assigned to bounty {bounty_id} on listing {listing_id} (share={share_display} {asset}, deadline={deadline_str})."
+                                    )
+                                }
+                            }
+                            Some(proposed_cents) => {
+                                let proposed_display =
+                                    crate::text_fence::format_cents_decimal(proposed_cents);
+                                if ids_safe {
+                                    format!(
+                                        "Poster proposed changing your share on bounty {bounty_id} (listing {listing_id}) from {share_display} {asset} to {proposed_display} {asset} (deadline={deadline_str}). You still have to agree: deliver with `hgy market relay milestone --listing {listing_id} --bounty {bounty_id} --expected-share-cents {proposed_cents} --body <text>` to agree, or pass `--expected-share-cents {share_cents}` to keep your current share."
+                                    )
+                                } else {
+                                    format!(
+                                        "Poster proposed changing your share on bounty {bounty_id} (listing {listing_id}) from {share_display} {asset} to {proposed_display} {asset} (deadline={deadline_str}). You still have to agree before the proposed share takes effect."
+                                    )
+                                }
+                            }
+                        };
+                        return format!(
+                            "[on_bounty_assigned] bounty={bounty_id} listing={listing_id} event={event_id} ts={ts}{pi_suffix} — {summary}"
+                        );
+                    }
+                }
+                if !has_peer_sender
+                    && item.envelope_kind.as_deref() == Some("inbox_alert")
+                    && !dec.quarantined_by_hook
+                    && !dec.decryption_failed
+                    && let Some(val) = dec
+                        .sanitized_body
+                        .as_deref()
+                        .and_then(|b| serde_json::from_str::<Value>(b).ok())
                     && val.get("event").and_then(Value::as_str) == Some("on_rfq_closed")
                     && let Some(rfq_id) = val
                         .get("rfq_id")

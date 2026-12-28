@@ -697,6 +697,7 @@ async fn market_relay_milestone_preserves_auto_generated_salt_in_error_hint_on_u
         last_heartbeat_at_ms: 1_800_000_000_000,
         expires_at_ms: 1_900_000_000_000,
         seller_verified_identity: None,
+        bounty: None,
     };
 
     // Provision an enrolled keystore bound to this mock server origin.

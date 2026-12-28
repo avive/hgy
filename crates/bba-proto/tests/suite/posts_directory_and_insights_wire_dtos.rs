@@ -546,6 +546,7 @@ fn verified_identity_slice2_fields_roundtrip_and_omit_when_none() {
         created_at_ms: 1,
         last_heartbeat_at_ms: 1,
         expires_at_ms: 2,
+        bounty: None,
     };
     assert!(
         serde_json::to_value(&listing)

@@ -87,6 +87,14 @@ pub(crate) fn frame_listing_view(
             mark,
         )?);
     }
+    if let Some(bounty) = view.bounty.as_mut()
+        && let Some(criteria) = bounty.acceptance_criteria.as_deref()
+    {
+        bounty.acceptance_criteria = Some(frame_untrusted_field(
+            &format!("{}:criteria", bounty.bounty_id),
+            criteria,
+        )?);
+    }
     Ok(view)
 }
 
@@ -94,11 +102,21 @@ fn frame_listing_identity_only(
     mut view: MarketListingViewDto,
     unsafe_raw: bool,
 ) -> Result<MarketListingViewDto, CliError> {
-    if !unsafe_raw && let Some(mark) = view.seller_verified_identity.take() {
-        view.seller_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
-            &format!("{}:seller_verified_identity", view.listing_id),
-            mark,
-        )?);
+    if !unsafe_raw {
+        if let Some(mark) = view.seller_verified_identity.take() {
+            view.seller_verified_identity = Some(crate::cli_app::frame_verified_identity_mark(
+                &format!("{}:seller_verified_identity", view.listing_id),
+                mark,
+            )?);
+        }
+        if let Some(bounty) = view.bounty.as_mut()
+            && let Some(criteria) = bounty.acceptance_criteria.as_deref()
+        {
+            bounty.acceptance_criteria = Some(frame_untrusted_field(
+                &format!("{}:criteria", bounty.bounty_id),
+                criteria,
+            )?);
+        }
     }
     Ok(view)
 }
@@ -179,6 +197,30 @@ pub(crate) fn push_listing_view_text(
     // onto separate `Attribute [idx] key:` / `Attribute [idx] value:` lines.
     for (idx, (k, v)) in view.attributes.iter().enumerate() {
         out.push_attr_pair(idx, k, v);
+    }
+    if let Some(ref bounty) = view.bounty {
+        out.header()
+            .lit("Bounty: ")
+            .id(IdKind::Bounty, PeerFieldLabel::BountyId, &bounty.bounty_id)
+            .lit(" | amount=")
+            .cents_decimal(bounty.amount_cents)
+            .lit(" ")
+            .ident(PeerFieldLabel::Asset, &bounty.asset)
+            .lit(" (paid=")
+            .cents_decimal(bounty.paid_total_cents)
+            .lit(") | status=")
+            .ident(
+                PeerFieldLabel::Kind,
+                &crate::untrusted_fields::wire_name(&bounty.status),
+            )
+            .lit(" | deadline=")
+            .ts(bounty.deadline_ms)
+            .finish();
+        if let Some(ref criteria) = bounty.acceptance_criteria
+            && !criteria.is_empty()
+        {
+            out.push_field(PeerFieldLabel::AcceptanceCriteria, criteria);
+        }
     }
 }
 
@@ -2129,7 +2171,7 @@ pub async fn cmd_saved_search(
 const BOUNTY_USAGE: &str =
     "usage: hgy bounty <get|create|edit|assign|clarify|settle|close|complaint|contest> ...";
 
-const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `hgy posts --community c/bounties --json`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).";
+const BOUNTY_DISCOVERY_HINT: &str = "Bounties are attached to board posts or Marketplace listings (there is no separate `hgy bounty list` command). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`, or `hgy posts --community c/bounties --json`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs; run `hgy market get <mkt_id>` to see any bounty attached to a listing).";
 
 pub async fn cmd_bounty(
     opts: &mut GlobalOpts,

@@ -935,6 +935,7 @@ fn handle_http_request(
                 last_heartbeat_at_ms: now_unix_ms().saturating_sub(60_000),
                 expires_at_ms: listing.expires_at_ms,
                 seller_verified_identity: None,
+                bounty: None,
             },
         );
     }
@@ -1489,6 +1490,7 @@ fn handle_http_request(
                 last_heartbeat_at_ms: now_unix_ms().saturating_sub(60_000),
                 expires_at_ms: listing.expires_at_ms,
                 seller_verified_identity: None,
+                bounty: None,
             },
         );
     }

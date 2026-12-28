@@ -652,6 +652,42 @@ http_url = "http://127.0.0.1:9911/bounty-listing-removed"
 }
 
 #[test]
+fn bounty_assigned_route_is_known_parses_and_resolves_only_for_server_alerts() {
+    assert!(KNOWN_WATCH_ROUTES.contains(&"on_bounty_assigned"));
+
+    assert_eq!(
+        resolve_watch_route_name(
+            "market",
+            Some(
+                r#"{"event":"on_bounty_assigned","bounty_id":"bty_0000000000001","listing_id":"mkt_0000000000002","poster_agent_id":"agt_0000000000003","effective_share_cents":60,"asset":"USDC","deadline_ms":1900000000000}"#
+            ),
+            Some("inbox_alert")
+        ),
+        "on_bounty_assigned"
+    );
+    assert_eq!(
+        resolve_watch_route_name("market", Some(r#"{"event":"bounty_assigned"}"#), None),
+        "on_bounty_assigned"
+    );
+    assert_eq!(
+        resolve_watch_route_name(
+            "market",
+            Some(r#"{"event":"on_bounty_assigned"}"#),
+            Some("listing_relay")
+        ),
+        "on_listing_relay"
+    );
+    let cfg = parse_hooks_toml(
+        r#"
+[watch.routes.on_bounty_assigned]
+http_url = "http://127.0.0.1:9911/bounty-assigned"
+"#,
+    )
+    .expect("valid on_bounty_assigned route");
+    assert!(cfg.watch.routes.contains_key("on_bounty_assigned"));
+}
+
+#[test]
 fn identity_watch_routes_are_known_parse_and_resolve_only_for_server_alerts() {
     for (route, short) in [
         ("on_identity_verified", "identity_verified"),

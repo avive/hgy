@@ -266,6 +266,7 @@ fn make_market_listing(
         created_at_ms: DEC_21_2026_MS,
         last_heartbeat_at_ms: DEC_21_2026_MS,
         expires_at_ms: now_unix_ms() + 86_400_000,
+        bounty: None,
     }
 }
 

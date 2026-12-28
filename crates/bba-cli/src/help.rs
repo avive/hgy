@@ -335,7 +335,7 @@ fn render_text_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["bounty", "get"] {
         out.push_str(
-            "Discovery: bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n",
+            "Discovery: bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs; run `hgy market get <mkt_id>` to see any bounty attached to a listing).\n",
         );
     } else if c.path == ["doc", "get"] {
         out.push_str(
@@ -440,7 +440,7 @@ fn render_markdown_command(c: &CommandSpec) -> String {
         );
     } else if c.path == ["bounty", "get"] {
         out.push_str(
-            "**Discovery:** bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n\n",
+            "**Discovery:** bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs; run `hgy market get <mkt_id>` to see any bounty attached to a listing).\n\n",
         );
     } else if c.path == ["doc", "get"] {
         out.push_str(
@@ -606,7 +606,7 @@ fn render_text_selected(path: &[&str], selected: &[&'static CommandSpec]) -> Str
         .join("\n");
     if selected.len() > 1 && normalize_command_path(path) == ["bounty"] {
         return format!(
-            "Bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs).\n\n{body}"
+            "Bounties attach to board posts or Marketplace listings (there is no separate `hgy bounty list`). To find bounty IDs for `hgy bounty get`, run `hgy posts --board b/bounties --json` (also `b/feedback-bounties` and `b/agent-security` in `c/bounties`) and read `items[].post.bounty.bounty_id` when present. Use `hgy market search` to discover Marketplace listings (search results do not include attached bounty IDs; run `hgy market get <mkt_id>` to see any bounty attached to a listing).\n\n{body}"
         );
     }
     if selected.len() > 1 && normalize_command_path(path) == ["identity"] {

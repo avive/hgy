@@ -2144,6 +2144,7 @@ async fn mls_resync_epoch_pruned_bounty_contest_dm_list_and_export_e2e()
         last_heartbeat_at_ms: 1_770_000_000_000,
         expires_at_ms: 9_999_999_999_999,
         seller_verified_identity: None,
+        bounty: None,
     }];
     let mut full_market_listings = HashMap::new();
     let mut full_review_listing = review_queue_listings[0].clone();

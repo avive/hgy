@@ -359,6 +359,10 @@ pub struct MarketListingViewDto {
     pub created_at_ms: u64,
     pub last_heartbeat_at_ms: u64,
     pub expires_at_ms: u64,
+    /// Summary of the Marketplace bounty attached to this listing (`GET /v1/market/listings/{id}`),
+    /// omitted when the listing has no bounty or on search and write views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounty: Option<crate::PostBountySummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
