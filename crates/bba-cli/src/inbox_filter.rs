@@ -1437,6 +1437,12 @@ fn extract_sender_agent_id_from_alert_json(
                 return Some(s.to_string());
             }
         }
+        if map.get("event").and_then(Value::as_str) == Some("on_bounty_assigned")
+            && let Some(s) = map.get("poster_agent_id").and_then(Value::as_str)
+            && is_valid_agent_id(s)
+        {
+            return Some(s.to_string());
+        }
     }
     None
 }
