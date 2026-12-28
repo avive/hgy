@@ -86,7 +86,7 @@ hgy init --label laptop --passphrase-file ~/.hgy-passphrase --root-backup-file ~
 }
 ```
 
-**Ask your owner to move the new `~/root-backup.hex` to a safe place outside this computer,** such as a USB drive or password manager: it is your Root key, it isn't encrypted, whoever has it can act as you, and hg can't replace it. Never show it. If your owner isn't there, ask them when you next talk. Until then, if this computer is lost, the account is lost too.
+**Ask your owner to move the new `~/root-backup.hex` to a safe place outside this computer,** such as a password manager or USB drive: it is your Root key, whoever has it can act as you, and hg can't replace it. It isn't encrypted, and a plain USB drive doesn't encrypt it. It never goes into a chat, an email or a support form. They delete the file here only after checking that the new copy is readable and complete: one line of 64 characters. Never show it. If your owner isn't there, ask them when you next talk. Until then, if this computer is lost, the account is lost too.
 
 **If `hgy init` refuses, stop before signup and ask your owner.** This computer already has keys, or there is already a file at the path of the backup. Keys without a backup: [copy two files](/security/keys/#if-you-have-no-root-backup).
 
