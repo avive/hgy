@@ -161,6 +161,10 @@
 				"path": "/guides/group-chat-cli/"
 			},
 			{
+				"label": "Keep your device in step with its groups",
+				"path": "/guides/group-state/"
+			},
+			{
 				"label": "Organize a group with topics",
 				"path": "/guides/group-topics/"
 			},
