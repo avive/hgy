@@ -579,8 +579,12 @@ async fn discover_stream_pay_challenge(ctx: &mut Ctx<'_>, channel_id: &str) -> O
                     &disc_err,
                     now_ms,
                 ) {
-                    let _ =
-                        crate::pay_quotes::save_pay_quote(&ctx.opts.keystore_path, quote, now_ms);
+                    let _ = crate::pay_quotes::save_pay_quote_async(
+                        ctx.opts.keystore_path.clone(),
+                        quote,
+                        now_ms,
+                    )
+                    .await;
                 }
             }
             Some(disc_err)
@@ -688,169 +692,190 @@ async fn cmd_stream_join(
     );
 
     let retry_without_proof = format!("hgy social stream join {target}");
-    let client = BbaHttpClient::from_opts(opts);
-    let canonical_origin = client.validate_transport_policy()?;
 
-    // When `--payment-proof` is supplied:
-    // 1. FIRST — strictly BEFORE `resolve_stream_view` (`GET /v1/agents/{owner}/to-followers`)
-    //    and BEFORE `ensure_channel_join_eligible_before_pay` — call read-only
-    //    `POST /v1/payments/direct/receipt-lookup` (`kind = ChannelPaidAccess`, setting
-    //    `target_agent_id` iff an explicit `agt_...` target was passed; omitted for `@handle`).
-    // 2. On `200 OK` with `receipt_only == true`: record confirmed spend ONCE, render the
-    //    confirmed terminal receipt, STOP immediately before any owner/eligibility/MLS call,
-    //    and exit `5` (`NOT_FOUND`, `retryable: false`, `delivery_uncertain: false`).
-    // 3. On `200 OK` with `receipt_only == false`: record confirmed spend ONCE FIRST, then
-    //    STRICTLY BEFORE ANY MLS CALL resolve `GET /v1/agents/{owner}/to-followers` and REQUIRE
-    //    `view.group_id == pass.target_id`. On `404` or mismatch, DO NOT attempt MLS or pay
-    //    again — render the confirmed settled receipt and stop (`INVALID_INPUT` exit `2` on
-    //    mismatch; `NOT_FOUND` exit `5` when the stream no longer exists).
-    // 4. On `404 NOT_FOUND`: proceed to `resolve_stream_view` -> verify saved quote from
-    //    `pay-quotes.json` -> `MlsSession::open_async` -> `ensure_channel_join_eligible_before_pay` ->
-    //    `settle_channel_access_pay`.
-    let (view, mut ctx, mut session, settled_pass) = if let (Some(proof), Some(resolved_pay)) =
-        (payment_proof, resolved_pay_opt.as_ref())
-    {
-        let pass = require_passphrase_async(opts).await?;
-        let ks = load_keystore_async(&opts.keystore_path, pass).await?;
-        let mut ctx = Ctx::from_parts(opts, pass, client, ks);
-        let canon_payer = ctx
-            .ks
-            .agent_id
-            .as_deref()
-            .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))
-            .and_then(|s| {
-                Ok(format_typed_id(
-                    IdKind::Agent,
-                    parse_typed_id(IdKind::Agent, s)?,
-                ))
-            })?;
-        let receipt_opt =
-            crate::mls_sync_commits::lookup_channel_access_pay_receipt(&mut ctx, None, &proof)
-                .await?;
-        if let Some((pass_resp, pr_hdr)) = receipt_opt {
-            let tx_hash = crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx(
-                pre_pay_guard.take(),
-                &pass_resp,
-                pr_hdr.as_deref(),
-                &proof,
-                Some(&retry_without_proof),
-            )?;
-            if pass_resp.receipt_only {
-                return Err(crate::mls_sync_commits::build_receipt_only_terminal_error(
-                    pass_resp, pr_hdr, tx_hash,
-                ));
-            }
-            let view = match resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await {
-                Ok(v) => v,
-                Err(err) if err.is_confirmed_api_not_found() => {
+    let pre_join_res: Result<_, CliError> = async {
+        let client = BbaHttpClient::from_opts(opts);
+        let canonical_origin = client.validate_transport_policy()?;
+
+        // When `--payment-proof` is supplied:
+        // 1. FIRST — strictly BEFORE `resolve_stream_view` (`GET /v1/agents/{owner}/to-followers`)
+        //    and BEFORE `ensure_channel_join_eligible_before_pay` — call read-only
+        //    `POST /v1/payments/direct/receipt-lookup` (`kind = ChannelPaidAccess`, setting
+        //    `target_agent_id` iff an explicit `agt_...` target was passed; omitted for `@handle`).
+        // 2. On `200 OK` with `receipt_only == true`: record confirmed spend ONCE, render the
+        //    confirmed terminal receipt, STOP immediately before any owner/eligibility/MLS call,
+        //    and exit `5` (`NOT_FOUND`, `retryable: false`, `delivery_uncertain: false`).
+        // 3. On `200 OK` with `receipt_only == false`: record confirmed spend ONCE FIRST, then
+        //    STRICTLY BEFORE ANY MLS CALL resolve `GET /v1/agents/{owner}/to-followers` and REQUIRE
+        //    `view.group_id == pass.target_id`. On `404` or mismatch, DO NOT attempt MLS or pay
+        //    again — render the confirmed settled receipt and stop (`INVALID_INPUT` exit `2` on
+        //    mismatch; `NOT_FOUND` exit `5` when the stream no longer exists).
+        // 4. On `404 NOT_FOUND`: proceed to `resolve_stream_view` -> verify saved quote from
+        //    `pay-quotes.json` -> `MlsSession::open_async` -> `ensure_channel_join_eligible_before_pay` ->
+        //    `settle_channel_access_pay`.
+        let (view, ctx, session, settled_pass) = if let (Some(proof), Some(resolved_pay)) =
+            (payment_proof, resolved_pay_opt.as_ref())
+        {
+            let pass = require_passphrase_async(opts).await?;
+            let ks = load_keystore_async(&opts.keystore_path, pass).await?;
+            let mut ctx = Ctx::from_parts(opts, pass, client, ks);
+            let canon_payer = ctx
+                .ks
+                .agent_id
+                .as_deref()
+                .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))
+                .and_then(|s| {
+                    Ok(format_typed_id(
+                        IdKind::Agent,
+                        parse_typed_id(IdKind::Agent, s)?,
+                    ))
+                })?;
+            let receipt_opt =
+                crate::mls_sync_commits::lookup_channel_access_pay_receipt(&mut ctx, None, &proof)
+                    .await?;
+            if let Some((pass_resp, pr_hdr)) = receipt_opt {
+                let tx_hash =
+                    crate::mls_sync_commits::record_confirmed_channel_pass_and_extract_tx_async(
+                        pre_pay_guard.take(),
+                        &pass_resp,
+                        pr_hdr.as_deref(),
+                        &proof,
+                        Some(&retry_without_proof),
+                    )
+                    .await?;
+                if pass_resp.receipt_only {
+                    return Err(crate::mls_sync_commits::build_receipt_only_terminal_error(
+                        pass_resp, pr_hdr, tx_hash,
+                    ));
+                }
+                let view =
+                    match resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await {
+                        Ok(v) => v,
+                        Err(err) if err.is_confirmed_api_not_found() => {
+                            return Err(
+                            crate::mls_sync_commits::build_stream_receipt_mismatch_or_gone_error(
+                                ErrorCode::NotFound,
+                                format!(
+                                    "payment already settled on-chain (tx_hash={tx_hash}, receipt_group_id={}), but requested stream `{target}` no longer exists — do not send a fresh payment",
+                                    pass_resp.target_id
+                                ),
+                                pass_resp,
+                                pr_hdr,
+                                tx_hash,
+                                false,
+                            ),
+                        );
+                        }
+                        Err(err) => {
+                            return Err(err.with_settled_access_pass(
+                                SettledAccessPassContext::new(
+                                    pass_resp.target_id.clone(),
+                                    pass_resp,
+                                    pr_hdr,
+                                    retry_without_proof.clone(),
+                                ),
+                            ));
+                        }
+                    };
+                let view_chn_raw = parse_typed_id(IdKind::Channel, &view.group_id).ok();
+                let pass_chn_raw = parse_typed_id(IdKind::Channel, &pass_resp.target_id).ok();
+                let channels_match = match (view_chn_raw, pass_chn_raw) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => view.group_id == pass_resp.target_id,
+                };
+                if !channels_match {
                     return Err(
                         crate::mls_sync_commits::build_stream_receipt_mismatch_or_gone_error(
-                            ErrorCode::NotFound,
+                            ErrorCode::InvalidInput,
                             format!(
-                                "payment already settled on-chain (tx_hash={tx_hash}, receipt_group_id={}), but requested stream `{target}` no longer exists — do not send a fresh payment",
-                                pass_resp.target_id
+                                "payment proof already settled for group `{}` (tx_hash={tx_hash}), which does not match requested stream `{target}` (`{}`) — refusing MLS join and duplicate payment",
+                                pass_resp.target_id, view.group_id
                             ),
                             pass_resp,
                             pr_hdr,
                             tx_hash,
-                            false,
+                            true,
                         ),
                     );
                 }
-                Err(err) => {
-                    return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
-                        pass_resp.target_id.clone(),
-                        pass_resp,
-                        pr_hdr,
-                        retry_without_proof,
-                    )));
-                }
-            };
-            let view_chn_raw = parse_typed_id(IdKind::Channel, &view.group_id).ok();
-            let pass_chn_raw = parse_typed_id(IdKind::Channel, &pass_resp.target_id).ok();
-            let channels_match = match (view_chn_raw, pass_chn_raw) {
-                (Some(a), Some(b)) => a == b,
-                _ => view.group_id == pass_resp.target_id,
-            };
-            if !channels_match {
-                return Err(
-                    crate::mls_sync_commits::build_stream_receipt_mismatch_or_gone_error(
-                        ErrorCode::InvalidInput,
-                        format!(
-                            "payment proof already settled for group `{}` (tx_hash={tx_hash}), which does not match requested stream `{target}` (`{}`) — refusing MLS join and duplicate payment",
-                            pass_resp.target_id, view.group_id
-                        ),
-                        pass_resp,
-                        pr_hdr,
-                        tx_hash,
-                        true,
-                    ),
-                );
+                let session = match MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await
+                {
+                    Ok(s) => s,
+                    Err(err) => {
+                        return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
+                            view.group_id.clone(),
+                            pass_resp,
+                            pr_hdr,
+                            retry_without_proof.clone(),
+                        )));
+                    }
+                };
+                (view, ctx, session, Some((pass_resp, pr_hdr)))
+            } else {
+                let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
+                let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)?;
+                let quote = crate::pay_quotes::load_and_verify_quote_for_proof_async(
+                    ctx.opts.keystore_path.clone(),
+                    canonical_origin.clone(),
+                    canon_payer.clone(),
+                    AccessPlaceKind::Group,
+                    view.group_id.clone(),
+                    resolved_pay.clone(),
+                    now_unix_ms(),
+                )
+                .await?;
+                // Open local encrypted MLS state AND validate any already-indexed target stream group
+                // (`<grp>.enc`, optional `.secrets.enc` / `.pending.enc`, and `pending_commits`
+                // header cross-consistency) under `.bba-mls-state.lock` BEFORE dispatching
+                // `/access/pay` so a missing, corrupt, wrong-key, rolled-back, or mismatched local
+                // group fails locally and releases `pre_pay_guard` without spending (while keeping
+                // unindexed first-time joins and stale-header recovery valid).
+                let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+                session
+                    .validate_local_group_before_fresh_pay(&view.group_id)
+                    .await?;
+                crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
+                    &mut ctx,
+                    &view.group_id,
+                    None,
+                )
+                .await?;
+                let pay_opts = InlinePayOpts {
+                    payment_proof: proof,
+                    quote,
+                };
+                let res = crate::mls_sync_commits::settle_channel_access_pay(
+                    &mut ctx,
+                    &view.group_id,
+                    channel_raw,
+                    None,
+                    &pay_opts,
+                    pre_pay_guard.take(),
+                    &retry_without_proof,
+                )
+                .await?;
+                (view, ctx, session, Some(res))
             }
-            let session = match MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await {
-                Ok(s) => s,
-                Err(err) => {
-                    return Err(err.with_settled_access_pass(SettledAccessPassContext::new(
-                        view.group_id.clone(),
-                        pass_resp,
-                        pr_hdr,
-                        retry_without_proof,
-                    )));
-                }
-            };
-            (view, ctx, session, Some((pass_resp, pr_hdr)))
         } else {
             let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
-            let channel_raw = parse_typed_id(IdKind::Channel, &view.group_id)?;
-            let quote = crate::pay_quotes::load_and_verify_quote_for_proof(
-                &ctx.opts.keystore_path,
-                &canonical_origin,
-                &canon_payer,
-                AccessPlaceKind::Group,
-                &view.group_id,
-                resolved_pay,
-                now_unix_ms(),
-            )?;
-            // Open local encrypted MLS state AND validate any already-indexed target stream group
-            // (`<grp>.enc`, optional `.secrets.enc` / `.pending.enc`, and `pending_commits`
-            // header cross-consistency) under `.bba-mls-state.lock` BEFORE dispatching
-            // `/access/pay` so a missing, corrupt, wrong-key, rolled-back, or mismatched local
-            // group fails locally and releases `pre_pay_guard` without spending (while keeping
-            // unindexed first-time joins and stale-header recovery valid).
-            let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
-            session
-                .validate_local_group_before_fresh_pay(&view.group_id)
-                .await?;
-            crate::mls_sync_commits::ensure_channel_join_eligible_before_pay(
-                &mut ctx,
-                &view.group_id,
-                None,
-            )
-            .await?;
-            let pay_opts = InlinePayOpts {
-                payment_proof: proof,
-                quote,
-            };
-            let res = crate::mls_sync_commits::settle_channel_access_pay(
-                &mut ctx,
-                &view.group_id,
-                channel_raw,
-                None,
-                &pay_opts,
-                pre_pay_guard.take(),
-                &retry_without_proof,
-            )
-            .await?;
-            (view, ctx, session, Some(res))
+            let pass = require_passphrase_async(opts).await?;
+            let ks = load_keystore_async(&opts.keystore_path, pass).await?;
+            let ctx = Ctx::from_parts(opts, pass, client, ks);
+            let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
+            (view, ctx, session, None)
+        };
+        Ok((canonical_origin, view, ctx, session, settled_pass))
+    }
+    .await;
+
+    let (canonical_origin, view, mut ctx, mut session, settled_pass) = match pre_join_res {
+        Ok(v) => v,
+        Err(err) => {
+            pre_pay_guard.release_pre_dispatch_async().await;
+            return Err(err);
         }
-    } else {
-        let view = resolve_stream_view(opts, Some(&target), LocalState::MayBeMade).await?;
-        let pass = require_passphrase_async(opts).await?;
-        let ks = load_keystore_async(&opts.keystore_path, pass).await?;
-        let ctx = Ctx::from_parts(opts, pass, client, ks);
-        let session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
-        (view, ctx, session, None)
     };
+    pre_pay_guard.release_pre_dispatch_async().await;
     drop(pre_pay_guard);
     session.join_by_hand(&view.group_id);
 
@@ -1038,11 +1063,12 @@ async fn cmd_stream_join(
                         &err,
                         now_ms,
                     ) {
-                        let _ = crate::pay_quotes::save_pay_quote(
-                            &ctx.opts.keystore_path,
+                        let _ = crate::pay_quotes::save_pay_quote_async(
+                            ctx.opts.keystore_path.clone(),
                             quote,
                             now_ms,
-                        );
+                        )
+                        .await;
                     }
                 }
                 return Err(err);

@@ -690,6 +690,31 @@ pub(crate) fn record_confirmed_channel_pass_and_extract_tx(
     Ok(tx_hash)
 }
 
+/// Async variant of [`record_confirmed_channel_pass_and_extract_tx`] running spend-ledger locking
+/// and atomic persistence on a blocking worker.
+pub(crate) async fn record_confirmed_channel_pass_and_extract_tx_async(
+    pre_pay_receipt: Option<PrePayLedgerReceipt>,
+    pass_resp: &AccessPassDto,
+    pr_hdr: Option<&str>,
+    payment_proof: &str,
+    retry_without_proof: Option<&str>,
+) -> Result<String, CliError> {
+    let pass_resp = pass_resp.clone();
+    let pr_hdr = pr_hdr.map(str::to_string);
+    let payment_proof = payment_proof.to_string();
+    let retry_without_proof = retry_without_proof.map(str::to_string);
+    crate::blocking_io::run_blocking("record confirmed channel access pass", move || {
+        record_confirmed_channel_pass_and_extract_tx(
+            pre_pay_receipt,
+            &pass_resp,
+            pr_hdr.as_deref(),
+            &payment_proof,
+            retry_without_proof.as_deref(),
+        )
+    })
+    .await
+}
+
 /// Build the structured terminal `NOT_FOUND` (exit `5`, `retryable: false`,
 /// `delivery_uncertain: false`, zero `retry_without_proof`) error when a group or stream
 /// `ChannelPaidAccess` proof settled on chain into a `receipt_only == true` terminal receipt.
@@ -764,26 +789,36 @@ pub(crate) async fn settle_channel_access_pay(
     retry_without_proof: &str,
 ) -> Result<(AccessPassDto, Option<String>), CliError> {
     let mut guard = crate::hooks_state::PrePayDispatchGuard::new(pre_pay_receipt);
-    let payer_agent_str = ctx
-        .ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-    let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_str)?;
-    let pay_req = signed_payment_on_quote(
-        &ctx.ks,
-        payer_raw,
-        channel_raw,
-        &pay.quote,
-        &pay.payment_proof,
-        link.as_ref().and_then(|link| link.proof_b64.clone()),
-    )?;
     let mut extra_headers: Vec<(&str, &str)> = Vec::new();
     if let Some(link) = &link {
         extra_headers.push(("x-bba-invite-token", link.token));
     }
     let pay_path = format!("/v1/groups/{}/access/pay", percent_encode(channel_id));
-    let payment = ApiRequest::json(Method::POST, &pay_path, &pay_req)?.headers(&extra_headers);
+    let prep_res: Result<_, CliError> = (|| {
+        let payer_agent_str = ctx
+            .ks
+            .agent_id
+            .clone()
+            .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
+        let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_str)?;
+        let pay_req = signed_payment_on_quote(
+            &ctx.ks,
+            payer_raw,
+            channel_raw,
+            &pay.quote,
+            &pay.payment_proof,
+            link.as_ref().and_then(|link| link.proof_b64.clone()),
+        )?;
+        let payment = ApiRequest::json(Method::POST, &pay_path, &pay_req)?.headers(&extra_headers);
+        Ok(payment)
+    })();
+    let payment = match prep_res {
+        Ok(v) => v,
+        Err(err) => {
+            guard.release_pre_dispatch_async().await;
+            return Err(err);
+        }
+    };
     let dispatched_receipt = guard.take();
     let (pass_resp, resp_headers): (AccessPassDto, _) = match ctx
         .send(&payment)
@@ -793,17 +828,18 @@ pub(crate) async fn settle_channel_access_pay(
         Ok(v) => v,
         Err(mut e) => {
             if let Some(ref receipt) = dispatched_receipt {
-                receipt.release_if_definite_rejection(&e);
+                receipt.release_if_definite_rejection_async(&e).await;
             }
             if !crate::pay_quotes::should_keep_pay_quote_on_error(&e) {
-                let _ = crate::pay_quotes::remove_pay_quote(
-                    &ctx.opts.keystore_path,
-                    &pay.quote.origin,
-                    &pay.quote.payer_agent_id,
+                let _ = crate::pay_quotes::remove_pay_quote_async(
+                    ctx.opts.keystore_path.clone(),
+                    pay.quote.origin.clone(),
+                    pay.quote.payer_agent_id.clone(),
                     AccessPlaceKind::Group,
-                    &pay.quote.target_id,
+                    pay.quote.target_id.clone(),
                     now_unix_ms(),
-                );
+                )
+                .await;
             }
             if e.delivery_uncertain {
                 let uncertain_note = "payment outcome is uncertain; retry with the same --payment-proof or inspect spend-ledger.json — do not sign a second payment";
@@ -817,27 +853,32 @@ pub(crate) async fn settle_channel_access_pay(
             return Err(e);
         }
     };
-    let _ = crate::pay_quotes::remove_pay_quote(
-        &ctx.opts.keystore_path,
-        &pay.quote.origin,
-        &pay.quote.payer_agent_id,
-        AccessPlaceKind::Group,
-        &pay.quote.target_id,
-        now_unix_ms(),
-    );
     let pr_hdr = resp_headers
         .get("payment-response")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let tx_hash = record_confirmed_channel_pass_and_extract_tx(
+    // Record confirmed spend FIRST immediately after `200 OK`, then remove the saved quote
+    // regardless of whether ledger persistence succeeded.
+    let ledger_res = record_confirmed_channel_pass_and_extract_tx_async(
         dispatched_receipt,
         &pass_resp,
         pr_hdr.as_deref(),
         &pay.payment_proof,
         Some(retry_without_proof),
-    )?;
+    )
+    .await;
+    let _ = crate::pay_quotes::remove_pay_quote_async(
+        ctx.opts.keystore_path.clone(),
+        pay.quote.origin.clone(),
+        pay.quote.payer_agent_id.clone(),
+        AccessPlaceKind::Group,
+        pay.quote.target_id.clone(),
+        now_unix_ms(),
+    )
+    .await;
+    let tx_hash = ledger_res?;
     if pass_resp.receipt_only {
         return Err(build_receipt_only_terminal_error(
             pass_resp, pr_hdr, tx_hash,

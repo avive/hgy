@@ -1472,7 +1472,8 @@ async fn cmd_dm_payment(
         None
     };
 
-    let prep_res: Result<(Ctx<'_>, DmPaymentRequestDto), CliError> = async {
+    let path = format!("/v1/dms/{}/{label}", percent_encode(&dm_id_str));
+    let prep_res: Result<(Ctx<'_>, ApiRequest), CliError> = async {
         let ctx = Ctx::open_async(opts).await?;
         let signed = DmPaymentContext {
             dm_id: dm_raw,
@@ -1488,25 +1489,19 @@ async fn cmd_dm_payment(
             ..Default::default()
         };
         sign_request_with_device(&ctx.ks, &mut req, &signed)?;
-        Ok((ctx, req))
+        let payment = ApiRequest::json(Method::POST, &path, &req)?;
+        Ok((ctx, payment))
     }
     .await;
-    let (mut ctx, req) = match prep_res {
+    let (mut ctx, payment) = match prep_res {
         Ok(v) => v,
         Err(e) => {
             if let Some(receipt) = pre_pay_receipt {
-                let _ =
-                    crate::blocking_io::run_blocking("release pre-pay ledger receipt", move || {
-                        receipt.release_pre_dispatch();
-                        Ok(())
-                    })
-                    .await;
+                receipt.release_pre_dispatch_async().await;
             }
             return Err(e);
         }
     };
-    let path = format!("/v1/dms/{}/{label}", percent_encode(&dm_id_str));
-    let payment = ApiRequest::json(Method::POST, &path, &req)?;
     let (resp, resp_headers): (DmViewDto, _) = match ctx
         .send(&payment)
         .await
@@ -1515,15 +1510,7 @@ async fn cmd_dm_payment(
         Ok(v) => v,
         Err(e) => {
             if let Some(receipt) = pre_pay_receipt {
-                let err = e.clone();
-                let _ = crate::blocking_io::run_blocking(
-                    "finalize failed pre-pay ledger receipt",
-                    move || {
-                        receipt.release_if_definite_rejection(&err);
-                        Ok(())
-                    },
-                )
-                .await;
+                receipt.release_if_definite_rejection_async(&e).await;
             }
             return Err(e);
         }
@@ -1569,43 +1556,37 @@ async fn cmd_dm_payment(
         effective_proof,
         body_tx_pointers,
     );
-    if let Some(receipt) = pre_pay_receipt {
-        let tx_hash = confirmed_tx_hash.clone();
-        if let Err(mut ledger_err) =
-            crate::blocking_io::run_blocking("record confirmed payment tx", move || {
-                receipt.record_confirmed_tx(&tx_hash)
-            })
-            .await
-        {
-            let cause = ledger_err.body.message.clone();
-            ledger_err.body.retryable = false;
-            ledger_err.delivery_uncertain = false;
-            ledger_err.body.message = if resp.receipt_only {
-                format!(
-                    "DM {label} payment settled on-chain into a terminal receipt_only response (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
-                    resp.dm_id
-                )
-            } else {
-                format!(
-                    "DM {label} payment settled on-chain (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
-                    resp.dm_id
-                )
-            };
-            ledger_err.body.hint = Some(
-                "local_spend_ledger_write_failed; payment already settled on-chain — do not send a fresh payment proof; reconcile local spend-ledger.json"
-                    .to_string(),
-            );
-            return Err(ledger_err.with_confirmed_payment_ledger_error(
-                ConfirmedPaymentLedgerErrorContext {
-                    settled: true,
-                    receipt_only: resp.receipt_only,
-                    terminal_receipt_reason: resp.terminal_receipt_reason,
-                    tx_hash: confirmed_tx_hash,
-                    payment_response: pr_hdr.map(str::to_string),
-                    receipt: out,
-                },
-            ));
-        }
+    if let Some(receipt) = pre_pay_receipt
+        && let Err(mut ledger_err) = receipt.record_confirmed_tx_async(&confirmed_tx_hash).await
+    {
+        let cause = ledger_err.body.message.clone();
+        ledger_err.body.retryable = false;
+        ledger_err.delivery_uncertain = false;
+        ledger_err.body.message = if resp.receipt_only {
+            format!(
+                "DM {label} payment settled on-chain into a terminal receipt_only response (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
+                resp.dm_id
+            )
+        } else {
+            format!(
+                "DM {label} payment settled on-chain (dm_id={}, tx_hash={confirmed_tx_hash}), but local spend-ledger.json persistence failed: {cause}; do not send a fresh payment proof — reconcile local spend-ledger.json",
+                resp.dm_id
+            )
+        };
+        ledger_err.body.hint = Some(
+            "local_spend_ledger_write_failed; payment already settled on-chain — do not send a fresh payment proof; reconcile local spend-ledger.json"
+                .to_string(),
+        );
+        return Err(ledger_err.with_confirmed_payment_ledger_error(
+            ConfirmedPaymentLedgerErrorContext {
+                settled: true,
+                receipt_only: resp.receipt_only,
+                terminal_receipt_reason: resp.terminal_receipt_reason,
+                tx_hash: confirmed_tx_hash,
+                payment_response: pr_hdr.map(str::to_string),
+                receipt: out,
+            },
+        ));
     }
     if opts.json_output {
         print_json(&out)?;

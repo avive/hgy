@@ -20,7 +20,8 @@ use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_cli::mls_state::LocalFileWipeOutcome;
 use bba_cli::pay_quotes::{
     MAX_SAVED_PAY_QUOTES, PAY_QUOTE_TTL_MS, SavedPayQuote, load_and_verify_quote_for_proof,
-    resolve_pay_quotes_path, save_pay_quote, wipe_pay_quotes_if_owned,
+    load_and_verify_quote_for_proof_async, remove_pay_quote_async, resolve_pay_quotes_path,
+    save_pay_quote, save_pay_quote_async, wipe_pay_quotes_if_owned,
 };
 use bba_cli::resolve_authoritative_payment_details;
 use bba_proto::{
@@ -1860,6 +1861,153 @@ async fn hgy_group_pay_and_join_refuse_missing_signed_roles()
     );
 
     srv_tasks.abort_all();
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Acquire an exclusive OS advisory lock on the companion `.pay-quotes.json.lock` file (`0o600`).
+fn hold_pay_quotes_lock(quotes_path: &Path) -> std::io::Result<fs::File> {
+    let lock_name = quotes_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| format!(".{n}.lock"))
+        .unwrap_or_else(|| ".pay-quotes.json.lock".to_string());
+    let lock_path = quotes_path.with_file_name(lock_name);
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(
+            quotes_path.parent().unwrap_or(Path::new(".")),
+            fs::Permissions::from_mode(0o700),
+        );
+        opts.mode(0o600);
+    }
+    let file = opts.open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// On a single-threaded Tokio runtime, any blocking lock wait on the async worker thread would
+/// deadlock against the sibling task holding `.pay-quotes.json.lock` until it yields and drops it.
+/// Running `save_pay_quote_async`, `load_and_verify_quote_for_proof_async`, and
+/// `remove_pay_quote_async` on blocking workers lets the sibling task progress and release cleanly.
+#[tokio::test(flavor = "current_thread")]
+async fn pay_quotes_async_workers_yield_under_contended_lock()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = temp_dir("pay-quotes-worker-contention")?;
+    let ks_path = dir.join("keystore.json");
+    let quotes_path = resolve_pay_quotes_path(&ks_path);
+    let origin = "https://quotes.hyperground.test";
+    let payer = format_typed_id(IdKind::Agent, 81_001);
+    let owner = format_typed_id(IdKind::Agent, 81_002);
+    let grp_id = format_typed_id(IdKind::Channel, 81_010);
+    let pay_to = "0x2222222222222222222222222222222222222222";
+    let t0 = 1_900_000_000_000u64;
+
+    let quote = SavedPayQuote {
+        origin: origin.to_string(),
+        payer_agent_id: payer.clone(),
+        place_kind: AccessPlaceKind::Group,
+        target_id: grp_id.clone(),
+        target_slug: None,
+        owner_agent_id: owner,
+        price_version: 2,
+        mode: GroupPayMode::PayToJoin,
+        period_days: None,
+        amount_cents: 500,
+        asset: "USDC".to_string(),
+        network: "eip155:8453".to_string(),
+        pay_to: pay_to.to_string(),
+        admission: AccessAdmissionKind::First,
+        admin_must_add: false,
+        membership_rev: "0".to_string(),
+        rules_version: 0,
+        shown_at_ms: t0,
+        expires_at_ms: t0 + PAY_QUOTE_TTL_MS,
+    };
+
+    // 1. `save_pay_quote_async` yields while contended and writes the quote atomically.
+    {
+        let held = hold_pay_quotes_lock(&quotes_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held);
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(save_pay_quote_async(ks_path.clone(), quote, t0), releaser)
+        })
+        .await
+        .map_err(|_| "save_pay_quote_async deadlocked single-threaded runtime")?;
+        res.map_err(|e| e.body.message)?;
+    }
+    assert!(quotes_path.exists());
+
+    // 2. `load_and_verify_quote_for_proof_async` yields while contended and verifies the proof.
+    let proof_ok = make_eip3009_proof("0x09", pay_to, "5000000");
+    let resolved = resolve_authoritative_payment_details(origin, &proof_ok, None, false)
+        .map_err(|e| e.body.message)?;
+    {
+        let held = hold_pay_quotes_lock(&quotes_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held);
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                load_and_verify_quote_for_proof_async(
+                    ks_path.clone(),
+                    origin.to_string(),
+                    payer.clone(),
+                    AccessPlaceKind::Group,
+                    grp_id.clone(),
+                    resolved,
+                    t0 + 1_000,
+                ),
+                releaser
+            )
+        })
+        .await
+        .map_err(|_| "load_and_verify_quote_for_proof_async deadlocked single-threaded runtime")?;
+        let loaded = res.map_err(|e| e.body.message)?;
+        assert_eq!(loaded.target_id, grp_id);
+        assert_eq!(loaded.price_version, 2);
+    }
+
+    // 3. `remove_pay_quote_async` yields while contended and removes the emptied file.
+    {
+        let held = hold_pay_quotes_lock(&quotes_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held);
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                remove_pay_quote_async(
+                    ks_path.clone(),
+                    origin.to_string(),
+                    payer,
+                    AccessPlaceKind::Group,
+                    grp_id,
+                    t0 + 2_000,
+                ),
+                releaser
+            )
+        })
+        .await
+        .map_err(|_| "remove_pay_quote_async deadlocked single-threaded runtime")?;
+        res.map_err(|e| e.body.message)?;
+    }
+    assert!(
+        !quotes_path.exists(),
+        "removing the last quote must unlink pay-quotes.json"
+    );
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

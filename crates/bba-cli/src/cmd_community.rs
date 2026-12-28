@@ -1358,7 +1358,12 @@ pub(crate) async fn join_or_leave_community_target(
                     &err,
                     now_ms,
                 ) {
-                    let _ = crate::pay_quotes::save_pay_quote(&opts.keystore_path, quote, now_ms);
+                    let _ = crate::pay_quotes::save_pay_quote_async(
+                        opts.keystore_path.clone(),
+                        quote,
+                        now_ms,
+                    )
+                    .await;
                 }
             }
             let stale_rules = if is_join

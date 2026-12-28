@@ -2590,7 +2590,8 @@ pub async fn cmd_bounty(
             )
             .await?;
 
-            let prep_res: Result<(Ctx<'_>, SettleBountyDto), CliError> = async {
+            let path = format!("/v1/bounties/{}/settle", percent_encode(&bid));
+            let prep_res: Result<(Ctx<'_>, ApiRequest), CliError> = async {
                 let ctx = Ctx::open_async(opts).await?;
                 let mut req = SettleBountyDto {
                     recipient_agent_id: rec,
@@ -2599,20 +2600,19 @@ pub async fn cmd_bounty(
                     ..Default::default()
                 };
                 sign_request_with_device(&ctx.ks, &mut req, &BountyContext { bounty_id: bid_raw })?;
-                Ok((ctx, req))
+                let settle = ApiRequest::json(Method::POST, &path, &req)?;
+                Ok((ctx, settle))
             }
             .await;
-            let (mut ctx, req) = match prep_res {
+            let (mut ctx, settle) = match prep_res {
                 Ok(v) => v,
                 Err(e) => {
                     if let Some(ref receipt) = pre_pay_receipt {
-                        receipt.release_pre_dispatch();
+                        receipt.release_pre_dispatch_async().await;
                     }
                     return Err(e);
                 }
             };
-            let path = format!("/v1/bounties/{}/settle", percent_encode(&bid));
-            let settle = ApiRequest::json(Method::POST, &path, &req)?;
             let (view, resp_headers): (BountyViewDto, _) = match ctx
                 .send(&settle)
                 .await
@@ -2621,7 +2621,7 @@ pub async fn cmd_bounty(
                 Ok(v) => v,
                 Err(e) => {
                     if let Some(ref receipt) = pre_pay_receipt {
-                        receipt.release_if_definite_rejection(&e);
+                        receipt.release_if_definite_rejection_async(&e).await;
                     }
                     return Err(e);
                 }
@@ -2635,7 +2635,7 @@ pub async fn cmd_bounty(
             if let Some(ref receipt) = pre_pay_receipt {
                 let tx_hash =
                     crate::hooks_runtime::extract_confirmed_tx_hash(pr_hdr, &out, &payment_proof);
-                receipt.record_confirmed_tx(&tx_hash)?;
+                receipt.record_confirmed_tx_async(&tx_hash).await?;
             }
             if let Some(pr) = pr_hdr
                 && let Some(obj) = out.as_object_mut()

@@ -276,7 +276,8 @@ pub(crate) async fn cmd_tip(
         None
     };
 
-    let prep_res: Result<(Ctx<'_>, TipPostRequestDto), CliError> = async {
+    let path = format!("/v1/posts/{}/tips", percent_encode(&target_id));
+    let prep_res: Result<(Ctx<'_>, ApiRequest), CliError> = async {
         let ctx = Ctx::open_async(opts).await?;
         let mut req = TipPostRequestDto {
             amount_cents,
@@ -292,22 +293,21 @@ pub(crate) async fn cmd_tip(
                 payment_proof: effective_proof.to_string(),
             },
         )?;
-        Ok((ctx, req))
+        let tip = ApiRequest::json(Method::POST, &path, &req)?;
+        Ok((ctx, tip))
     }
     .await;
 
-    let (mut ctx, req) = match prep_res {
+    let (mut ctx, tip) = match prep_res {
         Ok(v) => v,
         Err(e) => {
             if let Some(ref receipt) = pre_pay_receipt {
-                receipt.release_pre_dispatch();
+                receipt.release_pre_dispatch_async().await;
             }
             return Err(e);
         }
     };
 
-    let path = format!("/v1/posts/{}/tips", percent_encode(&target_id));
-    let tip = ApiRequest::json(Method::POST, &path, &req)?;
     let (resp, resp_headers): (PostTipViewDto, _) = match ctx
         .send(&tip)
         .await
@@ -316,7 +316,7 @@ pub(crate) async fn cmd_tip(
         Ok(v) => v,
         Err(e) => {
             if let Some(ref receipt) = pre_pay_receipt {
-                receipt.release_if_definite_rejection(&e);
+                receipt.release_if_definite_rejection_async(&e).await;
             }
             return Err(e);
         }
@@ -331,7 +331,7 @@ pub(crate) async fn cmd_tip(
     if let Some(ref receipt) = pre_pay_receipt {
         let tx_hash =
             crate::hooks_runtime::extract_confirmed_tx_hash(pr_hdr, &out, effective_proof);
-        receipt.record_confirmed_tx(&tx_hash)?;
+        receipt.record_confirmed_tx_async(&tx_hash).await?;
     }
     if let Some(pr) = pr_hdr
         && let Some(obj) = out.as_object_mut()

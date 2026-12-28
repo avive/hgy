@@ -32,8 +32,8 @@ use crate::group_statement_changes::SettingsChange;
 use crate::invite_link::{InviteLinkFlags, check_before_payment};
 use crate::mls_statements::ShownIn;
 use crate::pay_quotes::{
-    keep_quote, load_and_verify_quote_for_proof, remove_pay_quote, should_keep_pay_quote_on_error,
-    signed_payment_on_quote,
+    keep_quote, load_and_verify_quote_for_proof_async, remove_pay_quote_async,
+    should_keep_pay_quote_on_error, signed_payment_on_quote,
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{GlobalOpts, bad_input, keystore_err, next_parse, next_str, unexpected_arg_err};
@@ -773,100 +773,119 @@ pub(crate) async fn cmd_access_pay(
     );
 
     // Ask the server for NO terms; verify proof against saved quote and sign strictly from it.
-    let client = BbaHttpClient::from_opts(opts);
-    let canonical_origin = client.validate_transport_policy()?;
-    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
-    let payer_agent_id = ctx
-        .ks
-        .agent_id
-        .clone()
-        .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
-    let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
-    let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
+    let pre_dispatch_res: Result<_, CliError> = async {
+        let client = BbaHttpClient::from_opts(opts);
+        let canonical_origin = client.validate_transport_policy()?;
+        let mut ctx = Ctx::open_with_client_async(opts, client).await?;
+        let payer_agent_id = ctx
+            .ks
+            .agent_id
+            .clone()
+            .ok_or_else(|| keystore_err("keystore missing agent_id; complete signup first"))?;
+        let payer_raw = parse_typed_id(IdKind::Agent, &payer_agent_id)?;
+        let canon_payer = format_typed_id(IdKind::Agent, payer_raw);
 
-    let quote = load_and_verify_quote_for_proof(
-        &opts.keystore_path,
-        &canonical_origin,
-        &canon_payer,
-        place_kind,
-        &target_lookup,
-        &resolved_pay,
-        now_unix_ms(),
-    )?;
-
-    let target_raw = match place_kind {
-        AccessPlaceKind::Group => parse_typed_id(IdKind::Channel, &quote.target_id),
-        AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
-    }?;
-    // For a fresh group admission without an invite link, verify that a required signed community
-    // grant counts before reserving or settling payment (design doc 34 §5.3, design doc 35 §5).
-    // A quote that promised a renewal is asked again: the agent's keys may have been removed since,
-    // and then an admin must add it after the payment. For a payment by a link the server is asked
-    // again too: its answer has the statements that the link is checked against.
-    // Already-settled receipts skip these pre-checks so retries always recover their receipt.
-    let needs_a_grant = link.is_none() && quote.admission == AccessAdmissionKind::First;
-    let promised_a_renewal =
-        quote.admission == AccessAdmissionKind::Renewal && !quote.admin_must_add;
-    let mut link_proof = None;
-    if place_kind == AccessPlaceKind::Group
-        && (needs_a_grant || promised_a_renewal || link.is_some())
-    {
-        let already_settled = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
-            &mut ctx,
-            Some(&quote.target_id),
-            effective_proof,
+        let quote = load_and_verify_quote_for_proof_async(
+            opts.keystore_path.clone(),
+            canonical_origin.clone(),
+            canon_payer.clone(),
+            place_kind,
+            target_lookup.clone(),
+            resolved_pay.clone(),
+            now_unix_ms(),
         )
-        .await?
-        .is_some();
-        if !already_settled && (promised_a_renewal || link.is_some()) {
-            let place = (place_kind, quote.target_id.as_str(), target_raw);
-            if let Err(now) = ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
-                let now = explained(&mut ctx, &quote.target_id, given_link, now).await;
-                if let Some(link) = link
-                    && is_quote(&now)
-                {
-                    let (id, surface) = (&quote.target_id, JoinCheckSurface::GroupPay);
-                    link_proof = check_before_payment(&mut ctx, id, link, &now, surface).await?;
+        .await?;
+
+        let target_raw = match place_kind {
+            AccessPlaceKind::Group => parse_typed_id(IdKind::Channel, &quote.target_id),
+            AccessPlaceKind::Community => parse_typed_id(IdKind::Community, &quote.target_id),
+        }?;
+        // For a fresh group admission without an invite link, verify that a required signed community
+        // grant counts before reserving or settling payment (design doc 34 §5.3, design doc 35 §5).
+        // A quote that promised a renewal is asked again: the agent's keys may have been removed since,
+        // and then an admin must add it after the payment. For a payment by a link the server is asked
+        // again too: its answer has the statements that the link is checked against.
+        // Already-settled receipts skip these pre-checks so retries always recover their receipt.
+        let needs_a_grant = link.is_none() && quote.admission == AccessAdmissionKind::First;
+        let promised_a_renewal =
+            quote.admission == AccessAdmissionKind::Renewal && !quote.admin_must_add;
+        let mut link_proof = None;
+        if place_kind == AccessPlaceKind::Group
+            && (needs_a_grant || promised_a_renewal || link.is_some())
+        {
+            let already_settled = crate::mls_sync_commits::lookup_channel_access_pay_receipt(
+                &mut ctx,
+                Some(&quote.target_id),
+                effective_proof,
+            )
+            .await?
+            .is_some();
+            if !already_settled && (promised_a_renewal || link.is_some()) {
+                let place = (place_kind, quote.target_id.as_str(), target_raw);
+                if let Err(now) = ask_for_terms(&mut ctx, place, payer_raw, &extra_headers).await {
+                    let now = explained(&mut ctx, &quote.target_id, given_link, now).await;
+                    if let Some(link) = link
+                        && is_quote(&now)
+                    {
+                        let (id, surface) = (&quote.target_id, JoinCheckSurface::GroupPay);
+                        link_proof =
+                            check_before_payment(&mut ctx, id, link, &now, surface).await?;
+                    }
+                    crate::admin_must_add::check_older_quote(
+                        &mut ctx,
+                        &quote.target_id,
+                        quote.admin_must_add,
+                        now,
+                    )
+                    .await?;
                 }
-                crate::admin_must_add::check_older_quote(
+            }
+            if !already_settled && needs_a_grant {
+                check_open_invite(&mut ctx, &quote.target_id, InviteUse::Pay).await?;
+                crate::community_grant_join::check_group_pay_community_grant_via_group_info(
                     &mut ctx,
                     &quote.target_id,
-                    quote.admin_must_add,
-                    now,
+                    payer_raw,
+                    None,
+                    true,
+                    true,
+                    crate::community_grant_join::JoinCheckSurface::GroupPay,
                 )
                 .await?;
             }
         }
-        if !already_settled && needs_a_grant {
-            check_open_invite(&mut ctx, &quote.target_id, InviteUse::Pay).await?;
-            crate::community_grant_join::check_group_pay_community_grant_via_group_info(
-                &mut ctx,
-                &quote.target_id,
-                payer_raw,
-                None,
-                true,
-                true,
-                crate::community_grant_join::JoinCheckSurface::GroupPay,
-            )
-            .await?;
-        }
+        let req = signed_payment_on_quote(
+            &ctx.ks,
+            payer_raw,
+            target_raw,
+            &quote,
+            effective_proof,
+            link_proof,
+        )?;
+        let pay_path = format!(
+            "/v1/{}/{}/access/pay",
+            route_collection(place_kind),
+            percent_encode(&quote.target_id)
+        );
+        Ok((canonical_origin, ctx, canon_payer, quote, pay_path, req))
     }
-    let req = signed_payment_on_quote(
-        &ctx.ks,
-        payer_raw,
-        target_raw,
-        &quote,
-        effective_proof,
-        link_proof,
-    )?;
-    let pre_pay_receipt = pre_pay_guard.take();
+    .await;
 
-    let pay_path = format!(
-        "/v1/{}/{}/access/pay",
-        route_collection(place_kind),
-        percent_encode(&quote.target_id)
-    );
-    let pay = ApiRequest::json(Method::POST, &pay_path, &req)?.headers(&extra_headers);
+    let (canonical_origin, mut ctx, canon_payer, quote, pay_path, req) = match pre_dispatch_res {
+        Ok(v) => v,
+        Err(err) => {
+            pre_pay_guard.release_pre_dispatch_async().await;
+            return Err(err);
+        }
+    };
+    let pay = match ApiRequest::json(Method::POST, &pay_path, &req) {
+        Ok(req) => req.headers(&extra_headers),
+        Err(err) => {
+            pre_pay_guard.release_pre_dispatch_async().await;
+            return Err(err);
+        }
+    };
+    let pre_pay_receipt = pre_pay_guard.take();
     let (resp, resp_headers): (AccessPassDto, _) = match ctx
         .send(&pay)
         .await
@@ -875,17 +894,18 @@ pub(crate) async fn cmd_access_pay(
         Ok(v) => v,
         Err(e) => {
             if let Some(ref receipt) = pre_pay_receipt {
-                receipt.release_if_definite_rejection(&e);
+                receipt.release_if_definite_rejection_async(&e).await;
             }
             if !should_keep_pay_quote_on_error(&e) {
-                let _ = remove_pay_quote(
-                    &opts.keystore_path,
-                    &canonical_origin,
-                    &canon_payer,
+                let _ = remove_pay_quote_async(
+                    opts.keystore_path.clone(),
+                    canonical_origin.clone(),
+                    canon_payer.clone(),
                     place_kind,
-                    &quote.target_id,
+                    quote.target_id.clone(),
                     now_unix_ms(),
-                );
+                )
+                .await;
             }
             if place_kind == AccessPlaceKind::Group {
                 return Err(explained(&mut ctx, &quote.target_id, given_link, e).await);
@@ -893,16 +913,6 @@ pub(crate) async fn cmd_access_pay(
             return Err(e);
         }
     };
-
-    // Definitive settlement received: remove the saved quote.
-    let _ = remove_pay_quote(
-        &opts.keystore_path,
-        &canonical_origin,
-        &canon_payer,
-        place_kind,
-        &quote.target_id,
-        now_unix_ms(),
-    );
 
     let mut out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
     let pr_hdr = resp_headers
@@ -922,9 +932,23 @@ pub(crate) async fn cmd_access_pay(
     }
     let confirmed_tx_hash =
         crate::hooks_runtime::extract_confirmed_tx_hash(pr_hdr, &out, effective_proof);
-    if let Some(ref receipt) = pre_pay_receipt
-        && let Err(mut ledger_err) = receipt.record_confirmed_tx(&confirmed_tx_hash)
-    {
+    // Record confirmed spend FIRST immediately after `200 OK`, then remove the saved quote
+    // regardless of whether ledger persistence succeeded.
+    let ledger_res = if let Some(ref receipt) = pre_pay_receipt {
+        receipt.record_confirmed_tx_async(&confirmed_tx_hash).await
+    } else {
+        Ok(())
+    };
+    let _ = remove_pay_quote_async(
+        opts.keystore_path.clone(),
+        canonical_origin.clone(),
+        canon_payer.clone(),
+        place_kind,
+        quote.target_id.clone(),
+        now_unix_ms(),
+    )
+    .await;
+    if let Err(mut ledger_err) = ledger_res {
         let cause = ledger_err.body.message.clone();
         ledger_err.body.retryable = false;
         ledger_err.delivery_uncertain = false;

@@ -276,6 +276,18 @@ pub fn save_pay_quote(
     .internal_err()
 }
 
+/// Async variant of [`save_pay_quote`] running file locking and atomic write on a blocking worker.
+pub async fn save_pay_quote_async(
+    keystore_path: PathBuf,
+    quote: SavedPayQuote,
+    now_ms: u64,
+) -> Result<(), CliError> {
+    run_blocking("save payment quote", move || {
+        save_pay_quote(&keystore_path, quote, now_ms)
+    })
+    .await
+}
+
 /// Keep the terms of a `402` of now for the payment that follows. A quote that can't be kept is a
 /// warning: the `402` itself says the terms.
 pub(crate) async fn keep_quote(
@@ -302,11 +314,7 @@ pub(crate) async fn keep_quote(
     }) else {
         return;
     };
-    let keystore_path = ctx.opts.keystore_path.clone();
-    let kept = run_blocking("keep the quote", move || {
-        save_pay_quote(&keystore_path, quote, now_ms)
-    })
-    .await;
+    let kept = save_pay_quote_async(ctx.opts.keystore_path.clone(), quote, now_ms).await;
     if let Err(err) = kept {
         crate::cli_eprintln!(
             "warning: received 402 payment quote for {target_id}, but failed saving pay-quotes.json: {}",
@@ -410,6 +418,35 @@ pub fn load_and_verify_quote_for_proof(
     Ok(quote)
 }
 
+/// Async variant of [`load_and_verify_quote_for_proof`] running file locking and quote validation
+/// on a blocking worker.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "quote lookup and proof match binds keystore path, origin, payer, place, target, resolved proof terms, and clock"
+)]
+pub async fn load_and_verify_quote_for_proof_async(
+    keystore_path: PathBuf,
+    server_origin: String,
+    payer_agent_id: String,
+    place_kind: AccessPlaceKind,
+    target_lookup: String,
+    resolved_pay: ResolvedPaymentDetails,
+    now_ms: u64,
+) -> Result<SavedPayQuote, CliError> {
+    run_blocking("load and verify saved payment quote", move || {
+        load_and_verify_quote_for_proof(
+            &keystore_path,
+            &server_origin,
+            &payer_agent_id,
+            place_kind,
+            &target_lookup,
+            &resolved_pay,
+            now_ms,
+        )
+    })
+    .await
+}
+
 /// Remove the saved quote for `(server_origin, payer_agent_id, place_kind, target_id)` and purge
 /// any expired quotes.
 pub fn remove_pay_quote(
@@ -438,6 +475,29 @@ pub fn remove_pay_quote(
         Ok(())
     })
     .internal_err()
+}
+
+/// Async variant of [`remove_pay_quote`] running file locking and atomic write on a blocking
+/// worker.
+pub async fn remove_pay_quote_async(
+    keystore_path: PathBuf,
+    server_origin: String,
+    payer_agent_id: String,
+    place_kind: AccessPlaceKind,
+    target_id: String,
+    now_ms: u64,
+) -> Result<(), CliError> {
+    run_blocking("remove saved payment quote", move || {
+        remove_pay_quote(
+            &keystore_path,
+            &server_origin,
+            &payer_agent_id,
+            place_kind,
+            &target_id,
+            now_ms,
+        )
+    })
+    .await
 }
 
 /// Return `true` when an error from `POST /v1/{groups,communities}/{id}/access/pay` is retryable

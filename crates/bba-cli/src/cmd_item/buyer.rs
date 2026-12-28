@@ -251,13 +251,21 @@ pub(super) async fn exec_item_buy(
     };
     let mut attempt = 0usize;
     let (resp, resp_headers): (ItemPurchaseReceiptDto, _) = loop {
-        if let Err(e) = sign_request_with_device(&ctx.ks, &mut req, &sign_ctx) {
-            if let Some(ref r) = pre_pay_receipt {
-                r.release_pre_dispatch();
+        let buy = match sign_request_with_device(&ctx.ks, &mut req, &sign_ctx)
+            .and_then(|()| ApiRequest::json(Method::POST, &path, &req))
+        {
+            Ok(req) => req,
+            Err(e) => {
+                if let Some(ref r) = pre_pay_receipt {
+                    if attempt == 0 {
+                        r.release_pre_dispatch_async().await;
+                    } else {
+                        r.mark_uncertain_async().await;
+                    }
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
-        let buy = ApiRequest::json(Method::POST, &path, &req)?;
+        };
         match ctx
             .send(&buy)
             .await
@@ -273,7 +281,7 @@ pub(super) async fn exec_item_buy(
                     continue;
                 }
                 if let Some(ref r) = pre_pay_receipt {
-                    r.release_if_definite_rejection(&err);
+                    r.release_if_definite_rejection_async(&err).await;
                 }
                 if opts.json_output {
                     err.set_item_card_preview(Some(card_preview.clone()));
@@ -303,7 +311,7 @@ pub(super) async fn exec_item_buy(
         .filter(|s| !s.is_empty());
     if let Some(ref receipt) = pre_pay_receipt {
         let tx_hash = extract_confirmed_tx_hash(pr_hdr, &out, effective_proof);
-        receipt.record_confirmed_tx(&tx_hash)?;
+        receipt.record_confirmed_tx_async(&tx_hash).await?;
     }
     if let Some(obj) = out.as_object_mut() {
         obj.insert("card_preview".into(), card_preview);

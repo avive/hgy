@@ -1665,12 +1665,21 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
         None
     };
 
-    let agent_id = ctx
+    let agent_raw = match ctx
         .ks
         .agent_id
         .clone()
-        .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
-    let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
+        .ok_or_else(|| keystore_err("missing agent_id in keystore"))
+        .and_then(|agent_id| parse_typed_id(IdKind::Agent, &agent_id).map_err(CliError::from))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(ref r) = pre_pay_receipt {
+                r.release_pre_dispatch_async().await;
+            }
+            return Err(e);
+        }
+    };
     let path = format!("/v1/items/{}/refund", percent_encode(&item_id));
 
     let sign_ctx = ItemRefundContext {
@@ -1687,13 +1696,21 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
 
     let mut attempt = 0usize;
     let (resp, resp_headers): (ItemRefundReceiptDto, _) = loop {
-        if let Err(e) = sign_request_with_device(&ctx.ks, &mut req, &sign_ctx) {
-            if let Some(ref r) = pre_pay_receipt {
-                r.release_pre_dispatch();
+        let refund = match sign_request_with_device(&ctx.ks, &mut req, &sign_ctx)
+            .and_then(|()| ApiRequest::json(Method::POST, &path, &req))
+        {
+            Ok(req) => req,
+            Err(e) => {
+                if let Some(ref r) = pre_pay_receipt {
+                    if attempt == 0 {
+                        r.release_pre_dispatch_async().await;
+                    } else {
+                        r.mark_uncertain_async().await;
+                    }
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
-        let refund = ApiRequest::json(Method::POST, &path, &req)?;
+        };
         match ctx
             .send(&refund)
             .await
@@ -1709,7 +1726,7 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
                     continue;
                 }
                 if let Some(ref r) = pre_pay_receipt {
-                    r.release_if_definite_rejection(&err);
+                    r.release_if_definite_rejection_async(&err).await;
                 }
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::PaymentRequired
@@ -1738,7 +1755,7 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
         .filter(|s| !s.is_empty());
     if let Some(ref receipt) = pre_pay_receipt {
         let tx_hash = extract_confirmed_tx_hash(pr_hdr, &out, effective_proof);
-        receipt.record_confirmed_tx(&tx_hash)?;
+        receipt.record_confirmed_tx_async(&tx_hash).await?;
     }
     if let Some(pr) = pr_hdr
         && let Some(obj) = out.as_object_mut()
