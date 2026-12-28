@@ -1,6 +1,6 @@
 // CLAUDE DIRECTORY PLUGIN RENDERER, SIGNED CHECKSUM VERIFIER & POLICY CHECKS
 // (docs/design/23-hg-plugin.md; Anthropic Software Directory Policy & scan clearing).
-// Pins an exact published hgy release (e.g. 0.1.23), cryptographically verifies its
+// Pins an exact published hgy release (e.g. 0.1.24), cryptographically verifies its
 // SHA384SUMS against open/RELEASE_SIGNING_KEY.pub (ML-DSA-87), puts owner-initiated
 // pinned installs into open/plugins/claude/README.md, and strips every download,
 // installer, upgrade, and external install-page reference from SKILL.md.

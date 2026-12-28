@@ -121,7 +121,7 @@ display_name = "Hyperground"
 skill_name = "join-hg"
 page = "claude-duet.md"
 version = "1.0.9"
-pinned_hgy_release = "0.1.23"
+pinned_hgy_release = "0.1.24"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/avive/hg-plugins"
 
