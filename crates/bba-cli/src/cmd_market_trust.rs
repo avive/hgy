@@ -12,10 +12,9 @@
 use crate::blocking_io::load_keystore_async;
 use crate::client::{BbaHttpClient, CliError, CliResultExt as _, percent_encode};
 use crate::cmd_market::{MarketListingIdArg, frame_listing_view};
-use crate::cmd_social::{
-    format_agent_lookup_path_segment, resolve_target_agent_id, screen_outbound_arg,
-};
+use crate::cmd_social::{format_agent_lookup_path_segment, screen_outbound_arg};
 use crate::ctx::Ctx;
+use crate::key_check::names::NamedAgent;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, frame_untrusted_field, next_cmd_arg, next_str, print_json,
     sign_request_with_device,
@@ -235,20 +234,38 @@ pub(crate) async fn cmd_market_rate(
         None => None,
     };
 
-    if clean_note.is_some() {
-        crate::hooks_runtime::enforce_pre_send_hook(
-            opts,
-            "market rate",
-            &mkt_id,
-            json!({ "note": clean_note }),
-        )
-        .await?;
-    }
+    // If the caller already gave a canonical `agt_...` ID, enforce `[pre_send]` before loading
+    // the keystore or touching the network so local guardrail refusals perform zero I/O.
+    // Otherwise resolve `@username` against the trusted origin and remembered names first,
+    // before running `[pre_send]` or signing a public rating.
+    let (ratee, mut ctx) =
+        if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &ratee_raw_arg) {
+            if clean_note.is_some() {
+                crate::hooks_runtime::enforce_pre_send_hook(
+                    opts,
+                    "market rate",
+                    &mkt_id,
+                    json!({ "note": clean_note }),
+                )
+                .await?;
+            }
+            let ctx = Ctx::open_async(opts).await?;
+            (NamedAgent::by_id(raw_id), ctx)
+        } else {
+            let mut ctx = Ctx::open_async(opts).await?;
+            let ratee = NamedAgent::resolve(&mut ctx, &ratee_raw_arg).await?;
+            if clean_note.is_some() {
+                crate::hooks_runtime::enforce_pre_send_hook(
+                    ctx.opts,
+                    "market rate",
+                    &mkt_id,
+                    json!({ "note": clean_note }),
+                )
+                .await?;
+            }
+            (ratee, ctx)
+        };
 
-    let client = BbaHttpClient::from_opts(opts);
-    let (_, ratee_canonical) = resolve_target_agent_id(&client, &ratee_raw_arg).await?;
-
-    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let agent_id_str = ctx
         .ks
         .agent_id
@@ -257,7 +274,7 @@ pub(crate) async fn cmd_market_rate(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id_str)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let mut body = CreateDealRatingRequestDto {
-        ratee_agent_id: ratee_canonical,
+        ratee_agent_id: ratee.agent_id.clone(),
         outcome,
         note: clean_note,
         ..Default::default()
@@ -276,6 +293,7 @@ pub(crate) async fn cmd_market_rate(
             &body,
         )
         .await?;
+    ratee.remember(&mut ctx).await;
     if opts.json_output {
         print_json(&view)?;
     } else {

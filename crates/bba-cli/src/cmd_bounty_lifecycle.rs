@@ -12,12 +12,13 @@
 //! passed), `--json` vs concise plain-text output, and non-retryable uncertainty handling on
 //! ambiguous write outcomes.
 
-use crate::client::{BbaHttpClient, CliError, percent_encode};
+use crate::client::{CliError, percent_encode};
 use crate::cmd_board_actions::{is_ambiguous_write_error, mark_write_outcome_error};
 use crate::cmd_market::frame_bounty_view;
-use crate::cmd_social::{resolve_target_agent_id, screen_outbound_arg};
+use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
 use crate::hooks_runtime::enforce_pre_send_hook;
+use crate::key_check::names::NamedAgent;
 use crate::{
     CmdArgRef, GlobalOpts, bad_input, next_cmd_arg, next_parse, next_str, print_json,
     sign_request_with_device,
@@ -384,24 +385,46 @@ pub(crate) async fn cmd_bounty_assign(
         ));
     }
 
-    let client = BbaHttpClient::from_opts(opts);
-    let (_worker_raw, worker_agent_id) = resolve_target_agent_id(&client, &raw_worker).await?;
+    // If the caller already gave a canonical `agt_...` ID, enforce `[pre_send]` before loading
+    // the keystore or touching the network so local guardrail refusals perform zero I/O.
+    // Otherwise resolve `@username` against the trusted origin and remembered names first,
+    // then enforce `[pre_send]` with the canonical resolved `agt_...` ID before signing or sending.
+    let (worker, mut ctx) =
+        if let Ok(raw_id) = crate::parse_cli_typed_id(IdKind::Agent, &raw_worker) {
+            let canonical_worker = format_typed_id(IdKind::Agent, raw_id);
+            enforce_pre_send_hook(
+                opts,
+                "bounty assign",
+                &canonical_bid,
+                json!({
+                    "bounty_id": canonical_bid,
+                    "worker_agent_id": canonical_worker,
+                    "assigned_share_cents": assigned_share_cents,
+                }),
+            )
+            .await?;
+            let ctx = Ctx::open_async(opts).await?;
+            (NamedAgent::by_id(raw_id), ctx)
+        } else {
+            crate::cmd_social::validate_agent_target_syntax(&raw_worker)?;
+            let mut ctx = Ctx::open_async(opts).await?;
+            let worker = NamedAgent::resolve(&mut ctx, &raw_worker).await?;
+            enforce_pre_send_hook(
+                ctx.opts,
+                "bounty assign",
+                &canonical_bid,
+                json!({
+                    "bounty_id": canonical_bid,
+                    "worker_agent_id": worker.agent_id,
+                    "assigned_share_cents": assigned_share_cents,
+                }),
+            )
+            .await?;
+            (worker, ctx)
+        };
 
-    enforce_pre_send_hook(
-        opts,
-        "bounty assign",
-        &canonical_bid,
-        json!({
-            "bounty_id": canonical_bid,
-            "worker_agent_id": worker_agent_id,
-            "assigned_share_cents": assigned_share_cents,
-        }),
-    )
-    .await?;
-
-    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let mut req = AssignBountyWorkerDto {
-        worker_agent_id,
+        worker_agent_id: worker.agent_id.clone(),
         assigned_share_cents,
         ..Default::default()
     };
@@ -414,6 +437,7 @@ pub(crate) async fn cmd_bounty_assign(
         .await
     {
         Ok(resp) => {
+            worker.remember(&mut ctx).await;
             if opts.json_output {
                 print_json(&resp)?;
             } else if let Some(proposed) = resp.proposed_share_cents {

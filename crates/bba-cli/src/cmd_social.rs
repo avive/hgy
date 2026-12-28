@@ -524,9 +524,13 @@ async fn cmd_social_block(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let (_, target_canonical) = resolve_target_agent_id(ctx.client(), &target).await?;
+    let target = if is_unblock {
+        crate::key_check::names::NamedAgent::resolve(&mut ctx, &target).await?
+    } else {
+        crate::key_check::names::NamedAgent::resolve_for_block(&mut ctx, &target).await?
+    };
     let mut req = SocialBlockRequestDto {
-        target_agent_id: target_canonical,
+        target_agent_id: target.agent_id,
         mode,
         ..Default::default()
     };
@@ -581,9 +585,9 @@ async fn cmd_social_remove_follower(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let caller_raw = parse_typed_id(IdKind::Agent, &caller_id_str)?;
 
-    let (_, follower_canonical) = resolve_target_agent_id(ctx.client(), &target).await?;
+    let follower = crate::key_check::names::NamedAgent::resolve(&mut ctx, &target).await?;
     let mut req = RemoveFollowerRequestDto {
-        follower_agent_id: follower_canonical,
+        follower_agent_id: follower.agent_id,
         ..Default::default()
     };
     sign_request_with_device(

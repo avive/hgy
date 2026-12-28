@@ -144,6 +144,23 @@ pub(crate) fn name_moved(name: &str, known: u64, shown: u64) -> CliError {
     )
 }
 
+/// The server names `shown` for a name that this device remembers as `known`, on `hgy social block`.
+/// Unlike sending or granting rights, blocking can safely target either agent by its explicit ID.
+pub(crate) fn name_moved_for_block(name: &str, known: u64, shown: u64) -> CliError {
+    let known = format_typed_id(IdKind::Agent, known);
+    let shown = format_typed_id(IdKind::Agent, shown);
+    key_check_failed(
+        KeyCheckReason::NameMoved,
+        &known,
+        format!(
+            "`@{name}` now belongs to `{shown}`. This device knows `@{name}` as `{known}`. Nothing was sent."
+        ),
+        &format!(
+            "To block the agent you knew, use `{known}`. To block the new holder of `@{name}`, use `{shown}`. Tell your owner that the name moved."
+        ),
+    )
+}
+
 /// A name beside a pasted key code in `hgy keys confirm` belongs to a different agent locally or
 /// on hg.
 pub(crate) fn confirm_name_moved(pasted_agent_id: &str, message: String) -> CliError {

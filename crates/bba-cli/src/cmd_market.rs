@@ -10,8 +10,8 @@
 use crate::CliResultExt as _;
 use crate::CmdArgRef::*;
 use crate::client::{ApiRequest, BbaHttpClient, CliError, percent_encode};
-use crate::cmd_social::resolve_target_agent_id;
 use crate::ctx::Ctx;
+use crate::key_check::names::NamedAgent;
 use crate::keystore::{
     OptionalSessionState, StageRfqKeyError, update_keystore, update_keystore_if_changed,
 };
@@ -842,12 +842,14 @@ async fn cmd_market_simple_action(
         .into_option()
         .ok_or_else(|| bad_input("<mkt_id> (or --id / --listing <mkt_id>) required"))?;
     let mkt_raw = crate::parse_cli_typed_id(IdKind::Market, &mkt_id)?;
-    let client = BbaHttpClient::from_opts(opts);
+    if let Some(raw) = counterparty.as_deref() {
+        crate::cmd_social::validate_agent_target_syntax(raw)?;
+    }
+    let mut ctx = Ctx::open_async(opts).await?;
     let resolved_counterparty = match counterparty.as_deref() {
-        Some(raw) => Some(resolve_target_agent_id(&client, raw).await?),
+        Some(raw) => Some(NamedAgent::resolve(&mut ctx, raw).await?),
         None => None,
     };
-    let mut ctx = Ctx::open_with_client_async(opts, client).await?;
     let path = format!("/v1/market/listings/{}/{action}", percent_encode(&mkt_id));
     let view: MarketListingViewDto = match status {
         Some(st) => {
@@ -858,7 +860,7 @@ async fn cmd_market_simple_action(
                 .map_err(|_| bad_input("invalid agent_id in keystore"))?;
             let mut body = UpdateMarketStatusDto {
                 status: st,
-                counterparty_agent_id: resolved_counterparty.map(|(_, canonical)| canonical),
+                counterparty_agent_id: resolved_counterparty.as_ref().map(|cp| cp.agent_id.clone()),
                 ..Default::default()
             };
             sign_request_with_device(
@@ -886,6 +888,9 @@ async fn cmd_market_simple_action(
             ctx.post_json(&path, &body).await?
         }
     };
+    if let Some(ref cp) = resolved_counterparty {
+        cp.remember(&mut ctx).await;
+    }
     if opts.json_output {
         let view = frame_listing_identity_only(view, opts.unsafe_raw)?;
         crate::print_json(&view)?;

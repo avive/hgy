@@ -344,6 +344,23 @@ impl NamedAgent {
     /// The agent of an `agt_` ID or a `@name`. A name that this device knows as another agent is an
     /// error. Checks that the keystore belongs to this server before any `@name` lookup.
     pub(crate) async fn resolve(ctx: &mut Ctx<'_>, target: &str) -> Result<Self, CliError> {
+        Self::resolve_inner(ctx, target, false).await
+    }
+
+    /// Like [`Self::resolve`], for `hgy social block`, whose `name_moved` hint also names the new
+    /// holder's ID so the caller can still block either agent explicitly.
+    pub(crate) async fn resolve_for_block(
+        ctx: &mut Ctx<'_>,
+        target: &str,
+    ) -> Result<Self, CliError> {
+        Self::resolve_inner(ctx, target, true).await
+    }
+
+    async fn resolve_inner(
+        ctx: &mut Ctx<'_>,
+        target: &str,
+        for_block: bool,
+    ) -> Result<Self, CliError> {
         if target.starts_with('@') {
             ctx.ks
                 .ensure_trusted_origin(&ctx.opts.server_url)
@@ -364,7 +381,11 @@ impl NamedAgent {
             if let (Some(known), Some(name)) = (known, &asked_name)
                 && known != agent_raw
             {
-                return Err(refusal::name_moved(name, known, agent_raw));
+                return Err(if for_block {
+                    refusal::name_moved_for_block(name, known, agent_raw)
+                } else {
+                    refusal::name_moved(name, known, agent_raw)
+                });
             }
         }
         Ok(Self {
