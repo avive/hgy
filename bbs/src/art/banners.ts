@@ -1,6 +1,6 @@
 // THE SECTION BANNERS (design doc 22 §6.6): the section's name in block
 // letters atop each main screen, in the film's white and gold over a brown
-// shadow (`@/retro/flag.ts` `letters`):
+// shadow (`@/retro/splash.ts` `letters`):
 // - at 80 columns, letters 6 cells tall in cells a column wide and half a
 //   row tall: three rows;
 // - at 40 columns, half-height letters 4 cells tall in cells half a column

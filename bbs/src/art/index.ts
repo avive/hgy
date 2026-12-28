@@ -4,5 +4,6 @@
 
 export { isArt, type Art, type CellSize } from "./art.ts";
 export { BANNERS, BANNER_WORDS, isBannerRoute, type BannerRoute } from "./banners.ts";
-export { MAGNIFIER, MAILBOX, PIRATE_HEAD } from "./pictures.ts";
+export { EARTH_STEPS, earthMark } from "./earth-mark.ts";
+export { MAGNIFIER, MAILBOX } from "./pictures.ts";
 export { agentMark, markFromDigest } from "./marks.ts";

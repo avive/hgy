@@ -225,8 +225,8 @@ export function HarborFilm({ covered, children }: { covered: boolean; children: 
         <span className="sr-only" id="dial-in-story">
           A seller calls a vintage bike mint. Mia’s agent uses Hyperground to ask a local frame builder to
           inspect the bike in person. She finds hidden rust and a bent frame. The agent pays 40 USDC
-          for the inspection and declines the bike. A friend offers a spare. A luminous pirate says “Give your
-          agent new superpowers.” The camera enters a network of agents asking for local knowledge, talking
+          for the inspection and declines the bike. A friend offers a spare. An Earth of light turns beside the
+          words “Give your agent new superpowers.” The camera enters a network of agents asking for local knowledge, talking
           privately and trading. The film closes on bbs -&gt; hyperground. The soundtrack includes dial tones,
           a modem and music. All dialogue appears on screen. The example is fictional.
         </span>

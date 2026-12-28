@@ -1,3 +1,4 @@
+import { earth } from "./earth.ts";
 import { type Apple, smooth } from "./screen.ts";
 
 // Each letter in the logon belongs to the coarse graphics page.
@@ -33,62 +34,16 @@ export function letters(a: Apple, word: string, y: number, col: number, age: num
     }
 }
 
-// One eyepatch, a tied headscarf and a brass hoop. The eye blinks
-// independently of the four-position jaw and the two-frame scarf.
-export function skull(a: Apple, f: number, cx = 20, cy = 10) {
-  const age = Math.floor(f / 3);
-  const offset = Math.round(34 * (1 - smooth((f + 1) / 13)));
-  const x = cx - 9,
-    y = cy - 9 + offset;
-  const open = age % 9 < 2 && age > 1 ? 1 : 0;
-  const wink = age % 18 === 9 || age % 18 === 10;
-  const breeze = age % 4 > 1;
-  for (const sign of [-1, 1]) {
-    const d = Math.round(18 * (1 - smooth((f - 3) / 11)));
-    const side = cx + sign * (14 + d),
-      turn = Math.round(2 * (1 - smooth((f - 6) / 9)));
-    a.line(side, cy - 6 + turn, cx - sign * 13 + sign * d * 2, cy + 7 - turn, 15, 2);
-    for (const high of [-1, 1]) {
-      const px = cx + sign * (14 + d),
-        py = high < 0 ? cy - 6 + turn : cy + 7 - turn;
-      a.box(px - 1, py - 1, 3, 3, 15);
-      a.box(px + 1, py + 1, 2, 2, 15);
-      a.box(px, py, 1, 1, 10);
-    }
-  }
-  a.stamp(x, y, [
-    "     00000000     ",
-    "   008999999900   ",
-    "  08999999999990  ",
-    " 0999999d99999990 ",
-    " 0999999999999990 ",
-    "099999999999999990",
-    "088888888888888880",
-    "0affffffffffff00f0",
-    "0afffffffff000fff0",
-    "0af0000fff00000ff0",
-    "0af0000fff00000ff0",
-    "0af0000fff00000ff0",
-    "0affffff00f000ffb0",
-    " 0affff0000fffff0 ",
-    " 00afffffffffa00  ",
-    "   0f0ff0ff0f0    ",
-    "   00000000000    ",
-  ]);
-  a.stamp(
-    x + 14,
-    y + 4,
-    breeze
-      ? ["  8889", " 999899", "  899 99", "  89", " 9"]
-      : ["  89", " 999899", "  888 99", "   99  9", "    9"],
-  );
-  a.box(x + 3, y + 9, 4, 3, 0);
-  if (!wink) {
-    a.box(x + 4, y + 9, 2, 2, 15);
-    a.pixel(x + 5, y + 10, 0);
-  } else a.box(x + 3, y + 9, 4, 1, 15);
-  a.stamp(x + 15, y + 12, ["dd", "d0d", " dd"]);
-  a.stamp(x + 3, y + 16 + open, ["0f0ff0ff0f0", "0afffffffa0", " 00aaaaa00 "]);
+// The Earth comes up from behind the name, which stands on row 21, and turns
+// 3 degrees every second frame. Its lower half is never seen. The first
+// frame faces Africa and Europe, and the last ones the Americas.
+const HORIZON = 21;
+const drawEarth = earth({ x: 20, y: 23.1, rx: 13.7, ry: 21.9, tilt: -2, calls: { gap: 2, lamp: 1 } });
+function earthrise(a: Apple, f: number) {
+  const below = Math.round(HORIZON * (1 - smooth((f + 1) / 13)));
+  drawEarth(26 - 3 * Math.floor(f / 2), (x, y, colour) => {
+    if (y + below < HORIZON) a.pixel(x, y + below, colour);
+  });
 }
 export function flash(a: Apple, x: number, y: number, f: number) {
   const n = 1 + Math.floor(((f + 36) % 36) / 3);
@@ -105,18 +60,13 @@ const DEMO_LINES: [string, string, string] = [
   "SYSOP: HG  *  LINE 1  *  555-0144",
   " PRESS SPACE ",
 ];
-export function flag(a: Apple, f: number, { lines = DEMO_LINES }: { lines?: [string, string, string] } = {}) {
-  skull(a, f);
+export function splash(a: Apple, f: number, { lines = DEMO_LINES }: { lines?: [string, string, string] } = {}) {
+  earthrise(a, f);
   if (f > 11) {
-    for (const sign of [-1, 1]) {
-      a.box(20 + sign * 17 - 1, 22, 3, 1, 9);
-      a.box(20 + sign * 17 - 1, 24, 3, 1, 9);
-    }
     letters(a, "HYPER", 22, 13, f - 12, 8);
     letters(a, "GROUND", 31, 15, f - 21, 8);
-    flash(a, 4, 11, f);
-    flash(a, 36, 9, f + 12);
-    flash(a, 17, 3, f + 22);
+    flash(a, 3, 11, f);
+    flash(a, 36, 5, f + 12);
   }
   a.printPage();
   if (f > 31) {

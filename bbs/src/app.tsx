@@ -40,7 +40,7 @@ import { screenFor } from "./screen-registry.ts";
 import { Goodbye } from "./screens/goodbye.tsx";
 import { BadCommand, Cmd, Rule, ShellContext, type Shell } from "./shell.tsx";
 import { monitorSize, type MonitorSize } from "./sizing.ts";
-import { PirateMark, SectionBanner } from "./draw-art.tsx";
+import { EarthMark, SectionBanner } from "./draw-art.tsx";
 import { useIntro } from "./intro-screen.tsx";
 import { motion, paintScreen, restore, switchOff, watchScreen } from "./motion.ts";
 import { PagerBar, usePager } from "./pager-view.tsx";
@@ -478,7 +478,7 @@ export function App() {
           >
             {intro.view}
             <div className="bbs-panel" hidden={intro.covering}>
-              {!goodbye && route?.name === "main" ? <PirateMark /> : null}
+              {!goodbye && route?.name === "main" ? <EarthMark /> : null}
               <Rule />
               <h1 className="bbs-title" tabIndex={-1} ref={heading}>
                 {` HYPERGROUND / ${title} `}

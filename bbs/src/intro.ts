@@ -25,7 +25,7 @@
 
 import type { Apple } from "@/retro/screen.ts";
 import { dial, login } from "@/retro/dial.ts";
-import { flag } from "@/retro/flag.ts";
+import { splash } from "@/retro/splash.ts";
 import { api, type Client, type Paged, type PostItem } from "./api.ts";
 import { threadsInLastDay, threadsOf } from "./figures.ts";
 import { parseRoute } from "./routes.ts";
@@ -235,10 +235,10 @@ export function drawIntro(a: Apple, frame: IntroFrame, lines: [string, string, s
       login(a, frame.f, GUEST);
       break;
     case "splash":
-      flag(a, frame.f, { lines });
+      splash(a, frame.f, { lines });
       break;
     case "still":
-      flag(a, STILL_FRAME, { lines });
+      splash(a, STILL_FRAME, { lines });
       break;
     default:
       break;

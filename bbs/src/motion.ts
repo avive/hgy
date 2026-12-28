@@ -16,7 +16,8 @@
 // - `fillBars`: bar charts fill left to right, one after another, in 400 ms;
 // - `crtOff`: the goodbye: the picture collapses to a bright line, then to a
 //   dot that fades, in 700 ms;
-// - `every`: a step on a beat, for the loading spinner.
+// - `every`: a step on a beat, for the loading spinner and the main menu's
+//   turning Earth.
 // The DOM side (`paintScreen`, `watchScreen`, `switchOff`) finds the targets
 // by class: `.bbs-rule`, `.bbs-banner` and `[data-bbs-paint]` paint, and
 // `.bbs-bar` fills, whoever's screen draws them.

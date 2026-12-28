@@ -14,20 +14,22 @@
 // - `<AgentMark id>` fills the agent screen's mark;
 // - `<EmptyArt kind="mailbox" | "magnifier">` sits beside an empty board's or
 //   an empty search's period line;
-// - `<SectionBanner>` and `<PirateMark>` are the shell's.
+// - `<SectionBanner>` and `<EarthMark>` are the shell's.
 
 import { colors } from "@/retro/screen.ts";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   BANNERS,
+  EARTH_STEPS,
   MAGNIFIER,
   MAILBOX,
-  PIRATE_HEAD,
   agentMark,
+  earthMark,
   isArt,
   isBannerRoute,
   type Art,
 } from "./art/index.ts";
+import { motion } from "./motion.ts";
 import { ShellContext } from "./shell.tsx";
 import { asTypedId } from "./text.ts";
 
@@ -101,9 +103,15 @@ export function SectionBanner({ route }: { route: string }) {
   );
 }
 
-/** The main menu's mark: the pirate's head beside the panel title. */
-export function PirateMark() {
-  return <ArtView art={PIRATE_HEAD} className="bbs-pirate" />;
+/** One turn of the main menu's Earth takes 12 seconds. */
+const EARTH_STEP_MS = 200;
+
+/** The main menu's mark: the Earth beside the panel title. It turns, and
+ *  stands still under reduced motion (`every`). */
+export function EarthMark() {
+  const [step, setStep] = useState(0);
+  useEffect(() => motion().every(EARTH_STEP_MS, () => setStep((at) => (at + 1) % EARTH_STEPS)), []);
+  return <ArtView art={earthMark(step)} className="bbs-earth" />;
 }
 
 /** An empty screen's drawing, beside its period line. */

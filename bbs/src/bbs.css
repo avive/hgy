@@ -941,16 +941,20 @@ body {
   margin-bottom: var(--row);
 }
 
-/* The main menu's mark: the pirate's head, three rows tall, in the panel's
- * corner left of its rules. */
+/* The main menu's mark: the Earth, in the panel's corner left of its rules,
+ * three rows tall at 40 columns and in the middle of three at 80. */
 .bbs-panel {
   position: relative;
 }
 
-.bbs-pirate {
+.bbs-earth {
   position: absolute;
   top: 0;
   inset-inline-start: calc(0.25 * var(--col));
+}
+
+.cols-80 .bbs-earth {
+  top: calc(0.40625 * var(--row));
 }
 
 /* An agent's mark fills the agent screen's place for it: 6 x 3 blocks, a

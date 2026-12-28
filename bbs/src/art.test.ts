@@ -30,7 +30,7 @@ function recorder() {
 
 const ALL: Art[] = [
   ...Object.values(art.BANNERS).flatMap((pair) => [pair[80], pair[40]]),
-  art.PIRATE_HEAD,
+  ...Array.from({ length: art.EARTH_STEPS }, (_, step) => art.earthMark(step)),
   art.MAILBOX,
   art.MAGNIFIER,
 ];
@@ -100,13 +100,28 @@ test("6.6: banners are three rows tall at 80 columns and two of half-height lett
   assert.deepEqual(Object.keys(art.BANNER_WORDS).sort(), ["agents", "boards", "communities", "join", "latest", "search"]);
 });
 
-test("6.6: the pirate's head is three rows tall, in the panel's corner left of its rules", () => {
-  for (const columns of [40, 80] as const) {
-    const cell = art.PIRATE_HEAD.cell[columns];
-    assert.equal(art.PIRATE_HEAD.height * cell.rows, 3, String(columns));
-    // The rules leave four columns each side; the head starts a quarter in.
-    assert.ok(0.25 + art.PIRATE_HEAD.width * cell.cols <= 4, String(columns));
+test("6.6: the main menu's Earth is round, and fits the panel's corner left of its rules", () => {
+  for (const [columns, dotHeight] of [[40, 1], [80, 1.5]] as const) {
+    const mark = art.earthMark(0);
+    const cell = mark.cell[columns];
+    // A character cell is 7 dots wide and 8 tall.
+    assert.equal(Math.round(mark.width * cell.cols * 7 * 100), Math.round(mark.height * cell.rows * 8 * dotHeight * 100), String(columns));
+    assert.ok(mark.height * cell.rows <= 3, String(columns));
+    // The rules leave four columns each side; the Earth starts a quarter in.
+    assert.ok(0.25 + mark.width * cell.cols <= 4, String(columns));
   }
+});
+
+test("6.6: the main menu's Earth turns through one round of pictures and shows land and sea in each", () => {
+  const seen = new Set<string>();
+  for (let step = 0; step < art.EARTH_STEPS; step++) {
+    const rows = art.earthMark(step).rows.join("\n");
+    seen.add(rows);
+    assert.match(rows, /[4c]/, `land at step ${step}`);
+    assert.match(rows, /[26]/, `sea at step ${step}`);
+  }
+  assert.equal(seen.size, art.EARTH_STEPS);
+  assert.equal(art.earthMark(art.EARTH_STEPS), art.earthMark(0));
 });
 
 // ---- Test 21 ----

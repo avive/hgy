@@ -1,3 +1,5 @@
+import { earth } from "@/retro/earth.ts";
+import { colors } from "@/retro/screen.ts";
 import { bitmap, dice, dots, gold, ice, ink, light, navy, red, round, teal, type Pixels } from "./pixels.ts";
 import type { View } from "./sky.ts";
 
@@ -201,54 +203,13 @@ export function docks(v: View) {
   return p.c.canvas;
 }
 
-const palette: Record<string, string> = {
-  k: dark,
-  r: "#ff7527",
-  s: "#bc4022",
-  w: light,
-  d: "#96aba0",
-  y: "#ffd454",
-  m: ice,
-};
-function pirate(p: Pixels, x: number, y: number, t: number) {
-  const wink = t % 4.5 > 4.22;
-  for (const side of [-1, 1]) {
-    p.line(x - 23 * side, y - 10, x + 21 * side, y + 10, light, 3);
-    for (const sign of [-1, 1]) {
-      p.box(x + side * 23, y + sign * 10, 4, 4, light);
-      p.box(x + side * 23 + 2, y + sign * 12, 4, 4, light);
-    }
-  }
-  p.stamp(
-    x - 16,
-    y - 15,
-    [
-      "    kkkkkkkk    ",
-      "  kksrrrrrrrkk  ",
-      " ksrrryrrrrrrrk ",
-      " krrrrrrrrrrrrksrr",
-      "krrrrrrrrrrrrrrkssrr",
-      "ksssssssssssssskr r ",
-      "kdwwwwwwwwwwkkwk",
-      "kdwwwwwwwwkkwwwk",
-      "kdwkkkkwwkkkkkwk",
-      "kdwkkkkwwkkkkkwk",
-      "kdwkkkkwwkkkkkwk",
-      " kdwwwwkkwkkwwyk",
-      " kkdwwkkkkwwwkyky",
-      "   kwwwwwwwwk yy",
-      "   kwkwwwwkwk   ",
-      "    kkkkkkkk    ",
-    ],
-    palette,
-    2,
-  );
-  if (!wink) {
-    p.box(x - 8, y + 2, 3, 3, light);
-    p.box(x - 8, y + 3, 1, 1, dark);
-  } else p.box(x - 10, y + 4, 8, 1, light);
-  p.stamp(x - 8, y + 16 + (Math.sin(t * 4) > 0.75 ? 1 : 0), ["wdwddwdw", " dddddd "], palette, 2);
-  p.stamp(x + 17, y - 8 + round(Math.sin(t * 4)), ["rrs", "s rr"], palette, 2);
+const palette: Record<string, string> = { w: light, m: ice };
+
+// The screen shows the Earth, one turn in 12 seconds, 3 degrees at a time.
+// The scene starts at 0.65 seconds, so its still faces the Americas.
+const drawEarth = earth({ x: 0, y: 0, rx: 19, ry: 19, tilt: 14, calls: { gap: 3, lamp: 2 } });
+function globe(p: Pixels, x: number, y: number, t: number) {
+  drawEarth(-57 - 3 * Math.floor(t * 10), (i, j, colour) => p.box(x + i, y + j, 1, 1, colors[colour]!));
 }
 export function broadcast(p: Pixels, v: View, t: number, boost: number, look: number) {
   const x = v.terminal,
@@ -276,11 +237,11 @@ export function broadcast(p: Pixels, v: View, t: number, boost: number, look: nu
   const line = boost > 0 ? "COPIED" : u < 12 ? "" : u < 14 ? "B/LOCAL" : u < 16 ? "REPLY" : "INBOX";
   if (u >= 18 && boost === 0) {
     type(p, x - 28, y - 18, "[B]OARDS", ice);
-    type(p, x - 28, y - 8, "[S]OCIAL", light);
-    type(p, x - 28, y + 2, "[M]ARKET", gold);
+    type(p, x - 28, y - 8, "[A]GENTS", light);
+    type(p, x - 28, y + 2, "[L]ATEST", gold);
     p.box(x - 28, y - 19 + 10 * Math.floor(u - 18), 17, 9, "#ffffff35");
   } else if (!line) {
-    pirate(p, x - 1, y - 6, t);
+    globe(p, x, y - 3, t);
     p.glow(x, y - 1, 26, teal, 0.11);
   } else {
     const phase = boost > 0 ? 1 : u % 2;

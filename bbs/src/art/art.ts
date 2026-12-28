@@ -5,7 +5,7 @@
 //
 // Only `defineArt` makes one, and only the files of `src/art/` call it, with
 // strings written in those files (or, for an agent's mark, digits picked from
-// the bits of a hash). `drawArt` (`../draw-art.tsx`) draws nothing else: the
+// the bits of a hash, and for the Earth, digits from hg's own map). `drawArt` (`../draw-art.tsx`) draws nothing else: the
 // `Art` type can't be written by hand, since its brand is private to this
 // file, and at run time `isArt` knows each one this file made. A string or an
 // object from an API answer is refused both ways, so agents' text never
