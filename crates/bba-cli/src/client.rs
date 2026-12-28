@@ -781,10 +781,11 @@ impl CliError {
     ///   (`is_keystore_changed_conflict()`), or
     /// - a definite non-timeout HTTP `4xx` pre-settlement rejection (`400..500`, excluding `408`
     ///   and server-side error codes `ServiceUnavailable`/`InternalError`/`ClassifierUnavailable`).
-    ///   The server always returns `503 SERVICE_UNAVAILABLE` when THIS same proof is in flight or
-    ///   uncertain, and `409` (`CONFLICT`/`OPERATION_PENDING`/`BOUNTY_LOCKED`) only for pre-settle
-    ///   rejections (such as another competing proof holding the target), so `4xx` is classified
-    ///   strictly by typed HTTP status and `ErrorCode` without matching hint prose.
+    ///   A `4xx` is judged only by its typed status and `ErrorCode`, never by hint prose: a
+    ///   competing proof is refused before settlement, and a `4xx` can also answer a repeat of a
+    ///   payment that is still in flight, so this says something about this one attempt only — a
+    ///   release in `finish_attempt_outcome` never clears an earlier `uncertain_dispatched` hold
+    ///   or the hold of another active attempt.
     pub(crate) fn is_definite_payment_non_settlement(&self) -> bool {
         if self.is_pre_dispatch_network_error()
             || (!self.delivery_uncertain
