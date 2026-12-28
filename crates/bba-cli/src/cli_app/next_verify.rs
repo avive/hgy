@@ -1,8 +1,6 @@
 //! What a stopped or failed `hgy verify` tells the agent to run next.
 
-use super::format_signup_next_command_globals;
 use super::signup_pending::repass_flags_note;
-use crate::GlobalOpts;
 use crate::client::CliError;
 use crate::hooks_runtime;
 use crate::keystore::PendingVerifyMode;
@@ -29,8 +27,13 @@ pub(super) struct NextVerify {
 }
 
 impl NextVerify {
-    pub(super) fn after(opts: &GlobalOpts, options: &VerifyOptions) -> Self {
-        let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
+    /// `global_flags` and `omitted_path_flags` come from
+    /// [`super::signup_next_command_globals`].
+    pub(super) fn after(
+        global_flags: &str,
+        omitted_path_flags: &[&'static str],
+        options: &VerifyOptions,
+    ) -> Self {
         let token_flag = if options.explicit_token_used {
             " --token <your-signup-token>"
         } else {
@@ -52,7 +55,7 @@ impl NextVerify {
             } else {
                 ""
             },
-            repass_note: repass_flags_note(&omitted_path_flags),
+            repass_note: repass_flags_note(omitted_path_flags),
         }
     }
 }

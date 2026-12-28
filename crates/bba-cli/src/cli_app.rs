@@ -4420,35 +4420,68 @@ pub(crate) fn server_flag_if_needed(opts: &GlobalOpts) -> Option<String> {
 /// `--passphrase-file`, or `--passphrase-fd` passed on argv.
 /// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
 pub(crate) fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
-    let mut parts: Vec<String> = Vec::new();
-    let mut omitted: Vec<&'static str> = Vec::new();
-    parts.extend(server_flag_if_needed(opts));
-    if let Some(explicit) = opts.explicit_keystore_arg.as_deref() {
-        match format_explicit_path_flag("--keystore", explicit) {
-            Ok(flag) => parts.push(flag),
-            Err(name) => omitted.push(name),
+    SignupGlobals::of(opts).format()
+}
+
+/// [`format_signup_next_command_globals`] in a blocking worker, for an async command.
+async fn signup_next_command_globals(
+    opts: &GlobalOpts,
+) -> Result<(String, Vec<&'static str>), CliError> {
+    let globals = SignupGlobals::of(opts);
+    run_blocking("resolve the paths of the next command", move || {
+        Ok(globals.format())
+    })
+    .await
+}
+
+/// The global flags of a run as they were given. Only [`Self::format`] reads the disk, to make a
+/// relative path absolute, so it belongs in a blocking worker.
+struct SignupGlobals {
+    server_flag: Option<String>,
+    keystore: Option<PathBuf>,
+    mls_state: Option<PathBuf>,
+    passphrase_file: Option<PathBuf>,
+    passphrase_fd: Option<i32>,
+}
+
+impl SignupGlobals {
+    fn of(opts: &GlobalOpts) -> Self {
+        Self {
+            server_flag: server_flag_if_needed(opts),
+            keystore: opts.explicit_keystore_arg.clone(),
+            mls_state: opts.mls_state_path.clone(),
+            passphrase_file: opts.explicit_passphrase_file_arg.clone(),
+            passphrase_fd: opts.explicit_passphrase_fd_arg,
         }
     }
-    if let Some(mls) = opts.mls_state_path.as_deref() {
-        match format_explicit_path_flag("--mls-state", mls) {
-            Ok(flag) => parts.push(flag),
-            Err(name) => omitted.push(name),
+
+    fn format(&self) -> (String, Vec<&'static str>) {
+        let mut parts: Vec<String> = Vec::new();
+        let mut omitted: Vec<&'static str> = Vec::new();
+        parts.extend(self.server_flag.clone());
+        for (flag, path) in [
+            ("--keystore", &self.keystore),
+            ("--mls-state", &self.mls_state),
+            ("--passphrase-file", &self.passphrase_file),
+        ] {
+            let Some(path) = path else { continue };
+            match format_explicit_path_flag(flag, path) {
+                Ok(flag) => parts.push(flag),
+                Err(name) => omitted.push(name),
+            }
         }
-    }
-    if let Some(pf) = opts.explicit_passphrase_file_arg.as_deref() {
-        match format_explicit_path_flag("--passphrase-file", pf) {
-            Ok(flag) => parts.push(flag),
-            Err(name) => omitted.push(name),
+        if self.passphrase_file.is_none()
+            && let Some(fd) = self.passphrase_fd
+        {
+            parts.push(format!("--passphrase-fd {fd}"));
         }
-    } else if let Some(fd) = opts.explicit_passphrase_fd_arg {
-        parts.push(format!("--passphrase-fd {fd}"));
+        let prefix = if parts.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", parts.join(" "))
+        };
+        (prefix, omitted)
     }
-    let prefix = if parts.is_empty() {
-        String::new()
-    } else {
-        format!("{} ", parts.join(" "))
-    };
-    (prefix, omitted)
 }
 
 /// Format the caller's read-relevant global flags in [`crate::commands::GLOBAL_FLAGS`] order so
@@ -4778,13 +4811,13 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
         err
     })?;
-    let (signup_global_flags, signup_omitted_path_flags) = format_signup_next_command_globals(opts);
+    let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
     signup_pending::check_no_active_pending_signup(
         &ks,
         resend,
         hooks_runtime::now_unix_ms(),
-        &signup_global_flags,
-        &signup_omitted_path_flags,
+        &global_flags,
+        &omitted_path_flags,
     )?;
     let pending_username = normalized_username.clone();
     let (req, certificate, root_pubkey_bytes) = run_blocking("sign signup request", move || {
@@ -4912,7 +4945,6 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     // command (never embed lossy replacement chars or raw control bytes) and print one explicit
     // stderr warning so the caller re-passes it rather than falling back to the default keystore
     // or default paths.
-    let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
     let next_command = format!("hgy {global_flags}verify --code <8-char-code>");
     let wait_command = format!("hgy {global_flags}verify --wait");
     let link_ends_at = crate::http_date::format_iso8601_utc_ms(pending_expires_at_ms);
@@ -5044,8 +5076,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         VerifyMode::Code(verification_code)
     };
     let explicit_token_used = explicit_token.is_some();
+    let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
     let next_verify = NextVerify::after(
-        opts,
+        &global_flags,
+        &omitted_path_flags,
         &VerifyOptions {
             explicit_token_used,
             given_timeout_secs,
@@ -5088,7 +5122,6 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             return Err(CliError::local(ErrorCode::Forbidden, msg));
         }
         signup_pending::VerifyPrepOutcome::AlreadyEnrolled { username, agent_id } => {
-            let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
             return Err(signup_pending::already_enrolled_verify_error(
                 username.as_deref(),
                 agent_id.as_deref(),
@@ -5550,18 +5583,17 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 };
             };
             if err.parsed_from_api_error && err.body.code == ErrorCode::Unauthorized {
-                if matches!(prep_verify_mode, PendingVerifyMode::Code)
-                    && matches!(
-                        prior_verify_mode,
-                        Some(PendingVerifyMode::Wait | PendingVerifyMode::Mixed)
-                    )
-                {
-                    append_hint(
-                        &mut err,
-                        format!(
-                            "if registration already completed via confirmation link (`--wait`), recover with `{wait_cmd}`{token_repeat_note} (completed link enrollments recover with `--wait`, not `--code`){repass_note}"
-                        ),
+                if matches!(prep_verify_mode, PendingVerifyMode::Code) {
+                    // First, because the server doesn't know the options of this run and names the
+                    // command without them.
+                    let mut hint = format!(
+                        "the link in the same email finishes the signup too, and works longer than the code: once your owner pressed Confirm, run `{wait_cmd}`{token_repeat_note}{repass_note}, which also recovers a signup that the link finished already"
                     );
+                    if let Some(from_server) = err.body.hint.take() {
+                        hint.push_str("; ");
+                        hint.push_str(&from_server);
+                    }
+                    err = err.with_hint(hint);
                 }
             } else if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
                 let mixed_code_note = if matches!(prep_verify_mode, PendingVerifyMode::Wait)
