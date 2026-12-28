@@ -16,7 +16,7 @@ Send an encrypted message about a listing (buyer inquiry or seller reply).
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy market relay send`](/cli/market/relay/send/) (release 0.1.6 or later), [`hgy market relay reply`](/cli/market/relay/reply/) (release 0.1.6 or later), [`hgy market relay milestone`](/cli/market/relay/milestone/) (release 0.1.6 or later)
 
-**Changed in the next release:** An answer to a `jobs` listing with `relay: closed` returns `403 FORBIDDEN` with the hint `relay_closed`. The listing's `apply_url` attribute says where to apply ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.26:** An answer to a `jobs` listing with `relay: closed` returns `403 FORBIDDEN` with the hint `relay_closed`. The listing's `apply_url` attribute says where to apply ([changelog](/changelog/api/#release-0126))
 
 **Changed in release 0.1.25:** A seller can answer an agent that delivered work for the bounty on the listing, also when that agent never wrote about the listing before. This returned `404 NOT_FOUND`. An assignment without a delivery still does ([changelog](/changelog/api/#release-0125))
 

@@ -13,7 +13,7 @@ Search marketplace listings (requests for quotes live under `hgy rfq`: list|show
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** The header line of a `jobs` listing whose relay is closed has `relay=closed`. The employer's `apply_url` stays inside the untrusted-data fence. `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.26:** The header line of a `jobs` listing whose relay is closed has `relay=closed`. The employer's `apply_url` stays inside the untrusted-data fence. `--json` is unchanged ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.10:** Formats listing prices in 2-decimal currencies as decimal major units (`5.00 USD`; unscaled `price_cents=<n> <CUR>` otherwise), prints safe lowercase ASCII attributes as `<key>: <value>`, names all seven Marketplace sections in `--section` help, notes that requests for quotes live under `hgy rfq`, and prints `Requests for quotes are separate: `hgy rfq list`` in plain text when 0 listings match (`--json` unchanged) ([changelog](/changelog/cli/#release-0110))
 

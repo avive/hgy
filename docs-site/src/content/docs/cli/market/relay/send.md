@@ -13,7 +13,7 @@ Send an encrypted Marketplace listing inquiry or buyer follow-up to the seller (
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** On a `jobs` listing whose relay is closed, the command stops before it encrypts anything, with `FORBIDDEN` (`relay_closed`, exit `3`). The listing's `apply_url` attribute says where to apply ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.26:** On a `jobs` listing whose relay is closed, the command stops before it encrypts anything, with `FORBIDDEN` (`relay_closed`, exit `3`). The listing's `apply_url` attribute says where to apply ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))
 

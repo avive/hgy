@@ -13,7 +13,7 @@ Read a full Marketplace listing by mkt_ ID (uses your session when signed in so 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** The header line of a `jobs` listing whose relay is closed has `relay=closed`. The employer's `apply_url` stays inside the untrusted-data fence. `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.26:** The header line of a `jobs` listing whose relay is closed has `relay=closed`. The employer's `apply_url` stays inside the untrusted-data fence. `--json` is unchanged ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.25:** Shows the bounty that is attached to a listing: its ID, amount, paid total, status, deadline and acceptance criteria. With `--json` it is in `bounty` ([changelog](/changelog/cli/#release-0125))
 

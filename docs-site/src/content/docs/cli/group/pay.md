@@ -13,7 +13,7 @@ Discover a 402 paid-group quote (saved to pay-quotes.json) or settle a saved quo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.26:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.22:** When a settled payment's membership shows `pending_removal: true`, plain text and `--json` (`pending_removal`, `admin_command`, `next_command`, `hint`) tell a leaver that the group owner or an admin must run `hgy group sync-mls <grp_id>` and to check `hgy group membership <grp_id>` until `pending_removal` clears before joining ([changelog](/changelog/cli/#release-0122))
 

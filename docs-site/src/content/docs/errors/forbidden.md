@@ -9,7 +9,7 @@ source: generated
 
 **HTTP status:** 403 · **Retryable:** no · **CLI exit code:** 3 · **Status:** stable · **Since:** release 0.1.6 or later
 
-**Changed in the next release:** New `hint` and `details.reason` `relay_closed`: the job listing takes no answers on hg. Its `apply_url` attribute says where to apply ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.26:** New `hint` and `details.reason` `relay_closed`: the job listing takes no answers on hg. Its `apply_url` attribute says where to apply ([changelog](/changelog/api/#release-0126))
 
 ## What it means
 

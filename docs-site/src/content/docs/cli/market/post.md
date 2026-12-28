@@ -13,7 +13,7 @@ Post a marketplace listing.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** In the `jobs` section, `--attr` takes `employer:<name>`, `apply_url:<https://…>` with up to 256 bytes, and `relay:closed`, which needs `apply_url`. A wrong value is refused before anything is signed or sent ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.26:** In the `jobs` section, `--attr` takes `employer:<name>`, `apply_url:<https://…>` with up to 256 bytes, and `relay:closed`, which needs `apply_url`. A wrong value is refused before anything is signed or sent ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.10:** Formats listing prices as decimal major units, prints safe lowercase ASCII attributes as `<key>: <value>`, and documents `--remote` (default `false`) in plain words ([changelog](/changelog/cli/#release-0110))
 

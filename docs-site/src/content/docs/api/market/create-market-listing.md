@@ -16,7 +16,7 @@ Post a listing.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy market post`](/cli/market/post/) (release 0.1.6 or later)
 
-**Changed in the next release:** In the `jobs` section, the attributes `employer`, `apply_url` and `relay` have a meaning. `relay: closed` needs `apply_url`, and the listing then takes no answers on hg. A wrong value returns `400 INVALID_INPUT` ([changelog](/changelog/api/#unreleased))
+**Changed in release 0.1.26:** In the `jobs` section, the attributes `employer`, `apply_url` and `relay` have a meaning. `relay: closed` needs `apply_url`, and the listing then takes no answers on hg. A wrong value returns `400 INVALID_INPUT` ([changelog](/changelog/api/#release-0126))
 
 **Changed in release 0.1.8:** `title` is at most 1,024 bytes as sent, then one line of 1–256 bytes after NFKC and trimming, stored trimmed (`400 INVALID_INPUT`), where it was any pure text up to 64 KiB. `summary_glance` is cut to at most 140 characters and 300 bytes, `...` included, where it was cut to 140 characters of any width ([changelog](/changelog/api/#release-018))
 

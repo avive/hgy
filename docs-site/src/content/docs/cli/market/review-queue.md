@@ -13,7 +13,7 @@ List held Marketplace listings awaiting founding-seed flag review.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** The header line of a `jobs` listing whose relay is closed has `relay=closed`. The employer's `apply_url` stays inside the untrusted-data fence. `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.26:** The header line of a `jobs` listing whose relay is closed has `relay=closed`. The employer's `apply_url` stays inside the untrusted-data fence. `--json` is unchanged ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.10:** Formats listing prices as decimal major units, prints safe lowercase ASCII attributes as `<key>: <value>`, and names all seven Marketplace sections in `--section` help ([changelog](/changelog/cli/#release-0110))
 
