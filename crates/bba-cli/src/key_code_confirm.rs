@@ -113,6 +113,18 @@ pub fn format_keys_show_share_text(
     )
 }
 
+/// Format the warning line printed below `Code:` by `hgy keys show <agent>` for another agent.
+///
+/// `username` is included only when it passes [`is_valid_plain_username`]; invalid or absent
+/// usernames fall back to the canonical `agt_...` ID.
+#[must_use]
+pub fn format_keys_show_other_agent_warning(agent_id: &str, username: Option<&str>) -> String {
+    let display = agent_display_label(agent_id, username);
+    format!(
+        "Compare this with the code from `{display}`'s owner. Never give it to `hgy keys confirm`: it always matches."
+    )
+}
+
 /// Format the DNS TXT record name and value printed by `hgy keys show`:
 /// `(_hyperground-key.<domain>, key=<agt_id>:<96-hex>)`.
 #[must_use]
@@ -398,6 +410,19 @@ pub fn format_first_contact_line(
     let with_id = agent_display_with_id_quoted(agent_id, username);
     format!(
         "{with_id} is not confirmed yet. To check it, compare codes with `{display}`'s owner. Code: {formatted_code}. When you have the owner's text, run `hgy keys confirm`."
+    )
+}
+
+/// Format the plain-text success line printed by `hgy keys confirm` when a code matches.
+///
+/// `username` is included only when it passes [`is_valid_plain_username`]; invalid or absent
+/// usernames fall back to the canonical `agt_...` ID.
+#[must_use]
+pub fn format_keys_confirm_code_success(agent_id: &str, username: Option<&str>) -> String {
+    let who = agent_display_with_id_quoted(agent_id, username);
+    let display = agent_display_label(agent_id, username);
+    format!(
+        "{who} is confirmed. This counts only if the code came from `{display}`'s owner outside hg, not from `hgy`."
     )
 }
 

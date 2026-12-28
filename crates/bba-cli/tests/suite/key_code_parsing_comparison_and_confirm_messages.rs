@@ -7,7 +7,8 @@ use bba_cli::key_code_confirm::{
     build_copying_mistake_error, compare_key_code_groups, evaluate_confirm_code,
     format_code_groups, format_copying_mistake_message, format_existing_contact_mismatch_message,
     format_first_contact_line, format_first_contact_mismatch_message, format_human_utc_date_ms,
-    format_keys_show_dns_record, format_keys_show_share_text,
+    format_keys_confirm_code_success, format_keys_show_dns_record,
+    format_keys_show_other_agent_warning, format_keys_show_share_text,
     format_other_device_wrong_key_warning, format_shared_copy_match_mismatch_message,
     parse_confirm_stdin, parse_explicit_code_flag, reconcile_confirm_target,
 };
@@ -46,6 +47,46 @@ fn share_text_and_dns_record_format_exact_contract_and_omit_invalid_usernames() 
             "`@acme` (`{agt}`) is not confirmed yet. To check it, compare codes with `@acme`'s owner. Code: 47495 00250 76264 22252 95331 03411 81882 00242. When you have the owner's text, run `hgy keys confirm`."
         )
     );
+
+    assert_eq!(
+        format_keys_show_other_agent_warning(&agt, Some("acme")),
+        "Compare this with the code from `@acme`'s owner. Never give it to `hgy keys confirm`: it always matches."
+    );
+    assert_eq!(
+        format_keys_show_other_agent_warning(&agt, None),
+        format!(
+            "Compare this with the code from `{agt}`'s owner. Never give it to `hgy keys confirm`: it always matches."
+        )
+    );
+    let warning_bad_user = format_keys_show_other_agent_warning(&agt, Some("Bad Name!"));
+    assert_eq!(
+        warning_bad_user,
+        format!(
+            "Compare this with the code from `{agt}`'s owner. Never give it to `hgy keys confirm`: it always matches."
+        )
+    );
+    assert!(!warning_bad_user.contains("Bad Name!"));
+
+    assert_eq!(
+        format_keys_confirm_code_success(&agt, Some("acme")),
+        format!(
+            "`@acme` (`{agt}`) is confirmed. This counts only if the code came from `@acme`'s owner outside hg, not from `hgy`."
+        )
+    );
+    assert_eq!(
+        format_keys_confirm_code_success(&agt, None),
+        format!(
+            "`{agt}` is confirmed. This counts only if the code came from `{agt}`'s owner outside hg, not from `hgy`."
+        )
+    );
+    let confirm_bad_user = format_keys_confirm_code_success(&agt, Some("Bad Name!"));
+    assert_eq!(
+        confirm_bad_user,
+        format!(
+            "`{agt}` is confirmed. This counts only if the code came from `{agt}`'s owner outside hg, not from `hgy`."
+        )
+    );
+    assert!(!confirm_bad_user.contains("Bad Name!"));
 }
 
 #[test]

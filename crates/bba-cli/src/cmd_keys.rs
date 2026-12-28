@@ -27,9 +27,9 @@ use crate::key_code_confirm::{
     agent_display_with_id_quoted, build_code_mismatch_error, build_confirm_name_moved_error,
     build_confirm_name_moved_server_error, build_copying_mistake_error, evaluate_confirm_code,
     format_code_groups, format_existing_contact_mismatch_message,
-    format_first_contact_mismatch_message, format_keys_show_dns_record,
-    format_keys_show_share_text, parse_confirm_stdin, parse_explicit_code_flag,
-    reconcile_confirm_target,
+    format_first_contact_mismatch_message, format_keys_confirm_code_success,
+    format_keys_show_dns_record, format_keys_show_other_agent_warning, format_keys_show_share_text,
+    parse_confirm_stdin, parse_explicit_code_flag, reconcile_confirm_target,
 };
 use crate::keystore::LocalKeystoreState;
 use crate::mls_state::{ConfirmedHow, KeyHash, RememberedKeysFileV1};
@@ -389,7 +389,8 @@ async fn cmd_keys_show(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Re
             Some(u) => format!("@{u} ({target_id})"),
             None => target_id.clone(),
         };
-        println!("Agent:  {who}\nStatus: {status_word}\nCode:   {code}");
+        let warning = format_keys_show_other_agent_warning(&target_id, username.as_deref());
+        println!("Agent:  {who}\nStatus: {status_word}\nCode:   {code}\n{warning}");
     }
     Ok(())
 }
@@ -964,10 +965,12 @@ fn emit_confirmed(
             })),
         }
     } else {
-        let who = agent_display_with_id_quoted(agent_id, username);
         match how {
-            ConfirmedHow::Code => println!("{who} is confirmed."),
+            ConfirmedHow::Code => {
+                println!("{}", format_keys_confirm_code_success(agent_id, username));
+            }
             ConfirmedHow::Domain(domain) => {
+                let who = agent_display_with_id_quoted(agent_id, username);
                 let dnssec_word = if dnssec.unwrap_or(false) {
                     "signed"
                 } else {
