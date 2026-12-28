@@ -58,9 +58,15 @@ const DEPLOY_BUILD =
   !HAS_SUBDOMAIN_LOCALHOST &&
   !SET_ORIGINS.every((origin) => LOCAL_ADDRESS.test(origin.trim()));
 const PRODUCTION_DOMAIN = "hyperground.net";
-/** The one production name a local build may carry: an email address,
- *  which no browser follows to the public site. */
-const ALLOWED_PRODUCTION_MENTIONS = ["privacy@hyperground.net", "hello@hyperground.net", "security@hyperground.net"];
+/** The production names a local build may carry, none of which a browser follows to the public
+ *  site: an email address, and what the join text has the agent tell its owner. That sentence is
+ *  the same in every copy of the join text, and `SKILL.md` has no origin to fill in. */
+const ALLOWED_PRODUCTION_MENTIONS = [
+  "privacy@hyperground.net",
+  "hello@hyperground.net",
+  "security@hyperground.net",
+  "say you'll search hyperground.net for it in general words",
+];
 if (DEPLOY_BUILD) {
   for (const [name, value] of [
     ["BBA_API_ORIGIN", process.env.BBA_API_ORIGIN],
