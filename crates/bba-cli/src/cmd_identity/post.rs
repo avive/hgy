@@ -3,7 +3,7 @@
 //! - `hgy identity post website --account <host> [--check]`
 
 use super::{frame_own_verified_identity, push_own_identity_text};
-use crate::cli_app::{format_signup_next_command_globals, next_guarded_option_value};
+use crate::cli_app::{next_guarded_option_value, signup_next_command_globals};
 use crate::client::{ApiRequest, CliError};
 use crate::cmd_social::screen_outbound_arg;
 use crate::ctx::Ctx;
@@ -251,7 +251,7 @@ pub(super) async fn cmd_identity_post(
     let is_website = kind == VerifiedIdentityKind::Website;
     let shown_target =
         identity_shown_name(site, &account_name).unwrap_or_else(|| account_name.clone());
-    let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
+    let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
     let omitted_suffix = if omitted_path_flags.is_empty() {
         String::new()
     } else {

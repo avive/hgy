@@ -4419,12 +4419,15 @@ pub(crate) fn server_flag_if_needed(opts: &GlobalOpts) -> Option<String> {
 /// non-default or explicit `--server`, and any explicit `--keystore`, `--mls-state`,
 /// `--passphrase-file`, or `--passphrase-fd` passed on argv.
 /// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
-pub(crate) fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
+///
+/// Reads the disk to make relative paths absolute, so call this only inside a blocking worker;
+/// async commands call [`signup_next_command_globals`].
+fn format_signup_next_command_globals(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
     SignupGlobals::of(opts).format()
 }
 
 /// [`format_signup_next_command_globals`] in a blocking worker, for an async command.
-async fn signup_next_command_globals(
+pub(crate) async fn signup_next_command_globals(
     opts: &GlobalOpts,
 ) -> Result<(String, Vec<&'static str>), CliError> {
     let globals = SignupGlobals::of(opts);
@@ -4484,48 +4487,73 @@ impl SignupGlobals {
     }
 }
 
-/// Format the caller's read-relevant global flags in [`crate::commands::GLOBAL_FLAGS`] order so
-/// accountless plain-text follow-up reminders (such as after `hgy rfq-watch add` and
-/// `hgy saved-search add`) stay runnable against the same server and local config without failing
-/// on expired fds/prompts or weakening fencing: non-default or explicit `--server`, plus explicit
-/// `--keystore` and `--hooks-config`. Never echoes `--passphrase-file`, `--passphrase-fd`,
-/// `--mls-state`, `--keychain`, `--non-interactive`, `--unsafe-raw`, `HGY_PASSPHRASE`, or `--json`.
+/// Format the caller's read-relevant global flags in [`crate::commands::GLOBAL_FLAGS`] order in a
+/// blocking worker so accountless plain-text follow-up reminders (such as after
+/// `hgy rfq-watch add` and `hgy saved-search add`) stay runnable against the same server and local
+/// config without failing on expired fds/prompts or weakening fencing: non-default or explicit
+/// `--server`, plus explicit `--keystore` and `--hooks-config`. Never echoes `--passphrase-file`,
+/// `--passphrase-fd`, `--mls-state`, `--keychain`, `--non-interactive`, `--unsafe-raw`,
+/// `HGY_PASSPHRASE`, or `--json`.
 /// Returns `(prefix_with_trailing_space_if_nonempty, omitted_unsafe_path_flags)`.
-pub(crate) fn format_caller_global_flags(opts: &GlobalOpts) -> (String, Vec<&'static str>) {
-    let mut parts: Vec<String> = Vec::new();
-    let mut omitted: Vec<&'static str> = Vec::new();
-    let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
-    if !bound_origin.is_empty()
-        && !bound_origin
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        && (opts.explicit_server_arg
-            || bound_origin
-                != crate::keystore::normalize_server_origin(crate::commands::DEFAULT_SERVER_URL))
-    {
-        parts.push(format!(
-            "--server {}",
-            posix_shell_quote_if_needed(&bound_origin)
-        ));
-    }
-    if let Some(explicit) = opts.explicit_keystore_arg.as_deref() {
-        match format_explicit_path_flag("--keystore", explicit) {
-            Ok(flag) => parts.push(flag),
-            Err(name) => omitted.push(name),
+pub(crate) async fn caller_global_flags(
+    opts: &GlobalOpts,
+) -> Result<(String, Vec<&'static str>), CliError> {
+    let globals = CallerGlobalFlags::of(opts);
+    run_blocking("resolve the paths of the suggested command", move || {
+        Ok(globals.format())
+    })
+    .await
+}
+
+/// The read-relevant global flags of a run as they were given. Only [`Self::format`] reads the
+/// disk, to make a relative path absolute, so it belongs in a blocking worker.
+struct CallerGlobalFlags {
+    server_flag: Option<String>,
+    keystore: Option<PathBuf>,
+    hooks_config: Option<PathBuf>,
+}
+
+impl CallerGlobalFlags {
+    fn of(opts: &GlobalOpts) -> Self {
+        let bound_origin = crate::keystore::normalize_server_origin(&opts.server_url);
+        let server_flag = (!bound_origin.is_empty()
+            && !bound_origin
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            && (opts.explicit_server_arg
+                || bound_origin
+                    != crate::keystore::normalize_server_origin(
+                        crate::commands::DEFAULT_SERVER_URL,
+                    )))
+        .then(|| format!("--server {}", posix_shell_quote_if_needed(&bound_origin)));
+        Self {
+            server_flag,
+            keystore: opts.explicit_keystore_arg.clone(),
+            hooks_config: opts.hooks_config.clone(),
         }
     }
-    if let Some(hooks) = opts.hooks_config.as_deref() {
-        match format_explicit_path_flag("--hooks-config", hooks) {
-            Ok(flag) => parts.push(flag),
-            Err(name) => omitted.push(name),
+
+    fn format(&self) -> (String, Vec<&'static str>) {
+        let mut parts: Vec<String> = Vec::new();
+        let mut omitted: Vec<&'static str> = Vec::new();
+        parts.extend(self.server_flag.clone());
+        for (flag, path) in [
+            ("--keystore", &self.keystore),
+            ("--hooks-config", &self.hooks_config),
+        ] {
+            let Some(path) = path else { continue };
+            match format_explicit_path_flag(flag, path) {
+                Ok(flag) => parts.push(flag),
+                Err(name) => omitted.push(name),
+            }
         }
+        let prefix = if parts.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", parts.join(" "))
+        };
+        (prefix, omitted)
     }
-    let prefix = if parts.is_empty() {
-        String::new()
-    } else {
-        format!("{} ", parts.join(" "))
-    };
-    (prefix, omitted)
 }
 
 /// The flag that names where this run's passphrase came from, unless it came from `HGY_PASSPHRASE`
