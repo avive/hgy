@@ -1695,7 +1695,12 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
     };
 
     let mut attempt = 0usize;
-    let mut prior_attempt_uncertain = false;
+    // The loop repeats only on `409 OPERATION_PENDING` (`settlement`), which the server returns
+    // before reservation when another competing proof holds the refund (this same proof in flight
+    // always returns `503 SERVICE_UNAVAILABLE` and exits immediately). Therefore every retry pass
+    // knows no earlier attempt of this proof reached `/settle`, so a later sign/encode or definite
+    // unsent/4xx error safely releases this attempt without clearing any prior
+    // `uncertain_dispatched` hold on disk.
     let (resp, resp_headers): (ItemRefundReceiptDto, _) = loop {
         let refund = match sign_request_with_device(&ctx.ks, &mut req, &sign_ctx)
             .and_then(|()| ApiRequest::json(Method::POST, &path, &req))
@@ -1703,11 +1708,7 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
             Ok(req) => req,
             Err(e) => {
                 if let Some(ref r) = pre_pay_receipt {
-                    if prior_attempt_uncertain {
-                        r.mark_uncertain_async().await;
-                    } else {
-                        r.release_pre_dispatch_async().await;
-                    }
+                    r.release_pre_dispatch_async().await;
                 }
                 return Err(e);
             }
@@ -1722,17 +1723,12 @@ async fn exec_item_refund(ctx: &mut Ctx<'_>, args: ParsedItemRefundArgs) -> Resu
                 if let Some(wait_ms) = settlement_pending_retry_ms(&err)
                     && attempt < MAX_SETTLEMENT_PENDING_RETRIES
                 {
-                    prior_attempt_uncertain = true;
                     attempt += 1;
                     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                     continue;
                 }
                 if let Some(ref r) = pre_pay_receipt {
-                    if prior_attempt_uncertain {
-                        r.mark_uncertain_async().await;
-                    } else {
-                        r.release_if_definite_rejection_async(&err).await;
-                    }
+                    r.release_if_definite_rejection_async(&err).await;
                 }
                 if err.parsed_from_api_error
                     && err.body.code == ErrorCode::PaymentRequired

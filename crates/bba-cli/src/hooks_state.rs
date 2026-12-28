@@ -1519,9 +1519,9 @@ impl PrePayLedgerReceipt {
     /// pre-dispatch failure, direct TCP/TLS pre-connect failure, prerequisite/refresh `/v1/auth/*`
     /// failure, or definite non-timeout HTTP `4xx` pre-settlement rejection), AND no sibling
     /// attempt remains active AND no prior attempt latched `uncertain_dispatched`. On uncertain
-    /// outcomes (`5xx`, `408`, `409 OPERATION_PENDING` settlement holds, timeout, post-connect
-    /// transport error), latches `uncertain_dispatched = true` so the hold stays counted against
-    /// `max_monthly_usdc_cents` until promoted by `200 OK`.
+    /// outcomes (`5xx`, `408`, timeout, post-connect transport error), latches
+    /// `uncertain_dispatched = true` so the hold stays counted against `max_monthly_usdc_cents`
+    /// until promoted by `200 OK`.
     pub fn release_if_definite_rejection(&self, err: &CliError) {
         self.finish_attempt_outcome(!err.is_definite_payment_non_settlement());
     }

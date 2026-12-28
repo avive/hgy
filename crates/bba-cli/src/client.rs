@@ -779,13 +779,12 @@ impl CliError {
     /// - a prerequisite or `401 SESSION_EXPIRED`-refresh `/v1/auth/*` failure
     ///   (`is_from_auth_ceremony()`), or a local keystore-changed conflict during session save
     ///   (`is_keystore_changed_conflict()`), or
-    /// - a definite non-timeout HTTP `4xx` pre-settlement rejection (`400..500`, excluding `408`,
-    ///   server-side error codes, and `409 OPERATION_PENDING` / `settlement_pending=true` holds).
-    ///
-    /// Callers that loop across multiple POST attempts (such as `settlement_pending` or MLS epoch
-    /// retries) MUST NOT use this to release a reservation once an earlier POST left this machine
-    /// with an uncertain outcome: an earlier uncertain POST stays pinned even if a later retry
-    /// fails before connecting or authenticating.
+    /// - a definite non-timeout HTTP `4xx` pre-settlement rejection (`400..500`, excluding `408`
+    ///   and server-side error codes `ServiceUnavailable`/`InternalError`/`ClassifierUnavailable`).
+    ///   The server always returns `503 SERVICE_UNAVAILABLE` when THIS same proof is in flight or
+    ///   uncertain, and `409` (`CONFLICT`/`OPERATION_PENDING`/`BOUNTY_LOCKED`) only for pre-settle
+    ///   rejections (such as another competing proof holding the target), so `4xx` is classified
+    ///   strictly by typed HTTP status and `ErrorCode` without matching hint prose.
     pub(crate) fn is_definite_payment_non_settlement(&self) -> bool {
         if self.is_pre_dispatch_network_error()
             || (!self.delivery_uncertain
@@ -795,9 +794,6 @@ impl CliError {
             || self.is_keystore_changed_conflict()
         {
             return true;
-        }
-        if crate::mls_sync_commits::is_settlement_pending_conflict(self) {
-            return false;
         }
         self.server_http_status
             .is_some_and(|st| (400..500).contains(&st) && st != 408)

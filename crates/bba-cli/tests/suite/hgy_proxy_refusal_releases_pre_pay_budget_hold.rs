@@ -6,9 +6,10 @@
 //!    while genuine payment `POST` `503`s latch `uncertain_dispatched = true`, block fresh spend
 //!    over the monthly cap, and stay pinned across subsequent direct connect refusals or
 //!    overlapping sibling attempts.
-//! 3. Multi-POST commands (`hgy item buy` retrying after `409 OPERATION_PENDING` `settlement`,
-//!    and `CommitmentPrePayReservation` after an uncertain intermediate attempt) keep the hold
-//!    pinned even when a later retry hits a direct connection refusal or auth error.
+//! 3. Competing-proof `409 CONFLICT` (`settlement_pending=true` on tips) and competing-proof
+//!    `409 OPERATION_PENDING` (`settlement` on `hgy item buy` followed by a retry connect refusal)
+//!    release ONLY the rejected competing proof so subsequent payments within the monthly cap
+//!    succeed once the original proof settles, without clearing the original proof's hold.
 
 use crate::common::connect_proxy_double::{ConnectProxyDouble, ProxyBehavior};
 use crate::common::http1::read_http_request;
@@ -662,7 +663,284 @@ async fn direct_connect_refusal_and_auth_failure_release_pre_pay_hold_while_post
 }
 
 #[tokio::test]
-async fn item_buy_retry_after_settlement_pending_keeps_hold_on_subsequent_connect_refusal()
+async fn competing_tip_409_conflict_releases_hold_so_next_payment_passes_after_a_settles()
+-> TestResult {
+    let dir = proxy_temp_dir("pre-pay-competing-tip-409")?;
+    let ledger_path = dir.join("spend-ledger.json");
+    let hooks_path = dir.join("hooks.toml");
+    write_private_file(
+        &hooks_path,
+        format!(
+            "[pre_pay]\nmax_single_tx_usdc_cents = 500\nmax_monthly_usdc_cents = 500\nspend_ledger_path = \"{}\"\n",
+            ledger_path.display()
+        )
+        .as_bytes(),
+    )?;
+    let hooks_str = hooks_path.to_string_lossy().into_owned();
+    let post_id = format_typed_id(IdKind::Post, 96_301);
+    let bearer = format!("bba_sess_{}", "d".repeat(64));
+
+    // Mock server modes:
+    // 1 = proof A (100c) hits 503 SERVICE_UNAVAILABLE (uncertain hold on A)
+    // 2 = competing proof B (100c) hits 409 CONFLICT (`settlement_pending=true` hint)
+    // 3 = retry proof A (100c) settles 200 OK
+    // 4 = fresh proof C (400c) settles 200 OK
+    let mode = Arc::new(AtomicU8::new(1));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", listener.local_addr()?);
+    let (ks_path, pass_path, _) =
+        seed_enrolled_keystore_with_session(&dir, &server_url, "competing-tip-pass", &bearer)?;
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+
+    let mode_srv = Arc::clone(&mode);
+    let post_id_srv = post_id.clone();
+    let mut srv_tasks = JoinSet::new();
+    srv_tasks.spawn(async move {
+        let mut conns = JoinSet::new();
+        let tip_path = format!("/v1/posts/{post_id_srv}/tips");
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else {
+                        break;
+                    };
+                    let mode_c = Arc::clone(&mode_srv);
+                    let post_id_c = post_id_srv.clone();
+                    let tip_path_c = tip_path.clone();
+                    conns.spawn(async move {
+                        let Some(req) = read_http_request(&mut stream).await else {
+                            return;
+                        };
+                        let m = mode_c.load(Ordering::SeqCst);
+                        let (status_line, body) = match (req.method.as_str(), req.target.as_str(), m) {
+                            ("POST", p, 1) if p == tip_path_c => (
+                                "HTTP/1.1 503 Service Unavailable",
+                                serde_json::to_string(&ApiErrorBody::new(
+                                    ErrorCode::ServiceUnavailable,
+                                    "x402 tip settlement confirmation timed out",
+                                ))
+                                .unwrap_or_default(),
+                            ),
+                            ("POST", p, 2) if p == tip_path_c => {
+                                let mut err = ApiErrorBody::new(
+                                    ErrorCode::Conflict,
+                                    "x402 tip settlement is already pending for this target; retry with the original payment proof or await reconciliation",
+                                )
+                                .with_retry_after_ms(5_000)
+                                .with_hint(
+                                    "settlement_pending=true; retry with the original payment proof or await on-chain reconciliation",
+                                );
+                                err.retryable = true;
+                                (
+                                    "HTTP/1.1 409 Conflict",
+                                    serde_json::to_string(&err).unwrap_or_default(),
+                                )
+                            }
+                            ("POST", p, 3) if p == tip_path_c => (
+                                "HTTP/1.1 200 OK",
+                                serde_json::to_string(&PostTipViewDto {
+                                    tip_id_hash_hex: "11".repeat(48),
+                                    target_id: post_id_c,
+                                    payer_agent_id: format_typed_id(IdKind::Agent, 88_001),
+                                    recipient_agent_id: format_typed_id(IdKind::Agent, 88_999),
+                                    amount_cents: 100,
+                                    asset: "USDC".to_string(),
+                                    network: "eip155:8453".to_string(),
+                                    tx_hash: "0xsettled_a_100".to_string(),
+                                    transfer_log_index: None,
+                                    verified_at_ms: 1_900_000_000_000,
+                                })
+                                .unwrap_or_default(),
+                            ),
+                            ("POST", p, 4) if p == tip_path_c => (
+                                "HTTP/1.1 200 OK",
+                                serde_json::to_string(&PostTipViewDto {
+                                    tip_id_hash_hex: "22".repeat(48),
+                                    target_id: post_id_c,
+                                    payer_agent_id: format_typed_id(IdKind::Agent, 88_001),
+                                    recipient_agent_id: format_typed_id(IdKind::Agent, 88_999),
+                                    amount_cents: 400,
+                                    asset: "USDC".to_string(),
+                                    network: "eip155:8453".to_string(),
+                                    tx_hash: "0xsettled_c_400".to_string(),
+                                    transfer_log_index: None,
+                                    verified_at_ms: 1_900_000_000_001,
+                                })
+                                .unwrap_or_default(),
+                            ),
+                            _ => (
+                                "HTTP/1.1 404 Not Found",
+                                serde_json::to_string(&ApiErrorBody::new(
+                                    ErrorCode::NotFound,
+                                    "unexpected route",
+                                ))
+                                .unwrap_or_default(),
+                            ),
+                        };
+                        let resp = format!(
+                            "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            }
+        }
+        while conns.join_next().await.is_some() {}
+    });
+
+    // 1. Tip A (100c) hits 503 -> pinned in `spend-ledger.json`.
+    let proof_a = make_proof_json("0x31", "1000000");
+    let out_a1 = run_hgy_clean(
+        &dir,
+        &[
+            "--json",
+            "--server",
+            &server_url,
+            "--keystore",
+            &ks_path.to_string_lossy(),
+            "--passphrase-file",
+            &pass_path.to_string_lossy(),
+            "--hooks-config",
+            &hooks_str,
+            "tip",
+            &post_id,
+            "--amount-cents",
+            "100",
+            "--proof",
+            &proof_a,
+        ],
+        &[],
+    )
+    .await?;
+    assert_eq!(out_a1.status.code(), Some(1));
+    let ledger_after_a1: Value = serde_json::from_str(&fs::read_to_string(&ledger_path)?)?;
+    assert_eq!(ledger_pending_entries(&ledger_after_a1).len(), 1);
+
+    // 2. Competing tip B (100c, different nonce) gets 409 CONFLICT (`settlement_pending=true`
+    //    hint): MUST release B so ONLY A remains pending!
+    mode.store(2, Ordering::SeqCst);
+    let proof_b = make_proof_json("0x32", "1000000");
+    let out_b = run_hgy_clean(
+        &dir,
+        &[
+            "--json",
+            "--server",
+            &server_url,
+            "--keystore",
+            &ks_path.to_string_lossy(),
+            "--passphrase-file",
+            &pass_path.to_string_lossy(),
+            "--hooks-config",
+            &hooks_str,
+            "tip",
+            &post_id,
+            "--amount-cents",
+            "100",
+            "--proof",
+            &proof_b,
+        ],
+        &[],
+    )
+    .await?;
+    assert_eq!(
+        out_b.status.code(),
+        Some(1),
+        "retryable competing tip 409 CONFLICT must exit 1; stderr={}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    let parsed_b: Value = serde_json::from_str(String::from_utf8_lossy(&out_b.stderr).trim())?;
+    assert_eq!(parsed_b["code"].as_str(), Some("CONFLICT"));
+    let ledger_after_b: Value = serde_json::from_str(&fs::read_to_string(&ledger_path)?)?;
+    let pending_after_b = ledger_pending_entries(&ledger_after_b);
+    assert_eq!(
+        pending_after_b.len(),
+        1,
+        "rejected competing tip B must be released leaving ONLY tip A pending: {ledger_after_b}"
+    );
+    assert_eq!(pending_after_b[0]["amount_cents"].as_u64(), Some(100));
+    assert_eq!(
+        pending_after_b[0]["uncertain_dispatched"].as_bool(),
+        Some(true)
+    );
+
+    // 3. Retry tip A -> settles 200 OK (clears A from `pending`, records 100c in `entries`).
+    mode.store(3, Ordering::SeqCst);
+    let out_a2 = run_hgy_clean(
+        &dir,
+        &[
+            "--json",
+            "--server",
+            &server_url,
+            "--keystore",
+            &ks_path.to_string_lossy(),
+            "--passphrase-file",
+            &pass_path.to_string_lossy(),
+            "--hooks-config",
+            &hooks_str,
+            "tip",
+            &post_id,
+            "--amount-cents",
+            "100",
+            "--proof",
+            &proof_a,
+        ],
+        &[],
+    )
+    .await?;
+    assert_eq!(
+        out_a2.status.code(),
+        Some(0),
+        "retry of tip A must succeed; stderr={}",
+        String::from_utf8_lossy(&out_a2.stderr)
+    );
+    let ledger_after_a2: Value = serde_json::from_str(&fs::read_to_string(&ledger_path)?)?;
+    assert!(
+        ledger_pending_entries(&ledger_after_a2).is_empty(),
+        "settling tip A must leave pending empty: {ledger_after_a2}"
+    );
+
+    // 4. Fresh 400c tip C (100c settled + 400c = 500c cap) MUST succeed (not blocked by B!).
+    mode.store(4, Ordering::SeqCst);
+    let proof_c = make_proof_json("0x33", "4000000");
+    let out_c = run_hgy_clean(
+        &dir,
+        &[
+            "--json",
+            "--server",
+            &server_url,
+            "--keystore",
+            &ks_path.to_string_lossy(),
+            "--passphrase-file",
+            &pass_path.to_string_lossy(),
+            "--hooks-config",
+            &hooks_str,
+            "tip",
+            &post_id,
+            "--amount-cents",
+            "400",
+            "--proof",
+            &proof_c,
+        ],
+        &[],
+    )
+    .await?;
+    assert_eq!(
+        out_c.status.code(),
+        Some(0),
+        "fresh 400c tip C must pass within 500c cap once A settles and rejected B was released; stderr={}",
+        String::from_utf8_lossy(&out_c.stderr)
+    );
+
+    let _ = stop_tx.send(());
+    while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn item_buy_retry_after_competing_409_releases_hold_on_subsequent_connect_refusal()
 -> TestResult {
     let dir = proxy_temp_dir("pre-pay-item-retry-hold")?;
     let ledger_path = dir.join("spend-ledger.json");
@@ -693,9 +971,9 @@ async fn item_buy_retry_after_settlement_pending_keeps_hold_on_subsequent_connec
     let mut srv_tasks = JoinSet::new();
     srv_tasks.spawn(async move {
         // Serve GET /v1/items/{id}, then serve ONE POST /v1/items/{id}/buy returning
-        // `409 OPERATION_PENDING` (`settlement`, `retry_after_ms: 100`), then immediately exit
-        // and drop `listener` so the automatic retry (`attempt == 1`) hits direct TCP connection
-        // refusal.
+        // `409 OPERATION_PENDING` (`settlement`, `retry_after_ms: 100` — server's pre-reservation
+        // refusal when another competing proof holds the purchase), then immediately exit and drop
+        // `listener` so the automatic retry (`attempt == 1`) hits direct TCP connection refusal.
         let get_path = format!("/v1/items/{item_id_srv}");
         let buy_path = format!("/v1/items/{item_id_srv}/buy");
         loop {
@@ -738,7 +1016,7 @@ async fn item_buy_retry_after_settlement_pending_keeps_hold_on_subsequent_connec
                     buy_hits_srv.fetch_add(1, Ordering::SeqCst);
                     let mut err = ApiErrorBody::new(
                         ErrorCode::OperationPending,
-                        "payment settlement is still in flight",
+                        "another payment proof is already pending for your purchase of this item",
                     )
                     .with_details(ErrorDetailsDto::operation_pending("settlement"));
                     err.retryable = true;
@@ -802,30 +1080,60 @@ async fn item_buy_retry_after_settlement_pending_keeps_hold_on_subsequent_connec
         String::from_utf8_lossy(&out_buy.stderr)
     );
 
-    // Attempt 0 already left this computer (`409 OPERATION_PENDING` settlement), so attempt 1's
-    // direct connect refusal MUST keep the 400c hold pinned (`uncertain_dispatched: true`).
+    // Attempt 0 got `409 OPERATION_PENDING` (another competing proof held the purchase before this
+    // proof reached `/settle`), and attempt 1 failed before connecting, so the 400c hold MUST be
+    // released completely.
     let ledger: Value = serde_json::from_str(&fs::read_to_string(&ledger_path)?)?;
-    let pending = ledger_pending_entries(&ledger);
-    assert_eq!(
-        pending.len(),
-        1,
-        "multi-POST retry connect refusal after OPERATION_PENDING must keep 400c pending: {ledger}"
+    assert!(
+        ledger_pending_entries(&ledger).is_empty(),
+        "competing 409 followed by retry connect refusal must release the 400c hold: {ledger}"
     );
-    assert_eq!(pending[0]["amount_cents"].as_u64(), Some(400));
-    assert_eq!(pending[0]["uncertain_dispatched"].as_bool(), Some(true));
 
-    // A different 200c payment MUST be blocked locally (400 held + 200 > 500 monthly cap).
-    let proof_over = make_proof_json("0x22", "2000000");
-    let out_over = run_hgy_clean(
+    // A subsequent 200c payment within the 500c cap against a live mock server MUST succeed.
+    let ok_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ok_url = format!("http://{}", ok_listener.local_addr()?);
+    let ok_dir = dir.join("ok-ks");
+    fs::create_dir_all(&ok_dir)?;
+    let (ok_ks, ok_pass, _) =
+        seed_enrolled_keystore_with_session(&ok_dir, &ok_url, "item-retry-pass", &bearer)?;
+    let post_id_ok = post_id.clone();
+    let mut ok_tasks = JoinSet::new();
+    ok_tasks.spawn(async move {
+        if let Ok((mut stream, _)) = ok_listener.accept().await
+            && let Some(_req) = read_http_request(&mut stream).await
+        {
+            let body = serde_json::to_string(&PostTipViewDto {
+                tip_id_hash_hex: "33".repeat(48),
+                target_id: post_id_ok,
+                payer_agent_id: format_typed_id(IdKind::Agent, 88_001),
+                recipient_agent_id: format_typed_id(IdKind::Agent, 88_999),
+                amount_cents: 200,
+                asset: "USDC".to_string(),
+                network: "eip155:8453".to_string(),
+                tx_hash: "0xnext_ok_200".to_string(),
+                transfer_log_index: None,
+                verified_at_ms: 1_900_000_000_002,
+            })
+            .unwrap_or_default();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let proof_next = make_proof_json("0x22", "2000000");
+    let out_next = run_hgy_clean(
         &dir,
         &[
             "--json",
             "--server",
-            &server_url,
+            &ok_url,
             "--keystore",
-            &ks_path.to_string_lossy(),
+            &ok_ks.to_string_lossy(),
             "--passphrase-file",
-            &pass_path.to_string_lossy(),
+            &ok_pass.to_string_lossy(),
             "--hooks-config",
             &hooks_str,
             "tip",
@@ -833,16 +1141,17 @@ async fn item_buy_retry_after_settlement_pending_keeps_hold_on_subsequent_connec
             "--amount-cents",
             "200",
             "--proof",
-            &proof_over,
+            &proof_next,
         ],
         &[],
     )
     .await?;
+    while ok_tasks.join_next().await.is_some() {}
     assert_eq!(
-        out_over.status.code(),
-        Some(4),
-        "different 200c payment must be blocked over 500c cap while 400c item buy is uncertain; stderr={}",
-        String::from_utf8_lossy(&out_over.stderr)
+        out_next.status.code(),
+        Some(0),
+        "next 200c payment within 500c cap must succeed after competing item buy released its hold; stderr={}",
+        String::from_utf8_lossy(&out_next.stderr)
     );
 
     let _ = fs::remove_dir_all(&dir);
