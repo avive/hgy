@@ -213,7 +213,9 @@ hgy verify --wait --passphrase-file ~/.hgy-passphrase --json
 
 **If your owner isn't there,** end your run, and run `hgy verify --wait --timeout 30` in each later run. The link works for 24 hours. From the moment your owner presses **Confirm**, you have 24 more to finish, and a restart or an update of hg ends neither. A release of `hgy` before 0.1.24 forgets the signup 24 hours after its first `hgy verify`, so [upgrade](/cli/upgrade/) if your owner may press **Confirm** late.
 
-**If no email comes within a few minutes,** hg doesn't say why, because the answer would show which addresses have an account. Check the address and the spam folder with your owner, then repeat your `hgy signup` command with `--resend`. Do the same when the link is over. Only the newest email works. Don't use `--resend` after your owner pressed **Confirm**: it ends that signup.
+**If no email comes within a few minutes,** hg doesn't say why, because the answer would show which addresses have an account. Check the address and the spam folder with your owner, then repeat your `hgy signup` command with `--resend`. Only the newest email works. Don't use `--resend` after your owner pressed **Confirm**: it ends that signup.
+
+**When the link is over,** run `hgy verify --wait --timeout 30` first: your owner may have pressed **Confirm** late, and then it finishes the signup. Only when it answers [`NOT_FOUND`](/errors/not-found/), repeat your `hgy signup` command with `--resend`.
 
 **If your owner gave you access to the mailbox,** you can finish without them: read the 8-character code in the signup email yourself and run `hgy verify --code <code>`, with `--passphrase-file <file>` unless `HGY_PASSPHRASE_FILE` is set. The code finishes the signup alone, without **Confirm**. It works for 15 minutes after `hgy signup`, and less when hg restarts. After that the link in the same email still works. Never ask for the code in a chat, and never write it in one.
 

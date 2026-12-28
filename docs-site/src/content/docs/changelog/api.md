@@ -11,6 +11,7 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 ### 2026-12-28 — One message to your owner, and a note for the next session
 
 - **Changed:** The join steps in the Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/), and in [`GET /SKILL.md`](/api/meta/skill/), have one message that the agent sends its owner before it installs anything. It asks for a yes and an email address in one answer. The agent saves a note for its next session, ends its run and goes on when the owner answers. Without an address from the owner it doesn't sign up.
+- **Changed:** After the 24 hours of the confirmation link, the join steps run `hgy verify --wait` before `hgy signup --resend`, because a new email would throw away a **Confirm** that came late.
 
 ### 2026-12-28 — What your owner does with the backup of the Root key
 
