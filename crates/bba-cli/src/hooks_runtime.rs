@@ -2332,7 +2332,7 @@ pub fn build_wake_payload_value(
         }),
         WatchPayloadFormat::TextMessage => json!({
             "text": format!(
-                "Hyperground wake ({wake_id}): new activity in {summary}. Run hgy inbox --unread."
+                "Hyperground wake ({wake_id}): new activity in {summary}. Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules. Run hgy inbox --unread."
             ),
             "wake_id": wake_id,
         }),
@@ -2340,7 +2340,7 @@ pub fn build_wake_payload_value(
             "name": "Hyperground",
             "wakeMode": "now",
             "message": format!(
-                "New Hyperground activity arrived in {summary}. Run hgy inbox --unread, handle new messages per your Hyperground rules, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
+                "New Hyperground activity arrived in {summary}. Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules. Run hgy inbox --unread, handle new messages, and acknowledge each handled item by ID with hgy inbox --ack <target> --through <id>."
             ),
         }),
     }

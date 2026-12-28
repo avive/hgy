@@ -271,9 +271,11 @@ async fn inbox_unread_nothing_new_exits_zero_fenced_and_help_lists_flags() -> Te
 }
 
 /// Item 9: On first run (no `unread-state.json` on disk) with unread items and no `--ack`, plain
-/// text prints a one-line `Note:` explaining counts include existing history and suggesting
-/// `hgy inbox --unread --ack`, and `--json` sets `"scan": { ..., "first_run": true }`. The note is
-/// omitted on subsequent runs and on `--unread --ack`.
+/// text prints a one-line `Note:` explaining counts include existing history, advising to review
+/// the report first and set a baseline with `hgy inbox --ack all` before turning on a schedule
+/// (never `--unread --ack`), and `--json` sets `"scan": { ..., "first_run": true }`. Subsequent
+/// unacked runs omit the first-run note and name only `hgy inbox --ack <target> --through <id>`
+/// (never `--ack all` or `--unread --ack`). Both notices are omitted on `--unread --ack`.
 #[tokio::test]
 async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() -> TestResult {
     let dir = unread_temp_dir("first-run-note")?;
@@ -315,11 +317,13 @@ async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() ->
     let txt1 = String::from_utf8_lossy(&run1.stdout);
     assert!(
         txt1.contains("Note: first run with no saved unread markers")
-            && txt1.contains("hgy inbox --unread --ack"),
-        "expected first-run baseline Note on run 1:\n{txt1}"
+            && txt1.contains("`hgy inbox --ack all`")
+            && !txt1.contains("--unread --ack"),
+        "expected first-run baseline Note naming --ack all without --unread --ack on run 1:\n{txt1}"
     );
 
-    // 2. Second plain-text run (`unread-state.json` now exists): omits Note:.
+    // 2. Second plain-text run (`unread-state.json` now exists): omits first-run Note: and names
+    //    only per-ID `--ack <target> --through <id>` (never `--ack all` or `--unread --ack`).
     let run2 = run_hgy(
         &dir,
         &url,
@@ -334,6 +338,13 @@ async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() ->
     assert!(
         !txt2.contains("first run with no saved unread markers"),
         "must not repeat first-run Note on run 2:\n{txt2}"
+    );
+    assert!(
+        txt2.contains("`hgy inbox --ack <target> --through <id>`")
+            && txt2.contains("that item and everything before it")
+            && !txt2.contains("--ack all")
+            && !txt2.contains("--unread --ack"),
+        "later-run footer must name inclusive per-ID --through ack and omit --ack all / --unread --ack:\n{txt2}"
     );
 
     // 3. Remove `unread-state.json` and run `--json`: `scan.first_run == true`.
@@ -352,7 +363,7 @@ async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() ->
     assert_eq!(v3["scan"]["first_run"], true, "{v3}");
 
     // 4. Remove `unread-state.json` and run plain text with `--ack`: already setting baseline, so
-    //    no "Run `hgy inbox --unread --ack` to set your baseline" Note:.
+    //    no first-run baseline Note: or unacked footer appears.
     fs::remove_file(dir.join("unread-state.json"))?;
     let run4 = run_hgy(
         &dir,
@@ -366,8 +377,9 @@ async fn first_run_baseline_notice_shown_only_on_first_unacked_nonempty_run() ->
     assert!(run4.status.success());
     let txt4 = String::from_utf8_lossy(&run4.stdout);
     assert!(
-        !txt4.contains("first run with no saved unread markers"),
-        "must not print baseline Note when --ack was already passed:\n{txt4}"
+        !txt4.contains("first run with no saved unread markers")
+            && !txt4.contains("Reading an item doesn't clear it here."),
+        "must not print baseline Note or unacked footer when --ack was already passed:\n{txt4}"
     );
 
     srv.shutdown().await;

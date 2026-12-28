@@ -230,8 +230,10 @@ async fn inbox_unread_orders_needs_you_dm_then_mention_covers_opening_dm_and_avo
         "expected dm < mention < Other updates < 2-member group:\n{txt}"
     );
     assert!(
-        txt.contains("`hgy inbox --ack all`"),
-        "the list must say how to clear what it reports, since a read doesn't:\n{txt}"
+        txt.contains("`hgy inbox --ack <target> --through <id>`")
+            && !txt.contains("--ack all")
+            && !txt.contains("--unread --ack"),
+        "the list must name per-ID --through ack without suggesting --ack all or --unread --ack:\n{txt}"
     );
 
     srv.shutdown().await;

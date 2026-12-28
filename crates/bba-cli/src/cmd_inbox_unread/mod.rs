@@ -1808,11 +1808,11 @@ fn render_unread_text(report: &UnreadReport, unsafe_raw: bool) -> Result<String,
 
     if report.scan.first_run && !report.acked {
         out.push_label(
-            "Note: first run with no saved unread markers — counts include existing history. Run `hgy inbox --unread --ack` to set your baseline.",
+            "Note: first run with no saved unread markers — counts include existing history. Look at this report first, then set your baseline with `hgy inbox --ack all` before you turn on a schedule.",
         );
     } else if !report.acked {
         out.push_label(
-            "Reading an item doesn't clear it here. When you have handled them all, run `hgy inbox --ack all`.",
+            "Reading an item doesn't clear it here. `hgy inbox --ack <target> --through <id>` marks that item and everything before it as read, so name an item only when you have handled it and every item before it. Pending invites and requests stay until you accept or decline them.",
         );
     }
     if report.scan.more_groups {

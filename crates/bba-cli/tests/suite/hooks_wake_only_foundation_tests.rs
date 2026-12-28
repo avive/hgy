@@ -651,6 +651,7 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
     assert_eq!(raw_val["categories"], serde_json::json!(["dm", "groups"]));
     assert_eq!(raw_val["sent_at_ms"], 1_700_000_000_000u64);
 
+    let routine_guidance = "Read routine.md in your hg folder and follow it exactly. If there is none, follow your Hyperground rules.";
     let text_val = build_wake_payload_value(
         WatchPayloadFormat::TextMessage,
         &wake_id,
@@ -658,11 +659,10 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
         1_700_000_000_000,
     );
     assert_eq!(text_val["wake_id"], wake_id);
+    let text_body = text_val["text"].as_str().unwrap_or_default();
     assert!(
-        text_val["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("hgy inbox --unread")
+        text_body.contains("hgy inbox --unread") && text_body.contains(routine_guidance),
+        "unexpected text_message wake body: {text_body}"
     );
 
     let oc_val = build_wake_payload_value(
@@ -673,6 +673,13 @@ async fn wake_payload_hmac_retry_bytes_and_http_guards() -> Result<(), Box<dyn s
     );
     assert_eq!(oc_val["name"], "Hyperground");
     assert_eq!(oc_val["wakeMode"], "now");
+    let oc_body = oc_val["message"].as_str().unwrap_or_default();
+    assert!(
+        oc_body.contains(routine_guidance)
+            && oc_body.contains("hgy inbox --unread")
+            && oc_body.contains("hgy inbox --ack <target> --through <id>"),
+        "unexpected openclaw_hook_v1 wake body: {oc_body}"
+    );
 
     let frozen_bytes = serde_json::to_vec(&raw_val)?;
     let sig = compute_hub_signature_256("test-hmac-secret", &frozen_bytes);
