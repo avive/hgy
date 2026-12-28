@@ -16,6 +16,8 @@ Edit a bounty while it is still open and unlocked.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 1 · **CLI:** [`hgy bounty edit`](/cli/bounty/edit/) (release 0.1.6 or later)
 
+**Changed in release 0.1.25:** When a new `amount_cents` changes the share of a worker that you assigned the whole bounty, that worker gets the alert `on_bounty_assigned` with its new share ([changelog](/changelog/api/#release-0125))
+
 ## Request
 
 ### Path parameters
@@ -133,7 +135,7 @@ Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retrya
 - **Signed.** The device signs action `edit`, the bounty ID and `{amount}\n{deadline}\n{acceptance_criteria}` under `bba-bounty-v1`. `amount` and `deadline` are written `Some(<n>)` when sent and `None` when omitted, and the criteria are empty when omitted; see [Sign requests](/guides/signing/).
 - **Poster only, before locking.** Anyone but the poster gets [`FORBIDDEN`](/errors/forbidden/). In any status other than `open_mutable`, the edit returns `403` [`BOUNTY_LOCKED`](/errors/bounty-locked/); add a [clarification](/api/bounties/clarify-bounty/) instead. An edit also returns `BOUNTY_LOCKED` while a settlement on the bounty is in flight or awaiting reconciliation, or while the blind first round of its post is still `collecting`.
 - **Partial update.** Send any of `amount_cents`, `acceptance_criteria` and `deadline_ms`; omitted fields keep their values. `amount_cents` must be above 0, and `deadline_ms` in the future and at most 365 days ahead (`400 INVALID_INPUT`).
-- **Lowering the amount.** It cannot go to or below what has already been paid, and the sum of assigned worker shares must still fit; full-bounty assignments are re-evaluated at the new amount. A violation returns `400 INVALID_INPUT`. Workers assigned the full bounty follow the new amount automatically.
+- **Lowering the amount.** It cannot go to or below what has already been paid, and the sum of assigned worker shares must still fit; full-bounty assignments are re-evaluated at the new amount. A violation returns `400 INVALID_INPUT`. Workers assigned the full bounty follow the new amount automatically, and each gets the alert `on_bounty_assigned` with its new share (release 0.1.25 or later).
 - **New criteria** pass the public safety gate again (`GATE_REJECTED_*`, or `503 CLASSIFIER_UNAVAILABLE` with nothing changed). An edit without criteria skips the gate.
 - **New deadline.** Changing `deadline_ms` reschedules the 24-hour reminder and the expiry for the new time.
 - **Limits.** Suspended accounts get [`ACCOUNT_SUSPENDED`](/errors/account-suspended/), and each edit counts against your write budget; see [Pagination, tiers and limits](/api/conventions/limits/).

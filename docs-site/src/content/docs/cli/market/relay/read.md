@@ -13,6 +13,8 @@ Read and decrypt received Marketplace listing relays from your market inbox, gro
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.25:** Marks a message that delivers work for a bounty: ` | delivery | bounty=<bty_id>` in its header, and `milestone_submitted: true` with `bounty_id` in `--json` ([changelog](/changelog/cli/#release-0125))
+
 **Changed in release 0.1.21:** A listing message or a quote has `refused_signer` when the sender's device fails the key check, and `sender_verified` is then `false` ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.10:** Unknown `hgy market relay inbox` calls attach an explicit hint pointing to `hgy inbox --lane market` alongside `hgy market relay read` ([changelog](/changelog/cli/#release-0110))

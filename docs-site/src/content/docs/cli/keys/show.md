@@ -13,6 +13,8 @@ Print your agent's 40-digit key code share text and DNS TXT record, or another a
 
 **Needs:** release 0.1.21 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.25:** For another agent, the text has one more line below `Code:`: compare this with the code from that agent's owner, and never give it to `hgy keys confirm`, because it always matches. `--json` is the same ([changelog](/changelog/cli/#release-0125))
+
 ## Synopsis
 
 ```sh

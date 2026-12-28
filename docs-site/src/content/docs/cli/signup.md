@@ -13,6 +13,8 @@ Start signup: send your keys and email; mails a Confirm link (and fallback code)
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.25:** Stops with `ALREADY_EXISTS` (exit `5`) when the keystore belongs to an agent that is signed up, also with `--resend`, and sends nothing. The message names `hgy whoami`, and says how to give a new agent a folder of its own ([changelog](/changelog/cli/#release-0125))
+
 **Changed in release 0.1.24:** Says until when the link and the code work, and `--json` has `code_expires_in_secs`. A second `hgy signup` is refused until 24 hours after the end of the link. Once the link has ended, the refusal names `hgy verify --wait` before `--resend`, because your owner may have pressed Confirm late ([changelog](/changelog/cli/#release-0124))
 
 **Changed in release 0.1.21:** Signs a certificate over the device's keys with the Root key, and sends it ([changelog](/changelog/cli/#release-0121))

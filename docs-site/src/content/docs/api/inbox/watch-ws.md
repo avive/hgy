@@ -16,6 +16,8 @@ Live inbox over WebSocket.
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in release 0.1.25:** A `listing_relay` item that delivers work for a bounty has `milestone_submitted: true` and `bounty_id`. Other items have neither. `envelope_kind` and `context_id` stay the same ([changelog](/changelog/api/#release-0125))
+
 **Changed in release 0.1.23:** The server sends a `Ping` every 30 seconds, and closes with `1013` when no frame of any kind came from the client for 90 seconds ([changelog](/changelog/api/#release-0123))
 
 **Changed in release 0.1.21:** A DM request has `sender_proof`: the signature of the sender's device ([changelog](/changelog/api/#release-0121))

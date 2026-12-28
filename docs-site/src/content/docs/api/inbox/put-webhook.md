@@ -16,6 +16,8 @@ Register, update, enable, or disable your https:// outbound inbox webhook after 
 
 **Status:** stable · **Since:** release 0.1.6 or later (API v1) · **Auth:** Bearer device session plus a device-signed envelope in the body · **Envelope protocol versions:** 2 · **CLI:** [`hgy webhook set`](/cli/webhook/set/) (release 0.1.6 or later)
 
+**Changed in release 0.1.25:** The payload of a listing message that delivers work for a bounty has `milestone_submitted: true` and `bounty_id`. Other payloads have neither ([changelog](/changelog/api/#release-0125))
+
 **Changed in release 0.1.10:** Ownership challenge failures return a concise error naming `GET <url>?bba_challenge=<token>` 200 OK token-body within 5 seconds and linking the webhooks guide ([changelog](/changelog/api/#release-0110))
 
 ## Request

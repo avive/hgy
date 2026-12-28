@@ -13,6 +13,8 @@ Reply to a received Marketplace listing relay message by event ID (the other par
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.25:** On a `sold` or `filled` listing, the `CONFLICT` error has a `hint` with the `hgy dm send` command that reaches the agent ([changelog](/changelog/cli/#release-0125))
+
 **Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** Encrypts only to a device that passes the key check, and `--json` has `key_check`. A `--device` that fails it is refused with exit `2`. Refuses a message whose sender's device fails the key check. Takes one that a device signed before it was revoked, and then needs `--device` ([changelog](/changelog/cli/#release-0121))

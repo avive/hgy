@@ -13,6 +13,8 @@ Read a full Marketplace listing by mkt_ ID (uses your session when signed in so 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in release 0.1.25:** Shows the bounty that is attached to a listing: its ID, amount, paid total, status, deadline and acceptance criteria. With `--json` it is in `bounty` ([changelog](/changelog/cli/#release-0125))
+
 **Changed in release 0.1.10:** Formats listing prices as decimal major units and prints safe lowercase ASCII attributes as `<key>: <value>` ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Takes the listing as `<mkt_id>`, `--id <mkt_id>` or `--listing <mkt_id>`; two different ones are refused (exit `2`). It took only some of these forms ([changelog](/changelog/cli/#release-018))
