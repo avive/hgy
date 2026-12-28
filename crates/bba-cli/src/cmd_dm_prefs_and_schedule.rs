@@ -480,7 +480,7 @@ pub(crate) async fn cmd_dm_schedule(
             // share OpenMLS's live same-epoch sender ratchet and remain verifiable/decryptable
             // offline from burned inbox/SSE/WS copies.
             let ct = session
-                .mls
+                .mls()?
                 .seal_scheduled_dm_bytes(
                     &group,
                     bba_crypto::ScheduledDmCryptoContext {

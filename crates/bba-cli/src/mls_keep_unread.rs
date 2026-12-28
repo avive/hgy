@@ -16,19 +16,20 @@
 use crate::CliResultExt as _;
 use crate::client::{ApiRequest, CliError, percent_encode};
 use crate::ctx::Ctx;
-use crate::keystore_err;
 use crate::mls_chat::is_timer_mls_message;
-use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
+use crate::mls_epoch_drain::{EpochDrainProgress, EpochDrainShared, PinRule, is_scheduled_dm_row};
 use crate::mls_state::is_staged_burned_kept_wire;
-use crate::mls_sync::{MlsSession, bundle_send_conflict, now_unix_ms};
+use crate::mls_sync::{
+    MlsSession, bundle_send_conflict, mls_group_mut, mls_group_ref, now_unix_ms, take_mls_group,
+};
 use bba_crypto::MlsGroup;
 use bba_proto::{
     EncryptedGroupMessageViewDto, ErrorCode, IdKind, UnreadMetaItemDto, UnreadMetaPageDto,
     b64_decode, format_typed_id, parse_typed_id,
 };
 use serde_json::{Map, Value, json};
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The server's largest page of messages, and of their list.
@@ -135,7 +136,7 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         server_epoch: u64,
     ) -> Result<(), CliError> {
         self.keep_unread(ctx, channel_id, group, Stage::BeforeCommit, server_epoch)
@@ -148,7 +149,7 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         server_epoch: u64,
         unread: UnreadOnLeave,
     ) -> Result<(), CliError> {
@@ -168,7 +169,7 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         unread: UnreadOnLeave,
     ) -> Result<(), CliError> {
         let stage = match unread {
@@ -178,7 +179,7 @@ impl MlsSession {
         };
         if let Some(stage) = stage {
             let mut tries = 1;
-            let accepted = group.epoch().as_u64() + 1;
+            let accepted = mls_group_ref(group)?.epoch().as_u64() + 1;
             while let Err(err) = self
                 .keep_unread(ctx, channel_id, group, stage, accepted)
                 .await
@@ -190,8 +191,10 @@ impl MlsSession {
                 tokio::time::sleep(ACCEPTED_RETRY_WAIT).await;
             }
         }
-        self.keep_own_commit(ctx, channel_id, group).await?;
-        self.mls.merge_pending_commit(group).internal_err()
+        self.keep_own_commit(ctx, channel_id, mls_group_ref(group)?)
+            .await?;
+        let grp = mls_group_mut(group)?;
+        self.mls()?.merge_pending_commit(grp).internal_err()
     }
 
     /// Whether our accepted commit in `channel_id` waits for this device's next read.
@@ -221,18 +224,25 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         stage: Stage,
         server_epoch: u64,
     ) -> Result<(), CliError> {
         // Alone in the group: nobody else can have written.
-        if !group.is_active() || group.members().count() < 2 {
+        let (is_active, member_count, epoch) = {
+            let grp = mls_group_ref(group)?;
+            (grp.is_active(), grp.members().count(), grp.epoch().as_u64())
+        };
+        if !is_active || member_count < 2 {
             return Ok(());
         }
         let canon = Self::canonical_channel_key(channel_id);
-        let epoch = group.epoch().as_u64();
         let _ = self
-            .materialize_staged_burned_for_group_async(&canon, group, ctx.passphrase)
+            .materialize_staged_burned_for_group_async(
+                &canon,
+                mls_group_ref(group)?,
+                ctx.passphrase,
+            )
             .await?;
         let given_up_before = self.epoch_leave.given_up;
         let mut kept = 0usize;
@@ -369,14 +379,14 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         canon: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         stage: Stage,
         mut rows: Vec<EncryptedGroupMessageViewDto>,
         last_raw: Option<u64>,
         server_now: Option<u64>,
         released: &mut Vec<String>,
     ) -> Result<usize, CliError> {
-        let epoch = group.epoch().as_u64();
+        let epoch = mls_group_ref(group)?.epoch().as_u64();
         let now = now_unix_ms();
         let from_page: HashSet<String> = rows.iter().map(|row| row.msg_id.clone()).collect();
         rows.extend(
@@ -442,32 +452,20 @@ impl MlsSession {
                 .await);
         }
 
-        let self_device_pubkey = ctx
-            .ks
-            .device_signer()
-            .map_err(keystore_err)?
-            .public_key_bytes()
-            .to_vec();
+        let self_device_pubkey = self.self_device_pubkey.clone();
         let self_agent_id = self.self_agent_id.clone();
         let device_keys = self.device_keys_snapshot();
-        let skipped = BTreeSet::new();
-        let already_decrypted = RefCell::default();
-        let sent_by_this_device_uncached = RefCell::default();
-        let past_generation_unreadable = RefCell::default();
-        let unpinned = RefCell::default();
-        let opened = RefCell::default();
-        let mut decrypted = vec![None; rows.len()];
-        let (mut changed, mut deferred) = (false, BTreeSet::new());
-        EpochRows {
-            rows: &rows,
-            channel_id: canon,
+        let row_count = rows.len();
+        let shared = Arc::new(EpochDrainShared {
+            rows,
+            channel_id: canon.to_string(),
             channel_id_raw: parse_typed_id(IdKind::Channel, canon).ok(),
             dm_id_raw,
-            unresolved_scheduled_dms: &skipped,
-            retained_past_generation: &skipped,
-            device_keys: &device_keys,
-            self_agent_id: &self_agent_id,
-            self_device_pubkey: &self_device_pubkey,
+            unresolved_scheduled_dms: BTreeSet::new(),
+            retained_past_generation: BTreeSet::new(),
+            device_keys,
+            self_agent_id: self_agent_id.clone(),
+            self_device_pubkey,
             pins: if stage == Stage::BeforeCommit {
                 PinRule::WithinLimit
             } else {
@@ -475,26 +473,22 @@ impl MlsSession {
             },
             now,
             server_now,
-            already_decrypted: &already_decrypted,
-            sent_by_this_device_uncached: &sent_by_this_device_uncached,
-            past_generation_unreadable: &past_generation_unreadable,
-            unpinned: &unpinned,
-            opened: &opened,
-        }
-        .decrypt(
-            &self.mls,
-            &mut self.state,
-            group,
-            &mut decrypted,
-            &mut changed,
-            &mut deferred,
-        );
+        });
+        let mut progress = EpochDrainProgress {
+            out: vec![None; row_count],
+            ..EpochDrainProgress::default()
+        };
+        let grp = take_mls_group(group)?;
+        let grp = self
+            .decrypt_epoch_batch_async(grp, Arc::clone(&shared), &mut progress)
+            .await?;
+        *group = Some(grp);
 
         let mut kept = 0usize;
-        for (idx, row) in rows.iter().enumerate() {
-            if decrypted[idx].is_some() {
+        for (idx, row) in shared.rows.iter().enumerate() {
+            if progress.out[idx].is_some() {
                 kept += usize::from(row.sender_agent_id != self_agent_id);
-            } else if past_generation_unreadable.borrow().contains(&idx) {
+            } else if progress.past_generation_unreadable.contains(&idx) {
                 self.state
                     .store_past_gen_unreadable_kept_message(canon, row, now, server_now);
             } else {
@@ -508,7 +502,7 @@ impl MlsSession {
         self.save_async(ctx.passphrase).await?;
         self.mark_fetched(canon, epoch, last_raw, ctx.passphrase)
             .await?;
-        self.check_group_by_writers(ctx.passphrase, canon, &opened.take())
+        self.check_group_by_writers(ctx.passphrase, canon, &progress.opened)
             .await?;
         Ok(kept)
     }

@@ -52,7 +52,8 @@ impl MlsSession {
                     return Err(refusal::unverified_device_in_dm(leaf));
                 }
                 Some(Obstacle::Revoked(leaf)) => {
-                    self.commit_remove_device(ctx, channel_id, &mut group, leaf)
+                    let mut group_slot = Some(group);
+                    self.commit_remove_device(ctx, channel_id, &mut group_slot, leaf)
                         .await?;
                     // With a state bundle, the next commit waits until this one is packed.
                     let dm_id = format_typed_id(IdKind::Dm, dm.dm_id);

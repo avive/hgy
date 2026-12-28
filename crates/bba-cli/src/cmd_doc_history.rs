@@ -159,7 +159,7 @@ async fn open_read_only_decrypt_context(
         let (key, local_epoch) = match session.load_channel_group(&channel)? {
             Some(group) if group.is_active() => {
                 let derived = session
-                    .mls
+                    .mls()?
                     .derive_living_doc_key(&group, channel_raw, &doc_name)
                     .internal_err()?;
                 let epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());

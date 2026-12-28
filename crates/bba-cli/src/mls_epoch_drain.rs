@@ -16,7 +16,6 @@ use bba_proto::{
     CipherSuiteId, EncryptedGroupMessageViewDto, IdKind, b64_decode, format_typed_id,
     parse_typed_id,
 };
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 /// Whether a decrypted message is pinned, so that the cache keeps it until it is printed.
@@ -24,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 pub(crate) enum PinRule {
     /// The caller prints it now.
     None,
-    /// Pin while there is room. What finds none is reported in [`EpochRows::unpinned`].
+    /// Pin while there is room. What finds none is reported in [`EpochDrainProgress::unpinned`].
     WithinLimit,
     /// Always pin: the message can't be decrypted again.
     PastLimit,
@@ -37,36 +36,91 @@ pub(crate) fn is_scheduled_dm_row(msg: &EncryptedGroupMessageViewDto) -> bool {
         && msg.deliver_at_ms.is_some()
 }
 
-/// Messages of one group, in the server's order, and what decrypting them needs and finds out.
-/// Rows are named by their index.
-pub(crate) struct EpochRows<'a> {
-    pub rows: &'a [EncryptedGroupMessageViewDto],
-    pub channel_id: &'a str,
+/// Immutable per-read inputs needed to decrypt any epoch's rows inside a `spawn_blocking` leaf
+/// worker. Shared across epochs of one read via `Arc` so multi-epoch catch-up never re-clones
+/// the wire page or device keys. Rows are named by their index.
+pub(crate) struct EpochDrainShared {
+    pub rows: Vec<EncryptedGroupMessageViewDto>,
+    pub channel_id: String,
     pub channel_id_raw: Option<u64>,
     pub dm_id_raw: Option<u64>,
     /// Scheduled DMs whose DM isn't known. They are skipped.
-    pub unresolved_scheduled_dms: &'a BTreeSet<usize>,
+    pub unresolved_scheduled_dms: BTreeSet<usize>,
     /// Rows an earlier read already found unreadable. They are skipped.
-    pub retained_past_generation: &'a BTreeSet<usize>,
-    pub device_keys: &'a HashMap<(u64, u64), Vec<u8>>,
-    pub self_agent_id: &'a str,
-    pub self_device_pubkey: &'a [u8],
+    pub retained_past_generation: BTreeSet<usize>,
+    pub device_keys: HashMap<(u64, u64), Vec<u8>>,
+    pub self_agent_id: String,
+    pub self_device_pubkey: Vec<u8>,
     pub pins: PinRule,
     pub now: u64,
     pub server_now: Option<u64>,
-    pub already_decrypted: &'a RefCell<BTreeSet<usize>>,
-    pub sent_by_this_device_uncached: &'a RefCell<BTreeSet<usize>>,
-    pub past_generation_unreadable: &'a RefCell<BTreeSet<usize>>,
-    /// Message IDs that [`PinRule::WithinLimit`] found no room for.
-    pub unpinned: &'a RefCell<BTreeSet<String>>,
-    /// Who wrote the messages that were opened.
-    pub opened: &'a RefCell<BTreeSet<OpenedMessage>>,
 }
 
-impl EpochRows<'_> {
-    /// Decrypt every row of `grp`'s current epoch that `out` doesn't hold yet, and store it: a
-    /// message with a timer in the kept set, any other in the cache.
-    pub(crate) fn decrypt(
+/// Owned mutable accumulators moved into and back out of each epoch-batch worker.
+#[derive(Default)]
+pub(crate) struct EpochDrainProgress {
+    pub out: Vec<Option<(Vec<u8>, Option<String>)>>,
+    pub mutated: bool,
+    pub deferred_distance: BTreeSet<usize>,
+    pub already_decrypted: BTreeSet<usize>,
+    pub sent_by_this_device_uncached: BTreeSet<usize>,
+    pub past_generation_unreadable: BTreeSet<usize>,
+    /// Message IDs that [`PinRule::WithinLimit`] found no room for.
+    pub unpinned: BTreeSet<String>,
+    /// Who wrote the messages that were opened.
+    pub opened: BTreeSet<OpenedMessage>,
+}
+
+impl EpochDrainShared {
+    /// Whether any row at `ep` still needs OpenMLS or scheduled-DM decryption in a blocking worker.
+    pub(crate) fn has_work_at_epoch(
+        &self,
+        ep: u64,
+        out: &[Option<(Vec<u8>, Option<String>)>],
+    ) -> bool {
+        self.rows.iter().enumerate().any(|(idx, msg)| {
+            out.get(idx).is_some_and(Option::is_none)
+                && msg.mls_epoch == ep
+                && !self.unresolved_scheduled_dms.contains(&idx)
+                && !self.retained_past_generation.contains(&idx)
+        })
+    }
+
+    /// Decrypt every row of `grp`'s current epoch that `progress.out` doesn't hold yet, and store
+    /// it in memory: a message with a timer in the kept set, any other in the cache.
+    ///
+    /// Performs zero disk I/O; callers persist the returned state and group only after the worker
+    /// completes cleanly.
+    pub(crate) fn decrypt_into(
+        &self,
+        mls: &MlsAgentClient,
+        state: &mut LocalMlsStateV2,
+        grp: &mut MlsGroup,
+        progress: &mut EpochDrainProgress,
+    ) {
+        self.decrypt_into_with_deferred(
+            mls,
+            state,
+            grp,
+            &mut progress.out,
+            &mut progress.mutated,
+            &mut progress.deferred_distance,
+            &mut progress.already_decrypted,
+            &mut progress.sent_by_this_device_uncached,
+            &mut progress.past_generation_unreadable,
+            &mut progress.unpinned,
+            &mut progress.opened,
+        );
+    }
+
+    /// Variant of [`Self::decrypt_into`] writing `mutated` and `deferred_distance` into
+    /// caller-chosen scratch outputs (used by `--topic` reads that reconcile a persisted topic
+    /// snapshot against a live-group fallback clone inside one blocking worker).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "separates scratch mutated/deferred outputs for --topic live-clone reconciliation"
+    )]
+    pub(crate) fn decrypt_into_with_deferred(
         &self,
         mls: &MlsAgentClient,
         state: &mut LocalMlsStateV2,
@@ -74,6 +128,11 @@ impl EpochRows<'_> {
         out: &mut [Option<(Vec<u8>, Option<String>)>],
         mutated: &mut bool,
         deferred_distance: &mut BTreeSet<usize>,
+        already_decrypted: &mut BTreeSet<usize>,
+        sent_by_this_device_uncached: &mut BTreeSet<usize>,
+        past_generation_unreadable: &mut BTreeSet<usize>,
+        unpinned: &mut BTreeSet<String>,
+        opened: &mut BTreeSet<OpenedMessage>,
     ) {
         let ep = grp.epoch().as_u64();
         for (idx, msg) in self.rows.iter().enumerate() {
@@ -151,9 +210,9 @@ impl EpochRows<'_> {
             match decrypted {
                 Ok(dec) => {
                     deferred_distance.remove(&idx);
-                    self.already_decrypted.borrow_mut().remove(&idx);
-                    self.sent_by_this_device_uncached.borrow_mut().remove(&idx);
-                    self.past_generation_unreadable.borrow_mut().remove(&idx);
+                    already_decrypted.remove(&idx);
+                    sent_by_this_device_uncached.remove(&idx);
+                    past_generation_unreadable.remove(&idx);
                     *mutated = true;
                     let mut verified_sender_dev = None;
                     let mut sender_mismatch = false;
@@ -163,7 +222,7 @@ impl EpochRows<'_> {
                             sender_mismatch = true;
                         } else {
                             verified_sender_dev = Some(format_typed_id(IdKind::Device, did));
-                            self.opened.borrow_mut().insert(OpenedMessage {
+                            opened.insert(OpenedMessage {
                                 agent_id: aid,
                                 device_id: did,
                                 epoch: ep,
@@ -179,7 +238,7 @@ impl EpochRows<'_> {
                         // never lose a timer message (delete-after-read or explicit `expires_in_ms`)
                         // before Step 4 stdout flush.
                         state.store_decrypted_kept_message(
-                            self.channel_id,
+                            &self.channel_id,
                             msg,
                             dec.plaintext.clone(),
                             verified_sender_dev.clone(),
@@ -189,26 +248,26 @@ impl EpochRows<'_> {
                         );
                     } else {
                         let _ =
-                            state.remove_pending_undecrypted_message(self.channel_id, &msg.msg_id);
+                            state.remove_pending_undecrypted_message(&self.channel_id, &msg.msg_id);
                         match self.pins {
                             PinRule::None => {}
                             PinRule::WithinLimit => {
                                 if !state.try_pin_unread(
-                                    self.channel_id,
+                                    &self.channel_id,
                                     &msg.msg_id,
                                     dec.plaintext.len(),
                                 ) {
-                                    let _ = self.unpinned.borrow_mut().insert(msg.msg_id.clone());
+                                    let _ = unpinned.insert(msg.msg_id.clone());
                                 }
                             }
                             PinRule::PastLimit => {
-                                state.pin_unread_past_limit(self.channel_id, &msg.msg_id);
+                                state.pin_unread_past_limit(&self.channel_id, &msg.msg_id);
                             }
                         }
                     }
                     let _ = cache_decrypted_mls_message_if_eligible(
                         state,
-                        self.channel_id,
+                        &self.channel_id,
                         msg,
                         &dec.plaintext,
                         verified_sender_dev.clone(),
@@ -225,24 +284,24 @@ impl EpochRows<'_> {
                 Err(err) => {
                     deferred_distance.remove(&idx);
                     if crate::inbox_decrypt::is_mls_own_private_message_error(&err) {
-                        let _ = self.past_generation_unreadable.borrow_mut().remove(&idx);
-                        let _ = self.already_decrypted.borrow_mut().remove(&idx);
+                        let _ = past_generation_unreadable.remove(&idx);
+                        let _ = already_decrypted.remove(&idx);
                         if let Some(chn_raw) = self.channel_id_raw
                             && verify_own_mls_outer_signature(
                                 chn_raw,
-                                self.self_agent_id,
-                                self.self_device_pubkey,
+                                &self.self_agent_id,
+                                &self.self_device_pubkey,
                                 msg,
                                 &ct_bytes,
                             )
                         {
-                            let _ = self.sent_by_this_device_uncached.borrow_mut().insert(idx);
+                            let _ = sent_by_this_device_uncached.insert(idx);
                         }
                     } else if crate::inbox_decrypt::is_mls_secret_reuse_error(&err) {
-                        let _ = self.past_generation_unreadable.borrow_mut().remove(&idx);
-                        let _ = self.already_decrypted.borrow_mut().insert(idx);
+                        let _ = past_generation_unreadable.remove(&idx);
+                        let _ = already_decrypted.insert(idx);
                     } else if crate::inbox_decrypt::is_mls_past_generation_error(&err) {
-                        let _ = self.past_generation_unreadable.borrow_mut().insert(idx);
+                        let _ = past_generation_unreadable.insert(idx);
                     }
                 }
             }

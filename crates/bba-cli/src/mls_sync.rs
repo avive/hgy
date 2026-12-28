@@ -21,23 +21,25 @@ use crate::keystore::{LocalKeystoreState, normalize_server_origin};
 use crate::member_notice::{NewAgents, agents_of};
 use crate::message_sender::{KnownDevices, MessageSender};
 use crate::mls_epoch_change::{OutgoingDocs, ResyncReason, is_retryable_pre_ext_capture_err};
+use crate::mls_epoch_drain::{EpochDrainProgress, EpochDrainShared};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_state::{
     BundleClaimStateV1, ChannelGroupIndexFileV1, ChannelPendingCommitFileV1, KeyHash,
     LeftOutReason, LoadedMlsState, LocalMlsStateV2, MlsGroupStore, MlsStateError, MlsStateLock,
     PendingCommitReplayPayload, PendingKeyPackagesUploadV1, PendingLocalMlsCommit,
-    RememberedKeysFileV1, RememberedKeysStore, StateOwner, acquire_mls_state_lock,
-    acquire_mls_state_lock_within, canonical_group_id, load_or_init_mls_state,
-    open_remembered_keys, read_remembered_keys_readonly, resolve_mls_state_path, run_with_mls_lock,
-    save_mls_state_locked,
+    PersistedMlsGroupState, RememberedKeysFileV1, RememberedKeysStore, StateOwner,
+    acquire_mls_state_lock, acquire_mls_state_lock_within, canonical_group_id,
+    load_or_init_mls_state, open_remembered_keys, read_remembered_keys_readonly,
+    resolve_mls_state_path, run_with_mls_lock, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
 use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
 use bba_crypto::{
     CarriedParts, CommitFacts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
     GroupTargetContext, JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput,
-    MlsDeviceBindingCredential, MlsGroup, MlsParts, MlsTreeLeafCredential, ReceivedWelcome,
-    SigningDevice, WelcomeAckContext, WelcomeJoinOutcome, WelcomeStage,
+    MlsDeviceBindingCredential, MlsGroup, MlsParts, MlsTreeLeafCredential,
+    PersistedMlsClientSnapshot, PersistedMlsGroupSnapshot, ReceivedWelcome, SigningDevice,
+    WelcomeAckContext, WelcomeJoinOutcome, WelcomeStage,
     canonical_mls_commit_expiry_cleanup_v2_bytes, canonical_mls_commit_ext_v2_bytes,
     canonical_mls_group_info_v2_bytes, inspect_mls_commit_message,
     inspect_mls_group_info_with_tree, inspect_mls_key_packages_batch, sha384, verify_ml_dsa_87,
@@ -50,8 +52,9 @@ use bba_proto::{
     UnreadMetaPageDto, UploadKeyPackageItemDto, UploadKeyPackagesRequestDto,
     UploadKeyPackagesResponseDto, b64_decode, b64_encode, format_typed_id, parse_typed_id,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -330,6 +333,53 @@ impl Default for CatchUpOptions<'_> {
             breaker: None,
         }
     }
+}
+
+/// Optional async per-epoch callback run by [`MlsSession::catch_up_commits_with_epoch_hook`] after
+/// entering an epoch so continuing members decrypt every unread message of that epoch in a
+/// blocking worker before retiring its keys.
+pub(crate) enum EpochHook<'a> {
+    None,
+    Drain {
+        shared: Arc<EpochDrainShared>,
+        progress: &'a mut EpochDrainProgress,
+    },
+}
+
+impl EpochHook<'_> {
+    pub(crate) async fn run(
+        &mut self,
+        session: &mut MlsSession,
+        group: MlsGroup,
+    ) -> Result<MlsGroup, CliError> {
+        match self {
+            Self::None => Ok(group),
+            Self::Drain { shared, progress } => {
+                session
+                    .decrypt_epoch_batch_async(group, Arc::clone(shared), progress)
+                    .await
+            }
+        }
+    }
+}
+
+fn missing_mls_group_error() -> CliError {
+    CliError::local(
+        ErrorCode::InternalError,
+        "local MLS group handle is unavailable after an interrupted or failed worker; reopen hgy",
+    )
+}
+
+pub(crate) fn take_mls_group(slot: &mut Option<MlsGroup>) -> Result<MlsGroup, CliError> {
+    slot.take().ok_or_else(missing_mls_group_error)
+}
+
+pub(crate) fn mls_group_ref(slot: &Option<MlsGroup>) -> Result<&MlsGroup, CliError> {
+    slot.as_ref().ok_or_else(missing_mls_group_error)
+}
+
+pub(crate) fn mls_group_mut(slot: &mut Option<MlsGroup>) -> Result<&mut MlsGroup, CliError> {
+    slot.as_mut().ok_or_else(missing_mls_group_error)
 }
 
 /// How [`MlsSession::sync_channel_commits_defer_unread`] checks a group for new commits. It stops at
@@ -878,12 +928,13 @@ pub(crate) struct MlsSession {
     pub group_store: MlsGroupStore,
     pub group_index: ChannelGroupIndexFileV1,
     group_index_dirty: bool,
-    pub mls: MlsAgentClient,
+    mls: Option<MlsAgentClient>,
     pub channel_group_ids: BTreeMap<String, Vec<u8>>,
     pub self_agent_id: String,
     pub self_agent_raw: u64,
     pub self_device_id: String,
     pub self_device_raw: u64,
+    pub self_device_pubkey: Vec<u8>,
     pub(crate) remembered_keys: RememberedKeysStore,
     /// The content of a new file of remembered keys. It waits for `mls-state.enc`, which holds the
     /// key of that file.
@@ -1135,6 +1186,12 @@ impl ReadOnlyMlsSnapshot {
             ..
         } = session;
         drop(_lock);
+        let mls = mls.ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "local MLS client is unavailable after an interrupted or failed worker; reopen hgy",
+            )
+        })?;
         Ok(Some(Self {
             mls,
             channel_group_ids,
@@ -1505,6 +1562,7 @@ impl MlsSession {
             .collect();
         let mut device_keys = memory::usable_cached_keys(&remembered, &state.cached_device_keys);
         let mut leaf_verdicts = memory::remembered_verdicts(&remembered);
+        let self_device_pubkey = self_pk.clone();
         Self::insert_own_key(own, self_pk, &mut device_keys, &mut leaf_verdicts);
         let dms_by_group = dms_by_group(&remembered);
         let stream_agents = stream_agents(&remembered);
@@ -1517,12 +1575,13 @@ impl MlsSession {
             group_store,
             group_index,
             group_index_dirty: false,
-            mls,
+            mls: Some(mls),
             channel_group_ids,
             self_agent_id,
             self_agent_raw,
             self_device_id,
             self_device_raw,
+            self_device_pubkey,
             remembered_keys,
             new_remembered_keys: (!existed).then_some(remembered),
             dms_by_group,
@@ -1583,6 +1642,53 @@ impl MlsSession {
         })
     }
 
+    /// Borrow the session's OpenMLS client, failing closed if an interrupted or panicked blocking
+    /// worker previously took ownership of it.
+    pub(crate) fn mls(&self) -> Result<&MlsAgentClient, CliError> {
+        Self::mls_ref(&self.mls)
+    }
+
+    /// Mutably borrow the session's OpenMLS client, failing closed if an interrupted or panicked
+    /// blocking worker previously took ownership of it.
+    pub(crate) fn mls_mut(&mut self) -> Result<&mut MlsAgentClient, CliError> {
+        Self::mls_mut_ref(&mut self.mls)
+    }
+
+    fn mls_ref(slot: &Option<MlsAgentClient>) -> Result<&MlsAgentClient, CliError> {
+        slot.as_ref().ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "local MLS client is unavailable after an interrupted or failed worker; reopen hgy",
+            )
+        })
+    }
+
+    fn mls_mut_ref(slot: &mut Option<MlsAgentClient>) -> Result<&mut MlsAgentClient, CliError> {
+        slot.as_mut().ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "local MLS client is unavailable after an interrupted or failed worker; reopen hgy",
+            )
+        })
+    }
+
+    /// Evict an indexed, clean per-group provider from memory when the session still owns its MLS
+    /// client, bounding resident memory across all-group sync passes.
+    pub(crate) fn evict_clean_group_if_indexed(
+        &mut self,
+        channel_id: &str,
+    ) -> Result<bool, MlsStateError> {
+        let Some(mls) = self.mls.as_mut() else {
+            return Ok(false);
+        };
+        MlsGroupStore::evict_clean_group_if_indexed(
+            &self.group_index,
+            mls,
+            &self.channel_group_ids,
+            channel_id,
+        )
+    }
+
     /// Run a blocking disk operation on this session inside `spawn_blocking` while moving
     /// `.bba-mls-state.lock` into the worker so cancellation keeps the lock held until the worker
     /// finishes and leaves this session unable to write again.
@@ -1598,6 +1704,257 @@ impl MlsSession {
         F: FnOnce(&mut P, &MlsStateLock) -> Result<T, CliError> + Send + 'static,
     {
         run_with_mls_lock(&mut self._lock, payload, op_name, f).await
+    }
+
+    /// Run blocking OpenMLS work on this session inside `spawn_blocking` while moving
+    /// `.bba-mls-state.lock`, the [`MlsAgentClient`], [`LocalMlsStateV2`], and target [`MlsGroup`]
+    /// into the worker together and restoring them only on normal worker completion.
+    ///
+    /// If the awaiting future is cancelled mid-worker or the worker panics, `.bba-mls-state.lock`
+    /// stays owned by the worker until it finishes or unwinds, and `self._lock`, `self.mls`,
+    /// `self.state`, and `group` are never restored — causing every subsequent crypto, read, or
+    /// save call on this session to fail closed with zero disk writes.
+    pub(crate) async fn run_locked_mls_op<P, T, F>(
+        &mut self,
+        group: MlsGroup,
+        payload: P,
+        op_name: &'static str,
+        f: F,
+    ) -> Result<(Result<T, CliError>, MlsGroup, P), CliError>
+    where
+        P: Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(
+                &mut MlsAgentClient,
+                &mut LocalMlsStateV2,
+                &mut MlsGroup,
+                &mut P,
+                &MlsStateLock,
+            ) -> Result<T, CliError>
+            + Send
+            + 'static,
+    {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
+        let mls = self.mls.take().ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "local MLS client is unavailable after an interrupted or failed worker; reopen hgy",
+            )
+        })?;
+        let state = std::mem::take(&mut self.state);
+        let (res, (mls, state, group, payload)) = self
+            .run_locked_disk_op(
+                (mls, state, group, payload),
+                op_name,
+                move |(mls, state, group, payload), lock| f(mls, state, group, payload, lock),
+            )
+            .await?;
+        self.mls = Some(mls);
+        self.state = state;
+        Ok((res, group, payload))
+    }
+
+    /// Decrypt every uncached wire row matching `group`'s current epoch inside one bounded
+    /// `spawn_blocking` leaf worker, performing zero disk I/O and returning the updated group and
+    /// progress together.
+    pub(crate) async fn decrypt_epoch_batch_async(
+        &mut self,
+        group: MlsGroup,
+        shared: Arc<EpochDrainShared>,
+        progress: &mut EpochDrainProgress,
+    ) -> Result<MlsGroup, CliError> {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
+        if !shared.has_work_at_epoch(group.epoch().as_u64(), &progress.out) {
+            return Ok(group);
+        }
+        let prog_in = std::mem::take(progress);
+        let (res, group_out, prog_out) = self
+            .run_locked_mls_op(
+                group,
+                prog_in,
+                "decrypt mls epoch batch",
+                move |mls, state, grp, prog, _lock| {
+                    shared.decrypt_into(mls, state, grp, prog);
+                    Ok(())
+                },
+            )
+            .await?;
+        *progress = prog_out;
+        res?;
+        Ok(group_out)
+    }
+
+    /// Decrypt every uncached wire row of a `--topic`-filtered read against a bounded, advancing
+    /// per-topic receive-ratchet snapshot (with live-group clone fallback when the persisted topic
+    /// snapshot fell behind) inside one `spawn_blocking` leaf worker under `.bba-mls-state.lock`.
+    ///
+    /// Never mutates the live shared receive ratchet in `self.mls`; still moves `(_lock, mls,
+    /// state)` into the worker so cancellation or panic fails the session closed uniformly and
+    /// snapshot export stays off the async thread.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "passes topic coordinates, keystore handle, shared epoch inputs, and progress into one blocking worker"
+    )]
+    pub(crate) async fn decrypt_topic_epoch_batch_async(
+        &mut self,
+        channel_id: &str,
+        topic_slug: &str,
+        gid: Vec<u8>,
+        epoch: u64,
+        now: u64,
+        ks: LocalKeystoreState,
+        shared: Arc<EpochDrainShared>,
+        progress: &mut EpochDrainProgress,
+    ) -> Result<bool, CliError> {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
+        if !shared.has_work_at_epoch(epoch, &progress.out) {
+            return Ok(false);
+        }
+        let mls = self.mls.take().ok_or_else(|| {
+            CliError::local(
+                ErrorCode::InternalError,
+                "local MLS client is unavailable after an interrupted or failed worker; reopen hgy",
+            )
+        })?;
+        let state = std::mem::take(&mut self.state);
+        let prog_in = std::mem::take(progress);
+        let channel_id_bg = channel_id.to_string();
+        let topic_slug_bg = topic_slug.to_string();
+        let self_agent_raw = self.self_agent_raw;
+        let self_device_raw = self.self_device_raw;
+        let (res, (mls, state, prog_out)) = self
+            .run_locked_disk_op(
+                (mls, state, prog_in),
+                "decrypt topic mls epoch batch",
+                move |(mls, state, prog), _lock| {
+                    let live_snap = mls.export_single_group_snapshot(&gid).internal_err()?;
+                    let had_persisted_topic = state
+                        .get_topic_receive_state(&channel_id_bg, &topic_slug_bg, epoch)
+                        .is_some();
+                    let topic_snap = if let Some(saved) =
+                        state.get_topic_receive_state(&channel_id_bg, &topic_slug_bg, epoch)
+                    {
+                        PersistedMlsClientSnapshot {
+                            sig_keys_bytes: live_snap.sig_keys_bytes.clone(),
+                            credential_identity_bytes: live_snap.credential_identity_bytes.clone(),
+                            default_storage_entries: live_snap.default_storage_entries.clone(),
+                            groups: vec![PersistedMlsGroupSnapshot {
+                                group_id: saved.group.group_id.clone(),
+                                entries: saved.group.entries.clone(),
+                            }],
+                            welcome_receipts: Vec::new(),
+                        }
+                    } else {
+                        live_snap.clone()
+                    };
+                    let dev_signer = ks.device_signer().map_err(keystore_err)?;
+                    let mut active_topic_mls = MlsAgentClient::from_bound_snapshot(
+                        self_agent_raw,
+                        self_device_raw,
+                        &dev_signer,
+                        &topic_snap,
+                    )
+                    .internal_err()?;
+                    let topic_group_opt = active_topic_mls.load_group(&gid).internal_err()?;
+                    let mut topic_decrypted = false;
+                    let mut topic_deferred: BTreeSet<usize> = BTreeSet::new();
+                    if let Some(mut topic_group) = topic_group_opt {
+                        shared.decrypt_into_with_deferred(
+                            &active_topic_mls,
+                            state,
+                            &mut topic_group,
+                            &mut prog.out,
+                            &mut topic_decrypted,
+                            &mut topic_deferred,
+                            &mut prog.already_decrypted,
+                            &mut prog.sent_by_this_device_uncached,
+                            &mut prog.past_generation_unreadable,
+                            &mut prog.unpinned,
+                            &mut prog.opened,
+                        );
+                    }
+                    // If a persisted topic snapshot fell behind the channel's live group (e.g., an
+                    // unfiltered read ran after an earlier topic read), retry remaining uncached
+                    // rows from a fresh clone of the live group and adopt it if it makes forward
+                    // progress.
+                    let still_uncached_at_epoch = shared.has_work_at_epoch(epoch, &prog.out);
+                    if had_persisted_topic && still_uncached_at_epoch {
+                        let live_clone_mls = MlsAgentClient::from_bound_snapshot(
+                            self_agent_raw,
+                            self_device_raw,
+                            &dev_signer,
+                            &live_snap,
+                        )
+                        .internal_err()?;
+                        let live_clone_group_opt =
+                            live_clone_mls.load_group(&gid).internal_err()?;
+                        let mut live_clone_decrypted = false;
+                        let mut live_clone_deferred: BTreeSet<usize> = BTreeSet::new();
+                        if let Some(mut live_clone_group) = live_clone_group_opt {
+                            shared.decrypt_into_with_deferred(
+                                &live_clone_mls,
+                                state,
+                                &mut live_clone_group,
+                                &mut prog.out,
+                                &mut live_clone_decrypted,
+                                &mut live_clone_deferred,
+                                &mut prog.already_decrypted,
+                                &mut prog.sent_by_this_device_uncached,
+                                &mut prog.past_generation_unreadable,
+                                &mut prog.unpinned,
+                                &mut prog.opened,
+                            );
+                        }
+                        if live_clone_decrypted {
+                            active_topic_mls = live_clone_mls;
+                            topic_decrypted = true;
+                        }
+                        // Only mark a row deferred for forward ratchet distance if BOTH the
+                        // persisted topic ratchet AND the live ratchet agreed it exceeded 1,000
+                        // generations (so a corrupted payload rejected by AEAD on an advanced
+                        // topic ratchet can never be misclassified as forward-distance on an older
+                        // live clone).
+                        for idx in topic_deferred {
+                            if prog.out[idx].is_none() && live_clone_deferred.contains(&idx) {
+                                prog.deferred_distance.insert(idx);
+                            }
+                        }
+                    } else {
+                        for idx in topic_deferred {
+                            if prog.out[idx].is_none() {
+                                prog.deferred_distance.insert(idx);
+                            }
+                        }
+                    }
+                    if topic_decrypted {
+                        if let Ok(mut updated_snap) = active_topic_mls.export_snapshot()
+                            && let Some(updated_grp) =
+                                updated_snap.groups.iter_mut().find(|g| g.group_id == gid)
+                        {
+                            state.put_topic_receive_state(
+                                &channel_id_bg,
+                                &topic_slug_bg,
+                                epoch,
+                                PersistedMlsGroupState {
+                                    group_id: std::mem::take(&mut updated_grp.group_id),
+                                    entries: std::mem::take(&mut updated_grp.entries),
+                                },
+                                now,
+                            );
+                        }
+                        prog.mutated = true;
+                    }
+                    Ok(topic_decrypted)
+                },
+            )
+            .await?;
+        self.mls = Some(mls);
+        self.state = state;
+        *progress = prog_out;
+        res
     }
 
     /// Write a new file of remembered keys, now that `mls-state.enc` is on disk.
@@ -1808,6 +2165,7 @@ impl MlsSession {
     /// (`<grp>.enc` / `<grp>.secrets.enc`). Used by Steps 1, 2, and 4 of doc 05 §4.3 so the
     /// group's ratchet is ALWAYS written last (Step 3).
     pub fn save_core_only(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+        let _ = self.mls()?;
         let now = now_unix_ms();
         self.state.prune_cached_messages(now);
         self.state.prune_pending_scheduled_dm_requests(now);
@@ -1826,6 +2184,7 @@ impl MlsSession {
     /// `.bba-mls-state.lock` into the worker.
     pub(crate) async fn save_core_only_async(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
         let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
         let now = now_unix_ms();
         self.state.prune_cached_messages(now);
         self.state.prune_pending_scheduled_dm_requests(now);
@@ -1952,7 +2311,7 @@ impl MlsSession {
         let now = now_unix_ms();
         let gid = group.group_id().as_slice().to_vec();
         let cur_epoch = group.epoch().as_u64();
-        let group_snap = self.mls.export_group_snapshot(&gid).ok().flatten();
+        let group_snap = self.mls()?.export_group_snapshot(&gid).ok().flatten();
         let path = self.path.clone();
         let keystore_path = self.keystore_path.clone();
         let passphrase = Zeroizing::new(passphrase.to_vec());
@@ -2107,8 +2466,10 @@ impl MlsSession {
                 .collect();
             for chn_id in snapshot_channels {
                 if let Some(gid) = self.channel_group_ids.get(&chn_id) {
-                    let ep = if self.mls.has_loaded_group(gid) {
-                        self.mls.group_epoch(gid).ok().flatten()
+                    let ep = if let Some(mls) = self.mls.as_ref()
+                        && mls.has_loaded_group(gid)
+                    {
+                        mls.group_epoch(gid).ok().flatten()
                     } else {
                         self.group_index.groups.get(&chn_id).map(|e| e.mls_epoch)
                     };
@@ -2149,7 +2510,7 @@ impl MlsSession {
             return Ok(false);
         }
         let gid = group.group_id().as_slice();
-        let Some(snap) = self.mls.export_group_snapshot(gid).internal_err()? else {
+        let Some(snap) = self.mls()?.export_group_snapshot(gid).internal_err()? else {
             return Ok(false);
         };
         run_blocking("verify staged commit match", move || {
@@ -2179,14 +2540,17 @@ impl MlsSession {
         passphrase: &[u8],
         unlink_pending_for: &[String],
     ) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
         let now = now_unix_ms();
         self.prune_before_save(now);
         let lock = Self::lock_ref(&self._lock)?;
+        let mls = Self::mls_ref(&self.mls)?;
         self.group_store.persist_dirty_groups_and_state(
             &mut self.state,
             &mut self.group_index,
             &mut self.group_index_dirty,
-            &self.mls,
+            mls,
             &self.channel_group_ids,
             unlink_pending_for,
             passphrase,
@@ -2205,12 +2569,14 @@ impl MlsSession {
         unlink_pending_for: &[String],
     ) -> Result<(), CliError> {
         let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
         self.group_store.ensure_not_poisoned_in_memory()?;
         let now = now_unix_ms();
         self.prune_before_save(now);
+        let mls = Self::mls_ref(&self.mls)?;
         let plan = self.group_store.plan_dirty_group_writes(
             &self.group_index,
-            &self.mls,
+            mls,
             &self.channel_group_ids,
             now,
         )?;
@@ -2257,8 +2623,9 @@ impl MlsSession {
         self.group_index = group_index;
         self.group_index_dirty = group_index_dirty;
         self.new_remembered_keys = new_remembered_keys;
+        let mls = Self::mls_ref(&self.mls)?;
         for gid in cleared_dirty_gids {
-            if let Err(err) = self.mls.clear_group_dirty_keys(&gid)
+            if let Err(err) = mls.clear_group_dirty_keys(&gid)
                 && res.is_ok()
             {
                 return Err(CliError::local(ErrorCode::InternalError, err.to_string()));
@@ -2271,6 +2638,8 @@ impl MlsSession {
     /// `<mls-state>.groups/<dev_id>/<grp_id>.enc` (+ optional `.secrets.enc` overlay) if already
     /// joined and not yet loaded in memory.
     pub fn load_channel_group(&mut self, channel_id: &str) -> Result<Option<MlsGroup>, CliError> {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
         let lookup_key = if self.channel_group_ids.contains_key(channel_id) {
             channel_id.to_string()
         } else if let Ok(canon) = canonical_group_id(channel_id)
@@ -2283,13 +2652,13 @@ impl MlsSession {
         let Some(gid) = self.channel_group_ids.get(&lookup_key).cloned() else {
             return Ok(None);
         };
-        if self.mls.has_loaded_group(&gid) {
-            return self.mls.load_group(&gid).internal_err();
+        if self.mls()?.has_loaded_group(&gid) {
+            return self.mls()?.load_group(&gid).internal_err();
         }
-        let _ = self.ensure_lock_held()?;
+        let mls = Self::mls_mut_ref(&mut self.mls)?;
         let (grp, reconciled) =
             self.group_store
-                .load_group_lazy(&mut self.group_index, &mut self.mls, &lookup_key)?;
+                .load_group_lazy(&mut self.group_index, mls, &lookup_key)?;
         if reconciled {
             self.group_index_dirty = true;
         }
@@ -2303,6 +2672,8 @@ impl MlsSession {
         &mut self,
         channel_id: &str,
     ) -> Result<Option<MlsGroup>, CliError> {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
         let lookup_key = if self.channel_group_ids.contains_key(channel_id) {
             channel_id.to_string()
         } else if let Ok(canon) = canonical_group_id(channel_id)
@@ -2315,9 +2686,8 @@ impl MlsSession {
         let Some(gid) = self.channel_group_ids.get(&lookup_key).cloned() else {
             return Ok(None);
         };
-        if self.mls.has_loaded_group(&gid) {
-            let _ = self.ensure_lock_held()?;
-            let Some(snap) = self.mls.export_group_snapshot(&gid).internal_err()? else {
+        if self.mls()?.has_loaded_group(&gid) {
+            let Some(snap) = self.mls()?.export_group_snapshot(&gid).internal_err()? else {
                 return Ok(None);
             };
             return run_blocking("load a group", move || {
@@ -2343,9 +2713,10 @@ impl MlsSession {
             })
             .await?;
         let loaded = loaded_res?;
+        let mls = Self::mls_mut_ref(&mut self.mls)?;
         let (grp, reconciled) = self.group_store.install_prepared_group_load(
             &mut self.group_index,
-            &mut self.mls,
+            mls,
             &canon,
             loaded,
         )?;
@@ -2361,12 +2732,14 @@ impl MlsSession {
         &mut self,
         channel_id: &str,
     ) -> Result<(), CliError> {
+        let _ = self.ensure_lock_held()?;
+        let _ = self.mls()?;
         let canon = Self::canonical_channel_key(channel_id);
         let entry = self.group_index.groups.get(&canon).cloned();
         let Some(entry) = entry.filter(|entry| !entry.forgetting) else {
             return Ok(());
         };
-        if self.mls.has_loaded_group(&entry.group_id) {
+        if self.mls()?.has_loaded_group(&entry.group_id) {
             return Ok(());
         }
         let store = self.group_store.for_worker();
@@ -2380,9 +2753,10 @@ impl MlsSession {
             })
             .await?;
         let loaded = loaded_res?;
+        let mls = Self::mls_mut_ref(&mut self.mls)?;
         let (_, reconciled) = self.group_store.install_prepared_group_load(
             &mut self.group_index,
-            &mut self.mls,
+            mls,
             &canon,
             loaded,
         )?;
@@ -2448,9 +2822,10 @@ impl MlsSession {
                     .and_then(|canon| self.channel_group_ids.get(&canon))
             })
             .cloned()?;
-        if self.mls.has_loaded_group(&gid) {
+        let mls = self.mls.as_ref()?;
+        if mls.has_loaded_group(&gid) {
             self.ensure_lock_held().ok()?;
-            return self.mls.group_epoch(&gid).ok().flatten();
+            return mls.group_epoch(&gid).ok().flatten();
         }
         self.load_channel_group_async(channel_id)
             .await
@@ -2633,14 +3008,15 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         unread: UnreadOnLeave,
         promoted_payload: Option<PendingCommitReplayPayload>,
     ) -> Result<(), CliError> {
         self.merge_own_accepted_commit(ctx, channel_id, group, unread)
             .await?;
+        let epoch = mls_group_ref(group)?.epoch().as_u64();
         self.state
-            .mark_cached_docs_pending_rewrap_below_epoch(channel_id, group.epoch().as_u64());
+            .mark_cached_docs_pending_rewrap_below_epoch(channel_id, epoch);
         self.finish_merged_pending_commit(channel_id, ctx.passphrase, promoted_payload)
             .await
     }
@@ -3451,14 +3827,15 @@ impl MlsSession {
         channel_id: &str,
     ) -> Result<Option<(u64, u64, Option<PendingCommitReplayPayload>)>, CliError> {
         let _ = self.ensure_lock_held()?;
+        let mls = self.mls()?;
         let canon = Self::canonical_channel_key(channel_id);
         let header = self.pending_commit_header(&canon).cloned();
         let loaded_snap = self
             .channel_group_ids
             .get(&canon)
             .or_else(|| self.channel_group_ids.get(channel_id))
-            .filter(|gid| self.mls.has_loaded_group(gid))
-            .and_then(|gid| self.mls.export_group_snapshot(gid).ok().flatten());
+            .filter(|gid| mls.has_loaded_group(gid))
+            .and_then(|gid| mls.export_group_snapshot(gid).ok().flatten());
         let store = self.group_store.for_worker();
         run_blocking("inspect staged removal commit", move || {
             let disk_read = store.read_pending_commit(&canon).map_err(CliError::from);
@@ -3605,7 +3982,9 @@ impl MlsSession {
         }
         // Step (b): clear OpenMLS staged commit, rewrite `<grp>.enc` (`state_generation + 1`),
         // update `index.enc` and `mls-state.enc`.
-        let _ = self.mls.clear_pending_commit(group);
+        if let Some(mls) = self.mls.as_ref() {
+            let _ = mls.clear_pending_commit(group);
+        }
         self.save_async(passphrase).await?;
         // Step (c): unlink `.pending.enc` (+ dir `fsync`) THIRD.
         let _ = self.unlink_pending_commit_async(&canon).await?;
@@ -4050,8 +4429,15 @@ impl MlsSession {
                         false
                     };
                     if matches_staged {
-                        self.settle_own_commit(ctx, channel_id, &mut group, options.unread, None)
-                            .await?;
+                        let mut group_slot = Some(group);
+                        self.settle_own_commit(
+                            ctx,
+                            channel_id,
+                            &mut group_slot,
+                            options.unread,
+                            None,
+                        )
+                        .await?;
                         return Ok(true);
                     }
                     if at_next.committer_device_id == self.self_device_id {
@@ -4170,10 +4556,11 @@ impl MlsSession {
 
         match inspect_target_epoch(&commits) {
             Some(true) => {
+                let mut group_slot = Some(group);
                 self.settle_own_commit(
                     ctx,
                     channel_id,
-                    &mut group,
+                    &mut group_slot,
                     options.unread,
                     Some(verified_payload),
                 )
@@ -4283,10 +4670,11 @@ impl MlsSession {
             .await
         {
             Ok(_) => {
+                let mut group_slot = Some(group);
                 self.settle_own_commit(
                     ctx,
                     channel_id,
-                    &mut group,
+                    &mut group_slot,
                     options.unread,
                     Some(replay_payload),
                 )
@@ -4303,10 +4691,11 @@ impl MlsSession {
                     .await?;
                 match inspect_target_epoch(&recheck) {
                     Some(true) => {
+                        let mut group_slot = Some(group);
                         self.settle_own_commit(
                             ctx,
                             channel_id,
-                            &mut group,
+                            &mut group_slot,
                             options.unread,
                             Some(replay_payload),
                         )
@@ -4361,10 +4750,11 @@ impl MlsSession {
                 {
                     Ok((recheck, recheck_headers)) => match inspect_target_epoch(&recheck) {
                         Some(true) => {
+                            let mut group_slot = Some(group);
                             self.settle_own_commit(
                                 ctx,
                                 channel_id,
-                                &mut group,
+                                &mut group_slot,
                                 options.unread,
                                 Some(replay_payload),
                             )
@@ -4463,11 +4853,13 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
     ) -> Result<bool, CliError> {
         let canon = Self::canonical_channel_key(channel_id);
         let Some(pending) = self.pending_commit_header(&canon).cloned() else {
-            let _ = self.mls.clear_pending_commit(group);
+            if let (Some(mls), Some(grp)) = (self.mls.as_ref(), group.as_mut()) {
+                let _ = mls.clear_pending_commit(grp);
+            }
             return Ok(false);
         };
         if let Ok((recheck, _headers)) = self
@@ -4498,7 +4890,9 @@ impl MlsSession {
             self.save_latest_pins_and_state_async(ctx.passphrase)
                 .await?;
         }
-        let _ = self.mls.clear_pending_commit(group);
+        if let (Some(mls), Some(grp)) = (self.mls.as_ref(), group.as_mut()) {
+            let _ = mls.clear_pending_commit(grp);
+        }
         self.save_async(ctx.passphrase).await?;
         let _ = self.unlink_pending_commit_async(&canon).await?;
         Ok(false)
@@ -4598,8 +4992,9 @@ impl MlsSession {
                 pending.items.clone()
             } else {
                 let renew_horizon_secs = now_secs.saturating_add(KEY_PACKAGE_RENEW_MARGIN_SECS);
-                let (_total_stored, live_single_use, live_last_resort) =
-                    self.mls.local_key_package_inventory_at(renew_horizon_secs);
+                let (_total_stored, live_single_use, live_last_resort) = self
+                    .mls()?
+                    .local_key_package_inventory_at(renew_horizon_secs);
                 // Any device with `< 2` unexpired single-use KeyPackages or zero unexpired
                 // last-resort KeyPackages (including zero usable local packages remaining) counts
                 // as low regardless of `key_packages_uploaded`.
@@ -4614,10 +5009,10 @@ impl MlsSession {
                 let mut generated: Vec<(bool, Vec<u8>)> =
                     Vec::with_capacity(INITIAL_SINGLE_USE_KEY_PACKAGES + 1);
                 for _ in 0..INITIAL_SINGLE_USE_KEY_PACKAGES {
-                    let kp = self.mls.create_key_package_bytes(false).internal_err()?;
+                    let kp = self.mls()?.create_key_package_bytes(false).internal_err()?;
                     generated.push((false, kp));
                 }
-                let lr = self.mls.create_key_package_bytes(true).internal_err()?;
+                let lr = self.mls()?.create_key_package_bytes(true).internal_err()?;
                 generated.push((true, lr));
                 self.state.pending_key_packages_upload = Some(PendingKeyPackagesUploadV1 {
                     items: generated.clone(),
@@ -5190,7 +5585,7 @@ impl MlsSession {
                 }
                 let allow_newer_rejoin = existing_older_group.is_some();
                 let mut in_force = held.clone();
-                let stage_res = self.mls.stage_welcome(
+                let stage_res = Self::mls_mut_ref(&mut self.mls)?.stage_welcome(
                     &ReceivedWelcome {
                         welcome_bytes: &welcome_bytes,
                         ratchet_tree_bytes: tree_bytes.as_deref(),
@@ -5217,7 +5612,7 @@ impl MlsSession {
                                 }
                             }
                         }
-                        self.mls
+                        self.mls_mut()?
                             .enter_from_welcome(*join)
                             .map(WelcomeJoinOutcome::Joined)
                     }
@@ -5676,7 +6071,7 @@ impl MlsSession {
         }
         let accept_at = (accept_secs > 0).then_some(accept_secs);
         let group_epoch = group.epoch().as_u64();
-        let snap = match self.mls.export_authoritative_group_snapshot(group) {
+        let snap = match self.mls()?.export_authoritative_group_snapshot(group) {
             Ok(snap) => snap,
             Err(err) => {
                 return Ok(PreparedCommit::unusable(
@@ -5971,7 +6366,10 @@ impl MlsSession {
                 .cloned()
                 .ok_or_else(|| CliError::local(ErrorCode::InternalError, "missing group_id"))?;
             let fetched_keys = commit.fetched_keys;
-            let single_group_snap = self.mls.export_single_group_snapshot(&gid).internal_err()?;
+            let single_group_snap = self
+                .mls()?
+                .export_single_group_snapshot(&gid)
+                .internal_err()?;
             let ks_bg = ctx.ks.clone();
             let self_agent_raw = self.self_agent_raw;
             let self_device_raw = self.self_device_raw;
@@ -6033,7 +6431,7 @@ impl MlsSession {
                             allow_external_commit,
                             ..CatchUpOptions::default()
                         },
-                        |_, _| {},
+                        EpochHook::None,
                     )
                     .await?;
                 merged += step.merged_commits;
@@ -6092,7 +6490,7 @@ impl MlsSession {
                 (ep, g.members().count() > 1)
             });
         let outcome = self
-            .catch_up_commits_with_epoch_hook(ctx, channel_id, None, options, |_, _| {})
+            .catch_up_commits_with_epoch_hook(ctx, channel_id, None, options, EpochHook::None)
             .await?;
         if unread == UnreadOnLeave::GiveUp
             && let Some((prev_epoch, other_member_present)) = pre_advance
@@ -6123,19 +6521,16 @@ impl MlsSession {
 
     /// Catch up missed server MLS commits for `channel_id` one epoch at a time up to optional
     /// `max_target_epoch`, invoking `on_epoch_ready` after each epoch advance so continuing
-    /// members decrypt every eligible message before crossing an epoch boundary and never retire
-    /// current-epoch keys ahead of unread paginated messages.
-    pub(crate) async fn catch_up_commits_with_epoch_hook<F>(
+    /// members decrypt every eligible message in a blocking worker before crossing an epoch
+    /// boundary and never retire current-epoch keys ahead of unread paginated messages.
+    pub(crate) async fn catch_up_commits_with_epoch_hook(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         max_target_epoch: Option<u64>,
         options: CatchUpOptions<'_>,
-        on_epoch_ready: F,
-    ) -> Result<CatchUpOutcome, CliError>
-    where
-        F: FnMut(&mut Self, &mut MlsGroup),
-    {
+        on_epoch_ready: EpochHook<'_>,
+    ) -> Result<CatchUpOutcome, CliError> {
         let outcome = self
             .walk_commits(ctx, channel_id, max_target_epoch, options, on_epoch_ready)
             .await;
@@ -6144,17 +6539,14 @@ impl MlsSession {
         outcome
     }
 
-    async fn walk_commits<F>(
+    async fn walk_commits(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
         max_target_epoch: Option<u64>,
         options: CatchUpOptions<'_>,
-        mut on_epoch_ready: F,
-    ) -> Result<CatchUpOutcome, CliError>
-    where
-        F: FnMut(&mut Self, &mut MlsGroup),
-    {
+        mut on_epoch_ready: EpochHook<'_>,
+    ) -> Result<CatchUpOutcome, CliError> {
         let CatchUpOptions {
             allow_external_commit,
             pending_commit,
@@ -6188,13 +6580,13 @@ impl MlsSession {
             {
                 let _ = self.save_core_only_async(ctx.passphrase).await;
             }
-            on_epoch_ready(self, &mut group);
+            group = on_epoch_ready.run(self, group).await?;
         }
         let chn_raw = parse_typed_id(IdKind::Channel, channel_id)?;
         let is_dm = self.dm_of(channel_id).is_some();
         let mut merged = usize::from(reconciled);
         if !group.is_active() {
-            let mut rejoined = self
+            let rejoined = self
                 .resync(
                     ctx,
                     channel_id,
@@ -6203,7 +6595,7 @@ impl MlsSession {
                     OutgoingDocs::None,
                 )
                 .await?;
-            on_epoch_ready(self, &mut rejoined);
+            let _ = on_epoch_ready.run(self, rejoined).await?;
             return Ok(CatchUpOutcome::rejoined(merged + 1));
         }
         // Server commit scans may return fewer than `limit=100` entries when hitting the 3 MiB
@@ -6220,7 +6612,7 @@ impl MlsSession {
             let (commits, resp_headers) =
                 self.fetch_commits(ctx, channel_id, cur_epoch, 100).await?;
             if header_indicates_epoch_pruned(&resp_headers) {
-                let mut rejoined = self
+                let rejoined = self
                     .resync(
                         ctx,
                         channel_id,
@@ -6231,7 +6623,7 @@ impl MlsSession {
                         OutgoingDocs::to_capture(is_dm, Some(active_breaker), None),
                     )
                     .await?;
-                on_epoch_ready(self, &mut rejoined);
+                let _ = on_epoch_ready.run(self, rejoined).await?;
                 return Ok(CatchUpOutcome::rejoined(merged + 1));
             }
             if commits.is_empty() {
@@ -6258,16 +6650,18 @@ impl MlsSession {
                     hit_epoch_cap = true;
                     break;
                 }
+                let mut group_slot = Some(group);
                 self.keep_unread_before_their_commit(
                     ctx,
                     channel_id,
-                    &mut group,
+                    &mut group_slot,
                     server_epoch,
                     unread,
                 )
                 .await?;
+                group = take_mls_group(&mut group_slot)?;
                 if c.epoch != local_ep + 1 {
-                    let mut rejoined = self
+                    let rejoined = self
                         .resync(
                             ctx,
                             channel_id,
@@ -6283,7 +6677,7 @@ impl MlsSession {
                             ),
                         )
                         .await?;
-                    on_epoch_ready(self, &mut rejoined);
+                    let _ = on_epoch_ready.run(self, rejoined).await?;
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
                 let agents_before = agents_of(&group);
@@ -6311,8 +6705,10 @@ impl MlsSession {
                 let _ = self
                     .materialize_staged_burned_for_group_async(channel_id, &group, ctx.passphrase)
                     .await?;
-                if let Err(e) = commit.merge_into(&self.mls, &mut group, &self.device_keys) {
-                    let mut rejoined = self
+                let merge_res =
+                    commit.merge_into(Self::mls_ref(&self.mls)?, &mut group, &self.device_keys);
+                if let Err(e) = merge_res {
+                    let rejoined = self
                         .resync(
                             ctx,
                             channel_id,
@@ -6324,7 +6720,7 @@ impl MlsSession {
                             OutgoingDocs::Captured(staged_doc_marks),
                         )
                         .await?;
-                    on_epoch_ready(self, &mut rejoined);
+                    let _ = on_epoch_ready.run(self, rejoined).await?;
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
                 if !group.is_active() {
@@ -6335,7 +6731,7 @@ impl MlsSession {
                     match self.sync_welcomes_detailed(ctx, Some(channel_id)).await {
                         Ok(mut wres) => {
                             if wres.adopted > 0
-                                && let Some(mut adopted_grp) =
+                                && let Some(adopted_grp) =
                                     self.load_channel_group_async(channel_id).await?
                                 && adopted_grp.is_active()
                             {
@@ -6348,7 +6744,7 @@ impl MlsSession {
                                     )
                                     .await?;
                                 self.note_new_agents(channel_id, &agents_before, &adopted_grp);
-                                on_epoch_ready(self, &mut adopted_grp);
+                                let adopted_grp = on_epoch_ready.run(self, adopted_grp).await?;
                                 self.save_async(ctx.passphrase).await?;
                                 merged += 1;
                                 if max_target_epoch
@@ -6378,7 +6774,7 @@ impl MlsSession {
                         }
                         Err(err) => return Err(err),
                     }
-                    let mut rejoined = self
+                    let rejoined = self
                         .resync(
                             ctx,
                             channel_id,
@@ -6389,7 +6785,7 @@ impl MlsSession {
                             OutgoingDocs::Captured(staged_doc_marks),
                         )
                         .await?;
-                    on_epoch_ready(self, &mut rejoined);
+                    let _ = on_epoch_ready.run(self, rejoined).await?;
                     return Ok(CatchUpOutcome::rejoined(merged + 1));
                 }
                 // Before anything of the new epoch is read or saved: its messages are judged by the
@@ -6410,7 +6806,7 @@ impl MlsSession {
                     .await?;
                 // Drain unread messages belonging to this newly entered epoch BEFORE advancing
                 // to any subsequent epoch so continuing members never lose current-epoch mail!
-                on_epoch_ready(self, &mut group);
+                group = on_epoch_ready.run(self, group).await?;
                 self.save_async(ctx.passphrase).await?;
                 merged += 1;
                 progressed = true;
@@ -6464,10 +6860,10 @@ impl MlsSession {
             group_info: first_statements.group_info_parts(),
             ..Default::default()
         };
-        let group = self.mls.create_group_for_ds().internal_err()?;
+        let group = self.mls_mut()?.create_group_for_ds().internal_err()?;
         let gid = group.group_id().as_slice().to_vec();
         let (gi_bytes, tree_bytes) = self
-            .mls
+            .mls()?
             .export_group_info_and_tree_carrying(&group, &carried)
             .internal_err()?;
         let mut req = PutGroupInfoRequestDto {
@@ -6505,7 +6901,9 @@ impl MlsSession {
                     Err(err) => Err(err),
                 };
                 if let Err(err) = kept {
-                    self.mls.remove_group_provider(&gid);
+                    if let Some(mls) = self.mls.as_mut() {
+                        mls.remove_group_provider(&gid);
+                    }
                     return Err(err);
                 }
                 let canon_chan = Self::canonical_channel_key(channel_id);
@@ -6524,7 +6922,9 @@ impl MlsSession {
                 Ok(group)
             }
             Err(e) => {
-                self.mls.remove_group_provider(&gid);
+                if let Some(mls) = self.mls.as_mut() {
+                    mls.remove_group_provider(&gid);
+                }
                 Err(e)
             }
         }
@@ -7110,4 +7510,184 @@ fn absorb_staged_burned_for_group_sync(
     Ok(!absorbed.watch_event_ids.is_empty()
         || !absorbed.filtered_event_ids.is_empty()
         || rec_imported.imported_any)
+}
+
+#[cfg(feature = "test-doubles")]
+pub mod epoch_decrypt_worker_for_test {
+    //! Narrow `test-doubles`-only driver exposing [`super::MlsSession`]'s real epoch-batch worker
+    //! boundary to integration suites without adding any test-only hook inside production logic.
+
+    use super::{MlsOpenParams, MlsSession, run_blocking};
+    use crate::client::CliError;
+    use crate::keystore::LocalKeystoreState;
+    use crate::mls_epoch_drain::{EpochDrainProgress, EpochDrainShared, PinRule};
+    use crate::mls_state::{LocalMlsStateV2, MlsStateLock};
+    use bba_crypto::{MlsAgentClient, MlsGroup};
+    use bba_proto::{EncryptedGroupMessageViewDto, IdKind, parse_typed_id};
+    use std::collections::{BTreeSet, HashMap};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+
+    /// Thin handle around [`EpochDrainShared`] for `test-doubles` integration suites.
+    #[derive(Clone)]
+    pub struct TestEpochDrainShared(Arc<EpochDrainShared>);
+
+    impl TestEpochDrainShared {
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "test-doubles mirror of EpochDrainShared fields"
+        )]
+        pub fn new(
+            rows: Vec<EncryptedGroupMessageViewDto>,
+            channel_id: String,
+            self_agent_id: String,
+            self_device_pubkey: Vec<u8>,
+            device_keys: HashMap<(u64, u64), Vec<u8>>,
+            now: u64,
+            server_now: Option<u64>,
+        ) -> Self {
+            let channel_id_raw = parse_typed_id(IdKind::Channel, &channel_id).ok();
+            Self(Arc::new(EpochDrainShared {
+                rows,
+                channel_id,
+                channel_id_raw,
+                dm_id_raw: None,
+                unresolved_scheduled_dms: BTreeSet::new(),
+                retained_past_generation: BTreeSet::new(),
+                device_keys,
+                self_agent_id,
+                self_device_pubkey,
+                pins: PinRule::None,
+                now,
+                server_now,
+            }))
+        }
+
+        pub fn decrypt_into(
+            &self,
+            mls: &MlsAgentClient,
+            state: &mut LocalMlsStateV2,
+            grp: &mut MlsGroup,
+            progress: &mut TestEpochDrainProgress,
+        ) {
+            self.0.decrypt_into(mls, state, grp, &mut progress.0);
+        }
+    }
+
+    /// Thin handle around [`EpochDrainProgress`] for `test-doubles` integration suites.
+    #[derive(Default)]
+    pub struct TestEpochDrainProgress(EpochDrainProgress);
+
+    impl TestEpochDrainProgress {
+        pub fn new(row_count: usize) -> Self {
+            Self(EpochDrainProgress {
+                out: vec![None; row_count],
+                ..EpochDrainProgress::default()
+            })
+        }
+
+        pub fn out(&self) -> &[Option<(Vec<u8>, Option<String>)>] {
+            &self.0.out
+        }
+
+        pub fn mutated(&self) -> bool {
+            self.0.mutated
+        }
+    }
+
+    /// Thin handle around [`MlsSession`] for `test-doubles` integration suites.
+    pub struct TestMlsSession(MlsSession);
+
+    impl TestMlsSession {
+        pub async fn open_async(
+            mls_state_path: PathBuf,
+            keystore_path: PathBuf,
+            server_url: &str,
+            ks: &LocalKeystoreState,
+            passphrase: &[u8],
+        ) -> Result<Self, CliError> {
+            let params = MlsOpenParams {
+                mls_state_path: Some(mls_state_path),
+                keystore_path,
+                server_url: server_url.to_string(),
+                ks: ks.clone(),
+                passphrase: Zeroizing::new(passphrase.to_vec()),
+            };
+            run_blocking("open mls state", move || {
+                MlsSession::open_from_params(&params, None)
+            })
+            .await
+            .map(Self)
+        }
+
+        pub fn state(&self) -> &LocalMlsStateV2 {
+            &self.0.state
+        }
+
+        pub fn state_mut(&mut self) -> &mut LocalMlsStateV2 {
+            &mut self.0.state
+        }
+
+        pub fn self_agent_id(&self) -> &str {
+            &self.0.self_agent_id
+        }
+
+        pub fn self_device_pubkey(&self) -> &[u8] {
+            &self.0.self_device_pubkey
+        }
+
+        pub fn device_keys_snapshot(&self) -> HashMap<(u64, u64), Vec<u8>> {
+            self.0.device_keys_snapshot()
+        }
+
+        pub async fn save_core_only_async(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+            self.0.save_core_only_async(passphrase).await
+        }
+
+        pub async fn save_async(&mut self, passphrase: &[u8]) -> Result<(), CliError> {
+            self.0.save_async(passphrase).await
+        }
+
+        pub async fn load_channel_group_async(
+            &mut self,
+            channel_id: &str,
+        ) -> Result<Option<MlsGroup>, CliError> {
+            self.0.load_channel_group_async(channel_id).await
+        }
+
+        pub async fn decrypt_epoch_batch_async(
+            &mut self,
+            group: MlsGroup,
+            shared: &TestEpochDrainShared,
+            progress: &mut TestEpochDrainProgress,
+        ) -> Result<MlsGroup, CliError> {
+            self.0
+                .decrypt_epoch_batch_async(group, Arc::clone(&shared.0), &mut progress.0)
+                .await
+        }
+
+        pub async fn run_locked_mls_op<P, T, F>(
+            &mut self,
+            group: MlsGroup,
+            payload: P,
+            op_name: &'static str,
+            f: F,
+        ) -> Result<(Result<T, CliError>, MlsGroup, P), CliError>
+        where
+            P: Send + 'static,
+            T: Send + 'static,
+            F: FnOnce(
+                    &mut MlsAgentClient,
+                    &mut LocalMlsStateV2,
+                    &mut MlsGroup,
+                    &mut P,
+                    &MlsStateLock,
+                ) -> Result<T, CliError>
+                + Send
+                + 'static,
+        {
+            self.0.run_locked_mls_op(group, payload, op_name, f).await
+        }
+    }
 }

@@ -9,6 +9,7 @@ use crate::mls_state::{PendingCommitReplayPayload, PendingLocalMlsCommit};
 use crate::mls_sync::{
     MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions,
     bundle_epoch_conflict_error, is_commit_cas_conflict, is_definitive_non_cas_commit_refusal,
+    mls_group_mut, mls_group_ref,
 };
 use bba_crypto::{MlsGroup, sha384};
 use bba_proto::{GroupDto, IdKind, format_typed_id};
@@ -23,17 +24,17 @@ impl MlsSession {
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         leaf: (u64, u64),
     ) -> Result<(), CliError> {
-        let expected_epoch = group.epoch().as_u64();
+        let expected_epoch = mls_group_ref(group)?.epoch().as_u64();
         self.keep_unread_before_commit(ctx, channel_id, group, expected_epoch)
             .await?;
-        let leaves = u32::try_from(group.members().count()).unwrap_or(u32::MAX);
+        let leaves = u32::try_from(mls_group_ref(group)?.members().count()).unwrap_or(u32::MAX);
         let staged = stage_member_remove_or_update_commit(
-            &self.mls,
+            self.mls()?,
             &ctx.ks,
-            group,
+            mls_group_mut(group)?,
             &[leaf],
             Vec::new(),
             Vec::new(),

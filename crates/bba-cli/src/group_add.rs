@@ -40,11 +40,12 @@ impl ReadyForRequest {
     pub(crate) async fn open(ctx: &mut Ctx<'_>, channel_id: &str) -> Result<Self, CliError> {
         let mut session = MlsSession::open_async(ctx.opts, &ctx.ks, ctx.passphrase).await?;
         let add_waits = match session.get_ready_for_add(ctx, channel_id).await {
-            Ok(mut group) => {
+            Ok(group) => {
                 session.refuse_waiting_right(ctx, channel_id, &[]).await?;
                 let epoch = group.epoch().as_u64();
+                let mut group_slot = Some(group);
                 session
-                    .keep_unread_before_commit(ctx, channel_id, &mut group, epoch)
+                    .keep_unread_before_commit(ctx, channel_id, &mut group_slot, epoch)
                     .await?;
                 None
             }

@@ -222,6 +222,8 @@ pub use inbox_decrypt::{
     mls_replay_pointer_text, mls_replay_pointer_text_for, mls_watch_pointer_text,
     mls_watch_pointer_text_for, sealed_mls_item_for_replay,
 };
+#[cfg(feature = "test-doubles")]
+pub use mls_sync::epoch_decrypt_worker_for_test;
 pub use mls_sync_commits::channel_join_retry_without_proof_cmd;
 pub use secret_file::{
     MAX_WAKE_SECRET_FILE_BYTES, MAX_WAKE_SECRET_VALUE_BYTES, WakeSecretFileTier,

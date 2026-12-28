@@ -522,7 +522,7 @@ impl MlsSession {
 
         for (doc_name, doc_needs, pol_needs) in pending {
             let cur_key = self
-                .mls
+                .mls()?
                 .derive_living_doc_key(group, chn_raw, &doc_name)
                 .internal_err()?;
             if pol_needs {
@@ -1557,7 +1557,7 @@ impl MlsSession {
 
         for doc_name in doc_names {
             let cur_key = self
-                .mls
+                .mls()?
                 .derive_living_doc_key(group, chn_raw, &doc_name)
                 .internal_err()?;
 
@@ -2407,7 +2407,7 @@ impl MlsSession {
 
         for item in plan {
             let key = self
-                .mls
+                .mls()?
                 .derive_living_doc_key(group, chn_raw, &item.doc_name)
                 .internal_err()?;
             let mut active_policy_version = item.doc.as_ref().map(|(_, pv, _)| *pv).unwrap_or(0);

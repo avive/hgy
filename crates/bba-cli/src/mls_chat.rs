@@ -33,7 +33,7 @@ use crate::member_notice::JoinedAgents;
 use crate::message_sender::{
     DeviceLeaf, MessageSender, SavedTextJudge, named_device, push_line_of_json,
 };
-use crate::mls_epoch_drain::{EpochRows, PinRule, is_scheduled_dm_row};
+use crate::mls_epoch_drain::{EpochDrainProgress, EpochDrainShared, PinRule, is_scheduled_dm_row};
 use crate::mls_keep_unread::UnreadOnLeave;
 use crate::mls_left_members::LeftMemberKeys;
 use crate::mls_payload_codec::{
@@ -50,11 +50,10 @@ use crate::mls_read_budget::{
     settle_group_read_budget,
 };
 use crate::mls_state::{
-    CachedMlsMessage, CommitmentPinAdmission, PersistedMlsGroupState,
-    eligible_dm_commitment_pin_request,
+    CachedMlsMessage, CommitmentPinAdmission, eligible_dm_commitment_pin_request,
 };
 use crate::mls_sync::{
-    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode,
+    BootstrapPolicy, BundleWritePreflight, CatchUpOptions, CommitCatchUpMode, EpochHook,
     MAX_MLS_CONFLICT_RETRIES, MlsSession, PendingCommitReconcileOptions,
     bundle_epoch_conflict_error, is_idempotency_key_conflict, now_unix_ms,
     unread_meta_group_is_empty,
@@ -68,12 +67,12 @@ use crate::screened_message::{
     push_json_extra_fields_and_commitment_plain, sanitize_quarantined_json_map, screen_mls_message,
 };
 use crate::stream_places::{NO_POST, is_no_post};
-use crate::{GlobalOpts, bad_input, keystore_err, print_json, require_passphrase_async};
+use crate::{GlobalOpts, bad_input, print_json, require_passphrase_async};
 use bba_crypto::{
-    ChannelMsgTopicV2SignInput, DmMessageContext, GroupTargetContext, PersistedMlsClientSnapshot,
-    PersistedMlsGroupSnapshot, SCHEDULED_DM_EXPORTER_MAGIC_V2,
-    canonical_channel_msg_topic_v2_bytes, canonical_channel_msg_v2_bytes,
-    inspect_private_application_message_header, is_scheduled_dm_exporter_wire,
+    ChannelMsgTopicV2SignInput, DmMessageContext, GroupTargetContext,
+    SCHEDULED_DM_EXPORTER_MAGIC_V2, canonical_channel_msg_topic_v2_bytes,
+    canonical_channel_msg_v2_bytes, inspect_private_application_message_header,
+    is_scheduled_dm_exporter_wire,
 };
 use bba_proto::{
     CipherSuiteId, DecodedMlsPayloadOutcome, EncryptedGroupMessageViewDto, ErrorCode, IdKind,
@@ -913,7 +912,7 @@ async fn execute_mls_payload_send_inner(
                 .await?;
             let cur_epoch = group.epoch().as_u64();
             let ct = session
-                .mls
+                .mls()?
                 .encrypt_application_bytes(&mut group, payload_bytes)
                 .internal_err()?;
             // Persist the stepped sender application ratchet strictly BEFORE transmitting the HTTP
@@ -4535,25 +4534,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
     }
     let device_keys_snap = session.device_keys_snapshot();
     let self_agent_id_for_drain = session.self_agent_id.clone();
-    let self_device_pubkey = ctx
-        .ks
-        .device_signer()
-        .map_err(keystore_err)?
-        .public_key_bytes()
-        .to_vec();
-    let mut ratchet_distance_deferred: BTreeSet<usize> = BTreeSet::new();
-    // Messages this device decrypted before (their ratchet secret is spent: `SecretReuseError`):
-    // a page that fetches one again reports `already_decrypted_locally`, never malformed, and
-    // never sets it aside.
-    let already_decrypted_idx: std::cell::RefCell<BTreeSet<usize>> =
-        std::cell::RefCell::new(BTreeSet::new());
-    // Messages authored by this device whose local plaintext cache is absent (`OwnPrivateMessage`)
-    // AND whose outer v2 ML-DSA-87 `author_signature_b64` cryptographically verified against this
-    // device's own signing public key. Kept strictly distinct from `already_decrypted_locally`.
-    let sent_by_this_device_uncached_idx: std::cell::RefCell<BTreeSet<usize>> =
-        std::cell::RefCell::new(BTreeSet::new());
+    let self_device_pubkey = session.self_device_pubkey.clone();
     // Indices already retained from an earlier read as `unavailable_past_generation_forward_secrecy`
-    // notices (whose `ciphertext_b64` may be stripped for non-DAR messages): `drain_epoch` skips
+    // notices (whose `ciphertext_b64` may be stripped for non-DAR messages): `decrypt_into` skips
     // OpenMLS decryption strictly for these retained notices, never for fresh
     // `TooDistantInThePast` failures, so a `--topic` snapshot failure still falls back to the live
     // group clone before declaring a message unreadable.
@@ -4571,23 +4554,30 @@ async fn ingest_mls_channel_page_with_unread_inner(
     // ever used, so these may be unread skipped messages and MUST report
     // `unavailable_past_generation_forward_secrecy` (never `already_decrypted_locally`, so feeds
     // never treat them as consumed).
-    let past_generation_unreadable_idx: std::cell::RefCell<BTreeSet<usize>> =
-        std::cell::RefCell::new(retained_past_gen_idx.clone());
-
-    let unpinned_msg_ids: std::cell::RefCell<BTreeSet<String>> =
-        std::cell::RefCell::new(BTreeSet::new());
-    let opened_messages = std::cell::RefCell::default();
-
-    let epoch_rows = EpochRows {
-        rows: &wire_msgs,
-        channel_id,
+    //
+    // Messages this device decrypted before (their ratchet secret is spent: `SecretReuseError`):
+    // a page that fetches one again reports `already_decrypted_locally`, never malformed, and
+    // never sets it aside.
+    //
+    // Messages authored by this device whose local plaintext cache is absent (`OwnPrivateMessage`)
+    // AND whose outer v2 ML-DSA-87 `author_signature_b64` cryptographically verified against this
+    // device's own signing public key. Kept strictly distinct from `already_decrypted_locally`.
+    let mut progress = EpochDrainProgress {
+        out: decrypted_by_idx,
+        mutated: state_mutated,
+        past_generation_unreadable: retained_past_gen_idx.clone(),
+        ..EpochDrainProgress::default()
+    };
+    let shared_drain = std::sync::Arc::new(EpochDrainShared {
+        rows: wire_msgs,
+        channel_id: channel_id.to_string(),
         channel_id_raw,
         dm_id_raw,
-        unresolved_scheduled_dms: &unresolved_scheduled_dm_indices,
-        retained_past_generation: &retained_past_gen_idx,
-        device_keys: &device_keys_snap,
-        self_agent_id: &self_agent_id_for_drain,
-        self_device_pubkey: &self_device_pubkey,
+        unresolved_scheduled_dms: unresolved_scheduled_dm_indices.clone(),
+        retained_past_generation: retained_past_gen_idx,
+        device_keys: device_keys_snap,
+        self_agent_id: self_agent_id_for_drain.clone(),
+        self_device_pubkey: self_device_pubkey.clone(),
         // `--latest` may skip a message, and a commit can save the state before the page ends, so
         // each one is pinned before it is cached.
         pins: if mode == MlsIngestMode::InteractiveCatchupPage {
@@ -4597,199 +4587,63 @@ async fn ingest_mls_channel_page_with_unread_inner(
         },
         now,
         server_now: server_now_at_fetch,
-        already_decrypted: &already_decrypted_idx,
-        sent_by_this_device_uncached: &sent_by_this_device_uncached_idx,
-        past_generation_unreadable: &past_generation_unreadable_idx,
-        unpinned: &unpinned_msg_ids,
-        opened: &opened_messages,
-    };
-    let drain_epoch = |mls: &bba_crypto::MlsAgentClient,
-                       state: &mut crate::mls_state::LocalMlsStateV2,
-                       grp: &mut bba_crypto::MlsGroup,
-                       out: &mut [Option<(Vec<u8>, Option<String>)>],
-                       mutated: &mut bool,
-                       deferred_distance: &mut BTreeSet<usize>| {
-        epoch_rows.decrypt(mls, state, grp, out, mutated, deferred_distance);
-    };
+    });
 
-    let (local_epoch_before_sync, solo_epoch_zero_before_sync) = if let Some(mut local_group) =
-        session.load_channel_group_async(channel_id).await?
-    {
-        let ep = local_group.epoch().as_u64();
-        let solo_ep0 = local_group.is_active()
-            && ep == 0
-            && local_group.members().count() == 1
-            && !session.has_pending_commit(channel_id);
-        if let Some(ref topic_slug) = args.topic {
-            // On a `--topic`-filtered read, `wire_msgs` is a subset of same-epoch channel
-            // traffic. Decrypt against a bounded, advancing per-topic receive-ratchet snapshot
-            // persisted in `session.state.topic_receive_snapshots` (pruned & zeroized on every
-            // epoch advance) so:
-            // 1. The live shared receive ratchet is NEVER advanced past unread sibling-topic
-            //    generations (preserving OpenMLS's 5-generation out-of-order window for siblings).
-            // 2. A device regularly reading only one topic in a busy stable epoch advances its
-            //    per-topic receive ratchet monotonically past OpenMLS's 1,000-generation forward
-            //    distance instead of stalling with `TooDistantInTheFuture`.
-            let has_uncached_at_epoch = wire_msgs
-                .iter()
-                .enumerate()
-                .any(|(i, m)| decrypted_by_idx[i].is_none() && m.mls_epoch == ep);
-            if has_uncached_at_epoch
-                && let Some(gid) = session.channel_group_ids.get(channel_id).cloned()
-            {
-                let live_snap = session
-                    .mls
-                    .export_single_group_snapshot(&gid)
-                    .internal_err()?;
-                let had_persisted_topic = session
-                    .state
-                    .get_topic_receive_state(channel_id, topic_slug, ep)
-                    .is_some();
-                let topic_snap = if let Some(saved) = session
-                    .state
-                    .get_topic_receive_state(channel_id, topic_slug, ep)
-                {
-                    PersistedMlsClientSnapshot {
-                        sig_keys_bytes: live_snap.sig_keys_bytes.clone(),
-                        credential_identity_bytes: live_snap.credential_identity_bytes.clone(),
-                        default_storage_entries: live_snap.default_storage_entries.clone(),
-                        groups: vec![PersistedMlsGroupSnapshot {
-                            group_id: saved.group.group_id.clone(),
-                            entries: saved.group.entries.clone(),
-                        }],
-                        welcome_receipts: Vec::new(),
-                    }
-                } else {
-                    live_snap.clone()
-                };
-                let self_agent_raw = session.self_agent_raw;
-                let self_device_raw = session.self_device_raw;
-                let ks_topic = ctx.ks.clone();
-                let gid_bg = gid.clone();
-                let (mut active_topic_mls, topic_group_opt, dev_signer) =
-                    run_blocking("load topic mls snapshot", move || {
-                        let dev_signer = ks_topic.device_signer().map_err(keystore_err)?;
-                        let mls = bba_crypto::MlsAgentClient::from_bound_snapshot(
-                            self_agent_raw,
-                            self_device_raw,
-                            &dev_signer,
-                            &topic_snap,
-                        )
-                        .internal_err()?;
-                        let grp = mls.load_group(&gid_bg).internal_err()?;
-                        Ok((mls, grp, dev_signer))
-                    })
-                    .await?;
-                let mut topic_decrypted = false;
-                let mut topic_deferred: BTreeSet<usize> = BTreeSet::new();
-                if let Some(mut topic_group) = topic_group_opt {
-                    drain_epoch(
-                        &active_topic_mls,
-                        &mut session.state,
-                        &mut topic_group,
-                        &mut decrypted_by_idx,
-                        &mut topic_decrypted,
-                        &mut topic_deferred,
-                    );
-                }
-                // If a persisted topic snapshot fell behind the channel's live group (e.g., an
-                // unfiltered read ran after an earlier topic read), retry remaining uncached rows
-                // from a fresh clone of the live group and adopt it if it makes forward progress.
-                let still_uncached_at_epoch = wire_msgs
-                    .iter()
-                    .enumerate()
-                    .any(|(i, m)| decrypted_by_idx[i].is_none() && m.mls_epoch == ep);
-                if had_persisted_topic && still_uncached_at_epoch {
-                    let gid_live = gid.clone();
-                    let (live_clone_mls, live_clone_group_opt) =
-                        run_blocking("load live clone mls snapshot", move || {
-                            let mls = bba_crypto::MlsAgentClient::from_bound_snapshot(
-                                self_agent_raw,
-                                self_device_raw,
-                                &dev_signer,
-                                &live_snap,
-                            )
-                            .internal_err()?;
-                            let grp = mls.load_group(&gid_live).internal_err()?;
-                            Ok((mls, grp))
-                        })
-                        .await?;
-                    let mut live_clone_decrypted = false;
-                    let mut live_clone_deferred: BTreeSet<usize> = BTreeSet::new();
-                    if let Some(mut live_clone_group) = live_clone_group_opt {
-                        drain_epoch(
-                            &live_clone_mls,
-                            &mut session.state,
-                            &mut live_clone_group,
-                            &mut decrypted_by_idx,
-                            &mut live_clone_decrypted,
-                            &mut live_clone_deferred,
-                        );
-                    }
-                    if live_clone_decrypted {
-                        active_topic_mls = live_clone_mls;
-                        topic_decrypted = true;
-                    }
-                    // Only mark a row deferred for forward ratchet distance if BOTH the
-                    // persisted topic ratchet AND the live ratchet agreed it exceeded 1,000
-                    // generations (so a corrupted payload rejected by AEAD on an advanced
-                    // topic ratchet can never be misclassified as forward-distance on an older
-                    // live clone).
-                    for idx in topic_deferred {
-                        if decrypted_by_idx[idx].is_none() && live_clone_deferred.contains(&idx) {
-                            ratchet_distance_deferred.insert(idx);
-                        }
-                    }
-                } else {
-                    for idx in topic_deferred {
-                        if decrypted_by_idx[idx].is_none() {
-                            ratchet_distance_deferred.insert(idx);
-                        }
-                    }
-                }
-                if topic_decrypted {
-                    if let Ok(mut updated_snap) = active_topic_mls.export_snapshot()
-                        && let Some(updated_grp) =
-                            updated_snap.groups.iter_mut().find(|g| g.group_id == gid)
-                    {
-                        session.state.put_topic_receive_state(
+    let (local_epoch_before_sync, solo_epoch_zero_before_sync) =
+        if let Some(mut local_group) = session.load_channel_group_async(channel_id).await? {
+            let ep = local_group.epoch().as_u64();
+            let solo_ep0 = local_group.is_active()
+                && ep == 0
+                && local_group.members().count() == 1
+                && !session.has_pending_commit(channel_id);
+            if let Some(ref topic_slug) = args.topic {
+                // On a `--topic`-filtered read, `wire_msgs` is a subset of same-epoch channel
+                // traffic. Decrypt against a bounded, advancing per-topic receive-ratchet snapshot
+                // persisted in `session.state.topic_receive_snapshots` (pruned & zeroized on every
+                // epoch advance) so:
+                // 1. The live shared receive ratchet is NEVER advanced past unread sibling-topic
+                //    generations (preserving OpenMLS's 5-generation out-of-order window for siblings).
+                // 2. A device regularly reading only one topic in a busy stable epoch advances its
+                //    per-topic receive ratchet monotonically past OpenMLS's 1,000-generation forward
+                //    distance instead of stalling with `TooDistantInTheFuture`.
+                if let Some(gid) = session.channel_group_ids.get(channel_id).cloned() {
+                    let _ = session
+                        .decrypt_topic_epoch_batch_async(
                             channel_id,
                             topic_slug,
+                            gid,
                             ep,
-                            PersistedMlsGroupState {
-                                group_id: std::mem::take(&mut updated_grp.group_id),
-                                entries: std::mem::take(&mut updated_grp.entries),
-                            },
                             now,
-                        );
-                    }
-                    state_mutated = true;
+                            ctx.ks.clone(),
+                            std::sync::Arc::clone(&shared_drain),
+                            &mut progress,
+                        )
+                        .await?;
                 }
+            } else {
+                // Materialize any staged burned inbox/watch deliveries (plus live burned inbox-recovery
+                // envelopes) at `local_group`'s current epoch BEFORE `decrypt_epoch_batch_async`
+                // decrypts later messages and advances `local_group`'s receive ratchet in memory.
+                if step1_failed_write_err.is_none()
+                    && session
+                        .materialize_staged_burned_for_group_async(channel_id, &local_group, pass)
+                        .await?
+                {
+                    progress.mutated = true;
+                }
+                local_group = session
+                    .decrypt_epoch_batch_async(
+                        local_group,
+                        std::sync::Arc::clone(&shared_drain),
+                        &mut progress,
+                    )
+                    .await?;
             }
+            let _ = local_group;
+            (ep, solo_ep0)
         } else {
-            // Materialize any staged burned inbox/watch deliveries (plus live burned inbox-recovery
-            // envelopes) at `local_group`'s current epoch BEFORE `drain_epoch` decrypts later
-            // messages and advances `local_group`'s receive ratchet in memory.
-            if step1_failed_write_err.is_none()
-                && session
-                    .materialize_staged_burned_for_group_async(channel_id, &local_group, pass)
-                    .await?
-            {
-                state_mutated = true;
-            }
-            drain_epoch(
-                &session.mls,
-                &mut session.state,
-                &mut local_group,
-                &mut decrypted_by_idx,
-                &mut state_mutated,
-                &mut ratchet_distance_deferred,
-            );
-        }
-        (ep, solo_ep0)
-    } else {
-        (0, false)
-    };
+            (0, false)
+        };
 
     // Multi-page and topic-filtered epoch-draining guard (preserving `max_past_epochs(0)` forward
     // secrecy):
@@ -4817,11 +4671,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
     //   key required to decrypt a consumed burn-on-read scheduled DM on retry.
     let earliest_key_lookup_failure_epoch: Option<u64> = key_lookup_errors
         .keys()
-        .map(|&idx| wire_msgs[idx].mls_epoch)
+        .map(|&idx| shared_drain.rows[idx].mls_epoch)
         .min();
     let earliest_unresolved_scheduled_epoch: Option<u64> = unresolved_scheduled_dm_indices
         .iter()
-        .map(|&idx| wire_msgs[idx].mls_epoch)
+        .map(|&idx| shared_drain.rows[idx].mls_epoch)
         .min();
     let earliest_blocking_epoch: Option<u64> = match (
         earliest_key_lookup_failure_epoch,
@@ -4836,8 +4690,8 @@ async fn ingest_mls_channel_page_with_unread_inner(
         // epochs observed solely via `--topic` reads — so an epoch whose unfiltered server pages
         // have not finished is never retired prematurely.
         let has_blocking_current_or_older_undecrypted =
-            wire_msgs.iter().enumerate().any(|(idx, m)| {
-                decrypted_by_idx[idx].is_none()
+            shared_drain.rows.iter().enumerate().any(|(idx, m)| {
+                progress.out[idx].is_none()
                     && m.mls_epoch <= local_epoch_before_sync
                     && (unresolved_scheduled_dm_indices.contains(&idx)
                         || key_lookup_errors.contains_key(&idx))
@@ -4848,11 +4702,12 @@ async fn ingest_mls_channel_page_with_unread_inner(
             unfiltered_wm
                 .filter(|wm| wm.max_epoch > local_epoch_before_sync)
                 .and_then(|wm| {
-                    wire_msgs
+                    shared_drain
+                        .rows
                         .iter()
                         .enumerate()
                         .filter(|(idx, m)| {
-                            decrypted_by_idx[*idx].is_none()
+                            progress.out[*idx].is_none()
                                 && m.mls_epoch > local_epoch_before_sync
                                 && m.mls_epoch <= wm.max_epoch
                         })
@@ -4921,15 +4776,9 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     unread: UnreadOnLeave::Read,
                     ..CatchUpOptions::default()
                 },
-                |sess, grp| {
-                    drain_epoch(
-                        &sess.mls,
-                        &mut sess.state,
-                        grp,
-                        &mut decrypted_by_idx,
-                        &mut state_mutated,
-                        &mut ratchet_distance_deferred,
-                    )
+                EpochHook::Drain {
+                    shared: std::sync::Arc::clone(&shared_drain),
+                    progress: &mut progress,
                 },
             )
             .await;
@@ -4940,6 +4789,20 @@ async fn ingest_mls_channel_page_with_unread_inner(
             sync_error = Some(err);
         }
     }
+    let EpochDrainProgress {
+        out: decrypted_by_idx,
+        mutated: drain_mutated,
+        deferred_distance: ratchet_distance_deferred,
+        already_decrypted: already_decrypted_idx,
+        sent_by_this_device_uncached: sent_by_this_device_uncached_idx,
+        past_generation_unreadable: past_generation_unreadable_idx,
+        unpinned: unpinned_msg_ids,
+        opened: opened_messages,
+    } = progress;
+    state_mutated |= drain_mutated;
+    let wire_msgs = std::sync::Arc::try_unwrap(shared_drain)
+        .map(|s| s.rows)
+        .unwrap_or_else(|a| a.rows.clone());
     let group_epoch_after = session
         .load_channel_group_async(channel_id)
         .await?
@@ -5114,7 +4977,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         .prune_pending_undecrypted_below_epoch(channel_id, group_epoch_after);
     // When this can't be kept, the group is only called "not checked" for longer.
     let _ = session
-        .check_group_by_writers(ctx.passphrase, channel_id, &opened_messages.take())
+        .check_group_by_writers(ctx.passphrase, channel_id, &opened_messages)
         .await;
 
     struct DecryptedRow {
@@ -5211,7 +5074,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
                     }
                 };
                 to_retain_priority.push((rank, only_ratchet_distance, &row.wire));
-            } else if past_generation_unreadable_idx.borrow().contains(&row.idx) {
+            } else if past_generation_unreadable_idx.contains(&row.idx) {
                 session.state.store_past_gen_unreadable_kept_message(
                     channel_id,
                     &row.wire,
@@ -5376,11 +5239,11 @@ async fn ingest_mls_channel_page_with_unread_inner(
             {
                 ratchet_distance_deferred_count += 1;
                 "deferred_ratchet_forward_distance"
-            } else if sent_by_this_device_uncached_idx.borrow().contains(&idx) {
+            } else if sent_by_this_device_uncached_idx.contains(&idx) {
                 "sent_by_this_device_uncached"
-            } else if already_decrypted_idx.borrow().contains(&idx) {
+            } else if already_decrypted_idx.contains(&idx) {
                 "already_decrypted_locally"
-            } else if past_generation_unreadable_idx.borrow().contains(&idx) {
+            } else if past_generation_unreadable_idx.contains(&idx) {
                 "unavailable_past_generation_forward_secrecy"
             } else if wire.mls_epoch < group_epoch_after {
                 // Past-epoch messages cannot be decrypted once `max_past_epochs(0)` retires older
@@ -6557,7 +6420,7 @@ async fn ingest_mls_channel_page_with_unread_inner(
         server_wire_rows,
         page_limit: limit,
         prepared_msg_ids,
-        unpinned_msg_ids: unpinned_msg_ids.into_inner(),
+        unpinned_msg_ids,
         suppressed_filtered_count,
         suppressed_filtered_ids,
         deferred_by_scheduled_dm,
@@ -8340,7 +8203,7 @@ pub(crate) async fn ingest_burned_inbox_mls_item(
             ));
         }
         match session
-            .mls
+            .mls()?
             .decrypt_application_with_sender_bytes(grp, &ct_bytes)
         {
             Ok(dec_app) => {

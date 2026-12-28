@@ -1007,7 +1007,7 @@ async fn read_verified_name_inner(
         return Ok(GroupNameStatus::Pending);
     };
     let key = session
-        .mls
+        .mls()?
         .derive_living_doc_key(&group, group_raw, GROUP_NAME_DOC)
         .internal_err()?;
     let status = match open_head(opts, &key, group_id, group_raw, &head).await? {
@@ -1446,7 +1446,7 @@ async fn resolve_for_write(
         .refuse_if_unsettled_removal_commit_async(group_id, "living doc write")
         .await?;
     let key = session
-        .mls
+        .mls()?
         .derive_living_doc_key(&group, group_raw, GROUP_NAME_DOC)
         .internal_err()?;
     Ok(ResolvedDocKey {

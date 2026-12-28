@@ -19,7 +19,7 @@ use crate::mls_statements::prove_committer;
 use crate::mls_sync::{
     CatchUpOptions, InlinePayOpts, MAX_GROUP_INFO_RESPONSE_BYTES, MAX_MLS_CONFLICT_RETRIES,
     MlsSession, PendingCommitReconcileMode, PendingCommitReconcileOptions, VerifiedGroupInfo,
-    now_unix_ms,
+    mls_group_mut, mls_group_ref, now_unix_ms, take_mls_group,
 };
 use crate::pay_quotes::signed_payment_on_quote;
 use crate::{
@@ -1140,7 +1140,7 @@ impl MlsSession {
             };
             let keys_snapshot = self.device_keys_snapshot();
             let staged_res = if let Some(active) = in_force.as_statements_in_force() {
-                self.mls.stage_external_commit_showing(
+                self.mls()?.stage_external_commit_showing(
                     &gi_bytes,
                     tree_bytes.as_deref(),
                     |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
@@ -1154,7 +1154,7 @@ impl MlsSession {
             } else {
                 // The group of a DM.
                 let carried = build_member_commit_carried_parts(&ctx.ks, Vec::new(), Vec::new());
-                self.mls.stage_external_commit_carrying(
+                self.mls()?.stage_external_commit_carrying(
                     &gi_bytes,
                     tree_bytes.as_deref(),
                     |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
@@ -1218,7 +1218,7 @@ impl MlsSession {
             match res {
                 Ok(_) => {
                     let group = self
-                        .mls
+                        .mls_mut()?
                         .promote_staged_external_commit(staged)
                         .internal_err()?;
                     let gid = group.group_id().as_slice().to_vec();
@@ -1386,12 +1386,12 @@ impl MlsSession {
         channel_id: &str,
         chn_raw: u64,
         dm_peer_mode: bool,
-        group: &mut MlsGroup,
+        group: &mut Option<MlsGroup>,
         batch_targets: &[ClaimedAddTarget],
     ) -> Result<SingleAddBatchOutcome, CliError> {
         for attempt in 0..=MAX_MLS_CONFLICT_RETRIES {
             // Skip any target device leaf already in the group (e.g. after catch-up).
-            let existing_leaves = existing_group_leaves(group);
+            let existing_leaves = existing_group_leaves(mls_group_ref(group)?);
             let mut seen_pending_devs: HashSet<u64> = HashSet::with_capacity(batch_targets.len());
             let pending_targets: Vec<&ClaimedAddTarget> = batch_targets
                 .iter()
@@ -1403,7 +1403,7 @@ impl MlsSession {
             if pending_targets.is_empty() {
                 return Ok(SingleAddBatchOutcome::AlreadyPresent);
             }
-            let server_epoch = group.epoch().as_u64();
+            let server_epoch = mls_group_ref(group)?.epoch().as_u64();
             self.keep_unread_before_commit(ctx, channel_id, group, server_epoch)
                 .await?;
             // Derive `add_agent_ids` strictly from the devices actually staged in this commit so
@@ -1416,19 +1416,25 @@ impl MlsSession {
                 .iter()
                 .map(|&id| format_typed_id(IdKind::Agent, id))
                 .collect();
-            let expected_epoch = group.epoch().as_u64();
+            let expected_epoch = mls_group_ref(group)?.epoch().as_u64();
             let (verified_rewraps, staged_pending_marks) = if dm_peer_mode {
                 (Vec::new(), Vec::new())
             } else {
                 let prepared = self
-                    .prepare_verified_living_doc_rewraps(ctx, channel_id, group, false, None)
+                    .prepare_verified_living_doc_rewraps(
+                        ctx,
+                        channel_id,
+                        mls_group_ref(group)?,
+                        false,
+                        None,
+                    )
                     .await?;
                 (prepared.plan, prepared.staged_pending_marks)
             };
             let names = if dm_peer_mode {
                 Vec::new()
             } else {
-                self.names_of_added(group, &commit_add_raws)?
+                self.names_of_added(mls_group_ref(group)?, &commit_add_raws)?
             };
             let commit_parts = prove_committer(&ctx.ks, names).await?;
             let new_leaves = (existing_leaves.len() + pending_targets.len()) as u32;
@@ -1436,17 +1442,20 @@ impl MlsSession {
                 .iter()
                 .map(|t| (t.kp_bytes.as_slice(), &t.expected))
                 .collect();
+            let group_info_statements = self.statements_for_group_info(channel_id, &[]).await?;
             let staged = crate::group_statements::stage_member_add_commit(
-                &self.mls,
+                self.mls()?,
                 &ctx.ks,
-                group,
+                mls_group_mut(group)?,
                 &kp_refs,
                 commit_parts,
-                self.statements_for_group_info(channel_id, &[]).await?,
+                group_info_statements,
             )
             .map_err(|e| CliError::local(ErrorCode::InvalidSignature, e.to_string()))?;
             if staged.per_target_welcomes.len() != pending_targets.len() {
-                let _ = self.mls.clear_pending_commit(group);
+                if let (Ok(mls), Some(grp)) = (self.mls(), group.as_mut()) {
+                    let _ = mls.clear_pending_commit(grp);
+                }
                 return Err(CliError::local(
                     ErrorCode::InternalError,
                     "per-target Welcome count did not match staged add targets",
@@ -1535,7 +1544,7 @@ impl MlsSession {
                         self.apply_post_add_living_doc_rewraps(
                             ctx,
                             channel_id,
-                            group,
+                            mls_group_ref(group)?,
                             &verified_rewraps,
                         )
                         .await
@@ -1558,31 +1567,36 @@ impl MlsSession {
                         )
                         .await?
                     {
-                        *group = self
-                            .load_channel_group_async(channel_id)
-                            .await?
-                            .ok_or_else(|| {
-                                CliError::local(
-                                    ErrorCode::InternalError,
-                                    "missing group after pending commit reconciliation",
-                                )
-                            })?;
+                        *group = Some(
+                            self.load_channel_group_async(channel_id)
+                                .await?
+                                .ok_or_else(|| {
+                                    CliError::local(
+                                        ErrorCode::InternalError,
+                                        "missing group after pending commit reconciliation",
+                                    )
+                                })?,
+                        );
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
+                        let grp_ref = mls_group_ref(group)?;
                         let (rewrapped, rewrap_error) = if dm_peer_mode {
                             (Vec::new(), None)
                         } else {
                             self.apply_post_add_living_doc_rewraps(
                                 ctx,
                                 channel_id,
-                                group,
+                                grp_ref,
                                 &verified_rewraps,
                             )
                             .await
                         };
                         return Ok(SingleAddBatchOutcome::Committed {
-                            result: CommitGroupResult::from_reconciled_group(channel_id, group),
+                            result: CommitGroupResult::from_reconciled_group(
+                                channel_id,
+                                mls_group_ref(group)?,
+                            ),
                             rewrapped,
                             rewrap_error: rewrap_error.map(Box::new),
                         });
@@ -1596,15 +1610,16 @@ impl MlsSession {
                     let _ = self
                         .catch_up_commits(ctx, channel_id, CatchUpOptions::default())
                         .await?;
-                    *group = self
-                        .load_channel_group_async(channel_id)
-                        .await?
-                        .ok_or_else(|| {
-                            CliError::local(
-                                ErrorCode::InternalError,
-                                "missing group after catch-up",
-                            )
-                        })?;
+                    *group = Some(
+                        self.load_channel_group_async(channel_id)
+                            .await?
+                            .ok_or_else(|| {
+                                CliError::local(
+                                    ErrorCode::InternalError,
+                                    "missing group after catch-up",
+                                )
+                            })?,
+                    );
                     continue;
                 }
                 Err(err) if crate::mls_sync::is_definitive_non_cas_commit_refusal(&err) => {
@@ -1626,13 +1641,16 @@ impl MlsSession {
                             self.apply_post_add_living_doc_rewraps(
                                 ctx,
                                 channel_id,
-                                group,
+                                mls_group_ref(group)?,
                                 &verified_rewraps,
                             )
                             .await
                         };
                         return Ok(SingleAddBatchOutcome::Committed {
-                            result: CommitGroupResult::from_reconciled_group(channel_id, group),
+                            result: CommitGroupResult::from_reconciled_group(
+                                channel_id,
+                                mls_group_ref(group)?,
+                            ),
                             rewrapped,
                             rewrap_error: rewrap_error.map(Box::new),
                         });
@@ -1653,15 +1671,16 @@ impl MlsSession {
                         .await
                         && reconciled
                     {
-                        *group = self
-                            .load_channel_group_async(channel_id)
-                            .await?
-                            .ok_or_else(|| {
-                                CliError::local(
-                                    ErrorCode::InternalError,
-                                    "missing group after pending commit reconciliation",
-                                )
-                            })?;
+                        *group = Some(
+                            self.load_channel_group_async(channel_id)
+                                .await?
+                                .ok_or_else(|| {
+                                    CliError::local(
+                                        ErrorCode::InternalError,
+                                        "missing group after pending commit reconciliation",
+                                    )
+                                })?,
+                        );
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }
@@ -1671,13 +1690,16 @@ impl MlsSession {
                             self.apply_post_add_living_doc_rewraps(
                                 ctx,
                                 channel_id,
-                                group,
+                                mls_group_ref(group)?,
                                 &verified_rewraps,
                             )
                             .await
                         };
                         return Ok(SingleAddBatchOutcome::Committed {
-                            result: CommitGroupResult::from_reconciled_group(channel_id, group),
+                            result: CommitGroupResult::from_reconciled_group(
+                                channel_id,
+                                mls_group_ref(group)?,
+                            ),
                             rewrapped,
                             rewrap_error: rewrap_error.map(Box::new),
                         });
@@ -1988,22 +2010,24 @@ impl MlsSession {
                 s.into_iter().collect()
             };
 
-            match self
+            let mut group_slot = Some(group);
+            let batch_res = self
                 .commit_single_add_batch(
                     ctx,
                     channel_id,
                     chn_raw,
                     dm_peer_mode,
-                    &mut group,
+                    &mut group_slot,
                     &batch_targets,
                 )
-                .await
-            {
+                .await;
+            match batch_res {
                 Ok(SingleAddBatchOutcome::Committed {
                     result,
                     rewrapped,
                     rewrap_error,
                 }) => {
+                    group = take_mls_group(&mut group_slot)?;
                     if self.finishes_at_next_read(channel_id) {
                         // The local group doesn't show the new devices yet, and no other commit
                         // can follow until it does.
@@ -2097,6 +2121,7 @@ impl MlsSession {
                     }
                 }
                 Ok(SingleAddBatchOutcome::AlreadyPresent) => {
+                    group = take_mls_group(&mut group_slot)?;
                     // Another admin committed all targets of this batch while we were catching up
                     // on a CAS conflict: record fully covered agents completed (keeping any agent
                     // whose active devices still lack leaves in `unsatisfied_no_kp_agents`) and
@@ -2540,9 +2565,11 @@ impl MlsSession {
                 }
             }
             let expected_epoch = group.epoch().as_u64();
-            self.keep_unread_before_commit(ctx, channel_id, &mut group, expected_epoch)
+            let mut group_slot = Some(group);
+            self.keep_unread_before_commit(ctx, channel_id, &mut group_slot, expected_epoch)
                 .await
                 .map_err(|e| hook_breaker.attach_skipped_capture_hint(e))?;
+            group = take_mls_group(&mut group_slot)?;
             let prepared_rewraps = self
                 .prepare_verified_living_doc_rewraps(
                     ctx,
@@ -2558,14 +2585,16 @@ impl MlsSession {
             let staged_pending_marks = prepared_rewraps.staged_pending_marks;
             let new_leaves = total_leaves.saturating_sub(targets.len() as u32);
             let commit_parts = prove_committer(&ctx.ks, statements.to_vec()).await?;
+            let group_info_statements = self
+                .statements_for_group_info(channel_id, statements)
+                .await?;
             let staged = crate::group_statements::stage_member_remove_or_update_commit(
-                &self.mls,
+                self.mls()?,
                 &ctx.ks,
                 &mut group,
                 &targets,
                 commit_parts,
-                self.statements_for_group_info(channel_id, statements)
-                    .await?,
+                group_info_statements,
             )
             .internal_err()?;
             // Persist the staged Remove commit + SHA-384 intent + isolated `.pending.enc` replay
@@ -2618,8 +2647,14 @@ impl MlsSession {
                 .await;
             match res {
                 Ok(dto) => {
+                    let mut group_slot = Some(group);
                     if let Err(err) = self
-                        .merge_own_accepted_commit(ctx, channel_id, &mut group, UnreadOnLeave::Keep)
+                        .merge_own_accepted_commit(
+                            ctx,
+                            channel_id,
+                            &mut group_slot,
+                            UnreadOnLeave::Keep,
+                        )
                         .await
                     {
                         self.finish_at_next_read(ctx, channel_id, &err).await?;
@@ -2631,6 +2666,7 @@ impl MlsSession {
                             unread: self.unread_outcome(),
                         });
                     }
+                    group = take_mls_group(&mut group_slot)?;
                     self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks);
                     self.finish_merged_pending_commit(channel_id, ctx.passphrase, None)
                         .await?;
@@ -2743,10 +2779,12 @@ impl MlsSession {
                     // (including `409` unexpired `--expired-only`, `413`, `429`, `400`, `403`,
                     // `404`, `422`): verify `target_epoch` is empty on the commit log and clear
                     // staged state immediately so reads and sends on the channel stay unblocked.
+                    let mut group_slot = Some(group);
                     if self
-                        .settle_originating_non_cas_commit_refusal(ctx, channel_id, &mut group)
+                        .settle_originating_non_cas_commit_refusal(ctx, channel_id, &mut group_slot)
                         .await?
                     {
+                        group = take_mls_group(&mut group_slot)?;
                         if self.apply_staged_doc_pending_marks(channel_id, &staged_pending_marks) {
                             let _ = self.save_async(ctx.passphrase).await;
                         }

@@ -143,7 +143,7 @@ pub(crate) async fn resolve_doc_key_and_session(
         group
     };
     let derived = session
-        .mls
+        .mls()?
         .derive_living_doc_key(&group, channel_raw, doc_name)
         .internal_err()?;
     let cur_epoch = explicit_epoch.unwrap_or_else(|| group.epoch().as_u64());

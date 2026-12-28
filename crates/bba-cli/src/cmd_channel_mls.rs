@@ -1259,12 +1259,7 @@ pub(crate) async fn cmd_channel_sync_mls(
         // Evict persisted clean providers adopted during Welcome sync before starting per-group
         // catch-up so all-group sync stays bounded to one resident provider at a time.
         for chn in &known_channels {
-            let _ = crate::mls_state::MlsGroupStore::evict_clean_group_if_indexed(
-                &session.group_index,
-                &mut session.mls,
-                &session.channel_group_ids,
-                chn,
-            );
+            let _ = session.evict_clean_group_if_indexed(chn);
         }
         let mut merged_commits = 0usize;
         let mut joined_via_external_commit = false;
@@ -1369,12 +1364,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     });
                 }
             }
-            let _ = crate::mls_state::MlsGroupStore::evict_clean_group_if_indexed(
-                &session.group_index,
-                &mut session.mls,
-                &session.channel_group_ids,
-                &chn,
-            );
+            let _ = session.evict_clean_group_if_indexed(&chn);
         }
         // Automatically rejoin prior active memberships carried forward across an in-place rotating
         // `hgy device recover` even when no new Welcomes exist. Drop channels that return a
@@ -1456,12 +1446,7 @@ pub(crate) async fn cmd_channel_sync_mls(
                     if let Err(err) = session.save_async(ctx.passphrase).await {
                         session.ensure_lock_held().map_err(|_| err)?;
                     }
-                    let _ = crate::mls_state::MlsGroupStore::evict_clean_group_if_indexed(
-                        &session.group_index,
-                        &mut session.mls,
-                        &session.channel_group_ids,
-                        &chn,
-                    );
+                    let _ = session.evict_clean_group_if_indexed(&chn);
                     merged_commits += rep.merged_commits;
                     joined_via_external_commit |= rep.joined_via_external_commit;
                     deferred_groups.extend(rep.deferred_groups);

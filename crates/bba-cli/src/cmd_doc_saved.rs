@@ -799,7 +799,7 @@ pub(crate) async fn cmd_doc(
                         .await?;
                     if let Some(group) = session.load_channel_group_async(&channel).await? {
                         let derived = session
-                            .mls
+                            .mls()?
                             .derive_living_doc_key(&group, channel_raw, &name)
                             .internal_err()?;
                         resolved.key = zeroize::Zeroizing::new(derived);
@@ -1355,7 +1355,7 @@ pub(crate) async fn cmd_doc(
                         .await?;
                     if let Some(group) = session.load_channel_group_async(&channel).await? {
                         let derived = session
-                            .mls
+                            .mls()?
                             .derive_living_doc_key(&group, channel_raw, &name)
                             .internal_err()?;
                         resolved.key = zeroize::Zeroizing::new(derived);
