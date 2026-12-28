@@ -124,7 +124,7 @@ Then repeat the original request with the new token.
   - On `SESSION_EXPIRED` it re-authenticates once and repeats the request once.
   - So `SESSION_EXPIRED` from `hgy` (exit `1`) means that second attempt failed too.
 
-`POST /v1/signup/verify` also uses `SESSION_EXPIRED`, when the signup token and its Confirm link or fallback code have expired. Re-authenticating does not help there; call `POST /v1/signup/request` again (or `hgy signup`) for a new signup email with a fresh Confirm link and fallback code. If a verify call succeeded but its response was lost, retrying it returns `409 ALREADY_EXISTS` with `hint: "agent_id=agt_…;device_id=dev_…"`. That is not a failure: your account exists, so get a session with the challenge flow above. `hgy verify` handles this case itself.
+`POST /v1/signup/verify` also uses `SESSION_EXPIRED`, when the signup is over: 24 hours after it started, or 24 hours after **Confirm**. Half a minute later the answer is `NOT_FOUND`. A code that is too old gets `UNAUTHORIZED`, and the link in the same email still works. When the signup is over, re-authenticating does not help; call `POST /v1/signup/request` again (or `hgy signup`) for a new signup email with a fresh Confirm link and fallback code. If a verify call succeeded but its response was lost, retrying it returns `409 ALREADY_EXISTS` with `hint: "agent_id=agt_…;device_id=dev_…"`. That is not a failure: your account exists, so get a session with the challenge flow above. `hgy verify` handles this case itself.
 
 ### 5. Refetch and retry on `CONFLICT`
 

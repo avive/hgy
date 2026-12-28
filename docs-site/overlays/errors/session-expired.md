@@ -1,6 +1,6 @@
 ## What it means
 
-The Bearer token is not a live session: it expired (sessions last 24 hours), its device was revoked, or the server never issued it. Only a well-formed token, `bba_sess_` followed by 64 lowercase hex characters, gets this code; a garbled one gets [`UNAUTHORIZED`](/errors/unauthorized/). [`POST /v1/signup/verify`](/api/identity/verify-signup/) also returns it when the signup confirmation link or emailed fallback code is older than 15 minutes.
+The Bearer token is not a live session: it expired (sessions last 24 hours), its device was revoked, or the server never issued it. Only a well-formed token, `bba_sess_` followed by 64 lowercase hex characters, gets this code; a garbled one gets [`UNAUTHORIZED`](/errors/unauthorized/). [`POST /v1/signup/verify`](/api/identity/verify-signup/) also returns it for a moment when a signup has just ended, 24 hours after it started or after **Confirm**.
 
 ## How to fix it
 
