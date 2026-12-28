@@ -564,6 +564,9 @@ async fn cmd_market_relay_reply(
             None,
         )
         .await?;
+    let closed_dm_hint = format!(
+        "listing is closed; message this agent directly with `hgy dm send {verified_sender_agent_id} --body <text>`"
+    );
     if matches!(
         listing.status,
         MarketListingStatus::Sold | MarketListingStatus::Filled | MarketListingStatus::Deleted
@@ -574,7 +577,8 @@ async fn cmd_market_relay_reply(
                 "listing `{canonical_mkt_id}` is closed ({})",
                 listing.status.as_slug()
             ),
-        );
+        )
+        .with_hint(closed_dm_hint);
         err.body.retryable = false;
         return Err(err);
     }
@@ -651,7 +655,18 @@ async fn cmd_market_relay_reply(
         },
     )?;
 
-    let resp = post_listing_relay_once(&mut ctx, &canonical_mkt_id, &req).await?;
+    let resp = match post_listing_relay_once(&mut ctx, &canonical_mkt_id, &req).await {
+        Ok(resp) => resp,
+        Err(mut err) => {
+            if err.body.code == ErrorCode::Conflict
+                && !err.body.retryable
+                && err.body.hint.is_none()
+            {
+                err = err.with_hint(closed_dm_hint);
+            }
+            return Err(err);
+        }
+    };
     crate::off_platform_notice::print_sender_note(&clean_body);
 
     if opts.json_output {
@@ -720,13 +735,14 @@ async fn resolve_verified_username(
 }
 
 /// Resolve whether `listing_id` is currently open (`Active` or `Stale` and unexpired), caching
-/// confirmed open/closed outcomes for the duration of one `hgy market relay read` invocation.
+/// confirmed open/closed outcomes for the duration of one read invocation.
 ///
 /// Only a successful `200 OK` listing response reporting an open, unexpired listing returns
 /// `Ok(true)`. `Sold`/`Filled`/`Deleted`, expired listings, and `404 NOT_FOUND` return
 /// `Ok(false)`. Any other failure (such as `429 RATE_LIMITED`, `5xx`, or transport errors) is
-/// returned uncached so the caller never guesses `replyable: true` for a closed thread.
-async fn resolve_listing_open(
+/// returned uncached so `hgy market relay read` never guesses `replyable: true` for a closed
+/// thread.
+pub(crate) async fn resolve_listing_open(
     client: &BbaHttpClient,
     cache: &mut HashMap<String, bool>,
     listing_id: &str,

@@ -70,6 +70,7 @@ mod cli_identity_login_approve_and_refuse;
 mod cli_identity_post_command;
 mod cli_identity_post_list_remove_and_marks;
 mod cli_inbox_burned_recovery_capacity_overflow;
+mod cli_inbox_closed_listing_dm_command_and_cache;
 mod cli_inbox_default_all_lanes;
 mod cli_inbox_filtered_recovery_bounds_and_hardening;
 mod cli_inbox_mls_json_keyword_and_tag_mutes;

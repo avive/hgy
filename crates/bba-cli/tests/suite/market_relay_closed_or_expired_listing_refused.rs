@@ -176,6 +176,13 @@ async fn market_relay_closed_or_expired_listing_refused() -> Result<(), Box<dyn 
                 .is_some_and(|m| m.contains(&listing_id) && m.contains("is closed (")),
             "expected closed listing message on reply: {reply_err}"
         );
+        let expected_dm_cmd = format!("hgy dm send {} --body <text>", buyer.agent_id);
+        assert!(
+            reply_err["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains(&expected_dm_cmd)),
+            "closed listing ({closed_status:?}) reply CONFLICT must hint `{expected_dm_cmd}`: {reply_err}"
+        );
     }
 
     // Expired / absent listing returns 404 from `GET /v1/market/listings/{id}` ->

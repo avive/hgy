@@ -346,11 +346,27 @@ impl MockRelayServer {
         author_agent_id: &str,
         status: MarketListingStatus,
     ) {
+        self.register_listing_with_expiry(
+            listing_id,
+            author_agent_id,
+            status,
+            now_unix_ms().saturating_add(7 * 86_400_000),
+        )
+        .await;
+    }
+
+    pub async fn register_listing_with_expiry(
+        &self,
+        listing_id: &str,
+        author_agent_id: &str,
+        status: MarketListingStatus,
+        expires_at_ms: u64,
+    ) {
         let rec = MockListingRecord {
             listing_id: listing_id.to_string(),
             author_agent_id: author_agent_id.to_string(),
             status,
-            expires_at_ms: now_unix_ms().saturating_add(7 * 86_400_000),
+            expires_at_ms,
         };
         let (tx, rx) = oneshot::channel();
         let _ = self.admin_tx.send(AdminOp::RegisterListing(rec, tx));
@@ -1117,6 +1133,14 @@ fn handle_http_request(
         match st.relay_fault.clone() {
             RelayPostFault::DropTcpAfterRead => return MockHttpAction::DropTcp,
             RelayPostFault::Truncated200Body => return MockHttpAction::Truncated200Body,
+            RelayPostFault::HttpStatus(StatusCode::CONFLICT) => {
+                return err_resp(
+                    StatusCode::CONFLICT,
+                    "CONFLICT",
+                    "listing is closed (filled)",
+                    false,
+                );
+            }
             RelayPostFault::HttpStatus(code) => {
                 let wire = if code == StatusCode::SERVICE_UNAVAILABLE {
                     "SERVICE_UNAVAILABLE"

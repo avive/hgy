@@ -283,6 +283,10 @@ pub struct InboxDecryptContext {
     signers: Signers,
     invite_checks: InviteChecks,
     sender_username_cache: HashMap<String, Option<String>>,
+    /// Per-run cache of `GET /v1/market/listings/{id}` open/closed status for verified
+    /// `listing_relay` inbox items (`true` = open or transient lookup error; `false` = confirmed
+    /// `Sold`/`Filled`/`Deleted`, expired, or `404 NOT_FOUND`).
+    listing_open_cache: HashMap<String, bool>,
     /// Cached best-effort lookup of this agent's published `payable_x402_address`
     /// (`None` = not fetched yet; `Some(None)` = lookup failed/unavailable; `Some(Some(opt))` = resolved).
     self_payable_x402_address: Option<Option<Option<String>>>,
@@ -664,6 +668,7 @@ impl InboxDecryptContext {
             signers: Signers::default(),
             invite_checks: InviteChecks::default(),
             sender_username_cache: HashMap::new(),
+            listing_open_cache: HashMap::new(),
             self_payable_x402_address: None,
             export_strip_commitments: false,
         }
@@ -1763,15 +1768,71 @@ impl InboxDecryptContext {
         }
     }
 
+    /// Best-effort cached check of whether a verified `listing_relay` item's listing is still open
+    /// (`Active` or `Stale` and unexpired).
+    ///
+    /// Reuses [`crate::cmd_market_relay::resolve_listing_open`] so `hgy inbox` and
+    /// `hgy market relay read` apply the exact same open/closed rules. Both confirmed outcomes AND
+    /// transient lookup errors (`429`, `5xx`, transport/timeout) are cached in `listing_open_cache`
+    /// for the duration of this run so one `hgy inbox` invocation makes at most one request per
+    /// distinct listing and never fails or delays the inbox when the lookup errors (defaulting to
+    /// `true`, keeping `hgy market relay reply`).
+    pub(crate) async fn resolve_listing_open_for_inbox(
+        &mut self,
+        item: &SealedInboxItemDto,
+        dec: &DecryptedInboxItem,
+        ctx: &mut Ctx<'_>,
+        now_ms: u64,
+    ) -> bool {
+        if !is_verified_listing_relay_reply_eligible(item, dec) {
+            return true;
+        }
+        let Some(listing_id) = item
+            .context_id
+            .as_deref()
+            .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Market, id))
+        else {
+            return true;
+        };
+        if let Some(&cached) = self.listing_open_cache.get(listing_id) {
+            return cached;
+        }
+        match crate::cmd_market_relay::resolve_listing_open(
+            ctx.client(),
+            &mut self.listing_open_cache,
+            listing_id,
+            now_ms,
+        )
+        .await
+        {
+            Ok(is_open) => is_open,
+            Err(_) => {
+                self.listing_open_cache.insert(listing_id.to_string(), true);
+                true
+            }
+        }
+    }
+
     /// Enrich verified `listing_relay` `hgy inbox --json` items with additive `next_command`
-    /// (`hgy market relay reply --event <evt_id> --body <text>`), matching plain-text output.
-    /// Unverified, opaque, decryption-failed, or malformed-ID items omit `next_command`.
-    pub fn enrich_listing_relay_inbox_json(
+    /// (`hgy market relay reply --event <evt_id> --body <text>` while the listing is open or its
+    /// status lookup fails, or `hgy dm send <sender_agt_id> --body <text>` when the listing is
+    /// closed, expired, or removed), matching plain-text output. Unverified, opaque,
+    /// decryption-failed, or malformed-ID items omit `next_command`.
+    pub(crate) async fn enrich_listing_relay_inbox_json(
+        &mut self,
         item: &SealedInboxItemDto,
         dec: &DecryptedInboxItem,
         view: &mut Value,
+        ctx: &mut Ctx<'_>,
+        now_ms: u64,
     ) {
-        let Some(cmd) = verified_listing_relay_reply_command(item, dec) else {
+        if !is_verified_listing_relay_reply_eligible(item, dec) {
+            return;
+        }
+        let listing_open = self
+            .resolve_listing_open_for_inbox(item, dec, ctx, now_ms)
+            .await;
+        let Some(cmd) = verified_listing_relay_reply_command(item, dec, listing_open) else {
             return;
         };
         if let Some(obj) = view.as_object_mut() {
@@ -1876,6 +1937,7 @@ impl InboxDecryptContext {
         item: &SealedInboxItemDto,
         dec: &DecryptedInboxItem,
         usernames: &HashMap<String, Option<String>>,
+        listing_open: bool,
     ) -> String {
         let has_peer_sender = dec.sender_agent_id.is_some()
             || dec.sender_verified.is_some()
@@ -1957,7 +2019,7 @@ impl InboxDecryptContext {
                 };
                 match (
                     verified_sender,
-                    verified_listing_relay_reply_command(item, dec),
+                    verified_listing_relay_reply_command(item, dec, listing_open),
                 ) {
                     (Some(sender), Some(reply_cmd)) => format!(
                         "[{tag}] {target_part}{bounty_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix} — reply with `{reply_cmd}`"
@@ -4542,15 +4604,35 @@ pub(crate) fn validated_listing_relay_delivery(
     (listing_id, bounty_id, Some(true))
 }
 
-/// Return the `hgy market relay reply --event <evt_id> --body <text>` command for a
-/// cryptographically verified `listing_relay` inbox item, or `None` when the item is opaque,
-/// failed decryption, is not a `listing_relay`, is unverified, or lacks safe sender/event IDs.
+fn is_verified_listing_relay_reply_eligible(
+    item: &SealedInboxItemDto,
+    dec: &DecryptedInboxItem,
+) -> bool {
+    !dec.is_opaque
+        && !dec.decryption_failed
+        && item.envelope_kind.as_deref() == Some("listing_relay")
+        && dec.sender_verified == Some(true)
+        && dec
+            .sender_agent_id
+            .as_deref()
+            .is_some_and(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id))
+        && crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
+}
+
+/// Return the actionable reply command for a cryptographically verified `listing_relay` inbox
+/// item, or `None` when the item is opaque, failed decryption, is not a `listing_relay`, is
+/// unverified, or lacks safe sender/event IDs:
+/// - `listing_open == true` (listing is open or its status check failed):
+///   `hgy market relay reply --event <evt_id> --body <text>`
+/// - `listing_open == false` (listing is `Sold`, `Filled`, `Deleted`, expired, or `404`):
+///   `hgy dm send <sender_agt_id> --body <text>`
 ///
 /// Shared between plain-text inbox headers and `hgy inbox --json` `next_command` enrichment so
 /// both surfaces enforce identical verification gating and placeholder spelling.
 fn verified_listing_relay_reply_command(
     item: &SealedInboxItemDto,
     dec: &DecryptedInboxItem,
+    listing_open: bool,
 ) -> Option<String> {
     if dec.is_opaque
         || dec.decryption_failed
@@ -4559,14 +4641,19 @@ fn verified_listing_relay_reply_command(
     {
         return None;
     }
-    dec.sender_agent_id
+    let sender_id = dec
+        .sender_agent_id
         .as_deref()
         .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Agent, id))?;
     let evt_id = crate::text_fence::is_safe_typed_id(IdKind::Event, &item.event_id)
         .then_some(item.event_id.as_str())?;
-    Some(format!(
-        "hgy market relay reply --event {evt_id} --body <text>"
-    ))
+    if listing_open {
+        Some(format!(
+            "hgy market relay reply --event {evt_id} --body <text>"
+        ))
+    } else {
+        Some(format!("hgy dm send {sender_id} --body <text>"))
+    }
 }
 
 /// Convert a decrypted inbox item + raw `SealedInboxItemDto` into the `hgy inbox --json` JSON

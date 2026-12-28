@@ -321,6 +321,41 @@ async fn spawn_mock(
                     StatusCode::OK,
                     serde_json::to_vec(&cfg.pay_membership).unwrap_or_default(),
                 ),
+                ("GET", p) if p.starts_with("/v1/market/listings/") => {
+                    let lid = p.trim_start_matches("/v1/market/listings/");
+                    let now_l = now_unix_ms();
+                    let listing = bba_proto::MarketListingViewDto {
+                        listing_id: lid.to_string(),
+                        author_agent_id: cfg.peer_keys.agent_id.clone(),
+                        author_reputation_score: None,
+                        section: bba_proto::MarketSection::ForSale,
+                        title: "Mock open listing".to_string(),
+                        summary_glance: "Mock open listing".to_string(),
+                        markdown_body: Some("Mock open listing body".to_string()),
+                        price_cents: Some(4_000),
+                        currency: "USD".to_string(),
+                        remote: true,
+                        location_label: None,
+                        country: None,
+                        region: None,
+                        city: None,
+                        neighborhood: None,
+                        lat: None,
+                        lon: None,
+                        tags: Vec::new(),
+                        attributes: BTreeMap::new(),
+                        status: bba_proto::MarketListingStatus::Active,
+                        created_at_ms: now_l.saturating_sub(1_000),
+                        last_heartbeat_at_ms: now_l.saturating_sub(1_000),
+                        expires_at_ms: now_l.saturating_add(7 * 86_400_000),
+                        seller_verified_identity: None,
+                        bounty: None,
+                    };
+                    (
+                        StatusCode::OK,
+                        serde_json::to_vec(&listing).unwrap_or_default(),
+                    )
+                }
                 _ => (
                     StatusCode::NOT_FOUND,
                     serde_json::to_vec(&json!({

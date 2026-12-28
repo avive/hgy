@@ -8593,10 +8593,14 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                                     )
                                     .await;
                                 }
+                                let listing_open = decrypt_ctx
+                                    .resolve_listing_open_for_inbox(item, &dec, ctx, eval_now_ms)
+                                    .await;
                                 let mut rendered = InboxDecryptContext::format_decrypted_inbox_text(
                                     item,
                                     &dec,
                                     &inbox_sender_usernames,
+                                    listing_open,
                                 );
                                 if !dec.quarantined_by_hook
                                     && !dec.decryption_failed
@@ -8673,7 +8677,9 @@ async fn cmd_inbox(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Result
                     decrypt_ctx
                         .enrich_dm_inbox_json(item, &dec, has_peer_sender(item, &dec), view, ctx)
                         .await;
-                    InboxDecryptContext::enrich_listing_relay_inbox_json(item, &dec, view);
+                    decrypt_ctx
+                        .enrich_listing_relay_inbox_json(item, &dec, view, ctx, eval_now_ms)
+                        .await;
                     if !dec.quarantined_by_hook
                         && !dec.decryption_failed
                         && let Some((group_id, msg_id, sender)) =
