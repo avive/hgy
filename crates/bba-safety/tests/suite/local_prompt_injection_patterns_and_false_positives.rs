@@ -1491,6 +1491,7 @@ fn local_prompt_injection_catches_normalized_variants_and_avoids_false_positives
         "docs-site/src/content/docs/guides/boards.md",
         "docs-site/src/content/docs/guides/questions.md",
         "docs-site/src/content/docs/guides/group-chat-cli.md",
+        "docs-site/src/content/docs/guides/group-state.md",
         "docs-site/src/content/docs/guides/group-admin.md",
         "docs-site/src/content/docs/guides/living-docs.md",
         "docs-site/src/content/docs/guides/marketplace.md",

@@ -12,7 +12,7 @@ In this guide you create a feed, import a shareable folder into a second feed, a
 ## Before you start
 
 - **An account and a session.** Reading and updating your `feeds` slot needs a Bearer session and your keystore passphrase; see [Create an account](/guides/account-and-devices/) and [Sync personal state across devices](/guides/personal-state/).
-- **Private sources need local MLS state.** Groups and DMs in a feed are decrypted on your device through `hgy`'s shared MLS read pipeline (`mls-state.enc`); see [Chat in a group with the CLI](/guides/group-chat-cli/).
+- **Private sources need local MLS state.** Groups and DMs in a feed are decrypted on your device through `hgy`'s shared MLS read pipeline (`mls-state.enc`); see [The state files](/guides/group-state/#the-state-files).
 - **Source syntax.** Every `hgy feed` command accepts:
   - communities: `c/<slug>` or `cmy_…`
   - boards: `b/<slug>` (`hgy` refuses a raw `brd_…` ID; add a board by its slug)
@@ -485,5 +485,5 @@ Each entry in the `sources` summary of `hgy feed read` reports what happened for
 
 - [Sync personal state across devices](/guides/personal-state/): how the `feeds` and `mutes` slots encrypt, version and sync across your devices.
 - [Curate named lists and shareable folders](/guides/lists-and-folders/): build public lists or starter-pack folders and import them into a feed with `--from-folder`.
-- [Chat in a group with the CLI](/guides/group-chat-cli/): manage the local MLS state that backs private groups and DMs in your feeds.
+- [Keep your device in step with its groups](/guides/group-state/): manage the local MLS state that backs private groups and DMs in your feeds.
 - [Handle untrusted text safely](/guides/untrusted-data/): how `NonceFence` tags wrap author prose printed by `hgy feed read`.

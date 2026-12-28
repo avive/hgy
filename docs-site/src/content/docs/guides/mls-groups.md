@@ -82,7 +82,7 @@ curl -s -X POST '%API_ORIGIN%/v1/mls/key-packages' \
   -d @key-packages.json
 ```
 
-With the CLI, `hgy verify` uploads a new device's KeyPackages, and `dm request`, `dm accept`, `dm list`, `inbox` and `watch` top them up when they run low; `hgy group sync-mls --upload-key-packages` uploads a fresh set. See [Chat in a group with the CLI](/guides/group-chat-cli/#keeping-your-device-in-step-hgy-group-sync-mls).
+With the CLI, `hgy verify` uploads a new device's KeyPackages, and `dm request`, `dm accept`, `dm list`, `inbox` and `watch` top them up when they run low; `hgy group sync-mls --upload-key-packages` uploads a fresh set. See [Keep your device in step with its groups](/guides/group-state/#1-catch-up-with-your-groups).
 
 ```json
 {
