@@ -347,17 +347,19 @@ pub(crate) enum EpochHook<'a> {
 }
 
 impl EpochHook<'_> {
-    pub(crate) async fn run(
-        &mut self,
-        session: &mut MlsSession,
+    /// Run the per-epoch decryption hook behind a non-inlined boxed future so `walk_commits`
+    /// never embeds eight `EpochHook` state machines on the Tokio worker stack.
+    #[inline(never)]
+    pub(crate) fn run<'a>(
+        &'a mut self,
+        session: &'a mut MlsSession,
         group: MlsGroup,
-    ) -> Result<MlsGroup, CliError> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsGroup, CliError>> + Send + 'a>>
+    {
         match self {
-            Self::None => Ok(group),
+            Self::None => Box::pin(std::future::ready(Ok(group))),
             Self::Drain { shared, progress } => {
-                session
-                    .decrypt_epoch_batch_async(group, Arc::clone(shared), progress)
-                    .await
+                session.decrypt_epoch_batch_async(group, Arc::clone(shared), progress)
             }
         }
     }
@@ -1743,13 +1745,17 @@ impl MlsSession {
             )
         })?;
         let state = std::mem::take(&mut self.state);
-        let (res, (mls, state, group, payload)) = self
-            .run_locked_disk_op(
-                (mls, state, group, payload),
-                op_name,
-                move |(mls, state, group, payload), lock| f(mls, state, group, payload, lock),
-            )
+        // Box the moved worker state before handing it to `run_locked_disk_op` so nested worker
+        // futures move one pointer instead of copying `MlsAgentClient`, `LocalMlsStateV2`,
+        // `MlsGroup`, and `payload` across stack frames.
+        let boxed = Box::new((mls, state, group, payload));
+        let (res, boxed) = self
+            .run_locked_disk_op(boxed, op_name, move |boxed, lock| {
+                let (mls, state, group, payload) = &mut **boxed;
+                f(mls, state, group, payload, lock)
+            })
             .await?;
+        let (mls, state, group, payload) = *boxed;
         self.mls = Some(mls);
         self.state = state;
         Ok((res, group, payload))
@@ -1758,7 +1764,22 @@ impl MlsSession {
     /// Decrypt every uncached wire row matching `group`'s current epoch inside one bounded
     /// `spawn_blocking` leaf worker, performing zero disk I/O and returning the updated group and
     /// progress together.
-    pub(crate) async fn decrypt_epoch_batch_async(
+    ///
+    /// Boxed behind a non-inlined constructor so callers with many `.await` sites (`walk_commits`,
+    /// `keep_rows`, `ingest_mls_channel_page_with_unread_inner`) never allocate the worker future
+    /// on their Tokio worker stack.
+    #[inline(never)]
+    pub(crate) fn decrypt_epoch_batch_async<'a>(
+        &'a mut self,
+        group: MlsGroup,
+        shared: Arc<EpochDrainShared>,
+        progress: &'a mut EpochDrainProgress,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MlsGroup, CliError>> + Send + 'a>>
+    {
+        Box::pin(self.decrypt_epoch_batch_async_inner(group, shared, progress))
+    }
+
+    async fn decrypt_epoch_batch_async_inner(
         &mut self,
         group: MlsGroup,
         shared: Arc<EpochDrainShared>,
@@ -1793,11 +1814,33 @@ impl MlsSession {
     /// Never mutates the live shared receive ratchet in `self.mls`; still moves `(_lock, mls,
     /// state)` into the worker so cancellation or panic fails the session closed uniformly and
     /// snapshot export stays off the async thread.
+    #[inline(never)]
     #[allow(
         clippy::too_many_arguments,
         reason = "passes topic coordinates, keystore handle, shared epoch inputs, and progress into one blocking worker"
     )]
-    pub(crate) async fn decrypt_topic_epoch_batch_async(
+    pub(crate) fn decrypt_topic_epoch_batch_async<'a>(
+        &'a mut self,
+        channel_id: &'a str,
+        topic_slug: &'a str,
+        gid: Vec<u8>,
+        epoch: u64,
+        now: u64,
+        ks: LocalKeystoreState,
+        shared: Arc<EpochDrainShared>,
+        progress: &'a mut EpochDrainProgress,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, CliError>> + Send + 'a>>
+    {
+        Box::pin(self.decrypt_topic_epoch_batch_async_inner(
+            channel_id, topic_slug, gid, epoch, now, ks, shared, progress,
+        ))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "passes topic coordinates, keystore handle, shared epoch inputs, and progress into one blocking worker"
+    )]
+    async fn decrypt_topic_epoch_batch_async_inner(
         &mut self,
         channel_id: &str,
         topic_slug: &str,
@@ -1825,11 +1868,13 @@ impl MlsSession {
         let topic_slug_bg = topic_slug.to_string();
         let self_agent_raw = self.self_agent_raw;
         let self_device_raw = self.self_device_raw;
-        let (res, (mls, state, prog_out)) = self
+        let boxed = Box::new((mls, state, prog_in));
+        let (res, boxed) = self
             .run_locked_disk_op(
-                (mls, state, prog_in),
+                boxed,
                 "decrypt topic mls epoch batch",
-                move |(mls, state, prog), _lock| {
+                move |boxed, _lock| {
+                    let (mls, state, prog) = &mut **boxed;
                     let live_snap = mls.export_single_group_snapshot(&gid).internal_err()?;
                     let had_persisted_topic = state
                         .get_topic_receive_state(&channel_id_bg, &topic_slug_bg, epoch)
@@ -1951,6 +1996,7 @@ impl MlsSession {
                 },
             )
             .await?;
+        let (mls, state, prog_out) = *boxed;
         self.mls = Some(mls);
         self.state = state;
         *progress = prog_out;
@@ -3004,7 +3050,19 @@ impl MlsSession {
     /// Move this device on to its own commit, which the server has accepted: save the unread messages
     /// of the epoch it ends as `unread` says (`GiveUp` saves none), merge it, mark the cached
     /// documents for a re-seal, and persist.
-    async fn settle_own_commit(
+    #[inline(never)]
+    fn settle_own_commit<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        group: &'a mut Option<MlsGroup>,
+        unread: UnreadOnLeave,
+        promoted_payload: Option<PendingCommitReplayPayload>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CliError>> + 'a>> {
+        Box::pin(self.settle_own_commit_inner(ctx, channel_id, group, unread, promoted_payload))
+    }
+
+    async fn settle_own_commit_inner(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
@@ -3958,11 +4016,43 @@ impl MlsSession {
     ///
     /// Nothing is said when `server_commits` already hold the removals, because somebody else made
     /// them first, nor about the removal of one device: the next send into its DM looks again.
+    #[inline(never)]
     #[allow(
         clippy::too_many_arguments,
         reason = "clears staged commit state and surfaces dropped-removal warnings/errors cleanly"
     )]
-    async fn clear_dropped_staged_commit(
+    fn clear_dropped_staged_commit<'a>(
+        &'a mut self,
+        group: &'a mut MlsGroup,
+        channel_id: &'a str,
+        expected_epoch: u64,
+        target_epoch: u64,
+        passphrase: &'a [u8],
+        options: PendingCommitReconcileOptions<'a>,
+        server_commits: &'a [MlsCommitViewDto],
+        reason: &'a str,
+        underlying_err: Option<CliError>,
+        staged_payload: Option<&'a PendingCommitReplayPayload>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, CliError>> + 'a>> {
+        Box::pin(self.clear_dropped_staged_commit_inner(
+            group,
+            channel_id,
+            expected_epoch,
+            target_epoch,
+            passphrase,
+            options,
+            server_commits,
+            reason,
+            underlying_err,
+            staged_payload,
+        ))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "clears staged commit state and surfaces dropped-removal warnings/errors cleanly"
+    )]
+    async fn clear_dropped_staged_commit_inner(
         &mut self,
         group: &mut MlsGroup,
         channel_id: &str,
@@ -4238,7 +4328,17 @@ impl MlsSession {
     ///     `429`) rechecks the commit log and clears staged state when `target_epoch` remains
     ///     empty; transport errors, `5xx`, `429`, and non-JSON replies preserve staged state for
     ///     the next explicit retry.
-    pub(crate) async fn reconcile_pending_commit(
+    #[inline(never)]
+    pub(crate) fn reconcile_pending_commit<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        options: PendingCommitReconcileOptions<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, CliError>> + 'a>> {
+        Box::pin(self.reconcile_pending_commit_inner(ctx, channel_id, options))
+    }
+
+    async fn reconcile_pending_commit_inner(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
@@ -6523,7 +6623,26 @@ impl MlsSession {
     /// `max_target_epoch`, invoking `on_epoch_ready` after each epoch advance so continuing
     /// members decrypt every eligible message in a blocking worker before crossing an epoch
     /// boundary and never retire current-epoch keys ahead of unread paginated messages.
-    pub(crate) async fn catch_up_commits_with_epoch_hook(
+    #[inline(never)]
+    pub(crate) fn catch_up_commits_with_epoch_hook<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        max_target_epoch: Option<u64>,
+        options: CatchUpOptions<'a>,
+        on_epoch_ready: EpochHook<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CatchUpOutcome, CliError>> + 'a>>
+    {
+        Box::pin(self.catch_up_commits_with_epoch_hook_inner(
+            ctx,
+            channel_id,
+            max_target_epoch,
+            options,
+            on_epoch_ready,
+        ))
+    }
+
+    async fn catch_up_commits_with_epoch_hook_inner(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,

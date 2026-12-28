@@ -220,7 +220,19 @@ impl MlsSession {
         Ok(())
     }
 
-    async fn keep_unread(
+    #[inline(never)]
+    fn keep_unread<'a, 'c>(
+        &'a mut self,
+        ctx: &'a mut Ctx<'c>,
+        channel_id: &'a str,
+        group: &'a mut Option<MlsGroup>,
+        stage: Stage,
+        server_epoch: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CliError>> + 'a>> {
+        Box::pin(self.keep_unread_inner(ctx, channel_id, group, stage, server_epoch))
+    }
+
+    async fn keep_unread_inner(
         &mut self,
         ctx: &mut Ctx<'_>,
         channel_id: &str,
