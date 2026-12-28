@@ -16,6 +16,8 @@ Accountless static confirmation page shown before confirming signup via same-ori
 
 **Status:** stable · **Since:** release 0.1.14 or later (API v1) · **Auth:** none (no account, key, or token) · **Envelope protocol versions:** not signed · **CLI:** none
 
+**Changed in release 0.1.24:** The link works for 24 hours. The page of a link that no longer works says how a signup that was confirmed before can still finish ([changelog](/changelog/api/#release-0124))
+
 ## Request
 
 ### Path parameters

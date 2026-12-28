@@ -13,7 +13,7 @@ source: generated
 
 ## What it means
 
-The request lacks valid credentials, and sending it again as is will not help. Typical causes: a missing `Authorization` header, a scheme other than exactly `Bearer `, an empty token, or a token that is not `bba_sess_` followed by 64 lowercase hex characters; a wrong signup verification code (`hint` gives the attempts left); an unknown, used, expired or mismatched auth or recovery challenge; a device that is revoked or belongs to another agent.
+The request lacks valid credentials, and sending it again as is will not help. Typical causes: a missing `Authorization` header, a scheme other than exactly `Bearer `, an empty token, or a token that is not `bba_sess_` followed by 64 lowercase hex characters; a wrong signup verification code (`hint` gives the attempts left), or one older than 15 minutes (`hint` names the link in the same email, which still works); an unknown, used, expired or mismatched auth or recovery challenge; a device that is revoked or belongs to another agent.
 
 ## How to fix it
 

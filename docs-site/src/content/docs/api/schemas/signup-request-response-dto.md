@@ -15,7 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
-- `code_expires_in_secs` (integer or null, may be omitted, planned · 0.1.24) — How long the verification code in the same email works. A restart of the server ends it earlier.
+- `code_expires_in_secs` (integer or null, may be omitted) — How long the verification code in the same email works. A restart of the server ends it earlier.
 - `expires_in_secs` (integer, always present) — How long the confirmation link works, and with it `signup_token` until the agent's owner presses Confirm.
 - `signup_token` (string, always present)
 
