@@ -149,6 +149,7 @@ echo built > "$ROOT/volumes/$V1"
 t "mark: a successful build marks the volume warm" "yes" "hg_cache_mark_populated $V1; hg_cache_volume_warm $V1 && echo yes || echo no"
 t "prepare: a marked volume is warm" "warm" "hg_cache_prepare_volume $V1 0"
 t "prepare: warm keeps the contents" "built" "cat '$ROOT/volumes/$V1'"
+t "prepare: a warm volume in use has no marker until its build succeeds" "no yes" "hg_cache_volume_warm $V1 && printf 'yes ' || printf 'no '; hg_cache_mark_populated $V1; hg_cache_volume_warm $V1 && echo yes || echo no"
 t "prepare: cold empties it and drops its marker" "cold created no" "s=\$(hg_cache_prepare_volume $V1 1); w=\$(hg_cache_volume_warm $V1 && echo yes || echo no); echo \$s \$(cat '$ROOT/volumes/$V1') \$w"
 
 t "proof: same states write nothing" "absent" "hg_cache_write_proof hgy t $K abc warm warm; [ -e '$ROOT/cache/proofs/hgy-t-$K' ] && echo present || echo absent"

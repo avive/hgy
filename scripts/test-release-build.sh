@@ -18,6 +18,9 @@
 #   7. Production `--single-pass` without `--allow-dev-key`, `--single-pass --allow-dev-key` with
 #      stale `HGY-PROVENANCE.json`, mismatched `--version`, dirty open repo, and dev placeholder key
 #      without `--allow-dev-key` all fail closed.
+#   8. At most two container passes run at the same time, and all of them run.
+#   9. The first failed pass stops the container and the native build that still run, starts no
+#      waiting pass, and is named in the last line.
 #
 # Usage: scripts/test-release-build.sh [<shell>]
 set -euo pipefail
@@ -30,6 +33,8 @@ BASE_TMP="${TMPDIR:-/tmp}"
 BASE_TMP="${BASE_TMP%/}"
 WORK="$(mktemp -d "${BASE_TMP}/hgy-release-build-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+# The build caches' markers and proofs: never the ones of this machine's real release builds.
+export HG_BUILD_CACHE_DIR="$WORK/build-cache"
 
 pass=0
 fail=0
@@ -126,6 +131,11 @@ if [ "${1:-}" = "volume" ]; then
     esac
     exit 0
 fi
+if [ "${1:-}" = "kill" ]; then
+    : > "${MOCK_HOLD_DIR:?}/killed.$2"
+    exit 0
+fi
+cid_file=""
 out_host_dir=""
 out_base=""
 cli_target=""
@@ -135,6 +145,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         run|--rm) shift ;;
         --platform|--label) shift 2 ;;
+        --cidfile) cid_file="$2"; shift 2 ;;
         -v)
             case "$2" in
                 *:/out) out_host_dir="${2%:/out}" ;;
@@ -155,6 +166,38 @@ while [ $# -gt 0 ]; do
     esac
 done
 printf 'target=%s commit=%s seed=%s out_dir=%s out_base=%s\n' "$cli_target" "$build_commit" "$seed_val" "$out_host_dir" "$out_base" >> "${MOCK_DOCKER_LOG:?}"
+if [ -n "${MOCK_COUNT_DIR:-}" ]; then
+    # Stay long enough that passes started together are seen together.
+    : > "$MOCK_COUNT_DIR/running.$$"
+    sleep 1
+    ls "$MOCK_COUNT_DIR" | grep -c '^running' >> "$MOCK_COUNT_DIR/counts"
+    sleep 1
+    rm -f "$MOCK_COUNT_DIR/running.$$"
+fi
+if [ -n "${MOCK_HOLD_DIR:-}" ]; then
+    cid="cid-${cli_target}-${out_host_dir##*/}"
+    printf '%s' "$cid" > "$cid_file"
+    tries=0
+    case "$out_host_dir" in
+        */pass-1)
+            # Fail only when everything that has to be stopped is running.
+            until [ -e "$MOCK_HOLD_DIR/held" ] && { [ "${MOCK_NATIVE_HOLD:-0}" = "0" ] || [ -s "$MOCK_HOLD_DIR/native.pid" ]; }; do
+                tries=$((tries + 1)); [ "$tries" -lt 300 ] || exit 99
+                sleep 0.1
+            done
+            echo "error: simulated compiler killed by signal 9" >&2
+            exit 101
+            ;;
+        *)
+            : > "$MOCK_HOLD_DIR/held"
+            until [ -e "$MOCK_HOLD_DIR/killed.$cid" ]; do
+                tries=$((tries + 1)); [ "$tries" -lt 300 ] || exit 98
+                sleep 0.1
+            done
+            exit 137
+            ;;
+    esac
+fi
 if [ "${MOCK_ASSERT_ISOLATED_OUT:-0}" = "1" ]; then
     if [ -e "${out_host_dir}/poison-sibling" ]; then
         echo "error: shared /out detected across container invocations (${out_host_dir})" >&2
@@ -199,6 +242,12 @@ if [ "${1:-}" = "build" ]; then
             *) shift ;;
         esac
     done
+    if [ "${MOCK_NATIVE_HOLD:-0}" = "1" ]; then
+        # A compiler below cargo that would run on for a minute.
+        sleep 60 &
+        printf '%s' "$!" > "${MOCK_HOLD_DIR:?}/native.pid"
+        wait
+    fi
     out_dir="${CARGO_TARGET_DIR:?}/${t}/release"
     mkdir -p "$out_dir"
     reported_commit="${HGY_BUILD_COMMIT:-unknown}"
@@ -485,6 +534,38 @@ prov_priv="$(cat "$DIST_PRIV_IMG/HGY-PROVENANCE.json")"
 assert_contains "6a: provenance publishes bare digest for custom registry override" "$prov_priv" "\"builder_image\": \"sha256:${priv_digest}\""
 assert_not_contains "6b: provenance NEVER leaks private registry hostname" "$prov_priv" "private-corp.internal"
 assert_not_contains "6c: provenance NEVER leaks private registry namespace" "$prov_priv" "secret-team"
+
+# 8. Two Linux targets make four container passes: all of them run, two at a time.
+mkdir -p "$WORK/count"
+PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-count.log" MOCK_COUNT_DIR="$WORK/count" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets x86_64-unknown-linux-musl,aarch64-unknown-linux-musl --out-dir "$WORK/dist-count" >/dev/null
+assert_ok "8a: all four container passes ran" test "$(wc -l < "$WORK/docker-count.log" | tr -d ' ')" = "4"
+assert_ok "8b: two container passes at a time, never more and not one by one" test "$(sort -n "$WORK/count/counts" | tail -n 1)" = "2"
+
+# 9. One pass fails while another container and a native build run and two passes wait.
+HOLD="$WORK/hold"
+mkdir -p "$HOLD"
+hold_targets="x86_64-unknown-linux-musl,aarch64-unknown-linux-musl"
+hold_native=0
+if [[ "$HOST_TRIPLE" == *apple-darwin ]]; then
+    hold_targets="$hold_targets,$HOST_TRIPLE"
+    hold_native=1
+fi
+rc=0
+hold_started="$(date +%s)"
+out_hold="$(PATH="$TEST_PATH" MOCK_DOCKER_LOG="$WORK/docker-hold.log" MOCK_CARGO_LOG="$WORK/cargo-hold.log" MOCK_HOLD_DIR="$HOLD" MOCK_NATIVE_HOLD="$hold_native" SOURCE_DATE_EPOCH="1700000123" \
+    "$TEST_SH" "$REPO/scripts/release-build.sh" --container --targets "$hold_targets" --out-dir "$WORK/dist-hold" 2>&1)" || rc=$?
+hold_secs=$(( $(date +%s) - hold_started ))
+assert_ok "9a: the build ends with the exit code of the failed pass" test "$rc" -eq 101
+assert_ok "9b: it ends within seconds, not after the others" test "$hold_secs" -lt 25
+assert_ok "9c: the container that still ran is stopped by its own ID" test -e "$HOLD/killed.cid-x86_64-unknown-linux-musl-pass-2"
+assert_not_contains "9d: no waiting pass starts" "$(cat "$WORK/docker-hold.log")" "target=aarch64-unknown-linux-musl"
+if [[ "$hold_native" -eq 1 ]]; then
+    assert_ok "9e: the compiler below the native cargo is gone" bash -c '! kill -0 "$1" 2>/dev/null' _ "$(cat "$HOLD/native.pid")"
+fi
+assert_contains "9f: the output of the failed pass is shown" "$out_hold" "simulated compiler killed by signal 9"
+assert_ok "9g: the last line names the failed pass" test "$(printf '%s\n' "$out_hold" | tail -n 1)" = "error: build worker failed (target=x86_64-unknown-linux-musl, stage=pass-1, exit=101)"
+assert_ok "9h: nothing is packaged" bash -c '! ls "$1"/*.tar.gz >/dev/null 2>&1' _ "$WORK/dist-hold"
 
 echo "passed: $pass failed: $fail"
 [ "$fail" -eq 0 ]

@@ -130,18 +130,17 @@ hg_cache_volume_warm() {
 }
 
 # hg_cache_prepare_volume <name> <cold 0|1>: keeps a warm volume, and otherwise (cold asked, or
-# no successful build behind it) starts the volume empty. Removes the same pass's volumes of
-# other keys. Prints "warm" or "cold".
+# no successful build behind it) starts the volume empty. Either way the volume loses its marker,
+# which comes back only when this build succeeds: a build that fails or is stopped leaves it half
+# written. Removes the same pass's volumes of other keys. Prints "warm" or "cold".
 hg_cache_prepare_volume() {
     local name="$1" cold="$2" state="cold" prefix other
     if [ "$cold" != "1" ] && hg_cache_volume_warm "$name"; then
         state="warm"
-    else
-        rm -f "$(hg_cache_marker_file "$name")"
-        if hg_cache_volume_exists "$name"; then
-            docker volume rm -f "$name" >/dev/null || return 1
-        fi
+    elif hg_cache_volume_exists "$name"; then
+        docker volume rm -f "$name" >/dev/null || return 1
     fi
+    rm -f "$(hg_cache_marker_file "$name")"
     docker volume create "$name" >/dev/null || return 1
     prefix="${name%-*}-"
     for other in $(docker volume ls -q --filter "name=$prefix" 2>/dev/null); do

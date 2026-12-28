@@ -42,6 +42,9 @@ SKIP_CHECKS=0
 CHECK_ONLY=0
 ASSETS_ONLY=0
 ALLOW_DEV_KEY=0
+# A Linux pass needs several GB when it compiles `hgy` itself, and Docker's memory is fixed, so only
+# this many run at the same time. The macOS builds don't use Docker's memory.
+MAX_CONTAINER_PASSES=2
 
 usage() {
     cat <<'EOF'
@@ -53,9 +56,10 @@ Options:
                                (default: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,aarch64-apple-darwin,x86_64-apple-darwin)
   --out-dir <dir>              Output directory for deterministic tarballs, HGY-PROVENANCE.json,
                                SKILL.md, install.sh, and SHA384SUMS (default: dist/release-<version>)
-  --container                  Build Linux targets (*-unknown-linux-musl, *-unknown-linux-gnu) in parallel inside
-                               prebuilt digest-pinned builder containers (linux/amd64 or linux/arm64) while
-                               building Apple Darwin targets natively on macOS in parallel
+  --container                  Build Linux targets (*-unknown-linux-musl, *-unknown-linux-gnu) inside prebuilt
+                               digest-pinned builder containers (linux/amd64 or linux/arm64), at most two
+                               passes at a time, while building Apple Darwin targets natively on macOS in
+                               parallel. The first failed pass stops the others.
   --builder-image <img>        Override container builder image for all architectures (production builds require
                                a digest-pinned <repo>@sha256:<64-hex>; defaults to prebuilt hg-builder 1.99.1 digests)
   --builder-image-amd64 <img>  Override container builder image specifically for linux/amd64 builds
@@ -915,7 +919,8 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
         local pass_label="$2"
         local pass_out_dir="$3"
         local image="$4"
-        local cache_volume="${5:-}"
+        local cid_file="$5"
+        local cache_volume="${6:-}"
         local cache_mount=()
         if [[ -n "$cache_volume" ]]; then
             cache_mount=(-v "$cache_volume:/tmp/target-pass")
@@ -954,6 +959,7 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
 
         echo "==> Container CLI build pass $pass_label (target=$target, platform=$docker_platform, image=$image${BUILD_JOBS:+, jobs=$BUILD_JOBS})"
         docker run --rm \
+            --cidfile "$cid_file" \
             --platform "$docker_platform" \
             ${run_label[@]+"${run_label[@]}"} \
             -v "$OPEN_ROOT:/work:ro" \
@@ -1108,13 +1114,99 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
     echo "==> Building reproducible hgy CLI releases in parallel for version $VERSION (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH, targets=${#REQUESTED_TARGETS[@]}, two_pass=$((1 - SINGLE_PASS)))"
 
     LOG_DIR="$STAGE_ROOT/logs"
-    mkdir -p "$LOG_DIR"
+    CID_DIR="$STAGE_ROOT/cids"
+    mkdir -p "$LOG_DIR" "$CID_DIR"
 
-    WORKER_PIDS=()
+    # One worker per container pass, and one per native target, whose passes run one after the other.
+    # WORKER_STATES is waiting, running, done, failed or stopped.
     WORKER_TARGETS=()
     WORKER_LABELS=()
-    WORKER_OUTS=()
-    WORKER_ERRS=()
+    WORKER_IMAGES=()
+    WORKER_CACHE_VOLS=()
+    WORKER_STATES=()
+    WORKER_PIDS=()
+
+    add_worker() {
+        WORKER_TARGETS+=("$1")
+        WORKER_LABELS+=("$2")
+        WORKER_IMAGES+=("$3")
+        WORKER_CACHE_VOLS+=("${4:-}")
+        WORKER_STATES+=("waiting")
+        WORKER_PIDS+=("")
+    }
+
+    # Never call it in a condition: that would switch `set -e` off inside the build.
+    start_worker() {
+        local i="$1"
+        local target="${WORKER_TARGETS[$i]}"
+        local label="${WORKER_LABELS[$i]}"
+        local image="${WORKER_IMAGES[$i]}"
+        local log="$LOG_DIR/${target}.${label}"
+        local out_root="$STAGE_ROOT/pass-out/${target}"
+        if [[ "$image" == "native" ]]; then
+            (
+                build_cli_once_native "$target" "1" "$out_root/pass-1"
+                if [[ "$SINGLE_PASS" -eq 0 ]]; then
+                    build_cli_once_native "$target" "2" "$out_root/pass-2"
+                fi
+            ) >"$log.out" 2>"$log.err" &
+        else
+            build_cli_once_container "$target" "${label#pass-}" "$out_root/$label" "$image" \
+                "$CID_DIR/${target}.${label}" "${WORKER_CACHE_VOLS[$i]}" >"$log.out" 2>"$log.err" &
+        fi
+        WORKER_PIDS[$i]="$!"
+        WORKER_STATES[$i]="running"
+    }
+
+    print_worker_log() {
+        local log="$LOG_DIR/${WORKER_TARGETS[$1]}.${WORKER_LABELS[$1]}"
+        if [[ -s "$log.out" ]]; then cat "$log.out"; fi
+        if [[ -s "$log.err" ]]; then cat "$log.err" >&2; fi
+    }
+
+    # Stop a native build with every process below it: cargo's compilers outlive cargo.
+    stop_process_tree() {
+        local child
+        for child in $(pgrep -P "$1" 2>/dev/null || true); do
+            stop_process_tree "$child"
+        done
+        kill -TERM "$1" 2>/dev/null || true
+    }
+
+    # Stop the workers that still run, and wait until they are gone. A container outlives its
+    # `docker run` client, so it is killed by its own ID. The loop repeats because a container can
+    # appear after the first try.
+    stop_running_workers() {
+        local i cid still_running
+        local deadline=$(( $(date +%s) + 60 ))
+        while :; do
+            still_running=""
+            for i in "${!WORKER_PIDS[@]}"; do
+                [[ "${WORKER_STATES[$i]}" == "running" ]] || continue
+                if ! kill -0 "${WORKER_PIDS[$i]}" 2>/dev/null; then
+                    wait "${WORKER_PIDS[$i]}" 2>/dev/null || true
+                    WORKER_STATES[$i]="stopped"
+                    continue
+                fi
+                still_running="${still_running:+$still_running, }${WORKER_TARGETS[$i]} ${WORKER_LABELS[$i]}"
+                if [[ "${WORKER_IMAGES[$i]}" == "native" ]]; then
+                    stop_process_tree "${WORKER_PIDS[$i]}"
+                else
+                    cid="$(cat "$CID_DIR/${WORKER_TARGETS[$i]}.${WORKER_LABELS[$i]}" 2>/dev/null || true)"
+                    if [[ -n "$cid" ]]; then
+                        docker kill "$cid" >/dev/null 2>&1 || true
+                    fi
+                fi
+            done
+            [[ -n "$still_running" ]] || return 0
+            if [[ "$(date +%s)" -ge "$deadline" ]]; then
+                echo "error: still running 60 seconds after the stop: $still_running" >&2
+                return 0
+            fi
+            sleep 1
+        done
+    }
+
     TARGET_IMAGES=()
     CACHE_KEYS=()
     CACHE_STATES_1=()
@@ -1162,23 +1254,9 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             CACHE_KINDS+=("$HGY_CACHE_KIND")
             CACHE_VOLS_1+=("$cache_vol_1")
             CACHE_VOLS_2+=("$cache_vol_2")
-            out_a="$LOG_DIR/${target}.pass-1.out"
-            err_a="$LOG_DIR/${target}.pass-1.err"
-            build_cli_once_container "$target" "1" "$pass_dir_a" "$recorded_image" "$cache_vol_1" >"$out_a" 2>"$err_a" &
-            WORKER_PIDS+=("$!")
-            WORKER_TARGETS+=("$target")
-            WORKER_LABELS+=("pass-1")
-            WORKER_OUTS+=("$out_a")
-            WORKER_ERRS+=("$err_a")
+            add_worker "$target" "pass-1" "$recorded_image" "$cache_vol_1"
             if [[ "$SINGLE_PASS" -eq 0 ]]; then
-                out_b="$LOG_DIR/${target}.pass-2.out"
-                err_b="$LOG_DIR/${target}.pass-2.err"
-                build_cli_once_container "$target" "2" "$pass_dir_b" "$recorded_image" "$cache_vol_2" >"$out_b" 2>"$err_b" &
-                WORKER_PIDS+=("$!")
-                WORKER_TARGETS+=("$target")
-                WORKER_LABELS+=("pass-2")
-                WORKER_OUTS+=("$out_b")
-                WORKER_ERRS+=("$err_b")
+                add_worker "$target" "pass-2" "$recorded_image" "$cache_vol_2"
             fi
         else
             TARGET_IMAGES+=("native")
@@ -1188,40 +1266,63 @@ if [[ "$ASSETS_ONLY" -eq 0 ]]; then
             CACHE_KINDS+=("")
             CACHE_VOLS_1+=("")
             CACHE_VOLS_2+=("")
-            out_n="$LOG_DIR/${target}.native.out"
-            err_n="$LOG_DIR/${target}.native.err"
-            (
-                build_cli_once_native "$target" "1" "$pass_dir_a"
-                if [[ "$SINGLE_PASS" -eq 0 ]]; then
-                    build_cli_once_native "$target" "2" "$pass_dir_b"
-                fi
-            ) >"$out_n" 2>"$err_n" &
-            WORKER_PIDS+=("$!")
-            WORKER_TARGETS+=("$target")
-            WORKER_LABELS+=("native")
-            WORKER_OUTS+=("$out_n")
-            WORKER_ERRS+=("$err_n")
+            add_worker "$target" "native" "native"
         fi
     done
 
-    FIRST_FAIL_RC=0
-    idx=0
-    while [[ "$idx" -lt "${#WORKER_PIDS[@]}" ]]; do
-        w_rc=0
-        wait "${WORKER_PIDS[$idx]}" || w_rc=$?
-        [[ -s "${WORKER_OUTS[$idx]}" ]] && cat "${WORKER_OUTS[$idx]}"
-        [[ -s "${WORKER_ERRS[$idx]}" ]] && cat "${WORKER_ERRS[$idx]}" >&2
-        if [[ "$w_rc" -ne 0 ]]; then
-            echo "error: build worker failed (target=${WORKER_TARGETS[$idx]}, stage=${WORKER_LABELS[$idx]}, exit=$w_rc)" >&2
-            if [[ "$FIRST_FAIL_RC" -eq 0 ]]; then
-                FIRST_FAIL_RC="$w_rc"
+    # Look at all workers once a second, so that the first failed pass ends the build at once.
+    FAILED_WORKER=""
+    FAILED_RC=0
+    while :; do
+        running=0
+        running_containers=0
+        for idx in "${!WORKER_PIDS[@]}"; do
+            [[ "${WORKER_STATES[$idx]}" == "running" ]] || continue
+            if kill -0 "${WORKER_PIDS[$idx]}" 2>/dev/null; then
+                running=$((running + 1))
+                if [[ "${WORKER_IMAGES[$idx]}" != "native" ]]; then
+                    running_containers=$((running_containers + 1))
+                fi
+                continue
             fi
-        fi
-        idx=$((idx + 1))
+            w_rc=0
+            wait "${WORKER_PIDS[$idx]}" || w_rc=$?
+            if [[ "$w_rc" -ne 0 ]]; then
+                WORKER_STATES[$idx]="failed"
+                FAILED_WORKER="$idx"
+                FAILED_RC="$w_rc"
+                break 2
+            fi
+            WORKER_STATES[$idx]="done"
+        done
+        for idx in "${!WORKER_PIDS[@]}"; do
+            [[ "${WORKER_STATES[$idx]}" == "waiting" ]] || continue
+            if [[ "${WORKER_IMAGES[$idx]}" != "native" ]]; then
+                [[ "$running_containers" -lt "$MAX_CONTAINER_PASSES" ]] || continue
+                running_containers=$((running_containers + 1))
+            fi
+            running=$((running + 1))
+            start_worker "$idx"
+        done
+        [[ "$running" -gt 0 ]] || break
+        sleep 1
     done
-    if [[ "$FIRST_FAIL_RC" -ne 0 ]]; then
-        exit "$FIRST_FAIL_RC"
+
+    if [[ -n "$FAILED_WORKER" ]]; then
+        stop_running_workers
+        for idx in "${!WORKER_PIDS[@]}"; do
+            case "${WORKER_STATES[$idx]}" in
+                stopped) echo "==> Stopped after the failure: ${WORKER_TARGETS[$idx]} ${WORKER_LABELS[$idx]}" >&2 ;;
+                waiting) echo "==> Not started after the failure: ${WORKER_TARGETS[$idx]} ${WORKER_LABELS[$idx]}" >&2 ;;
+            esac
+        done
+        print_worker_log "$FAILED_WORKER"
+        echo "error: build worker failed (target=${WORKER_TARGETS[$FAILED_WORKER]}, stage=${WORKER_LABELS[$FAILED_WORKER]}, exit=$FAILED_RC)" >&2
+        exit "$FAILED_RC"
     fi
+    for idx in "${!WORKER_PIDS[@]}"; do
+        print_worker_log "$idx"
+    done
 
     verify_repo_unchanged_after_cli_build
 
