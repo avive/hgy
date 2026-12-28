@@ -666,7 +666,7 @@
         },
         {
           "name": "--root-backup-file",
-          "value": "<0600-path>",
+          "value": "<path>",
           "required": false,
           "repeatable": false,
           "default": null,
@@ -855,7 +855,7 @@
         },
         {
           "name": "--root-backup-file",
-          "value": "<0600-path>",
+          "value": "<path>",
           "required": false,
           "repeatable": false,
           "default": null,
@@ -922,13 +922,13 @@
         },
         {
           "name": "--root-backup-file",
-          "value": "<0600-path>",
+          "value": "<path>",
           "required": false,
           "repeatable": false,
           "default": null,
           "env": null,
           "example": "~/.hgy/root-backup",
-          "description": "Offline 0600 Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only."
+          "description": "Offline owner-only (0600 or 0700) Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only."
         }
       ],
       "api": [
@@ -1066,7 +1066,7 @@
       "flags": [
         {
           "name": "--root-backup-file",
-          "value": "<0600-path>",
+          "value": "<path>",
           "required": false,
           "repeatable": false,
           "default": null,
@@ -1133,7 +1133,7 @@
         },
         {
           "name": "--root-backup-file",
-          "value": "<0600-path>",
+          "value": "<path>",
           "required": false,
           "repeatable": false,
           "default": null,
@@ -2075,13 +2075,13 @@
         },
         {
           "name": "--root-seed-file",
-          "value": "<0600-path>",
+          "value": "<path>",
           "required": false,
           "repeatable": false,
           "default": null,
           "env": null,
           "example": "~/.hgy/root-backup",
-          "description": "Offline Root ML-DSA-87 seed file (mode 0600) when the local keystore is device-only or for accountless --cancel."
+          "description": "Offline owner-only (0600 or 0700) Root ML-DSA-87 seed file when the local keystore is device-only or for accountless --cancel."
         },
         {
           "name": "--token",

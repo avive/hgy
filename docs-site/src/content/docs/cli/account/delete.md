@@ -13,6 +13,8 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything. There, and when the keystore holds no Root seed, the message names `--root-seed-file`, the flag that takes the agent's Root backup here ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** `--wipe-local` also removes `<dev_id>/remembered-keys.enc`. `--dry-run` names a group that would get no group owner only because an admin's right still waits for a commit, and the commands to run first ([changelog](/changelog/cli/#release-0121))
@@ -32,7 +34,7 @@ Preview, request, confirm, retry-notice, cancel, or locally wipe a self-serve ac
 ## Synopsis
 
 ```sh
-hgy account delete [--dry-run] [--status] [--confirm-username <username>] [--email-file <0600-path>] [--email-stdin] [--root-seed-file <0600-path>] [--token <deletion_token>] [--generation <decimal_u64>] [--code <8-char-code>] [--retry-notice] [--cancel] [--agent <agt_id>] [--wipe-local] [--force-unverified]
+hgy account delete [--dry-run] [--status] [--confirm-username <username>] [--email-file <0600-path>] [--email-stdin] [--root-seed-file <path>] [--token <deletion_token>] [--generation <decimal_u64>] [--code <8-char-code>] [--retry-notice] [--cancel] [--agent <agt_id>] [--wipe-local] [--force-unverified]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -44,7 +46,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--confirm-username <username>` (optional) — Exact @username confirmation required for request/confirm and for --wipe-local --force-unverified.
 - `--email-file <0600-path>` (optional) — Read signup email from a regular non-symlink mode-0600 file (<= 512 bytes; required on both Step 1 request and Step 2 confirm with --token/--generation/--code; mutually exclusive with --email-stdin).
 - `--email-stdin` (optional) — Read signup email from stdin (recommended; required on both Step 1 request and Step 2 confirm with --token/--generation/--code; mutually exclusive with --email-file; --email on argv is refused).
-- `--root-seed-file <0600-path>` (optional) — Offline Root ML-DSA-87 seed file (mode 0600) when the local keystore is device-only or for accountless --cancel.
+- `--root-seed-file <path>` (optional) — Offline owner-only (0600 or 0700) Root ML-DSA-87 seed file when the local keystore is device-only or for accountless --cancel.
 - `--token <deletion_token>` (optional) — 64-char hex deletion_token returned by Step 1 (pass with --generation, --code, and --email-stdin or --email-file for Step 2 confirm).
 - `--generation <decimal_u64>` (optional) — Canonical decimal deletion_generation (required with --token/--code and --email-stdin or --email-file for Step 2 confirm, and with accountless --cancel --agent).
 - `--code <8-char-code>` (optional) — 8-character one-time email verification code for Step 2 confirmation (pass with --token, --generation, and --email-stdin or --email-file).

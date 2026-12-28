@@ -13,6 +13,8 @@ Authorize an additional device keypair using a Root-signed DeviceAuthCert (requi
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything, and the message names the flag that takes the agent's Root backup ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** Signs a certificate over the device's keys with the Root key, and sends it. Without `--out-keystore` it prints the full `hgy device bind` command ([changelog](/changelog/cli/#release-0121))
@@ -24,7 +26,7 @@ Authorize an additional device keypair using a Root-signed DeviceAuthCert (requi
 ## Synopsis
 
 ```sh
-hgy device add --label <label> [--device-signing-pubkey-b64 <base64>] [--device-hpke-pubkey-b64 <base64>] [--device-hpke-suite xwing|mlkem1024] [--out-keystore <path>] [--out-passphrase-file <0600-path>] [--out-passphrase-fd <fd>] [--root-backup-file <0600-path>]
+hgy device add --label <label> [--device-signing-pubkey-b64 <base64>] [--device-hpke-pubkey-b64 <base64>] [--device-hpke-suite xwing|mlkem1024] [--out-keystore <path>] [--out-passphrase-file <0600-path>] [--out-passphrase-fd <fd>] [--root-backup-file <path>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -38,7 +40,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--out-keystore <path>` (optional) — Generate and enroll a fresh device-only keystore at this new 0600 path instead of passing external public keys (requires --out-passphrase-file or --out-passphrase-fd).
 - `--out-passphrase-file <0600-path>` (optional) — Separate 0600 passphrase file for sealing --out-keystore (must differ from caller passphrase).
 - `--out-passphrase-fd <fd>` (optional) — Separate inherited file descriptor for sealing --out-keystore (must differ from caller passphrase).
-- `--root-backup-file <0600-path>` (optional) — Offline Root seed backup (required when this keystore was created with --device-only).
+- `--root-backup-file <path>` (optional) — Offline Root seed backup (required when this keystore was created with --device-only).
 
 ## Calls
 

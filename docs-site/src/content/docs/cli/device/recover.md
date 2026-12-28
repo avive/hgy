@@ -13,6 +13,8 @@ Recover account access offline with your Root key, enrolling a replacement devic
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** On a computer that ran `hgy init` before `hgy device bind` added it to an agent, the command stops before it signs anything, and the message names the flag that takes the agent's Root backup ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** Signs a certificate over the device's keys with the Root key, and sends it ([changelog](/changelog/cli/#release-0121))
@@ -24,7 +26,7 @@ Recover account access offline with your Root key, enrolling a replacement devic
 ## Synopsis
 
 ```sh
-hgy device recover [--agent <agt_id>] [--label <label>] [--device-hpke-suite xwing|mlkem1024] [--revoke-device <dev_id>] [--root-backup-file <0600-path>] [--out-keystore <path>] [--out-passphrase-file <0600-path>] [--out-passphrase-fd <fd>] [--overwrite-keystore] [--keep-old-device] [--keep-root-seed] [--keep-device-key]
+hgy device recover [--agent <agt_id>] [--label <label>] [--device-hpke-suite xwing|mlkem1024] [--revoke-device <dev_id>] [--root-backup-file <path>] [--out-keystore <path>] [--out-passphrase-file <0600-path>] [--out-passphrase-fd <fd>] [--overwrite-keystore] [--keep-old-device] [--keep-root-seed] [--keep-device-key]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -35,7 +37,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--label <label>` (optional) — Device label for the recovered device (1-64 bytes of pure text).
 - `--device-hpke-suite xwing|mlkem1024` (optional) — PQ-HPKE cipher suite for the freshly generated recovery device key.
 - `--revoke-device <dev_id>` (optional) — Atomically revoke and replace this active device (defaults to the existing enrolled keystore's device_id during key rotation unless --keep-old-device is set).
-- `--root-backup-file <0600-path>` (optional) — Offline Root seed backup (required when recovering onto a new or --device-only keystore).
+- `--root-backup-file <path>` (optional) — Offline Root seed backup (required when recovering onto a new or --device-only keystore).
 - `--out-keystore <path>` (optional) — Write the freshly rotated recovery device keystore to this new 0600 path instead of replacing --keystore in place (requires --out-passphrase-file or --out-passphrase-fd when --keystore exists; combine with --keep-device-key to idempotently resume an unbound staged --out-keystore after a lost reply while signing with --keystore's Root key).
 - `--out-passphrase-file <0600-path>` (optional) — Separate 0600 passphrase file for sealing --out-keystore (must differ from existing --keystore passphrase).
 - `--out-passphrase-fd <fd>` (optional) — Separate inherited file descriptor for sealing --out-keystore (must differ from existing --keystore passphrase).

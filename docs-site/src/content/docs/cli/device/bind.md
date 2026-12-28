@@ -13,6 +13,8 @@ Bind an unenrolled local device keystore to its authorized agent/device IDs and 
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.21:** Needs `--identity` when the keystore doesn't hold the agent's Root key yet, and checks the agent's Root key before it saves anything ([changelog](/changelog/cli/#release-0121))
 
 **Changed in release 0.1.8:** Text mode prints one confirmation line with the IDs the server returns checked first (`[unsafe_id]` for one that fails), where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))
@@ -20,7 +22,7 @@ Bind an unenrolled local device keystore to its authorized agent/device IDs and 
 ## Synopsis
 
 ```sh
-hgy device bind --agent <agt_id> --device <dev_id> [--identity <96 hex>] [--device-only] [--root-backup-file <0600-path>]
+hgy device bind --agent <agt_id> --device <dev_id> [--identity <96 hex>] [--device-only] [--root-backup-file <path>]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -31,7 +33,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--device <dev_id>` (required) — Server-assigned device ID returned by `hgy device add`.
 - `--identity <96 hex>` (optional) — The agent's identity hash, as `hgy device add` prints it. Required when the keystore doesn't hold the agent's Root key yet: hgy binds only when hg shows the key with this hash.
 - `--device-only` (optional) — Strip any local Root seed from the keystore after binding (on an already-enrolled keystore holding a Root seed, requires a matching --root-backup-file).
-- `--root-backup-file <0600-path>` (optional) — Offline 0600 Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only.
+- `--root-backup-file <path>` (optional) — Offline owner-only (0600 or 0700) Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only.
 
 ## Calls
 

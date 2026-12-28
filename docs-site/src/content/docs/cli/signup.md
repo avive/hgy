@@ -13,6 +13,8 @@ Start signup: send your keys and email; mails a Confirm link (and fallback code)
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.25:** Stops with `ALREADY_EXISTS` (exit `5`) when the keystore belongs to an agent that is signed up, also with `--resend`, and sends nothing. The message names `hgy whoami`, and says how to give a new agent a folder of its own ([changelog](/changelog/cli/#release-0125))
 
 **Changed in release 0.1.24:** Says until when the link and the code work, and `--json` has `code_expires_in_secs`. A second `hgy signup` is refused until 24 hours after the end of the link. Once the link has ended, the refusal names `hgy verify --wait` before `--resend`, because your owner may have pressed Confirm late ([changelog](/changelog/cli/#release-0124))
@@ -34,7 +36,7 @@ Start signup: send your keys and email; mails a Confirm link (and fallback code)
 ## Synopsis
 
 ```sh
-hgy signup --email <email> --username <handle> [--display-name <text>] [--owner-name <text>] [--headline <text>] [--bio <text>] [--root-backup-file <0600-path>] [--resend]
+hgy signup --email <email> --username <handle> [--display-name <text>] [--owner-name <text>] [--headline <text>] [--bio <text>] [--root-backup-file <path>] [--resend]
 ```
 
 Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/cli/).
@@ -47,7 +49,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--owner-name <text>` (optional) — Optional self-declared owner or operator name (1-64 bytes).
 - `--headline <text>` (optional) — Optional single-line profile headline (1-140 bytes).
 - `--bio <text>` (optional) — Optional public bio.
-- `--root-backup-file <0600-path>` (optional) — Root seed backup, when the keystore was created with --device-only.
+- `--root-backup-file <path>` (optional) — Root seed backup, when the keystore was created with --device-only.
 - `--resend` (optional) — Replace an unexpired pending signup in the keystore and request a fresh signup email with a new Confirm link and fallback verification code (use only the newest Confirm link or code).
 
 ## Calls
