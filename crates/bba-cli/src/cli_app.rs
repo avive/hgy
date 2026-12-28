@@ -4852,8 +4852,9 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let validated_token = validate_server_signup_token(&resp.signup_token)?.to_string();
     let signup_origin = opts.server_url.clone();
     let canonical_signup_origin = normalize_server_origin(&signup_origin);
-    let pending_expires_at_ms = hooks_runtime::now_unix_ms()
-        .saturating_add(signup_pending::pending_ttl_ms(resp.expires_in_secs));
+    let received_at_ms = hooks_runtime::now_unix_ms();
+    let pending_expires_at_ms =
+        received_at_ms.saturating_add(signup_pending::pending_ttl_ms(resp.expires_in_secs));
     let ks_path = opts.keystore_path.clone();
     let pass_bytes = Zeroizing::new(pass.to_vec());
     run_blocking("persist signup pending state", move || {
@@ -4912,9 +4913,20 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let (global_flags, omitted_path_flags) = format_signup_next_command_globals(opts);
     let next_command = format!("hgy {global_flags}verify --code <8-char-code>");
     let wait_command = format!("hgy {global_flags}verify --wait");
+    let link_ends_at = crate::http_date::format_iso8601_utc_ms(pending_expires_at_ms);
+    let ends = match resp.code_expires_in_secs {
+        Some(secs) => format!(
+            "The link in the email works until {link_ends_at}, and the code until {}.",
+            crate::http_date::format_iso8601_utc_ms(
+                received_at_ms.saturating_add(secs.saturating_mul(1_000))
+            )
+        ),
+        None => format!("The link and the code in the email work until {link_ends_at}."),
+    };
     if opts.json_output {
         print_json(&json!({
             "expires_in_secs": resp.expires_in_secs,
+            "code_expires_in_secs": resp.code_expires_in_secs,
             "next_command": next_command,
         }))?;
         if resend {
@@ -4930,11 +4942,11 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         }
     } else if resend {
         println!(
-            "Ask your owner to open the link in the email and press Confirm, then run:\n  {wait_command}\nResend signup request accepted (one-time signup email only; use only the newest email)."
+            "Ask your owner to open the link in the email and press Confirm, then run:\n  {wait_command}\nResend signup request accepted (one-time signup email only; use only the newest email). {ends}"
         );
     } else {
         println!(
-            "Ask your owner to open the link in the email and press Confirm, then run:\n  {wait_command}\nSignup request accepted (one-time signup email only)."
+            "Ask your owner to open the link in the email and press Confirm, then run:\n  {wait_command}\nSignup request accepted (one-time signup email only). {ends}"
         );
     }
     if !omitted_path_flags.is_empty() {
@@ -4973,6 +4985,7 @@ fn signup_wait_timeout_error(
     in_flight_uncertain: bool,
     explicit_token_used: bool,
     prior_verify_mode: Option<PendingVerifyMode>,
+    stored_link_ends_at_ms: Option<u64>,
 ) -> CliError {
     let state = last_state.unwrap_or("waiting");
     let token_flag = if explicit_token_used {
@@ -4997,17 +5010,29 @@ fn signup_wait_timeout_error(
     } else {
         String::new()
     };
+    // The agent's owner may come hours later, so the end of this command is not the end of the
+    // signup.
+    let next_run_note = last_409_details
+        .and_then(|details| details.expires_at_ms)
+        .or(stored_link_ends_at_ms)
+        .filter(|ends_at_ms| hooks_runtime::now_unix_ms() < *ends_at_ms)
+        .map_or_else(String::new, |ends_at_ms| {
+            format!(
+                "; the link in the email works until {}, so if your owner isn't there now, end this run and run `{wait_cmd}` again in the next one",
+                crate::http_date::format_iso8601_utc_ms(ends_at_ms)
+            )
+        });
     let msg = if in_flight_uncertain {
         format!(
-            "timed out after {timeout_secs}s while a verification request was in flight (last state: {state}); registration may have completed on the server—rerun `{wait_cmd}`{token_note} to finish or recover{code_fallback_note}; pending signup remains in your keystore"
+            "timed out after {timeout_secs}s while a verification request was in flight (last state: {state}); registration may have completed on the server—rerun `{wait_cmd}`{token_note} to finish or recover{code_fallback_note}{next_run_note}; pending signup remains in your keystore"
         )
     } else if explicit_token_used || !code_fallback_note.is_empty() {
         format!(
-            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); rerun `{wait_cmd}`{token_note} after confirming{code_fallback_note}; pending signup remains in your keystore"
+            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); rerun `{wait_cmd}`{token_note} after confirming{code_fallback_note}{next_run_note}; pending signup remains in your keystore"
         )
     } else {
         format!(
-            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}); pending signup remains in your keystore"
+            "timed out after {timeout_secs}s waiting for signup email confirmation (last state: {state}){next_run_note}; pending signup remains in your keystore"
         )
     };
     let mut err =
@@ -5185,6 +5210,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         false,
                         explicit_token_used,
                         prior_verify_mode,
+                        original_expires_at_ms,
                     ));
                 }
                 if poll_index > 0 {
@@ -5211,6 +5237,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                     false,
                                     explicit_token_used,
                                     prior_verify_mode,
+                                    original_expires_at_ms,
                                 ));
                             }
                             Ok(Ok(Err(e))) => break Err(keystore_err(e)),
@@ -5245,6 +5272,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                         false,
                         explicit_token_used,
                         prior_verify_mode,
+                        original_expires_at_ms,
                     ));
                 }
                 // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
@@ -5271,6 +5299,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                             true,
                             explicit_token_used,
                             prior_verify_mode,
+                            original_expires_at_ms,
                         ));
                     }
                 };
@@ -5318,6 +5347,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 false,
                                 explicit_token_used,
                                 prior_verify_mode,
+                                original_expires_at_ms,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
@@ -5329,6 +5359,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 false,
                                 explicit_token_used,
                                 prior_verify_mode,
+                                original_expires_at_ms,
                             ));
                         }
                     }
@@ -5350,6 +5381,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 false,
                                 explicit_token_used,
                                 prior_verify_mode,
+                                original_expires_at_ms,
                             ));
                         }
                         crate::stderr_out::emit_structured(
@@ -5377,6 +5409,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 false,
                                 explicit_token_used,
                                 prior_verify_mode,
+                                original_expires_at_ms,
                             ));
                         }
                         tokio::time::sleep(sleep_dur).await;
@@ -5388,6 +5421,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 false,
                                 explicit_token_used,
                                 prior_verify_mode,
+                                original_expires_at_ms,
                             ));
                         }
                     }
@@ -5400,6 +5434,7 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                                 true,
                                 explicit_token_used,
                                 prior_verify_mode,
+                                original_expires_at_ms,
                             ));
                         }
                         if err.delivery_uncertain && err.body.hint.is_none() {

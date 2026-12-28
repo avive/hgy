@@ -3,9 +3,10 @@
 //! Keeps the server-issued `signup_token` inside the encrypted keystore (`PendingSignup`) so
 //! cut-off `hgy signup` output still verifies with `hgy verify --code <code>`, a second accidental
 //! `hgy signup` fails closed without sending a second email unless `--resend` is passed, every
-//! persisted token stays bound to its normalized server origin, and a `POST /v1/signup/verify`
-//! attempt whose reply drops survives past the 15-minute unverified TTL for the server's 24-hour
-//! completed-registration `ALREADY_EXISTS` recovery window.
+//! persisted token stays bound to its normalized server origin, and the signup stays for 24 hours
+//! after its link ended: the agent's owner may have pressed Confirm late, or a
+//! `POST /v1/signup/verify` attempt whose reply dropped may have completed. In both cases only the
+//! server knows whether the signup is over.
 
 use crate::client::CliError;
 use crate::keystore::{
@@ -13,10 +14,12 @@ use crate::keystore::{
 };
 use bba_proto::ErrorCode;
 
-/// Default unattempted pending signup TTL (matches server `SIGNUP_TTL_MS = 15 minutes`).
-pub(super) const DEFAULT_SIGNUP_PENDING_TTL_MS: u64 = 15 * 60 * 1_000;
+/// How long the confirmation link of a signup works when the server didn't say, as for a token
+/// passed with `--token`.
+pub(super) const DEFAULT_SIGNUP_PENDING_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 
-/// Post-attempt recovery window (matches server `SIGNUP_COMPLETION_TTL_MS = 24 hours`).
+/// How long the server lets an agent finish after a Confirm, and how long it keeps the receipt of a
+/// finished signup for an agent that lost the answer.
 pub(super) const SIGNUP_RECOVERY_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// Machine hint returned when `hgy signup` refuses to send a duplicate email while a signup is pending.
@@ -28,9 +31,9 @@ pub(super) const HINT_NO_PENDING_SIGNUP: &str = "no_pending_signup";
 /// Machine hint returned when a stored pending signup has passed its active TTL or recovery window.
 pub(super) const HINT_SIGNUP_EXPIRED: &str = "signup_expired";
 
-/// Compute the local expiry TTL (ms) for an unattempted pending signup from the server's
-/// `expires_in_secs` (or the 15-minute default). Under `test-doubles`, `HGY_TEST_SIGNUP_PENDING_TTL_MS`
-/// overrides this so end-to-end tests can exercise expiry without waiting 15 minutes.
+/// How long (ms) the confirmation link of a new signup works, from the server's `expires_in_secs`.
+/// Under `test-doubles`, `HGY_TEST_SIGNUP_PENDING_TTL_MS` overrides this so that end-to-end tests
+/// don't wait for the end of the link.
 pub(super) fn pending_ttl_ms(server_expires_in_secs: u64) -> u64 {
     #[cfg(feature = "test-doubles")]
     if let Ok(raw) = std::env::var("HGY_TEST_SIGNUP_PENDING_TTL_MS")
@@ -45,8 +48,8 @@ pub(super) fn pending_ttl_ms(server_expires_in_secs: u64) -> u64 {
     }
 }
 
-/// Compute the local post-attempt recovery window (ms, default 24 hours). Under `test-doubles`,
-/// `HGY_TEST_SIGNUP_RECOVERY_TTL_MS` overrides this for deterministic expiry tests.
+/// How long (ms) a signup is kept after its link ended, and after the first `verify` attempt. Under
+/// `test-doubles`, `HGY_TEST_SIGNUP_RECOVERY_TTL_MS` overrides this for deterministic expiry tests.
 pub(super) fn recovery_ttl_ms() -> u64 {
     #[cfg(feature = "test-doubles")]
     if let Ok(raw) = std::env::var("HGY_TEST_SIGNUP_RECOVERY_TTL_MS")
@@ -57,20 +60,17 @@ pub(super) fn recovery_ttl_ms() -> u64 {
     SIGNUP_RECOVERY_TTL_MS
 }
 
-/// Effective deadline (ms) for a pending signup entry: `expires_at_ms` before any `verify`
-/// attempt, or the 24-hour `recovery_expires_at_ms` once `verify` has been attempted.
+/// When (ms) a pending signup is over for sure: 24 hours after its link ended (`expires_at_ms`),
+/// because the agent's owner may have pressed Confirm in the last minute, or at the end of the
+/// recovery window of a `verify` attempt, whichever is later.
 pub(super) fn effective_expiry_ms(entry: &PendingSignup) -> u64 {
-    if entry.verify_attempted_at_ms.is_some() {
-        entry
-            .recovery_expires_at_ms
-            .unwrap_or(entry.expires_at_ms)
-            .max(entry.expires_at_ms)
-    } else {
-        entry.expires_at_ms
-    }
+    entry
+        .expires_at_ms
+        .saturating_add(recovery_ttl_ms())
+        .max(entry.recovery_expires_at_ms.unwrap_or(0))
 }
 
-/// Return `true` when `entry` has not yet reached its active expiry (15m unattempted or 24h recovery).
+/// Return `true` while the server may still finish or recover `entry`.
 pub(super) fn is_active(entry: &PendingSignup, now_ms: u64) -> bool {
     now_ms < effective_expiry_ms(entry)
 }
@@ -136,6 +136,7 @@ pub(super) fn check_no_active_pending_signup(
         return Err(err);
     };
     let expiry_iso = crate::http_date::format_iso8601_utc_ms(effective_expiry_ms(pending));
+    let link_ends_iso = crate::http_date::format_iso8601_utc_ms(pending.expires_at_ms);
     let target_label = if pending.username.is_empty() {
         "this keystore".to_string()
     } else {
@@ -150,13 +151,28 @@ pub(super) fn check_no_active_pending_signup(
             "; a separate explicit `--token` / `--signup-token` verification attempt is also active until {ov_expiry_iso}: {ov_note}"
         )
     });
-    let msg = if pending.verify_attempted_at_ms.is_some() {
+    let was_attempted = pending.verify_attempted_at_ms.is_some();
+    let msg = if now_ms >= pending.expires_at_ms {
+        // `--wait` comes first: a new email would throw away a Confirm that the owner pressed late.
+        let code_clause = if was_attempted
+            && pending.last_verify_mode != Some(PendingVerifyMode::Wait)
+        {
+            format!(
+                "; if you verified with the emailed code, run `{verify_code_cmd}` to recover the completed enrollment"
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "the confirmation link of the pending signup ({target_label}) stopped working at {link_ends_iso}, and the original verification code expired before that; if your owner pressed Confirm in time, run `{verify_wait_cmd}` to finish (possible until {expiry_iso} at the latest){code_clause}; if not, repeat your original `hgy signup` arguments with `--resend` to request a new email{override_clause}{omitted_suffix}"
+        )
+    } else if was_attempted {
         let same_method_guidance = match pending.last_verify_mode {
             Some(PendingVerifyMode::Wait) => format!(
                 "run `{verify_wait_cmd}` to finish link confirmation or recover an already-completed no-code enrollment (completed link enrollments recover with `--wait`, not `--code`)"
             ),
             Some(PendingVerifyMode::Code) => format!(
-                "run `{verify_code_cmd}` to finish or recover an already-completed code enrollment (completed code enrollments recover with `--code`)"
+                "run `{verify_code_cmd}` to finish or recover an already-completed code enrollment (completed code enrollments recover with `--code`), or, when the code came too late, ask your owner to press Confirm in the same email and run `{verify_wait_cmd}`"
             ),
             Some(PendingVerifyMode::Mixed) => format!(
                 "run `{verify_wait_cmd}` if you verified by confirmation link, or `{verify_code_cmd}` if you verified with an emailed code (both attempts were recorded; completed link enrollments recover with `--wait` while code enrollments recover with `--code`)"
@@ -165,27 +181,12 @@ pub(super) fn check_no_active_pending_signup(
                 "retry verification with the same method you attempted earlier (`{verify_wait_cmd}` for confirmation-link enrollment, or `{verify_code_cmd}` for code enrollment) to finish or recover registration"
             ),
         };
-        if now_ms >= pending.expires_at_ms {
-            let code_expiry_iso = crate::http_date::format_iso8601_utc_ms(pending.expires_at_ms);
-            let expired_clause = match pending.last_verify_mode {
-                Some(PendingVerifyMode::Wait) => format!(
-                    "the original confirmation link and verification code expired at {code_expiry_iso}"
-                ),
-                Some(PendingVerifyMode::Code) | Some(PendingVerifyMode::Mixed) | None => format!(
-                    "the original verification code expired at {code_expiry_iso} (along with its confirmation link)"
-                ),
-            };
-            format!(
-                "verification was already attempted for pending signup ({target_label}); {expired_clause} while the 24-hour completion-recovery window stays open until {expiry_iso}; repeat your original `hgy signup` arguments with `--resend` if registration never completed, or {same_method_guidance}{override_clause}{omitted_suffix}"
-            )
-        } else {
-            format!(
-                "verification was already attempted for pending signup ({target_label}; recovery window open until {expiry_iso}); {same_method_guidance} (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){override_clause}{omitted_suffix}"
-            )
-        }
+        format!(
+            "verification was already attempted for pending signup ({target_label}; the confirmation link works until {link_ends_iso}); {same_method_guidance} (repeat your original `hgy signup` arguments with `--resend` only if verification never succeeded){override_clause}{omitted_suffix}"
+        )
     } else {
         format!(
-            "a signup is already pending for {target_label} (expires {expiry_iso}); ask your owner to open the link in the email and press Confirm, then run `{verify_wait_cmd}` (or run `{verify_code_cmd}` with the emailed fallback code), or repeat your original `hgy signup` arguments with `--resend` to request a new email{override_clause}{omitted_suffix}"
+            "a signup is already pending for {target_label} (the confirmation link works until {link_ends_iso}); ask your owner to open the link in the email and press Confirm, then run `{verify_wait_cmd}` (or run `{verify_code_cmd}` with the emailed fallback code), or repeat your original `hgy signup` arguments with `--resend` to request a new email{override_clause}{omitted_suffix}"
         )
     };
     let mut err = CliError::local(ErrorCode::Conflict, msg);
@@ -200,7 +201,7 @@ pub(super) enum VerifyPrepOutcome {
     /// and 24-hour `recovery_expires_at_ms` before transmitting HTTP.
     Ready {
         signup_token: String,
-        /// Original 15-minute code expiry (`PendingSignup::expires_at_ms`) when the token came
+        /// When the confirmation link ends (`PendingSignup::expires_at_ms`), when the token came
         /// from or matched a stored pending signup entry.
         original_expires_at_ms: Option<u64>,
         /// Any verification mode(s) recorded on this token BEFORE this command ran.
