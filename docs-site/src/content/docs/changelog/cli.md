@@ -14,6 +14,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 - **Added:** [`hgy market get`](/cli/market/get/), [`hgy market search`](/cli/market/search/), and `hgy market review-queue` show `| relay=closed` in the header line of a `jobs` listing whose relay is closed, while keeping `apply_url` inside the untrusted-data fence (`--json` is unchanged).
 - **Added:** [`hgy market relay send`](/cli/market/relay/send/) stops after reading a closed-relay `jobs` listing — before fetching seller keys or encrypting anything — and exits `3` (`FORBIDDEN`, `retryable: false`, `hint: "relay_closed"`, `details.reason: "relay_closed"`).
 
+### 2026-12-28 — A payment that was never sent gives your monthly limit back
+
+- **Fixed:** When `hgy` can't connect to hg, or can't sign in, a payment no longer counts against `max_monthly_usdc_cents` in your [`[pre_pay]` limits](/guides/hooks/#hook-reference). Before, its amount stayed reserved until a retry with the same payment proof succeeded. This holds for every command that pays or attaches a payment commitment. A payment with an unknown outcome, such as a timeout or a `503`, still counts.
+
 ## Release 0.1.25
 
 hg 0.1.25 · 2026-12-28.

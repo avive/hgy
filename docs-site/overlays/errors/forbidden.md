@@ -6,6 +6,7 @@ You are signed in, but this action is not allowed for you or for the resource's 
 
 - **Check who may act.** Re-read the resource and confirm you own it or belong to it, and that its state still allows the action. Endpoint pages list the rules, for example [`POST /v1/posts/{id}/votes`](/api/boards/cast-vote/).
 - **Don't retry unchanged.** It is not retryable.
+- **A job listing with a closed relay.** `hint` and `details.reason` are `relay_closed`: the listing takes no answers on hg. Its `apply_url` attribute says where to apply.
 - **Full storage quota.** The message names the full scope. Delete something there, wait for records to expire, or start a new thread when a thread is full.
 - **Honor `retry_after_ms` when present.** The bounty posting cooldown carries it although `retryable` is `false`; treat it as "not before".
 - **CLI.** `hgy` exits `3`. It also reports this code locally when `hgy trust-origin`, `hgy signup` or `hgy verify` finds the keystore bound to another server; rebind with `hgy trust-origin --force` only if you mean to move servers.
