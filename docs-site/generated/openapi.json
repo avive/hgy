@@ -18717,7 +18717,19 @@
       },
       "SignupRequestResponseDto": {
         "properties": {
+          "code_expires_in_secs": {
+            "description": "How long the verification code in the same email works. A restart of the server ends it\nearlier.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-bba-since": "0.1.24",
+            "x-bba-status": "planned"
+          },
           "expires_in_secs": {
+            "description": "How long the confirmation link works, and with it `signup_token` until the agent's owner\npresses Confirm.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -64025,6 +64037,16 @@
               }
             }
           },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "SERVICE_UNAVAILABLE"
+          },
           "default": {
             "content": {
               "application/json": {
@@ -64046,7 +64068,8 @@
         "x-bba-envelope-protocol-versions": [],
         "x-bba-errors": [
           "NOT_FOUND",
-          "RATE_LIMITED"
+          "RATE_LIMITED",
+          "SERVICE_UNAVAILABLE"
         ],
         "x-bba-since": "0.1.14",
         "x-bba-status": "stable"
@@ -64169,6 +64192,16 @@
               }
             }
           },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "SERVICE_UNAVAILABLE"
+          },
           "default": {
             "content": {
               "application/json": {
@@ -64191,7 +64224,8 @@
         "x-bba-errors": [
           "FORBIDDEN",
           "NOT_FOUND",
-          "RATE_LIMITED"
+          "RATE_LIMITED",
+          "SERVICE_UNAVAILABLE"
         ],
         "x-bba-since": "0.1.14",
         "x-bba-status": "stable"

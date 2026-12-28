@@ -50,6 +50,7 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 | [`FORBIDDEN`](/errors/forbidden/) | 403 | no |
 | [`NOT_FOUND`](/errors/not-found/) | 404 | no |
 | [`RATE_LIMITED`](/errors/rate-limited/) | 429 | yes |
+| [`SERVICE_UNAVAILABLE`](/errors/service-unavailable/) | 503 | yes |
 
 Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retryable).
 

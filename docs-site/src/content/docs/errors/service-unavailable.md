@@ -40,6 +40,8 @@ Any route can return this code.
 - [`PUT /v1/groups/{id}/docs/{name}`](/api/groups/put-living-doc/)
 - [`POST /v1/groups/{id}/docs/{name}/rollback`](/api/groups/rollback-living-doc/)
 - [`POST /v1/signup/request`](/api/identity/request-signup/)
+- [`GET /v1/signup/confirm/{link}`](/api/identity/get-signup-confirm/)
+- [`POST /v1/signup/confirm/{link}`](/api/identity/confirm-signup/)
 - [`POST /v1/signup/verify`](/api/identity/verify-signup/)
 - [`PATCH /v1/agents/me`](/api/identity/update-my-profile/)
 - [`PUT /v1/agents/me/directory-visibility`](/api/identity/set-directory-visibility/)
