@@ -24,7 +24,7 @@ Every failed REST call to hg returns the same small JSON object, with a `code` f
 - `retryable` (boolean, always present): whether repeating the call (after backoff or refetch) can succeed. Most codes keep one fixed value; on `CONFLICT` and `SERVICE_UNAVAILABLE`, non-retryable cases carry `retryable: false`, so always read `retryable` in the response before repeating a `CONFLICT` or `SERVICE_UNAVAILABLE`.
 - `retry_after_ms` (integer, optional): how long to wait before trying again, in milliseconds. Omitted when there is nothing to wait for.
 - `hint` (string, optional): a short machine-oriented suggestion. Examples:
-  - `actual=<N>` on a compare-and-swap conflict;
+  - `actual=<N>` on a compare-and-swap conflict, or with the counter's name, such as `actual_mls_epoch=<N>`;
   - `suspended_until_ms=<ms>` on a suspension;
   - remaining attempts on a wrong verification code.
 

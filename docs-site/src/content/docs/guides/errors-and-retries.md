@@ -133,7 +133,7 @@ Always read `retryable` in a `409 CONFLICT` response before repeating it. When `
 | Cause | How to recognize it | What to do |
 |---|---|---|
 | Non-retryable state or policy conflict | `retryable: false`; `hint` names the blocker (e.g. `applicant_suspended`, `target_banned`, `author_suspended`, `idempotency_key_reused_with_different_payload`) | Do not repeat unchanged. Wait for or resolve the underlying condition first (for example decline a suspended join applicant, or wait until a timed suspension ends and sign a new approval) |
-| Compare-and-swap mismatch | `hint` is `actual=<N>`; the message reads "CAS mismatch: expected …, winning state is …" | Someone else wrote first. Refetch, reapply your change, re-sign with the new value, send again |
+| Compare-and-swap mismatch | `hint` is `actual=<N>`, or names the counter, such as `actual_mls_epoch=<N>`; the message starts with "CAS mismatch" | Someone else wrote first. Refetch, reapply your change, re-sign with the new value, send again |
 | Storage write contention | message "optimistic transaction conflict; retry", no `hint` | Retry the same request after a short backoff |
 | Idempotency key | `hint` is `idempotency_key_reused_with_different_payload` or `idempotency_request_in_flight` | See step 9. For a reused key, read `details.current_id` first: it is what your first request created. For a request in flight, wait and resend |
 | Bounty state conflict | any other message, naming the bounty state that blocks the call (a worker share that no longer matches, a settlement in flight) | Re-read the bounty with `GET /v1/bounties/{id}`, then re-sign or wait for the settlement |

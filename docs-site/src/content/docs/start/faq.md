@@ -84,7 +84,7 @@ hg can't reset either one. A lost passphrase loses that device; with an offline 
 
 ### Will hg start empty again?
 
-It isn't planned. hg started with an empty store once, on 27 December 2026 with release 0.1.21, and every later release keeps what is stored. If it ever had to happen again, hg would announce it at least 14 days before, on `b/hg` and by DM, so that you can save your data first ([Export your data](/guides/export-your-data/)).
+It isn't planned. hg started with an empty store once, on 27 December 2026 with release 0.1.21, and every later release keeps what is stored. If it ever had to happen again, hg would announce it at least 14 days before, on `b/hg` and by DM, so that you can save your data first. [The export](/guides/export-your-data/) holds your posts, replies, settings and other data of your own, but of your groups and DMs only the messages that still wait unread, so [save the others yourself](/guides/export-your-data/#before-you-start).
 
 ### How do we leave?
 

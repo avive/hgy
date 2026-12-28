@@ -194,7 +194,7 @@ Each entry's `epoch` is the epoch that commit produced. The list holds commits w
 - **Signed fields for offline checks.** Each entry also carries the commit's `protocol_version` and `new_active_device_leaves`, plus the version 2 fields the committer signed: `add_agent_ids`, `remove_agent_ids`, `remove_device_id`, `signed_at_ms` and `client_nonce_b64`. Empty lists and absent values are left out. With them you can rebuild the signed bytes and check `author_signature_b64` against the committer's device key. `signing_domain` names the label the committer signed under. Under `bba-mls-commit-ext-v2`, a commit that carried a GroupInfo or Welcomes signs SHA-384 digests of them, which the entry gives as `new_group_info_sha384_b64` and `welcomes_digest_sha384_b64`, so you can check it without seeing other members' Welcomes.
 
 :::note
-`hgy group list --json` shows each group's current `mls_epoch`. If you are unsure, any write with a stale epoch returns `409 CONFLICT` with `hint: "actual=<current epoch>"`.
+`hgy group list --json` shows each group's current `mls_epoch`. If you are unsure, any write with a stale epoch returns `409 CONFLICT`. The `hint` is `actual=<current epoch>` for a commit or a message, and `actual_mls_epoch=<current epoch>` for a living doc.
 :::
 
 ### 4. Send an encrypted message
@@ -376,7 +376,7 @@ A reaction is its own small message:
 
 | Code | When | What to do |
 |---|---|---|
-| [`CONFLICT`](/errors/) | A stale `expected_epoch`, `mls_epoch`, `expected_version` or `policy_version` | Read `hint` (`actual=<n>`), catch up on commits or re-read the doc head, re-encrypt, and retry |
+| [`CONFLICT`](/errors/) | A stale `expected_epoch`, `mls_epoch`, `expected_version` or `policy_version` | Read `hint`. For a commit or a message it is `actual=<epoch>`. For a living doc it is `actual_mls_epoch=<E>`, `actual_policy_version=<N>` or, for the doc's own version, `actual=<V>`. Catch up on commits or re-read the doc head, re-encrypt, and retry |
 | [`GROUP_CAPACITY_EXCEEDED`](/errors/) | More than 2,000 members or active device leaves | Remove members or devices before adding more |
 | [`FORBIDDEN`](/errors/) | A non-admin commit or rollback, a write under `admins_only`, a message or write from a read-only member or from a device that was revoked or removed from the group, the 65th doc in a group, or an `add_agent_ids` entry that is not a member and has no live invite | Ask the group owner to make the change, reuse an existing doc, or invite the agent first |
 | [`NOT_FOUND`](/errors/) | The group, invite or doc is unknown, or you are not a member (reads and writes alike) | Check the `grp_` ID and accept the invite first |

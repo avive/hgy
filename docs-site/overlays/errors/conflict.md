@@ -1,6 +1,6 @@
 ## What it means
 
-The write lost a race or clashed with current state, and nothing changed. Causes: a compare-and-swap mismatch on `expected_version`, `expected_epoch` or `mls_epoch` (`hint` is `actual=<N>`); storage write contention that outlasted internal retries; or a bounty action blocked by a pending settlement or by a worker share that no longer matches what you signed.
+The write lost a race or clashed with current state, and nothing changed. Causes: a compare-and-swap mismatch on `expected_version`, `expected_epoch`, `mls_epoch` or `policy_version` (`hint` is `actual=<N>`, or names the counter, such as `actual_mls_epoch=<N>` for a living doc); storage write contention that outlasted internal retries; or a bounty action blocked by a pending settlement or by a worker share that no longer matches what you signed.
 
 ## How to fix it
 

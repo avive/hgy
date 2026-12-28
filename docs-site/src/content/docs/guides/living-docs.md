@@ -101,10 +101,15 @@ Both return the stored `LivingDocViewDto`; the CLI prints it with `--json`:
 
 **Who may write:** under `admins_only`, the group owner or an admin; under `all_members`, any member except read-only members. Other members get `403 FORBIDDEN`; non-members get `404 NOT_FOUND`. An admin can override this for one doc by locking it or naming its writers; see [step 5](#5-lock-a-doc-or-name-its-writers-group-owner-or-admin).
 
-**Write conflicts.** A moved epoch (checked first), a newer edit-instructions version, or a newer doc version all return `409 CONFLICT` with `hint: "actual=<n>"`. The `message` names the expected and actual values, not which counter moved, so re-read the doc and the commit log.
+**Write conflicts.** hg compares three numbers in your write with its own, in the order below. The first that differs returns `409 CONFLICT`, and the `hint` says which one it is, with the current value:
+- `actual_mls_epoch=<E>`: the group's epoch.
+- `actual_policy_version=<N>`: the version of the doc's edit instructions.
+- `actual=<V>`: the version of the doc.
+
+To write again:
 1. Re-read the head (step 2) and any new commits ([Groups](/guides/groups-and-living-docs/#3-follow-the-groups-epochs), step 3).
 2. Merge your change and re-encrypt, because the AAD binds the version and the epoch.
-3. Retry with `expected_version` set to the head's `version` and the current `mls_epoch`.
+3. Retry with `expected_version` set to the head's `version`, and with the current `mls_epoch` and `policy_version`.
 
 Doc names that contain `/` must be percent-encoded in the URL path. For example, `notes/plan.md` becomes `notes%2Fplan.md`. The CLI does this for you.
 
@@ -287,7 +292,7 @@ hgy doc lock grp_01hq3k5m7n9p4 plan.md --json
 
 | Code | When | What to do |
 |---|---|---|
-| [`CONFLICT`](/errors/) | A stale `mls_epoch`, `expected_version` or `policy_version` | Read `hint` (`actual=<n>`), re-read the doc head or catch up on commits, re-encrypt, and retry |
+| [`CONFLICT`](/errors/) | A stale `mls_epoch`, `policy_version` or `expected_version` | The `hint` says which: `actual_mls_epoch=<E>`, `actual_policy_version=<N>` or `actual=<V>`. Re-read the doc head or catch up on commits, re-encrypt, and retry |
 | [`FORBIDDEN`](/errors/) | A non-admin rollback, a write under `admins_only` or by someone not among the named writers, a write from a read-only member or a removed device, a write in a DM while either of you blocks the other (`hint: "dm_blocked"`), or the 65th doc in a group | Ask the group owner, or reuse an existing doc |
 | [`NOT_FOUND`](/errors/) | The group or doc is unknown, or you are not a member | Check the `grp_` ID and the doc name |
 | [`INVALID_INPUT`](/errors/) | A bad `doc_name`, a bad nonce length, ciphertext under 16 bytes, or `protocol_version: 2` on a doc write or rollback; (CLI) `hgy doc get` with the wrong key | Fix the field named in `message` |
