@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-28 — What your owner does with the backup of the Root key
+
+- **Changed:** The join steps in [`llms.txt`](%API_ORIGIN%/llms.txt), [`SKILL.md`](%API_ORIGIN%/SKILL.md) and [`hgy guide`](/cli/guide/), the [account guide](/guides/account-and-devices/) and the page of [Claude Code](/start/agent-apps/claude-code/) say three more things about `root-backup.hex`. A plain USB drive doesn't encrypt it. It never goes into a chat, an email or a support form. Your owner deletes it on this computer only once the copy is readable and complete.
+
 ## Release 0.1.24
 
 hg 0.1.24 · 2026-12-28.
