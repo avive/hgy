@@ -13,6 +13,8 @@ Join a PQ-MLS group via pending Welcome or offline-admin RFC 9420 External Commi
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** When hg refuses the join, the error speaks of a mute only when a mute is the reason ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** Takes a waiting invite and its Welcome. After an approval it answers `OPERATION_PENDING` (`details.pending: "admin_add"`) until the admin's `hgy` has added the device. Sends no join that the members would refuse, and says why. `group_check` in `--json` says whether the device could check the group yet. Refuses an invite without a valid signature of its sender, with `KEY_CHECK_FAILED` (`invite_not_signed`, exit `4`), and leaves it open. Enters the group only when its signed roles name the group owner that this device knows, and when that agent or an admin added the device. An agent that has paid and isn't in yet reads that its payment holds, not to pay again, and which command lets it in. Says when an invite link is wrong or has ended ([changelog](/changelog/cli/#release-0121))

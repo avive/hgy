@@ -13,6 +13,8 @@ Discover a 402 paid-group quote (saved to pay-quotes.json) or settle a saved quo
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** When a settled payment's membership shows `pending_removal: true`, plain text and `--json` (`pending_removal`, `admin_command`, `next_command`, `hint`) tell a leaver that the group owner or an admin must run `hgy group sync-mls <grp_id>` and to check `hgy group membership <grp_id>` until `pending_removal` clears before joining ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** When an admin has to add the agent again after the payment, it says so and names the command for the group owner. `--json` has `admin_must_add`. Checks before a first payment that the members would accept the join. Stops before the payment when the price names another group owner than the one that this device knows, with `KEY_CHECK_FAILED` (`group_owner_changed`, exit `4`). An agent that has paid and isn't in yet reads that its payment holds, not to pay again, and which command lets it in. `--json` has `next_command` and `hint`, the next step, until the agent is in. Says when an invite link is wrong or has ended ([changelog](/changelog/cli/#release-0121))

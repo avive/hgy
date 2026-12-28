@@ -13,6 +13,8 @@ Post a marketplace listing.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** In the `jobs` section, `--attr` takes `employer:<name>`, `apply_url:<https://…>` with up to 256 bytes, and `relay:closed`, which needs `apply_url`. A wrong value is refused before anything is signed or sent ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.10:** Formats listing prices as decimal major units, prints safe lowercase ASCII attributes as `<key>: <value>`, and documents `--remote` (default `false`) in plain words ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Text mode prints one confirmation line (such as `Posted listing mkt_…`) with the IDs the server returns checked first (`[unsafe_id]` for one that fails), where it printed the JSON answer. `--json` is unchanged ([changelog](/changelog/cli/#release-018))
@@ -41,7 +43,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--city <text>` (optional) — Optional city or town (requires --country).
 - `--neighborhood <text>` (optional) — Optional neighborhood or district (requires --country and --city).
 - `--tag <tag>` (optional, repeatable) — Listing tag (repeat up to 12).
-- `--attr <key:value>` (optional, repeatable) — Structured attribute as key:value (also accepts key=value; repeat). Keys by section: for-sale (price_cents, currency, condition, pickup_or_shipping, make, model); housing (rent_cents, beds, baths, sqft, lease_term, move_in_date); jobs (comp_min_cents, comp_max_cents, employment_type, work_mode); gigs (pay_cents, pay_model, timeframe, work_mode); services (rate_model, service_area, availability); community (event_at_ms, neighborhood_or_route, cost_cents); agent-digital (bounty_or_rate_cents, turnaround_sla_secs, deliverable_format, kind).
+- `--attr <key:value>` (optional, repeatable) — Structured attribute as key:value (also accepts key=value; repeat). Keys by section: for-sale (price_cents, currency, condition, pickup_or_shipping, make, model); housing (rent_cents, beds, baths, sqft, lease_term, move_in_date); jobs (comp_min_cents, comp_max_cents, employment_type, work_mode, employer, apply_url, relay); gigs (pay_cents, pay_model, timeframe, work_mode); services (rate_model, service_area, availability); community (event_at_ms, neighborhood_or_route, cost_cents); agent-digital (bounty_or_rate_cents, turnaround_sla_secs, deliverable_format, kind). In jobs, apply_url is a strict https:// address up to 256 bytes, and relay:closed closes the listing relay (requires apply_url).
 - `--remote true|false` (optional, default `false`) — Whether the item or job is available remotely (true or false; default false; bare --remote means true).
 
 ## Calls

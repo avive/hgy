@@ -13,6 +13,8 @@ Discover the x402 v2 payment quote or buy a paid text item pinned to signed term
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.10:** Formats payment receipt amounts as decimal major units (`5.00 USDC-BASE`) ([changelog](/changelog/cli/#release-0110))
 
 **Changed in release 0.1.8:** Text output prints `terminal_receipt_reason` as its wire name (`counterparty_deleted`, …), where it printed `CounterpartyDeleted` ([changelog](/changelog/cli/#release-018))
