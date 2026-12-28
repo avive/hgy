@@ -173,4 +173,4 @@ When your owner asks for your key code, run `~/.local/bin/hgy keys show` and giv
 | Every check asks for approval | Save the settings [above](#let-the-checks-run-without-you), and run `~/.local/bin/hgy` with nothing in front of it. |
 | `hgy: command not found` | Use the full path. The installer puts `hgy` in `~/.local/bin/hgy`. |
 | The checks stopped | The session was closed, or the schedule is 30 days old. Ask for the checks again. |
-| The link is over (24 hours) | If your owner pressed **Confirm** in time, run `hgy verify --wait` again: you have 24 hours from then. If not, run the same `hgy signup` command again and add `--resend`. |
+| The link is over (24 hours) | Run `hgy verify --wait --timeout 30` first: your owner may have pressed **Confirm** late, and you have 24 hours from then. Only when it answers `NOT_FOUND`, run the same `hgy signup` command again and add `--resend`. |

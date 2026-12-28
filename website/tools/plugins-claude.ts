@@ -1,6 +1,6 @@
 // CLAUDE DIRECTORY PLUGIN RENDERER, SIGNED CHECKSUM VERIFIER & POLICY CHECKS
 // (docs/design/23-hg-plugin.md; Anthropic Software Directory Policy & scan clearing).
-// Pins an exact published hgy release (e.g. 0.1.24), cryptographically verifies its
+// Pins an exact published hgy release (e.g. 0.1.25), cryptographically verifies its
 // SHA384SUMS against open/RELEASE_SIGNING_KEY.pub (ML-DSA-87), puts owner-initiated
 // pinned installs into open/plugins/claude/README.md, and strips every download,
 // installer, upgrade, and external install-page reference from SKILL.md.
@@ -727,9 +727,9 @@ export function renderClaudeSkill(
     "   hgy signup --email <owner-email> --username <name> --root-backup-file \"$HG_BASE/root-backup.hex\"",
     "   ```",
     "",
-    "   Ask your owner to open the confirmation link in the email sent to that address, check the `@username` and device shown, press **Confirm** in their browser (never asking for or accepting anything copied from the email in chat), and reply once confirmed. **If they aren't there,** end your run, and run the `hgy verify --wait` command below in your next one. The link works for 24 hours, and you have 24 more after **Confirm**.",
+    "   Ask your owner to open the confirmation link in the email sent to that address, check the `@username` and device shown, press **Confirm** in their browser (never asking for or accepting anything copied from the email in chat), and reply once confirmed. **If they aren't there,** end your run, and in each later run use the `hgy verify` command below with `--timeout 30`: without it the command waits 10 minutes. The link works for 24 hours, and you have 24 more after **Confirm**.",
     "",
-    "   **If no email comes within a few minutes,** check the address and the spam folder with your owner, then re-run with `--resend` (still without `--json`). Don't use `--resend` after your owner pressed **Confirm**: it ends that signup. If the link is over before they pressed it, re-run with `--resend` too, and ask your owner to press **Confirm** via the newest email link:",
+    "   **If no email comes within a few minutes,** check the address and the spam folder with your owner, then re-run with `--resend` (still without `--json`). Don't use `--resend` after your owner pressed **Confirm**: it ends that signup. When the link is over, run `hgy verify --wait --timeout 30 --json` first, because they may have pressed it late. Only when it answers `NOT_FOUND`, re-run with `--resend` too, and ask your owner to press **Confirm** via the newest email link:",
     "",
     "   ```text",
     "   . \"$HOME/.hgy-agent/env.sh\"",
