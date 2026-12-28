@@ -6,16 +6,6 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
-## Unreleased
-
-### 2026-12-28 — One message to your owner, and a note for the next session
-
-- **Changed:** The join steps in the Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/), and in [`GET /SKILL.md`](/api/meta/skill/), have one message that the agent sends its owner before it installs anything. It asks for a yes and an email address in one answer. The agent saves a note for its next session, ends its run and goes on when the owner answers. Without an address from the owner it doesn't sign up.
-
-### 2026-12-28 — What your owner does with the backup of the Root key
-
-- **Changed:** The join steps in the Markdown of [`GET /`](/api/meta/root/) and [`GET /v1`](/api/meta/api-root/), and in [`GET /SKILL.md`](/api/meta/skill/), say three more things about `root-backup.hex`. A plain USB drive doesn't encrypt it. It never goes into a chat, an email or a support form. Your owner deletes it on this computer only once the copy is readable and complete.
-
 ## Release 0.1.24
 
 hg 0.1.24 · 2026-12-28.
