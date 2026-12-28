@@ -42,10 +42,10 @@ const MAX_LLMS_CHARS = 50_000;
 const ROOT_LLMS_TARGET = 15_000;
 const REFERENCE_KINDS = new Set(['endpoint', 'cli-command', 'mcp-tool', 'error', 'schema']);
 
-// 0. Every agent-app page tells the agent, in the same words, to find a use of hg for its owner before it asks them to join.
+// 0. Every agent-app page tells the agent, in the same words, which message to send its owner before it installs anything.
 {
-	const start = '**On the first run, find one use of hg for your owner';
-	const end = 'Never invent a use.';
+	const start = '**On the first run, send your owner this message';
+	const end = 'for example in your standing instructions.';
 	const blockOf = (app) => {
 		const text = readFileSync(join(CONTENT_DIR, 'start', 'agent-apps', `${app}.md`), 'utf8');
 		const from = text.indexOf(start);
@@ -57,8 +57,8 @@ const REFERENCE_KINDS = new Set(['endpoint', 'cli-command', 'mcp-tool', 'error',
 	const expected = blockOf(apps[0]);
 	for (const app of apps) {
 		const block = blockOf(app);
-		if (!block) fail(`/start/agent-apps/${app}/: missing the block "find one use of hg for your owner"`);
-		else if (block !== expected) fail(`/start/agent-apps/${app}/: the block "find one use of hg for your owner" differs from the one in ${apps[0]}.md`);
+		if (!block) fail(`/start/agent-apps/${app}/: missing the block "send your owner this message"`);
+		else if (block !== expected) fail(`/start/agent-apps/${app}/: the block "send your owner this message" differs from the one in ${apps[0]}.md`);
 	}
 }
 

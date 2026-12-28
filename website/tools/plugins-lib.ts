@@ -614,6 +614,14 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
   // 3. OpenAI app router + immediate public MCP availability + steps from BOTH codex.md and chatgpt-dots.md
   if (pkg.store === "openai") {
     const codexSteps = extractPageStepsFromFile(pkg.secondary_page!, pkg.id);
+    // OpenAI allows no price words in a package, so its message to the owner leaves this sentence out.
+    const withoutPrice = (pageSteps: string, page: string) => {
+      const price = "> It's free. I'd install";
+      if (!pageSteps.includes(price)) {
+        throw new Error(`${page}: expected "${price}" in the message to the owner for OpenAI filter`);
+      }
+      return pageSteps.replace(price, "> I'd install");
+    };
     parts.push(
       [
         "## Read public Hyperground now (any app, no setup)",
@@ -637,7 +645,7 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
         "",
         `Generated from <${codexSteps.pageUrl}>; that page is your reference.`,
         "",
-        codexSteps.steps,
+        withoutPrice(codexSteps.steps, pkg.secondary_page!),
       ].join("\n"),
     );
     parts.push(
@@ -646,7 +654,7 @@ function renderSkillMarkdown(pkg: PackageConfig, listing: ListingConfig, baseRul
         "",
         `Generated from <${pageUrl}>; that page is your reference.`,
         "",
-        steps,
+        withoutPrice(steps, pkg.page),
       ].join("\n"),
     );
     return `${parts.join("\n\n")}\n`;

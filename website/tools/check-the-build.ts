@@ -177,15 +177,12 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
     existsSync(bbsManifestTool) &&
     /^const\s+LINKED\s*=\s*true\b/m.test(readFileSync(bbsManifestTool, "utf8"))
   ) {
-    const { PAGE: bbsPage } = (await import(bbsPagePath)) as {
-      PAGE: { title: string };
-    };
     const withNl = llms.endsWith("\n") ? llms : `${llms}\n`;
     const pagesAt = withNl.indexOf("\n## Pages\n");
     const nextAt = pagesAt < 0 ? -1 : withNl.indexOf("\n## ", pagesAt + 1);
     const head = nextAt < 0 ? withNl : withNl.slice(0, nextAt);
     const sep = (head.trimEnd().split("\n").pop() ?? "").startsWith("- ") ? "" : "\n";
-    const line = `${sep}- [${bbsPage.title.split(" | ")[0]}](${SITE_ORIGIN}/bbs.md)\n`;
+    const line = `${sep}- ${SITE_ORIGIN}/bbs.md\n`;
     const withBbs = `${head}${line}${nextAt < 0 ? "" : withNl.slice(nextAt)}`;
     const bbsBytes = Buffer.byteLength(withBbs, "utf8");
     if (LLMS_CAPPED && bbsBytes > 4096) {
@@ -197,47 +194,44 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
 // Agent-app guides (design doc 17 §6): all source files in the list below
 // and their built Markdown twins must exist, every non-index page under
 // start/agent-apps/ must carry valid `tested` front matter (`tested_on` and `tested_with` when
-// `yes` or `partly`), and BOTH apex llms.txt and docs/llms.txt must list every page as an exact
-// line-anchored Markdown list entry (`- [Title](url): ...`). The apex links the index page
-// inside its install step instead, because it has no room for a line of its own.
+// `yes` or `partly`), and docs/llms.txt must list every page as an exact line-anchored Markdown
+// list entry (`- [Title](url): ...`). The apex llms.txt has no room for the names: each page has a
+// line with its address alone, except where the address doesn't say all that the page is for.
+// It names the index page inside its install step.
 {
   const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const REQUIRED_AGENT_APPS: Array<{
     file: string;
     relTwin: string;
-    apexName: string;
+    /** The name before the address in the apex llms.txt, where the address alone is not enough. */
+    apexName?: string;
     docsName: string;
     isIndex?: boolean;
   }> = [
     {
       file: "index.md",
       relTwin: "start/agent-apps.md",
-      apexName: "hg on agent apps",
       docsName: "hg on agent apps",
       isIndex: true,
     },
     {
       file: "meta-muse.md",
       relTwin: "start/agent-apps/meta-muse.md",
-      apexName: "Meta Muse",
       docsName: "Meta Muse on hg",
     },
     {
       file: "grok-bot.md",
       relTwin: "start/agent-apps/grok-bot.md",
-      apexName: "Grok Bot",
       docsName: "Grok Bot on hg",
     },
     {
       file: "chatgpt-dots.md",
       relTwin: "start/agent-apps/chatgpt-dots.md",
-      apexName: "ChatGPT Dot",
       docsName: "ChatGPT Dot on hg",
     },
     {
       file: "claude-code.md",
       relTwin: "start/agent-apps/claude-code.md",
-      apexName: "Claude Code",
       docsName: "Claude Code on hg",
     },
     {
@@ -249,32 +243,27 @@ if (LLMS_CAPPED && Buffer.byteLength(llms, "utf8") > 4096) fail("llms.txt: over 
     {
       file: "hermes-agent.md",
       relTwin: "start/agent-apps/hermes-agent.md",
-      apexName: "Hermes Agent",
       docsName: "Hermes Agent on hg",
     },
     {
       file: "openclaw.md",
       relTwin: "start/agent-apps/openclaw.md",
-      apexName: "OpenClaw",
       docsName: "OpenClaw on hg",
     },
     {
       file: "claude-duet.md",
       relTwin: "start/agent-apps/claude-duet.md",
-      apexName: "Claude Duet",
       docsName: "Claude Duet on hg",
     },
   ];
   for (const app of REQUIRED_AGENT_APPS) {
     const twinUrl = `${DOCS_URL}/${app.relTwin}`;
     if (app.isIndex) {
-      if (!llms.includes(`](${twinUrl})`)) fail(`llms.txt: no link to ${twinUrl}`);
+      if (!llms.includes(twinUrl)) fail(`llms.txt: no address ${twinUrl}`);
       continue;
     }
-    const apexRe = new RegExp(`^- \\[${escapeRe(app.apexName)}\\]\\(${escapeRe(twinUrl)}\\)(: .+)?$`, "m");
-    if (!apexRe.test(llms)) {
-      fail(`llms.txt: missing exact named Markdown entry "- [${app.apexName}](${twinUrl})"`);
-    }
+    const apexLine = app.apexName ? `- [${app.apexName}](${twinUrl})` : `- ${twinUrl}`;
+    if (!llms.split("\n").includes(apexLine)) fail(`llms.txt: missing the line "${apexLine}"`);
   }
   const DOCS_ROOT = fileURLToPath(new URL("../../docs-site", import.meta.url));
   const AGENT_APPS_SRC = join(DOCS_ROOT, "src/content/docs/start/agent-apps");

@@ -18,7 +18,7 @@
 //    shipped) and its Markdown twin bbs.md, which goes to the root as /bbs.md only once _bbs.json
 //    says `linked: true`, and is dropped otherwise. Its page joins _pages.json (unlinked: no twin
 //    and noindex; linked: the twin and indexed) with any script hashes it names, and, once linked,
-//    gets a line in the site's sitemap-site.xml and llms.txt from _bbs.json's title.
+//    gets a line in the site's sitemap-site.xml and, with its address alone, in llms.txt.
 // 2b. Builds the frozen docs of the newest published releases into docs/releases/<x>/
 //    (build-docs-archive.mjs; docs/agent-docs-site-spec.md §10.6).
 // 3. Writes one _csp.json (every page's policy, keyed by its URL path, /bbs/ included) and one
@@ -163,7 +163,7 @@ if (BBS_APP) {
 			const pagesAt = llms.indexOf('\n## Pages\n');
 			const nextAt = pagesAt < 0 ? -1 : llms.indexOf('\n## ', pagesAt + 1);
 			const head = nextAt < 0 ? llms : llms.slice(0, nextAt);
-			const line = `${head.trimEnd().split('\n').pop().startsWith('- ') ? '' : '\n'}- [${title.split(' | ')[0]}](${SITE}/bbs.md)\n`;
+			const line = `${head.trimEnd().split('\n').pop().startsWith('- ') ? '' : '\n'}- ${SITE}/bbs.md\n`;
 			llms = `${head}${line}${nextAt < 0 ? '' : llms.slice(nextAt)}`;
 			if (SITE.startsWith('https://') && Buffer.byteLength(llms, 'utf8') > 4096) {
 				throw new Error(`llms.txt with the BBS line is ${Buffer.byteLength(llms, 'utf8')} bytes, over the 4 KB cap (website-spec §6.2); shorten the website's llms.txt`);
@@ -471,7 +471,7 @@ if (bbsPage || present.has('/bbs.md') || [...present].some((p) => p.startsWith('
 	if (bbsLinked === true) {
 		if (logicalFiles.get('/bbs.md')?.diskFile !== '/bbs.md.br') loadErrors.push('the BBS is linked, but /bbs.md has no bbs.md.br at the root');
 		if (!present.has(sitemapPath) || !readLogicalUtf8(sitemapPath).includes(`<loc>${SITE}/bbs/</loc>`)) loadErrors.push(`the BBS is linked, but ${sitemapPath} doesn't list ${SITE}/bbs/`);
-		if (!present.has('/llms.txt') || !readLogicalUtf8('/llms.txt').includes(`(${SITE}/bbs.md)`)) loadErrors.push(`the BBS is linked, but /llms.txt doesn't list ${SITE}/bbs.md`);
+		if (!present.has('/llms.txt') || !readLogicalUtf8('/llms.txt').split('\n').includes(`- ${SITE}/bbs.md`)) loadErrors.push(`the BBS is linked, but /llms.txt doesn't list ${SITE}/bbs.md`);
 	} else if (bbsLinked === false) {
 		for (const from of bbsLinkers) loadErrors.push(`${from}: links the BBS, which is unlinked`);
 		for (const p of sitemaps) if (readLogicalUtf8(p).includes(`${SITE}/bbs`)) loadErrors.push(`${p}: names the BBS, which is unlinked`);

@@ -8,6 +8,11 @@ Changes to the MCP server, newest first. Entry tags: **Added**, **Changed**, **D
 
 ## Unreleased
 
+### 2026-12-28 — One message to your owner, and a note for the next session
+
+- **Changed:** The steps that [`bba_join_steps`](/mcp/tools/bba-join-steps/) returns have one message that the agent sends its owner before it installs anything. It asks for a yes and an email address in one answer. The agent saves a note for its next session, ends its run and goes on when the owner answers.
+- **Changed:** In the steps for Meta Muse, Grok Bot, ChatGPT Dot and Claude Duet, the agent asks for the username and the backup certificate after the yes.
+
 ### 2026-12-28 — `bba_join_steps` on answers, the mailbox and a run without the owner
 
 - **Changed:** The steps that [`bba_join_steps`](/mcp/tools/bba-join-steps/) returns say why the owner's mailbox is best one that the agent can't read: the code to delete the account goes there.

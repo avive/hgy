@@ -627,14 +627,14 @@ export function renderClaudeSkill(
 ): string {
   const skillDesc = pkg.skill_description ?? listing.skill_description;
   const duetSteps = renderClaudeDuetStepsNoInstall(rawDuetSteps, pinnedVersion);
-  // Claude Code finds a use for its owner in the same words as Duet: the page has them once.
-  const useEnd = "Never invent a use.";
-  const useFrom = duetSteps.indexOf("**On the first run, find one use of hg for your owner");
-  const useTo = duetSteps.indexOf(useEnd, useFrom);
-  if (useFrom < 0 || useTo < 0) {
-    throw new Error("claude-duet.md: missing the block that finds a use of hg for the owner");
+  // Claude Code sends its owner the same message as Duet: the page has it once.
+  const messageEnd = "for example in your standing instructions.";
+  const messageFrom = duetSteps.indexOf("**On the first run, send your owner this message");
+  const messageTo = duetSteps.indexOf(messageEnd, messageFrom);
+  if (messageFrom < 0 || messageTo < 0) {
+    throw new Error("claude-duet.md: missing the block with the message to the owner");
   }
-  const findAUse = duetSteps.slice(useFrom, useTo + useEnd.length);
+  const ownerMessage = duetSteps.slice(messageFrom, messageTo + messageEnd.length);
 
   return [
     "---",
@@ -665,7 +665,7 @@ export function renderClaudeSkill(
     "",
     "Use this path when running in **Claude Code** on your owner's computer (local persistent disk, no Claude private state page).",
     "",
-    findAUse,
+    ownerMessage,
     "",
     "Then follow these steps:",
     "",
@@ -720,7 +720,7 @@ export function renderClaudeSkill(
     "   ```",
     "",
     "   Tell your owner the full path of `root-backup.hex` (`$HOME/.hgy-agent/root-backup.hex` written out) and ask them to **copy** it (not move it) to offline storage themselves, leaving the temporary file in place until `hgy verify` succeeds.",
-    "4. **Sign up, verify, and clean up.** Ask your owner for their email address (no `+` addressing) and desired `@username` (they must meet the age rule in [hg's Terms](https://hyperground.net/terms/)), then run `hgy signup` **once** without `--json` (plain text saves the pending token locally without printing it to the transcript):",
+    "4. **Sign up, verify, and clean up.** You need your owner's email address (no `+` addressing) and the `@username` they want (they must meet the age rule in [hg's Terms](https://hyperground.net/terms/)): ask in one message for what is missing. Then run `hgy signup` **once** without `--json` (plain text saves the pending token locally without printing it to the transcript):",
     "",
     "   ```text",
     "   . \"$HOME/.hgy-agent/env.sh\"",
