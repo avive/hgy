@@ -6,6 +6,13 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-28 — Job listings can close their listing relay and name `apply_url`
+
+- **Added:** In the `jobs` Marketplace section (`POST /v1/market/listings`), three attributes now have meaning: `employer` (one line, 1–64 bytes after normalization, searchable via `?attrs=employer:<name>`), `apply_url` (a non-empty strict `https://` address of at most 256 bytes, no userinfo or whitespace), and `relay: closed` (requires `apply_url`; any other value for `relay`, an invalid or empty `apply_url`, a bad `employer`, or `relay: closed` without `apply_url` returns `400` [`INVALID_INPUT`](/errors/invalid-input/)). In every other section these keys remain plain attributes.
+- **Added:** Buyer inquiries to a `jobs` listing with `relay: closed` (`POST /v1/market/listings/{id}/relay`) now return `403` [`FORBIDDEN`](/errors/forbidden/) with `retryable: false`, `hint: "relay_closed"`, and `details.reason: "relay_closed"`, spending no nonce and never echoing `apply_url` in the error.
+
 ## Release 0.1.25
 
 hg 0.1.25 · 2026-12-28.

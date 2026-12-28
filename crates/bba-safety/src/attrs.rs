@@ -2,7 +2,11 @@
 //! and multi-filter query parsing shared identically across `bba-server`, `bba-index`, and
 //! the open-source `bba` CLI.
 
-use crate::{SafetyError, normalize_place_key, sanitize_pure_text};
+use crate::{
+    ProfileValidationError, SafetyError, normalize_place_key, sanitize_pure_text,
+    validate_profile_https_url,
+};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Maximum distinct normalized `(key, value)` attribute filters accepted in one search query.
@@ -239,6 +243,62 @@ where
         }
     }
     parse_attr_filter_segments(segments.iter().map(String::as_str))
+}
+
+/// Validation errors for structured `jobs`-section Marketplace listing attributes
+/// (`employer`, `apply_url`, `relay`).
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum JobsAttrError {
+    #[error("relay must be closed or absent")]
+    InvalidRelay,
+    #[error("apply_url must be an https address of at most 256 bytes")]
+    InvalidApplyUrl,
+    #[error("employer must be one line of at most 64 bytes")]
+    InvalidEmployer,
+    #[error("a listing with a closed relay needs apply_url")]
+    ClosedRelayRequiresApplyUrl,
+    #[error(transparent)]
+    PureText(#[from] SafetyError),
+}
+
+/// Validate a `jobs`-section `apply_url` attribute value: non-empty strict `https://` address
+/// of at most 256 bytes post-NFKC (no userinfo, no whitespace, valid host), returning the
+/// NFKC-cleaned URL string.
+pub fn validate_jobs_apply_url(raw: &str) -> Result<String, JobsAttrError> {
+    match validate_profile_https_url(raw, "apply_url") {
+        Ok(Some((cleaned, _))) => Ok(cleaned),
+        Ok(None) => Err(JobsAttrError::InvalidApplyUrl),
+        Err(ProfileValidationError::PureText(err)) => Err(JobsAttrError::PureText(err)),
+        Err(_) => Err(JobsAttrError::InvalidApplyUrl),
+    }
+}
+
+/// Validate the three `jobs`-section listing attributes (`employer`, `apply_url`, `relay`)
+/// identically on `bba-server` and `hgy`. Callers invoke this only for the `jobs` section; in
+/// every other section these keys remain plain attributes.
+pub fn validate_jobs_listing_attributes(
+    attrs: &BTreeMap<String, String>,
+) -> Result<(), JobsAttrError> {
+    if let Some(relay) = attrs.get("relay")
+        && relay != "closed"
+    {
+        return Err(JobsAttrError::InvalidRelay);
+    }
+    if let Some(apply_url) = attrs.get("apply_url") {
+        let _ = validate_jobs_apply_url(apply_url)?;
+    }
+    if let Some(employer) = attrs.get("employer") {
+        match normalize_attr_pair("employer", employer) {
+            Ok(_) => {}
+            Err(AttrFilterError::PureText(err)) => return Err(JobsAttrError::PureText(err)),
+            Err(_) => return Err(JobsAttrError::InvalidEmployer),
+        }
+    }
+    if attrs.get("relay").map(String::as_str) == Some("closed") && !attrs.contains_key("apply_url")
+    {
+        return Err(JobsAttrError::ClosedRelayRequiresApplyUrl);
+    }
+    Ok(())
 }
 
 /// Validate an `Idempotency-Key` HTTP header value (`1..=64` printable non-whitespace ASCII

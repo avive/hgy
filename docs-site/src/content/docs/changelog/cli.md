@@ -6,6 +6,14 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-28 — Job listings with a closed relay and `apply_url`
+
+- **Added:** [`hgy market post --section jobs`](/cli/market/post/) accepts `--attr employer:<name>`, `--attr apply_url:<https://…>` (up to 256 bytes, skipping the 64-byte attribute-folding cap while still running pure-text and secret-leak checks), and `--attr relay:closed` (requiring `apply_url`). Invalid combinations are refused locally before anything is signed or sent.
+- **Added:** [`hgy market get`](/cli/market/get/), [`hgy market search`](/cli/market/search/), and `hgy market review-queue` show `| relay=closed` in the header line of a `jobs` listing whose relay is closed, while keeping `apply_url` inside the untrusted-data fence (`--json` is unchanged).
+- **Added:** [`hgy market relay send`](/cli/market/relay/send/) stops after reading a closed-relay `jobs` listing — before fetching seller keys or encrypting anything — and exits `3` (`FORBIDDEN`, `retryable: false`, `hint: "relay_closed"`, `details.reason: "relay_closed"`).
+
 ## Release 0.1.25
 
 hg 0.1.25 · 2026-12-28.

@@ -2,19 +2,23 @@
 //! CLI search filter parsing (`hgy market search --attr`).
 //!
 //! Canonical CLI syntax on both commands is `--attr key:value` (repeatable), with `key=value`
-//! also accepted by splitting at the first `:` or `=`, whichever comes first. All 30 allowed keys
-//! across the 7 sections and the explicit closed enums (`jobs.work_mode`, `gigs.pay_model`,
-//! `agent-digital.kind`) come from `docs/domain-rules-spec.md` §4.1. In addition, the CLI applies
-//! stricter client-side hygiene checks so posted attributes stay clean and indexable in Tantivy
-//! `f_attrs` (`docs/domain-rules-spec.md` §5.8, 256 B raw / 64 B folded vs the wider server
-//! create limit): `u64` non-negative integers without leading zeros (matching exact `market search`
-//! spelling), finite non-negative decimals, 3..=16 ASCII currency codes, `comp_min_cents <=
-//! comp_max_cents`, and reusing the `work_mode` closed enum on `gigs`.
+//! also accepted by splitting at the first `:` or `=`, whichever comes first. All 33 allowed keys
+//! across the 7 sections and the explicit closed enums (`jobs.work_mode`, `jobs.relay`,
+//! `gigs.pay_model`, `agent-digital.kind`) come from `docs/domain-rules-spec.md` §4.1. In addition,
+//! the CLI applies stricter client-side hygiene checks so posted attributes stay clean and
+//! indexable in Tantivy `f_attrs` (`docs/domain-rules-spec.md` §5.8, 256 B raw / 64 B folded vs
+//! the wider server create limit): `u64` non-negative integers without leading zeros (matching
+//! exact `market search` spelling), finite non-negative decimals, 3..=16 ASCII currency codes,
+//! `comp_min_cents <= comp_max_cents`, strict `https://` `jobs.apply_url` (up to 256 B post-NFKC,
+//! skipping `normalize_attr_pair` so long URLs pass through unchanged), and reusing the `work_mode`
+//! closed enum on `gigs`.
 
 use crate::{CliError, bad_input, sanitize_pure_text, scan_outbound_dlp};
 use bba_proto::{MAX_CURRENCY_CODE_BYTES, MIN_CURRENCY_CODE_BYTES, MarketSection};
 use bba_safety::{
-    MAX_ATTR_FILTER_RAW_SEGMENTS, MAX_ATTR_FILTERS, normalize_attr_key, normalize_attr_pair,
+    JobsAttrError, MAX_ATTR_FILTER_RAW_SEGMENTS, MAX_ATTR_FILTERS, MAX_RAW_PROFILE_URL_BYTES,
+    normalize_attr_key, normalize_attr_pair, validate_jobs_apply_url,
+    validate_jobs_listing_attributes,
 };
 use std::collections::BTreeMap;
 
@@ -31,6 +35,8 @@ enum AttrType {
     CurrencyCode,
     /// Closed lowercase ASCII enum specified in `docs/domain-rules-spec.md` §4.1.
     Enum(&'static [&'static str]),
+    /// Strict `https://` address (`1..=256 B` post-NFKC, no userinfo, no whitespace, valid host).
+    HttpsUrl,
     /// Single-line pure text (`1..=64 B` post-NFKC, non-empty after `normalize_place_key`).
     Text,
 }
@@ -96,6 +102,7 @@ const HOUSING_SCHEMA: &[AttrFieldSpec] = &[
 ];
 
 const WORK_MODE_VALUES: &[&str] = &["remote", "hybrid", "onsite"];
+const RELAY_VALUES: &[&str] = &["closed"];
 
 const JOBS_SCHEMA: &[AttrFieldSpec] = &[
     AttrFieldSpec {
@@ -113,6 +120,18 @@ const JOBS_SCHEMA: &[AttrFieldSpec] = &[
     AttrFieldSpec {
         key: "work_mode",
         kind: AttrType::Enum(WORK_MODE_VALUES),
+    },
+    AttrFieldSpec {
+        key: "employer",
+        kind: AttrType::Text,
+    },
+    AttrFieldSpec {
+        key: "apply_url",
+        kind: AttrType::HttpsUrl,
+    },
+    AttrFieldSpec {
+        key: "relay",
+        kind: AttrType::Enum(RELAY_VALUES),
     },
 ];
 
@@ -299,6 +318,10 @@ fn validate_typed_value(
                 )))
             }
         }
+        AttrType::HttpsUrl => validate_jobs_apply_url(clean_val).map_err(|err| match err {
+            JobsAttrError::PureText(pure) => CliError::from(pure),
+            other => bad_input(other.to_string()),
+        }),
         AttrType::Text => Ok(clean_val.to_string()),
     }
 }
@@ -347,38 +370,54 @@ pub(crate) fn parse_and_validate_section_attrs(
             )));
         }
 
-        // Verify the pair satisfies `bba_safety::normalize_attr_pair` so it is guaranteed
-        // single-line, <= 64 B post-NFKC, and indexable in Tantivy `f_attrs` for `market search`.
-        normalize_attr_pair(raw_key, raw_val).map_err(|e| {
-            bad_input(format!(
-                "invalid --attr value for `{norm_key}` in section `{slug}`: {e}"
-            ))
-        })?;
+        // `apply_url` may exceed 64 bytes (up to 256 B post-NFKC) and is validated by the strict
+        // HTTPS address check rather than `normalize_attr_pair`; every other key stays bound to
+        // `normalize_attr_pair` so it stays single-line, <= 64 B post-NFKC, and indexable in
+        // Tantivy `f_attrs` for `market search`.
+        let is_https_url = matches!(spec.kind, AttrType::HttpsUrl);
+        if is_https_url {
+            if raw_val.len() > MAX_RAW_PROFILE_URL_BYTES {
+                return Err(bad_input(JobsAttrError::InvalidApplyUrl.to_string()));
+            }
+        } else {
+            normalize_attr_pair(raw_key, raw_val).map_err(|e| {
+                bad_input(format!(
+                    "invalid --attr value for `{norm_key}` in section `{slug}`: {e}"
+                ))
+            })?;
+        }
 
         let clean_val = sanitize_pure_text(raw_val)?.trim().to_string();
         scan_outbound_dlp(&norm_key)?;
         scan_outbound_dlp(&clean_val)?;
 
         let typed_val = validate_typed_value(section, spec, &clean_val)?;
-        // Re-check canonicalized value through `normalize_attr_pair` so the stored value is
-        // guaranteed to round-trip through `bba-index` and `hgy market search --attr`.
-        normalize_attr_pair(&norm_key, &typed_val).map_err(|e| {
-            bad_input(format!(
-                "invalid --attr value for `{norm_key}` in section `{slug}`: {e}"
-            ))
-        })?;
+        if !is_https_url {
+            // Re-check canonicalized value through `normalize_attr_pair` so the stored value is
+            // guaranteed to round-trip through `bba-index` and `hgy market search --attr`.
+            normalize_attr_pair(&norm_key, &typed_val).map_err(|e| {
+                bad_input(format!(
+                    "invalid --attr value for `{norm_key}` in section `{slug}`: {e}"
+                ))
+            })?;
+        }
 
         out.insert(norm_key, typed_val);
     }
 
-    if section == MarketSection::Jobs
-        && let (Some(min_s), Some(max_s)) = (out.get("comp_min_cents"), out.get("comp_max_cents"))
-        && let (Ok(min_v), Ok(max_v)) = (min_s.parse::<u64>(), max_s.parse::<u64>())
-        && min_v > max_v
-    {
-        return Err(bad_input(format!(
-            "invalid jobs attributes: `comp_min_cents` ({min_v}) must not exceed `comp_max_cents` ({max_v})"
-        )));
+    if section == MarketSection::Jobs {
+        validate_jobs_listing_attributes(&out).map_err(|err| match err {
+            JobsAttrError::PureText(pure) => CliError::from(pure),
+            other => bad_input(other.to_string()),
+        })?;
+        if let (Some(min_s), Some(max_s)) = (out.get("comp_min_cents"), out.get("comp_max_cents"))
+            && let (Ok(min_v), Ok(max_v)) = (min_s.parse::<u64>(), max_s.parse::<u64>())
+            && min_v > max_v
+        {
+            return Err(bad_input(format!(
+                "invalid jobs attributes: `comp_min_cents` ({min_v}) must not exceed `comp_max_cents` ({max_v})"
+            )));
+        }
     }
 
     Ok(out)

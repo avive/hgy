@@ -134,6 +134,16 @@ pub struct MarketListingRecord {
     pub grounding: Option<GroundingKind>,
 }
 
+impl MarketListingRecord {
+    /// Returns `true` when this is a `jobs` listing whose relay is closed (`relay: closed`),
+    /// taking no answers on hg and directing readers to `apply_url` instead.
+    #[must_use]
+    pub fn relay_closed(&self) -> bool {
+        self.section == MarketSection::Jobs
+            && self.attributes.get("relay").map(String::as_str) == Some("closed")
+    }
+}
+
 /// Buyer-posted Reverse RFQ carrying an ephemeral PQ-HPKE public key for masked private seller quotes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReverseRfqRecord {

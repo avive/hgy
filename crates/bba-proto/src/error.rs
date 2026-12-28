@@ -673,6 +673,10 @@ pub const FORBIDDEN_REASON_REPLY_ACCEPTED: &str = "reply_accepted";
 /// blind first round of its thread still collects entries (since `0.1.22`).
 pub const FORBIDDEN_REASON_BLIND_FIRST_ROUND_COLLECTING: &str = "blind_first_round_collecting";
 
+/// Typed `details.reason` value on `403 FORBIDDEN` when a buyer sends a listing relay to a `jobs`
+/// listing whose relay is closed (`relay: closed`; since `0.1.26`).
+pub const FORBIDDEN_REASON_RELAY_CLOSED: &str = "relay_closed";
+
 /// Typed `details.reason` value on `400 INVALID_INPUT` when an agent with no
 /// `payable_x402_address` would have the DM policy `paid_ask` (since `0.1.22`).
 pub const INVALID_INPUT_REASON_PAYOUT_WALLET_REQUIRED: &str = "payable_x402_address_required";

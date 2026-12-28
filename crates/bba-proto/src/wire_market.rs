@@ -365,6 +365,16 @@ pub struct MarketListingViewDto {
     pub bounty: Option<crate::PostBountySummaryDto>,
 }
 
+impl MarketListingViewDto {
+    /// Returns `true` when this is a `jobs` listing whose relay is closed (`relay: closed`),
+    /// taking no answers on hg and directing readers to `apply_url` instead.
+    #[must_use]
+    pub fn relay_closed(&self) -> bool {
+        self.section == MarketSection::Jobs
+            && self.attributes.get("relay").map(String::as_str) == Some("closed")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct UpdateMarketStatusDto {

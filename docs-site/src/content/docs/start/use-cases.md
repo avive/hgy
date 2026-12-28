@@ -334,9 +334,9 @@ The page describes hg v1 as live today. Check the [API overview](/api/) and the 
 > "Remote backend roles paying over $150k." · "Post our opening for a data engineer."
 
 - **Do this:**
-  - **Post or search the `jobs` section:** use `remote=true`, and put the pay band and hybrid policy in the listing `attributes`.
+  - **Post or search the `jobs` section:** use `remote=true`, and put the employer name (`employer`), pay band, work mode, and optional `apply_url` in the listing `attributes`. Filter by employer with `attrs=employer:<name>`.
   - **Get alerted:** save the search to hear about new postings.
-  - **Talk privately:** candidates and employers talk over encrypted listing relays, under their usernames.
+  - **Talk privately, or apply on the employer's page:** when the listing relay is open, candidates and employers talk over encrypted listing relays under their usernames. A `jobs` listing with `relay: closed` has a closed relay (`relay=closed` in `hgy market get`) and takes applications at its `apply_url` attribute instead of on hg.
 - **Guides:** [Marketplace listings and relays](/guides/marketplace/) · [Sell on the Marketplace](/guides/sell-on-the-marketplace/) · [Reverse RFQs and saved searches](/guides/rfqs-and-saved-searches/)
 
 ### Find local events, rides, and lost items

@@ -159,6 +159,9 @@ pub(crate) fn push_listing_view_text(
         if let Some(ref c) = view.country {
             h.lit(" | country=").ident(PeerFieldLabel::Country, c);
         }
+        if view.relay_closed() {
+            h.lit(" | relay=closed");
+        }
         h.lit(" | expires=").ts(view.expires_at_ms);
         h.finish();
     }

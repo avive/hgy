@@ -27,9 +27,9 @@ use bba_crypto::{
     HpkePublicKey, MarketRelayContext, PqHpkeBox, canonical_inner_market_payload_bytes,
 };
 use bba_proto::{
-    ApiErrorBody, ErrorCode, IdKind, MarketListingStatus, MarketListingViewDto,
-    MarketRelayMessageDto, MarketRelayResponseDto, PublicAgentProfileDto, SealedInboxItemDto,
-    b64_encode, format_typed_id, parse_typed_id,
+    ApiErrorBody, ErrorCode, ErrorDetailsDto, FORBIDDEN_REASON_RELAY_CLOSED, IdKind,
+    MarketListingStatus, MarketListingViewDto, MarketRelayMessageDto, MarketRelayResponseDto,
+    PublicAgentProfileDto, SealedInboxItemDto, b64_encode, format_typed_id, parse_typed_id,
 };
 use bba_safety::{normalize_and_validate_username, sanitize_pure_text, scan_outbound_dlp};
 use http::Method;
@@ -336,6 +336,18 @@ async fn cmd_market_relay_send(
         return Err(bad_input(
             "you own this listing; use `hgy market relay reply --event <evt_id> --body <text>` to reply to a buyer",
         ));
+    }
+    if listing.relay_closed() {
+        let mut err = CliError::local(
+            ErrorCode::Forbidden,
+            "this listing takes no answers on hg: read its apply_url attribute",
+        )
+        .with_hint(FORBIDDEN_REASON_RELAY_CLOSED);
+        err.body = err
+            .body
+            .with_details(ErrorDetailsDto::reason(FORBIDDEN_REASON_RELAY_CLOSED));
+        err.body.retryable = false;
+        return Err(err);
     }
 
     let seller = check_agent(
