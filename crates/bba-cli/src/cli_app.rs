@@ -4840,6 +4840,14 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         err
     })?;
     let (global_flags, omitted_path_flags) = signup_next_command_globals(opts).await?;
+    if ks.is_enrolled() {
+        return Err(signup_pending::already_enrolled_signup_error(
+            &ks,
+            &opts.keystore_path,
+            &global_flags,
+            &omitted_path_flags,
+        ));
+    }
     signup_pending::check_no_active_pending_signup(
         &ks,
         resend,
@@ -4920,17 +4928,30 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         received_at_ms.saturating_add(signup_pending::pending_ttl_ms(resp.expires_in_secs));
     let ks_path = opts.keystore_path.clone();
     let pass_bytes = Zeroizing::new(pass.to_vec());
+    let global_flags_w = global_flags.clone();
+    let omitted_path_flags_w = omitted_path_flags.clone();
     run_blocking("persist signup pending state", move || {
         // Derive enrollment state from the latest locked keystore (not the pre-request snapshot) so
         // a concurrent enrollment on another origin while `/v1/signup/request` was in flight never
-        // receives a `--force` rebind hint.
+        // receives a `--force` rebind hint, and a concurrent enrollment on this same origin never
+        // overwrites the enrolled agent's Root public key, device certificate, or pending state.
         let mut latest_is_enrolled = true;
         let mut origin_refused = false;
+        let mut enrolled_refusal: Option<CliError> = None;
         let _ = update_keystore(&ks_path, &pass_bytes, |latest| {
             latest_is_enrolled = latest.is_enrolled();
             latest
                 .bind_initial_signup_origin(&signup_origin)
                 .inspect_err(|_| origin_refused = true)?;
+            if latest.is_enrolled() {
+                enrolled_refusal = Some(signup_pending::already_enrolled_signup_error(
+                    latest,
+                    &ks_path,
+                    &global_flags_w,
+                    &omitted_path_flags_w,
+                ));
+                return Err("keystore is already enrolled".to_string());
+            }
             latest.keep_certificate(&root_pubkey_bytes, certificate.clone());
             latest.clear_all_pending_signups();
             latest.pending_signup = Some(PendingSignup {
@@ -4945,7 +4966,9 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
             Ok(())
         })
         .map_err(|e| {
-            if origin_refused {
+            if let Some(err) = enrolled_refusal {
+                err
+            } else if origin_refused {
                 let mut err = CliError::local(ErrorCode::Forbidden, e);
                 // A keystore that never enrolled is refused only when it is bound to another origin.
                 if !latest_is_enrolled {

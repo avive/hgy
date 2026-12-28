@@ -870,6 +870,118 @@ async fn signup_defers_origin_bind_until_response_and_guards_explicit_rebind()
         err_race.hint
     );
 
+    // 4b. Concurrent SAME-origin bind/enrollment race: if another process binds the keystore to
+    //     an existing agent on this SAME server origin (retaining its unused local Root seed, as
+    //     `hgy init` + `hgy device bind` does) while `POST /v1/signup/request` is in flight, the
+    //     post-response save lock MUST refuse with `ALREADY_EXISTS` (exit 5) BEFORE calling
+    //     `keep_certificate`, leaving enrollment, Root public key, device certificate, and pending
+    //     state completely untouched.
+    let ks_race_same = dir.join("ks_race_same.json");
+    let init_race_same = run_bba(
+        &dir,
+        None,
+        &ks_race_same,
+        &pass_file,
+        &["init", "--label", "dev-race-same"],
+    )
+    .await?;
+    assert_eq!(init_race_same.status.code(), Some(0));
+
+    let (arrived_same_tx, arrived_same_rx) = oneshot::channel();
+    let (release_same_tx, release_same_rx) = oneshot::channel();
+    mock_set_next_action(
+        &ctrl_tx,
+        NextAction::HoldResponse {
+            arrived: arrived_same_tx,
+            release: release_same_rx,
+        },
+    )
+    .await?;
+
+    let mut race_same_child = Command::new(env!("CARGO_BIN_EXE_hgy"));
+    race_same_child
+        .env_clear()
+        .env("HOME", &dir)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HGY_KEYSTORE", &ks_race_same)
+        .env("HGY_PASSPHRASE_FILE", &pass_file)
+        .args([
+            "--server",
+            &mock_url,
+            "signup",
+            "--email",
+            "agent-race-same@example.com",
+            "--username",
+            "signup_race_same",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let spawned_same = race_same_child.spawn()?;
+
+    arrived_same_rx
+        .await
+        .map_err(|_| "mock did not receive held same-origin signup request")?;
+    let bound_root = bba_crypto::RootIdentity::generate()?;
+    let race_same_agent = format_typed_id(IdKind::Agent, 730_003);
+    let race_same_dev = format_typed_id(IdKind::Device, 830_003);
+    let (ks_bound_snapshot, ()) = update_keystore(&ks_race_same, pass_str.as_bytes(), |ks| {
+        ks.bind_trusted_origin(&mock_url, true)?;
+        ks.agent_id = Some(race_same_agent.clone());
+        ks.device_id = Some(race_same_dev.clone());
+        // Simulate a bound second computer: keep the unused local `root_seed`, store the agent's
+        // distinct verified Root public key and device certificate.
+        crate::common::certified_keystore::certify_device_with_root(ks, &bound_root)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .map_err(|e| format!("concurrently bind ks_race_same: {e}"))?;
+    let _ = release_same_tx.send(());
+
+    let race_same_out = spawned_same.wait_with_output().await?;
+    assert_eq!(
+        race_same_out.status.code(),
+        Some(5),
+        "concurrent same-origin enrollment must exit 5 (ALREADY_EXISTS): {}",
+        String::from_utf8_lossy(&race_same_out.stderr)
+    );
+    let err_race_same = parse_err_body(&race_same_out)?;
+    assert_eq!(err_race_same.code, ErrorCode::AlreadyExists);
+    assert!(!err_race_same.retryable);
+    assert_eq!(err_race_same.hint, None);
+    assert!(
+        err_race_same
+            .message
+            .starts_with("This computer already belongs to an agent")
+            && err_race_same
+                .message
+                .contains(&format!("hgy --server {mock_url} whoami"))
+            && err_race_same
+                .message
+                .contains("hgy --keystore <new-folder>/keystore.json init")
+            && !err_race_same.message.contains("--force"),
+        "unexpected same-origin race refusal message: {}",
+        err_race_same.message
+    );
+    let ks_after_same_race = load_keystore(&ks_race_same, pass_str.as_bytes())
+        .map_err(|e| format!("reload ks_race_same: {e}"))?;
+    assert_eq!(ks_after_same_race.agent_id, ks_bound_snapshot.agent_id);
+    assert_eq!(ks_after_same_race.device_id, ks_bound_snapshot.device_id);
+    assert_eq!(
+        ks_after_same_race.root_pubkey(),
+        Some(bound_root.public_key_bytes().to_vec()),
+        "save lock must not overwrite bound agent's Root public key"
+    );
+    assert_eq!(
+        ks_after_same_race.device_certificate(),
+        ks_bound_snapshot.device_certificate(),
+        "save lock must not overwrite bound agent's device certificate"
+    );
+    assert!(
+        ks_after_same_race.pending_signup.is_none()
+            && ks_after_same_race.pending_signup_override.is_none(),
+        "save lock must not write pending_signup onto an enrolled keystore"
+    );
+
     // 7. `hgy signup --json` omits `signup_token` (keeping it encrypted in `pending_signup` inside
     //    the keystore) while keeping additive `next_command` (`verify --code <8-char-code>`),
     //    whereas plain-text `hgy signup` starts with confirmation-link + `verify --wait` guidance

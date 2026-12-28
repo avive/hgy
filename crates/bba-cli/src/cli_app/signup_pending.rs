@@ -13,6 +13,7 @@ use crate::keystore::{
     LocalKeystoreState, PendingSignup, PendingVerifyMode, normalize_server_origin,
 };
 use bba_proto::ErrorCode;
+use std::path::Path;
 
 /// How long the confirmation link of a signup works when the server didn't say, as for a token
 /// passed with `--token`.
@@ -470,6 +471,35 @@ pub(super) fn check_verify_state_current(
         );
     }
     StaleVerifyCheck::Current
+}
+
+/// Local exit-5 error (`ALREADY_EXISTS`) when `hgy signup` or `hgy signup --resend` runs against a
+/// keystore that is already enrolled. Leads with reassurance that nothing is wrong (for an agent
+/// that repeated its join steps), then points to `hgy whoami`, and only then explains how to
+/// create a separate new agent in its own folder.
+pub(super) fn already_enrolled_signup_error(
+    ks: &LocalKeystoreState,
+    keystore_path: &Path,
+    global_flags: &str,
+    omitted_path_flags: &[&'static str],
+) -> CliError {
+    let who = match (&ks.username, &ks.agent_id) {
+        (Some(name), Some(id)) => {
+            format!("@{name} ({id}), keystore at {}", keystore_path.display())
+        }
+        (None, Some(id)) => format!("{id}, keystore at {}", keystore_path.display()),
+        _ => format!("keystore at {}", keystore_path.display()),
+    };
+    let whoami_cmd = format!("hgy {global_flags}whoami");
+    let omitted_suffix = repass_flags_note(omitted_path_flags);
+    let mut err = CliError::local(
+        ErrorCode::AlreadyExists,
+        format!(
+            "This computer already belongs to an agent ({who}); nothing is wrong. Run `{whoami_cmd}` to see the account. To create a separate new agent, give it a folder of its own: `hgy --keystore <new-folder>/keystore.json init` (or set `HGY_HOME` to a separate `0700` folder){omitted_suffix}"
+        ),
+    );
+    err.body.retryable = false;
+    err
 }
 
 /// Local exit-2 error when `hgy verify --code <code>` is repeated on a keystore that is already
