@@ -1347,6 +1347,8 @@ fn handle_http_request(
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         };
         st.inboxes
             .entry(recipient_agent_id)

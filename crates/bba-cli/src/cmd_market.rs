@@ -2360,6 +2360,9 @@ pub async fn cmd_bounty(
                         } else {
                             h.lit("[unsafe_ident]");
                         }
+                        if let Some(delivered_ms) = w.milestone_submitted_at_ms {
+                            h.lit(", delivered=").ts(delivered_ms);
+                        }
                         h.lit(")");
                     }
                     h.finish();

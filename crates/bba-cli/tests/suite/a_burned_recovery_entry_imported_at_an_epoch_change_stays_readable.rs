@@ -453,6 +453,8 @@ async fn burned_recovery_item_for_next_epoch_survives_epoch_change_plus_six_mess
         disappearing: Some(true),
         msg_id: Some(burned_group_msg_id),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let seed_ctx = InboxRecoveryContext {
         keystore_path: &ks_path,

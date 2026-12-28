@@ -152,6 +152,8 @@ async fn hgy_inbox_renders_on_bounty_assigned_and_scrubs_untrusted_ids() {
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
 

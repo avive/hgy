@@ -770,6 +770,8 @@ pub fn format_sealed_inbox_sse_event(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let data = serde_json::to_string(&item)?;
     Ok(format!("id: {event_id}\nevent: inbox\ndata: {data}\n\n").into_bytes())

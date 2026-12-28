@@ -107,6 +107,8 @@ fn seal_alert_sse(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let json = serde_json::to_string(&dto)?;
     Ok((

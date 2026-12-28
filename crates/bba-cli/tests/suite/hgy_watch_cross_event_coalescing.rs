@@ -123,6 +123,8 @@ fn seal_inbox_alert(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     })
 }
 
@@ -1491,6 +1493,8 @@ http_url = "{sink_b_url}"
                     disappearing: Some(true),
                     msg_id: Some(e2),
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 };
                 if let Ok(frame2) = format_sse_item(&item2) {
                     let _ = sock.write_all(frame2.as_bytes()).await;
@@ -1848,6 +1852,8 @@ async fn watch_coalesce_rechecks_group_expiry_after_semaphore_permit_with_zero_d
                     disappearing: Some(true),
                     msg_id: Some(e_exp),
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 };
                 let item_zero = SealedInboxItemDto {
                     event_id: e_zero.clone(),
@@ -1867,6 +1873,8 @@ async fn watch_coalesce_rechecks_group_expiry_after_semaphore_permit_with_zero_d
                     disappearing: Some(true),
                     msg_id: Some(e_zero),
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 };
                 let combined_opt = (|| {
                     let f_exp = format_sse_item(&item_exp).ok()?;
@@ -2084,6 +2092,8 @@ http_url = "{sink_url}"
         disappearing: Some(true),
         msg_id: Some(evt_big.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse_big = format_sse_item(&item_big)?;
     let sse_small = format_sse_item(&seal_dm_alert(
@@ -2217,6 +2227,8 @@ http_url = "{sink_b_url}"
             disappearing: Some(true),
             msg_id: Some(evt_big_c.clone()),
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         })?,
     );
     let (srv_c, stop_c) =
@@ -2377,6 +2389,8 @@ async fn watch_coalesce_reachable_primary_cap_and_all_expired_rate_slot_preserva
                     disappearing: Some(true),
                     msg_id: Some(e_a),
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 };
                 let mk_big_dm = |eid: String| SealedInboxItemDto {
                     event_id: eid.clone(),
@@ -2396,6 +2410,8 @@ async fn watch_coalesce_reachable_primary_cap_and_all_expired_rate_slot_preserva
                     disappearing: Some(true),
                     msg_id: Some(eid),
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 };
                 let s_a = format_sse_item(&item_a).expect("item_a");
                 let s_b = format_sse_item(&mk_big_dm(e_b)).expect("item_b");
@@ -2542,6 +2558,8 @@ http_url = "{sized_url}"
                     disappearing: Some(true),
                     msg_id: Some(g_exp),
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 };
                 if let Ok(frame) = format_sse_item(&grp_item) {
                     let _ = sock.write_all(frame.as_bytes()).await;
@@ -2672,6 +2690,8 @@ async fn watch_coalesce_hints_rate_limit_cancels_page_tail_without_dropping_sse_
         disappearing: Some(true),
         msg_id: Some(eid),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let dm01_sse = format!(
         "{}{}",
@@ -3360,6 +3380,8 @@ async fn watch_coalesce_bounded_sigterm_unblocks_groups_poller_and_acks_targeted
         disappearing: Some(true),
         msg_id: Some(msg_sse_id.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse_frame = format_sse_item(&sse_item)?;
 
@@ -4185,6 +4207,8 @@ http_url = "{wake_c_url}"
         disappearing: Some(true),
         msg_id: Some(d_e2_grp.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let d_sse2 = format_sse_item(&d_grp_item)?;
 
@@ -4492,6 +4516,8 @@ async fn watch_coalesce_bounded_sigterm_while_inspect_pending_on_groups_poll() -
         disappearing: Some(true),
         msg_id: Some(msg_sse_id.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse_frame = format_sse_item(&sse_item)?;
 
@@ -5437,6 +5463,8 @@ async fn watch_coalesce_bounded_sigterm_same_msg_hung_poll_with_targeted_sse() -
         disappearing: Some(true),
         msg_id: Some(msg2_id.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse_frame_msg2 = format_sse_item(&sse_item_msg2)?;
 
@@ -5995,6 +6023,8 @@ async fn watch_coalesce_handed_back_claim_while_later_poll_pending_retries_m1_wi
         disappearing: Some(true),
         msg_id: Some(m1_id.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse_frame_m1 = format_sse_item(&sse_item_m1)?;
 

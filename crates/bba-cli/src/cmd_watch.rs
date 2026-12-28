@@ -446,6 +446,9 @@ fn item_payload(dec: &DecryptedInboxItem) -> EventPayload<'_> {
         lane: &dec.lane,
         warnings: dec.pi_warnings.clone(),
         fenced_body: &dec.fenced_body,
+        listing_id: dec.listing_id.as_deref(),
+        bounty_id: dec.bounty_id.as_deref(),
+        milestone_submitted: dec.milestone_submitted,
         sender_agent_id: dec.sender_agent_id.as_deref().filter(|_| {
             dec.sender_verified == Some(true)
                 || dec.sender_problem == Some(DeviceProblem::NotChecked)
@@ -518,6 +521,9 @@ fn dlq_entry_for_item(
         failed_at_ms,
     });
     entry.sender_marks = dec.sender_marks();
+    entry.listing_id = dec.listing_id.clone();
+    entry.bounty_id = dec.bounty_id.clone();
+    entry.milestone_submitted = dec.milestone_submitted;
     if !is_sealed_mls && let Some(ref screened) = dec.screened {
         entry.with_screened(screened)
     } else {
@@ -577,6 +583,9 @@ fn dlq_entry_for_suppressed_recovery_fallback(
         off_platform: Vec::new(),
         sender_marks: crate::hooks_state::SenderMarks::default(),
         screened_extras: crate::hooks_state::DlqScreenedExtras::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     }
 }
 
@@ -2338,10 +2347,24 @@ async fn run_replay_dlq(
 
 /// The callback fields that a dead-letter row has by itself.
 fn row_payload(entry: &WatchDlqEntry) -> EventPayload<'_> {
+    let listing_id = entry
+        .listing_id
+        .as_deref()
+        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Market, id));
+    let milestone_submitted = (entry.milestone_submitted == Some(true)).then_some(true);
+    let bounty_id = milestone_submitted.and_then(|_| {
+        entry
+            .bounty_id
+            .as_deref()
+            .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Bounty, id))
+    });
     EventPayload {
         event_id: &entry.event_id,
         route: &entry.route,
         lane: &entry.lane,
+        listing_id,
+        bounty_id,
+        milestone_submitted,
         sender_marks: entry.sender_marks.clone(),
         ..EventPayload::default()
     }

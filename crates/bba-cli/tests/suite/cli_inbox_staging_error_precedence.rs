@@ -224,6 +224,8 @@ fn make_burned_mls_item(
         disappearing: Some(true),
         msg_id: Some(format_typed_id(IdKind::Event, msg_raw)),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 

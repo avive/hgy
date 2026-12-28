@@ -76,6 +76,8 @@ fn seal_test_listing_relay_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     })
 }
 
@@ -342,6 +344,8 @@ async fn market_relay_verified_send_and_read_roundtrip() -> Result<(), Box<dyn s
                     disappearing: None,
                     msg_id: None,
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 },
             )
             .await;
@@ -411,6 +415,8 @@ async fn market_relay_verified_send_and_read_roundtrip() -> Result<(), Box<dyn s
                 disappearing: None,
                 msg_id: None,
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         )
         .await;

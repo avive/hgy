@@ -250,6 +250,9 @@ async fn watch_dlq_legacy_no_server_deadline_and_nodate_burn_on_read_never_repla
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     let row_nodate_burn_live = WatchDlqEntry {
         entry_id: "dlq_nodate_burn_live".to_string(),

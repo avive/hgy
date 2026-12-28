@@ -159,6 +159,8 @@ async fn hgy_home_floor_watch_defaults_follow_hgy_home_and_refuse_widening() -> 
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse_json = serde_json::to_string(&sse_item)?;
     let opaque_eid = format_typed_id(IdKind::Event, 3302);
@@ -180,6 +182,8 @@ async fn hgy_home_floor_watch_defaults_follow_hgy_home_and_refuse_widening() -> 
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let opaque_json = serde_json::to_string(&opaque_item)?;
 

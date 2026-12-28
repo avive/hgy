@@ -1941,6 +1941,8 @@ async fn device_revoke_and_recover_live_json_parity_cleanup_failure_and_hostile_
         disappearing: Some(true),
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     save_suppressed_inbox_items(
         &recovery_ctx,

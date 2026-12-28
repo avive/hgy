@@ -241,6 +241,8 @@ fn seal_admin_alert_for_keystore(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     })
 }
 

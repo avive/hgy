@@ -17,6 +17,14 @@ pub(super) struct EventPayload<'a> {
     pub(super) group_id: Option<&'a str>,
     pub(super) msg_id: Option<&'a str>,
     pub(super) dm_id: Option<&'a str>,
+    /// Server-authoritative listing ID (`mkt_...`) for `on_listing_relay` callbacks.
+    pub(super) listing_id: Option<&'a str>,
+    /// Server-authoritative bounty ID (`bty_...`) when an `on_listing_relay` callback carried a
+    /// bounty milestone delivery.
+    pub(super) bounty_id: Option<&'a str>,
+    /// Authoritative `Some(true)` when an `on_listing_relay` callback carried a bounty milestone
+    /// delivery; omitted on ordinary listing messages and every other route.
+    pub(super) milestone_submitted: Option<bool>,
     /// Only when something proves it: an MLS credential, a signed market payload, or the statement of a
     /// DM request's sender. An MLS credential of a device that isn't accepted proves nothing.
     pub(super) sender_agent_id: Option<&'a str>,
@@ -49,11 +57,16 @@ impl<'a> EventPayload<'a> {
             ("group_id", self.group_id),
             ("msg_id", self.msg_id),
             ("dm_id", self.dm_id),
+            ("listing_id", self.listing_id),
+            ("bounty_id", self.bounty_id),
             ("sender_agent_id", self.sender_agent_id),
         ] {
             if let Some(value) = value {
                 obj.insert(key.into(), json!(value));
             }
+        }
+        if self.milestone_submitted == Some(true) {
+            obj.insert("milestone_submitted".into(), json!(true));
         }
         obj.insert("prompt_injection_warnings".into(), json!(self.warnings));
         if !self.off_platform.is_empty() {

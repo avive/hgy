@@ -1608,6 +1608,18 @@ pub struct WatchDlqEntry {
     /// non-MLS dead-letter rows (e.g. `dm_request`). Never holds `payment_commitment.signature`.
     #[serde(default, flatten)]
     pub screened_extras: DlqScreenedExtras,
+    /// Server-authoritative listing ID (`mkt_...`) on `on_listing_relay` dead-letter rows so
+    /// `--replay-dlq` delivers the same `listing_id` as live `hgy watch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_id: Option<String>,
+    /// Server-authoritative bounty ID (`bty_...`) when an `on_listing_relay` dead-letter row
+    /// carried a bounty milestone delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounty_id: Option<String>,
+    /// Authoritative `true` when an `on_listing_relay` dead-letter row carried a bounty milestone
+    /// delivery; omitted on ordinary listing messages and all other routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone_submitted: Option<bool>,
 }
 
 /// What the key check found out about the sender of an inbox event.
@@ -1737,6 +1749,9 @@ impl WatchDlqEntry {
             off_platform: row.off_platform,
             sender_marks: SenderMarks::default(),
             screened_extras: DlqScreenedExtras::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         }
     }
 

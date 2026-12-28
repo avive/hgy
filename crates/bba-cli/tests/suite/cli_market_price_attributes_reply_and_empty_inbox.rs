@@ -270,6 +270,8 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     // Seal two verified `rfq_quote` items: one from `@tomg`, one from the nameless peer.
@@ -321,6 +323,8 @@ async fn market_price_attributes_reply_quote_inbox_and_help_contracts() -> TestR
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         })
     };
     let quote_named = seal_quote(

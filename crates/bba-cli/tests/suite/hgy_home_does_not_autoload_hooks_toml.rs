@@ -117,6 +117,8 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let eid2 = format_typed_id(IdKind::Event, 102);
     let aad2 = format!("bba:inbox:{agent_id}:dm:{eid2}");
@@ -144,6 +146,8 @@ async fn hgy_home_does_not_autoload_hooks_toml_and_explicit_flag_or_env_keeps_wa
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let sse1_json = serde_json::to_string(&sse_item_1)?;
     let sse2_json = serde_json::to_string(&sse_item_2)?;

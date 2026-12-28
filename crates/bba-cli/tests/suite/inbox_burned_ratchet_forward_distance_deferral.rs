@@ -438,6 +438,8 @@ async fn burned_inbox_mls_beyond_ratchet_forward_distance_defers_and_recovers_af
         disappearing: Some(true),
         msg_id: Some(burned_group_msg_id.clone()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     // Part 1: DM lane — defer on initial receipt, preserve 15-minute window on repeat inbox poll,

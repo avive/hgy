@@ -194,6 +194,8 @@ async fn watch_refuses_another_devices_state_and_spool_and_starts_with_its_own_s
                 disappearing: Some(true),
                 msg_id: Some(msg_id),
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         },
         now_ms,

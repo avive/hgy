@@ -67,6 +67,8 @@ fn sample_item_for_channel(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 
@@ -1159,6 +1161,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     let rec_live = bba_cli::hooks_state::WatchDlqEntry {
         entry_id: "dlq_rec_live".to_string(),
@@ -1182,6 +1187,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     let rec_expired = bba_cli::hooks_state::WatchDlqEntry {
         entry_id: "dlq_rec_expired".to_string(),
@@ -1218,6 +1226,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             off_platform: Vec::new(),
             sender_marks: Default::default(),
             screened_extras: Default::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         })
         .expect("ser cb"),
         serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1241,6 +1252,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             off_platform: Vec::new(),
             sender_marks: Default::default(),
             screened_extras: Default::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         })
         .expect("ser rec_live"),
         serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1264,6 +1278,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
             off_platform: Vec::new(),
             sender_marks: Default::default(),
             screened_extras: Default::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         })
         .expect("ser rec_exp"),
     );
@@ -1366,6 +1383,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 off_platform: Vec::new(),
                 sender_marks: Default::default(),
                 screened_extras: Default::default(),
+                listing_id: None,
+                bounty_id: None,
+                milestone_submitted: None,
             })
             .expect("ser cb sub"),
             serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1389,6 +1409,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 off_platform: Vec::new(),
                 sender_marks: Default::default(),
                 screened_extras: Default::default(),
+                listing_id: None,
+                bounty_id: None,
+                milestone_submitted: None,
             })
             .expect("ser rec live sub"),
             serde_json::to_string(&bba_cli::hooks_state::WatchDlqEntry {
@@ -1412,6 +1435,9 @@ fn inbox_filtered_recovery_clamps_timed_expiry_prunes_backups_and_preflights_unw
                 off_platform: Vec::new(),
                 sender_marks: Default::default(),
                 screened_extras: Default::default(),
+                listing_id: None,
+                bounty_id: None,
+                milestone_submitted: None,
             })
             .expect("ser rec exp sub"),
         );
@@ -1635,6 +1661,8 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let live_dup_evt_id = format_typed_id(IdKind::Event, 90_002);
     let live_dup_item = SealedInboxItemDto {
@@ -1655,6 +1683,8 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let page_fresh = serde_json::to_vec(&vec![fresh_item])?;
     let page_live_dup = serde_json::to_vec(&vec![live_dup_item.clone()])?;
@@ -1884,6 +1914,9 @@ async fn inbox_filtered_recovery_full_256_fetches_page1_live_inspection_drains_a
             off_platform: Vec::new(),
             sender_marks: Default::default(),
             screened_extras: Default::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         };
         fs::write(
             &dlq_path,

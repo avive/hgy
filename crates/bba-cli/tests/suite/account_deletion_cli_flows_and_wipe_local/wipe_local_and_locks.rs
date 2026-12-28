@@ -123,6 +123,9 @@ async fn wipe_local_rejects_unbound_keystore_including_session_origin_only()
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     append_watch_dlq_entry(&dlq_path, &own_dlq).map_err(|e| e.to_string())?;
     let spend_ledger_path = hgy_dir.join("spend-ledger.json");

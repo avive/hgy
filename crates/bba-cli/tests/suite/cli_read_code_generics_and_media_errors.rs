@@ -368,6 +368,8 @@ async fn real_hgy_reads_code_generics_across_surfaces_while_writes_refuse_with_t
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     let dm_thread_plain = encode_mls_app_payload_v2(&MlsAppPayloadV2::Message {

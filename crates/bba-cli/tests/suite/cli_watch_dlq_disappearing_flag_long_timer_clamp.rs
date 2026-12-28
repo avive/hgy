@@ -95,6 +95,8 @@ fn seal_dm_request_item(
         disappearing,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     sign_inbox_request(sender, &mut item);
     Ok(item)

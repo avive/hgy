@@ -307,6 +307,8 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         })
     };
 
@@ -340,6 +342,8 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         };
         sign_inbox_request(&alice_ks, &mut item);
         Ok(item)
@@ -1358,6 +1362,9 @@ async fn screened_message_quarantine_and_retry_across_callbacks_coalesce_dlq_and
             mls_replay: None,
             sender_marks: Default::default(),
             screened_extras: DlqScreenedExtras::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
             error: "seed".to_string(),
             failed_at_ms: far_seed_ts,
         };

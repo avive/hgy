@@ -326,6 +326,8 @@ async fn hgy_inbox_renders_on_mention_and_on_staff_mention_plain_and_fenced() {
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
 
@@ -1199,6 +1201,8 @@ async fn hgy_inbox_renders_on_group_member_joined_plain_and_fenced() {
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
 

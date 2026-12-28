@@ -1002,6 +1002,14 @@ async fn cmd_market_relay_read(
                 "pi_warnings": dec.pi_warnings,
                 "fenced": dec.fenced_body,
             });
+            if dec.milestone_submitted == Some(true)
+                && let Some(obj) = item_json.as_object_mut()
+            {
+                obj.insert("milestone_submitted".to_string(), Value::Bool(true));
+                if let Some(ref bid) = dec.bounty_id {
+                    obj.insert("bounty_id".to_string(), json!(bid));
+                }
+            }
             if let Some(signer) = dec.refused_signer {
                 signer.insert_json(&mut item_json);
             }
@@ -1182,6 +1190,16 @@ async fn cmd_market_relay_read(
                             .bool(verified)
                             .lit(" | replyable=")
                             .bool(replyable);
+                        if item.get("milestone_submitted").and_then(Value::as_bool) == Some(true) {
+                            h.lit(" | delivery");
+                            if let Some(bty_id) = item.get("bounty_id").and_then(Value::as_str) {
+                                h.lit(" | bounty=").id(
+                                    IdKind::Bounty,
+                                    PeerFieldLabel::BountyId,
+                                    bty_id,
+                                );
+                            }
+                        }
                         if let Some(signer) = refused_signer {
                             signer.add_to_header(&mut h);
                         }

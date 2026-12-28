@@ -382,6 +382,8 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let mls_item_pi = SealedInboxItemDto {
         event_id: evt_2.clone(),
@@ -401,6 +403,8 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let mut dm_req_item_muted = SealedInboxItemDto {
         event_id: evt_3.clone(),
@@ -420,6 +424,8 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let mls_item_tag_muted = SealedInboxItemDto {
         event_id: evt_4.clone(),
@@ -439,6 +445,8 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     let mut dm_view_hostile = DmViewDto {
@@ -991,6 +999,8 @@ async fn metadata_collision_hostile_fencing_hook_and_mutes() -> TestResult {
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let item_v2_rq = make_mls_item(&evt_v2_rq, 10, ct_v2_rq);
     let item_v3_rq = make_mls_item(&evt_v3_rq, 11, ct_v3_rq);

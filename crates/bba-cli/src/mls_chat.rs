@@ -7708,6 +7708,8 @@ pub(crate) fn load_kept_burned_inbox_items(
                     disappearing: Some(true),
                     msg_id: group_msg_id,
                     sender_proof: None,
+                    milestone_submitted: None,
+                    bounty_id: None,
                 },
                 retain_until_ms: entry.retain_until_ms,
                 server_retain_until_ms: kept_server_dl,

@@ -302,6 +302,15 @@ pub struct DecryptedInboxItem {
     pub disappearing: Option<bool>,
     pub route: &'static str,
     pub is_opaque: bool,
+    /// Validated server-authoritative listing ID (`mkt_...`) on `envelope_kind == "listing_relay"`
+    /// items; `None` on all other items or when the wire `context_id` is not a valid `mkt_...` ID.
+    pub listing_id: Option<String>,
+    /// Validated server-authoritative bounty ID (`bty_...`) strictly on `listing_relay` items
+    /// carrying `milestone_submitted == Some(true)`.
+    pub bounty_id: Option<String>,
+    /// Authoritative `Some(true)` strictly on `listing_relay` items carrying server-side
+    /// `milestone_submitted == Some(true)`; `None` on ordinary inquiries and all other items.
+    pub milestone_submitted: Option<bool>,
     pub sender_agent_id: Option<String>,
     pub sender_device_id: Option<String>,
     /// Validated current username for a cryptographically verified `rfq_quote` sender (best-effort
@@ -1292,6 +1301,7 @@ impl InboxDecryptContext {
             }
             _ => Vec::new(),
         };
+        let (listing_id, bounty_id, milestone_submitted) = validated_listing_relay_delivery(item);
         let agent_changed = crate::dm_places::is_changed_request(ctx, item).await;
         Ok(DecryptedInboxItem {
             event_id: item.event_id.clone(),
@@ -1303,6 +1313,9 @@ impl InboxDecryptContext {
             disappearing: item.disappearing,
             route,
             is_opaque,
+            listing_id,
+            bounty_id,
+            milestone_submitted,
             sender_agent_id,
             sender_device_id,
             sender_username,
@@ -1933,18 +1946,27 @@ impl InboxDecryptContext {
                     }
                     None => String::new(),
                 };
+                let (tag, bounty_part) = if dec.milestone_submitted == Some(true) {
+                    let bounty_part = match dec.bounty_id.as_deref() {
+                        Some(bid) => format!("bounty={bid} "),
+                        None => String::new(),
+                    };
+                    ("bounty_delivery", bounty_part)
+                } else {
+                    ("listing_relay", String::new())
+                };
                 match (
                     verified_sender,
                     verified_listing_relay_reply_command(item, dec),
                 ) {
                     (Some(sender), Some(reply_cmd)) => format!(
-                        "[listing_relay] {target_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix} — reply with `{reply_cmd}`"
+                        "[{tag}] {target_part}{bounty_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix} — reply with `{reply_cmd}`"
                     ),
                     (Some(sender), None) => format!(
-                        "[listing_relay] {target_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix}"
+                        "[{tag}] {target_part}{bounty_part}event={event_id} sender={sender} verified=true ts={ts}{pi_suffix}"
                     ),
                     (None, _) => format!(
-                        "[listing_relay] {target_part}event={event_id} sender=unverified verified=false{refused} ts={ts}{pi_suffix}"
+                        "[{tag}] {target_part}{bounty_part}event={event_id} sender=unverified verified=false{refused} ts={ts}{pi_suffix}"
                     ),
                 }
             }
@@ -4495,6 +4517,31 @@ fn format_inbox_decrypt_failure(
     (format!("[decryption failed: {err}]"), None, None)
 }
 
+/// Extract server-authoritative listing and bounty-delivery metadata from a `listing_relay`
+/// inbox item, validating typed IDs at the edge so malformed wire values never reach headers,
+/// JSON output, or watch callbacks.
+pub(crate) fn validated_listing_relay_delivery(
+    item: &SealedInboxItemDto,
+) -> (Option<String>, Option<String>, Option<bool>) {
+    if item.envelope_kind.as_deref() != Some("listing_relay") {
+        return (None, None, None);
+    }
+    let listing_id = item
+        .context_id
+        .as_deref()
+        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Market, id))
+        .map(str::to_string);
+    if item.milestone_submitted != Some(true) {
+        return (listing_id, None, None);
+    }
+    let bounty_id = item
+        .bounty_id
+        .as_deref()
+        .filter(|id| crate::text_fence::is_safe_typed_id(IdKind::Bounty, id))
+        .map(str::to_string);
+    (listing_id, bounty_id, Some(true))
+}
+
 /// Return the `hgy market relay reply --event <evt_id> --body <text>` command for a
 /// cryptographically verified `listing_relay` inbox item, or `None` when the item is opaque,
 /// failed decryption, is not a `listing_relay`, is unverified, or lacks safe sender/event IDs.
@@ -4593,6 +4640,14 @@ pub fn decrypted_item_to_inbox_json(
         && let Some(obj) = entry.as_object_mut()
     {
         obj.insert("disappearing".to_string(), Value::Bool(true));
+    }
+    if dec.milestone_submitted == Some(true)
+        && let Some(obj) = entry.as_object_mut()
+    {
+        obj.insert("milestone_submitted".to_string(), Value::Bool(true));
+        if let Some(ref bid) = dec.bounty_id {
+            obj.insert("bounty_id".to_string(), json!(bid));
+        }
     }
     if dec.quarantined_by_hook
         && let Some(obj) = entry.as_object_mut()

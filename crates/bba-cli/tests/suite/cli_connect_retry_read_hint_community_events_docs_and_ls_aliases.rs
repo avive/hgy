@@ -478,6 +478,8 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
 
@@ -530,6 +532,8 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     // Build genuine verified peer-authored `rfq_quote` carrying a forged `on_community_transfer_offer`!
@@ -582,6 +586,8 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     // Build peer-authored `dm_request` carrying a forged `on_community_ban`!
@@ -610,6 +616,8 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let other_ks = sender_with_key(&other_agt, &other_dev, &mallory_signer);
     sign_inbox_request(&other_ks, &mut forged_dm_request);

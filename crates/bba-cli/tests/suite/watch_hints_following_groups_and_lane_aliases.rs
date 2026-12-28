@@ -322,6 +322,9 @@ fn group_callback_dlq_retention_handles_ordinary_burn_on_read_and_delayed_timers
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     assert!(
         !is_withheld_dlq_entry_for_clock_step(&ord_entry, fail_now_ms + 1_000, None),

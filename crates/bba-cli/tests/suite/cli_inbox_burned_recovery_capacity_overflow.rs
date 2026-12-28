@@ -325,6 +325,8 @@ fn make_burned_mls_item(
         disappearing: Some(true),
         msg_id: Some(format_typed_id(IdKind::Event, msg_raw)),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 
@@ -370,6 +372,8 @@ fn seal_burned_hpke_dm_alert(
         disappearing: Some(true),
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 
@@ -1690,6 +1694,8 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
             disappearing: Some(false),
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         };
         let get_count = Arc::new(AtomicUsize::new(0));
         let (stop_tx, mut tasks) = start_mock_server(
@@ -1781,6 +1787,8 @@ async fn recovery_budget_pause_names_sync_mls_and_broken_stdout_warns_continuati
             disappearing: Some(false),
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         };
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let mut srv_tasks = JoinSet::new();

@@ -537,6 +537,8 @@ async fn plain_text_wording_for_standing_profile_social_group_dm_insights_export
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let bob_ks = sender_keystore(&bob_id);
     sign_inbox_request(&bob_ks, &mut dm_req_item);

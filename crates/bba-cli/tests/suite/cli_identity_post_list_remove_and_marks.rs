@@ -853,6 +853,8 @@ async fn hgy_surfaces_and_admin_alerts_render_post_verified_x_and_linkedin_marks
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
     let alerts = vec![

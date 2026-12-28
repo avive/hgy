@@ -1722,6 +1722,8 @@ fn burned_spool_capacity_refusal_perms_expiry_prune_wipe_and_rotation() {
             disappearing: Some(true),
             msg_id: Some(format_typed_id(IdKind::Event, 9_300 + seq)),
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         },
     };
 
@@ -2268,6 +2270,8 @@ fn burned_spool_absorption_respects_256_per_channel_cap_and_refuses_advancement_
                 disappearing: Some(true),
                 msg_id: Some(format_typed_id(IdKind::Event, 9_900 + seq)),
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         };
         append_burned_watch_spool_entry(
@@ -2479,6 +2483,8 @@ fn burned_spool_absorption_respects_256_per_channel_cap_and_refuses_advancement_
                 disappearing: Some(true),
                 msg_id: Some(format_typed_id(IdKind::Event, 9_889)),
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         },
         t0 + 7_000,
@@ -2780,6 +2786,8 @@ fn burned_spool_cumulative_materialized_bytes_enforces_8mib_cap() {
                 disappearing: Some(true),
                 msg_id: Some(format_typed_id(IdKind::Event, 9_900 + seq)),
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         };
         append_burned_watch_spool_entry(

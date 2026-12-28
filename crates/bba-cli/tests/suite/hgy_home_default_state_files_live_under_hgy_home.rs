@@ -269,7 +269,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             dm_recipient_agent_id: None,
                             burned_on_read: Some(false),
                             disappearing: None,
-                            msg_id: None, sender_proof: None,
+                            msg_id: None, sender_proof: None, milestone_submitted: None, bounty_id: None,
                         };
                         if let Ok(data) = serde_json::to_string(&item) {
                             head.push_str(&format!("id: {eid}\nevent: inbox\ndata: {data}\n\n"));
@@ -294,7 +294,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                         dm_recipient_agent_id: None,
                         burned_on_read: Some(false),
                         disappearing: None,
-                        msg_id: None, sender_proof: None,
+                        msg_id: None, sender_proof: None, milestone_submitted: None, bounty_id: None,
                     };
                     if let Ok(data) = serde_json::to_string(&opaque_item) {
                         head.push_str(&format!("id: {opaque_eid}\nevent: inbox\ndata: {data}\n\n"));
@@ -600,7 +600,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                             dm_recipient_agent_id: None,
                             burned_on_read: Some(false),
                             disappearing: None,
-                            msg_id: None, sender_proof: None,
+                            msg_id: None, sender_proof: None, milestone_submitted: None, bounty_id: None,
                         };
                         ("200 OK", serde_json::to_string(&vec![item]).unwrap())
                     }

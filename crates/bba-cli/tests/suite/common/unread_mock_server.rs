@@ -1296,6 +1296,8 @@ pub fn make_sealed_alert_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     })
 }
 
@@ -1483,6 +1485,8 @@ pub fn make_dm_mls_inbox_item_with_msg(
         disappearing: burned_on_read.then_some(true),
         msg_id: msg_id.map(str::to_string),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 
@@ -1507,6 +1511,8 @@ pub fn make_dm_opening_inbox_item(event_id: &str, dm_id: &str, silent: bool) -> 
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 
@@ -1538,6 +1544,8 @@ pub fn make_group_mls_inbox_item(
         disappearing: burned_on_read.then_some(true),
         msg_id: Some(msg_id.to_string()),
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 

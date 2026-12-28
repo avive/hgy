@@ -74,6 +74,8 @@ fn seal_dm_request(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     sign_inbox_request(sender, &mut item);
     Ok(item)
@@ -110,6 +112,8 @@ fn seal_alert(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     })
 }
 
@@ -882,6 +886,8 @@ async fn default_inbox_fetches_dm_page_zero_when_recovery_full_and_notes_unvisit
                 disappearing: None,
                 msg_id: None,
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
             "muted_keyword".to_string(),
             Vec::new(),
@@ -1072,6 +1078,8 @@ async fn default_inbox_preserves_dm_suppressed_mls_fingerprints_and_keeps_hooks_
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
 
     let mut active_mutes = PersonalMutesStateV1::default();

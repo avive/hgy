@@ -99,6 +99,8 @@ fn make_sealed_meta_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 

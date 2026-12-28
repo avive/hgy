@@ -790,6 +790,8 @@ async fn hgy_inbox_renders_kind83_identity_alerts_safely_in_admin_lane() -> Test
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
 

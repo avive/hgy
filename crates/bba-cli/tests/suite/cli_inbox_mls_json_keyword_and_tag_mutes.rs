@@ -149,6 +149,8 @@ fn make_mls_inbox_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     }
 }
 

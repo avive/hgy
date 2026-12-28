@@ -116,6 +116,8 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
                 disappearing: None,
                 msg_id: None,
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         )
         .await;
@@ -166,6 +168,8 @@ async fn market_relay_reply_errors_revoked_device_and_uncertain_delivery()
                 disappearing: None,
                 msg_id: None,
                 sender_proof: None,
+                milestone_submitted: None,
+                bounty_id: None,
             },
         )
         .await;

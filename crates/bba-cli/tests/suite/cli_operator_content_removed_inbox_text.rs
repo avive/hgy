@@ -148,6 +148,8 @@ async fn hgy_inbox_renders_on_content_removed_across_all_slice2b_kinds_plain_and
             disappearing: None,
             msg_id: None,
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         }
     };
 

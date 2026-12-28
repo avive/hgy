@@ -233,6 +233,9 @@ async fn account_delete_flag_refusals_status_cancel_and_verified_wipe_local()
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     append_watch_dlq_entry(&dlq_path, &mk_dlq(&agent_id, "own1")).map_err(|e| e.to_string())?;
     append_watch_dlq_entry(&dlq_path, &mk_dlq(&agent_id, "own2")).map_err(|e| e.to_string())?;

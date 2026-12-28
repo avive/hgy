@@ -1429,6 +1429,8 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let item_all_hostile = bba_proto::SealedInboxItemDto {
         event_id: "evt_bad=1".to_string(),
@@ -1448,6 +1450,8 @@ async fn inbox_unparsed_fence_tag_prints_the_rest_of_the_item_as_agent_text() ->
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let inbox_body = serde_json::to_string(&vec![item_bad_ctx, item_all_hostile])?;
     let key_packages_body = json!({
@@ -1631,6 +1635,8 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let market_item = bba_proto::SealedInboxItemDto {
         event_id: market_event_id.to_string(),
@@ -1650,6 +1656,8 @@ async fn inbox_hostile_decrypted_metadata_and_post_decrypt_lookalike_fence_stay_
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     let peer_ks = sender_keystore(&peer_agent_id);
     sign_inbox_request(&peer_ks, &mut dm_item);

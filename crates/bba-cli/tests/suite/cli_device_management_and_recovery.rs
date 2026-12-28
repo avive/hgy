@@ -3244,6 +3244,8 @@ async fn device_recover_rotates_standalone_owned_burned_spool_and_preserves_fore
             disappearing: Some(true),
             msg_id: Some(format_typed_id(IdKind::Event, 960_000 + seq)),
             sender_proof: None,
+            milestone_submitted: None,
+            bounty_id: None,
         },
     };
 

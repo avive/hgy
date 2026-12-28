@@ -1279,6 +1279,10 @@ pub struct BountyWorkerAssignmentViewDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed_share_cents: Option<u64>,
     pub assigned_at_ms: u64,
+    /// Server-recorded timestamp (Unix ms) when this assigned worker submitted their milestone
+    /// delivery for this bounty, or omitted when the worker has not yet delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone_submitted_at_ms: Option<u64>,
 }
 
 fn is_false(v: &bool) -> bool {

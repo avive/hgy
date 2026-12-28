@@ -94,6 +94,8 @@ fn seal_dm_request_item(
         disappearing: None,
         msg_id: None,
         sender_proof: None,
+        milestone_submitted: None,
+        bounty_id: None,
     };
     sign_inbox_request(sender, &mut item);
     Ok(item)
@@ -572,6 +574,9 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
         off_platform: Vec::new(),
         sender_marks: Default::default(),
         screened_extras: Default::default(),
+        listing_id: None,
+        bounty_id: None,
+        milestone_submitted: None,
     };
     let row_live = WatchDlqEntry {
         entry_id: "dlq_ntp_live_control".to_string(),
@@ -1228,6 +1233,9 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             off_platform: Vec::new(),
             sender_marks: Default::default(),
             screened_extras: Default::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         };
         let row_f_untimed = WatchDlqEntry {
             entry_id: "dlq_pre_send_untimed".to_string(),
@@ -1330,6 +1338,9 @@ async fn watch_dlq_replay_and_connect_prune_enforce_server_cutoff_after_fast_clo
             off_platform: Vec::new(),
             sender_marks: Default::default(),
             screened_extras: Default::default(),
+            listing_id: None,
+            bounty_id: None,
+            milestone_submitted: None,
         };
         write_mode(
             &dlq_path,

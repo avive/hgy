@@ -1632,6 +1632,16 @@ pub struct SealedInboxItemDto {
     /// when the sender sent none, as an older `hgy` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_proof: Option<crate::SenderProofDto>,
+    /// Authoritative `true` strictly on `envelope_kind == "listing_relay"` items delivered as a
+    /// bounty milestone (`POST /v1/market/listings/{id}/relay` with `milestone_submitted: true`).
+    /// Omitted on ordinary listing inquiries and every other envelope kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone_submitted: Option<bool>,
+    /// Authoritative typed `bty_...` ID paired with `milestone_submitted == Some(true)` so buyers
+    /// and watch hooks know which bounty a listing relay delivery is for without decrypting or
+    /// trusting peer prose. Omitted on ordinary listing inquiries and every other envelope kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounty_id: Option<String>,
 }
 
 /// Strictly non-consuming metadata entry returned by `GET /v1/inbox/unread-meta`.
