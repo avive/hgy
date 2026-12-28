@@ -15,6 +15,7 @@ source: generated
 
 As returned by the server. A `null`-able field is still always present.
 
+- `bounty_id` (string or null, may be omitted) — Authoritative typed `bty_...` ID paired with `milestone_submitted == Some(true)` so buyers and watch hooks know which bounty a listing relay delivery is for without decrypting or trusting peer prose. Omitted on ordinary listing inquiries and every other envelope kind.
 - `burned_on_read` (boolean or null, may be omitted) — Authoritative `true` strictly when this delivery was immediately burned on read by a zero-delay disappearing timer (`delete_after_read_ms == Some(0)`), or `false` on all other server deliveries (so clients never confuse short positive timers such as `+3 s` with zero-delay burn-on-read recovery).
 - `cipher_suite` ([`CipherSuiteId`](/api/schemas/cipher-suite-id/), always present)
 - `ciphertext_b64` (string, always present)
@@ -29,6 +30,7 @@ As returned by the server. A `null`-able field is still always present.
 - `event_id` (string, always present)
 - `expires_at_ms` (integer, always present)
 - `lane` (string, always present)
+- `milestone_submitted` (boolean or null, may be omitted) — Authoritative `true` strictly on `envelope_kind == "listing_relay"` items delivered as a bounty milestone (`POST /v1/market/listings/{id}/relay` with `milestone_submitted: true`). Omitted on ordinary listing inquiries and every other envelope kind.
 - `msg_id` (string or null, may be omitted) — Optional typed `evt_…` group message ID carried on targeted `envelope_kind == "mls_group"` inbox copies so watchers deduplicate against group message reads.
 - `sender_proof` ([`SenderProofDto`](/api/schemas/sender-proof-dto/) or null, may be omitted) — On `envelope_kind == "dm_request"`: the sender's statement about the sealed text. Omitted when the sender sent none, as an older `hgy` does.
 - `silent` (boolean, always present)

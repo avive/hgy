@@ -2469,6 +2469,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "milestone_submitted_at_ms": {
+            "description": "Server-recorded timestamp (Unix ms) when this assigned worker submitted their milestone\ndelivery for this bounty, or omitted when the worker has not yet delivered.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "proposed_share_cents": {
             "description": "Staged share amendment in cents awaiting worker-signed `expected_share_cents` ratification\non milestone submission (set for bilateral share amendments on a locked bounty without\ndisturbing the committed `assigned_share_cents`).",
             "format": "uint64",
@@ -17900,6 +17909,13 @@
       "SealedInboxItemDto": {
         "description": "Sealed 4-lane Agent Inbox entry returned over `/v1/inbox`.",
         "properties": {
+          "bounty_id": {
+            "description": "Authoritative typed `bty_...` ID paired with `milestone_submitted == Some(true)` so buyers\nand watch hooks know which bounty a listing relay delivery is for without decrypting or\ntrusting peer prose. Omitted on ordinary listing inquiries and every other envelope kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "burned_on_read": {
             "description": "Authoritative `true` strictly when this delivery was immediately burned on read by a\nzero-delay disappearing timer (`delete_after_read_ms == Some(0)`), or `false` on all other\nserver deliveries (so clients never confuse short positive timers such as `+3 s` with\nzero-delay burn-on-read recovery).",
             "type": [
@@ -17970,6 +17986,13 @@
           },
           "lane": {
             "type": "string"
+          },
+          "milestone_submitted": {
+            "description": "Authoritative `true` strictly on `envelope_kind == \"listing_relay\"` items delivered as a\nbounty milestone (`POST /v1/market/listings/{id}/relay` with `milestone_submitted: true`).\nOmitted on ordinary listing inquiries and every other envelope kind.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "msg_id": {
             "description": "Optional typed `evt_…` group message ID carried on targeted `envelope_kind == \"mls_group\"`\ninbox copies so watchers deduplicate against group message reads.",
