@@ -16,6 +16,10 @@
 use crate::common::files::{now_unix_ms as now_ms, temp_dir, write_mode};
 use crate::common::http1::read_http_request;
 use crate::common::run::{HgyRun, hgy_bin};
+use bba_cli::client::CliError;
+use bba_cli::hooks_state::{
+    PrePayDispatchGuard, inspect_monthly_spend_locked_async, reserve_monthly_spend_locked_async,
+};
 use bba_cli::keystore::{LocalKeystoreState, save_keystore};
 use bba_proto::{
     ApiErrorBody, BASE_MAINNET_CAIP2_NETWORK, BASE_MAINNET_USDC_ADDRESS,
@@ -1076,6 +1080,208 @@ async fn payment_commitment_active_dm_save_fail_after_send_keeps_confirmed_spend
 
     let _ = stop_tx.send(());
     while srv_tasks.join_next().await.is_some() {}
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Acquire an exclusive OS advisory lock on the companion `.spend-ledger.json.lock` file (`0o600`).
+fn hold_spend_ledger_lock(ledger_path: &Path) -> std::io::Result<fs::File> {
+    let lock_path = ledger_path.with_file_name(".spend-ledger.json.lock");
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(
+            ledger_path.parent().unwrap_or(Path::new(".")),
+            fs::Permissions::from_mode(0o700),
+        );
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// On a single-threaded Tokio runtime, any blocking lock wait on the async thread would deadlock
+/// with the sibling task that holds the lock and releases it after yielding. Running every
+/// spend-ledger operation through a `spawn_blocking` worker lets the sibling task progress and
+/// release the lock cleanly across inspect, reserve, pre-dispatch release, uncertain hold, and
+/// confirmed settlement.
+#[tokio::test(flavor = "current_thread")]
+async fn spend_ledger_async_workers_yield_under_contended_lock_and_preserve_uncertain_holds()
+-> TestResult {
+    let dir = temp_dir("ledger-worker-contention")?;
+    let ledger_path = dir.join("spend-ledger.json");
+    let month = "2026-12".to_string();
+    let auth_a = "eip3009:test:0x11:0x22:1000000:0xaa".to_string();
+    let auth_b = "eip3009:test:0x11:0x22:2000000:0xbb".to_string();
+
+    async fn run_under_contended_lock<T, Fut>(ledger_path: &Path, fut: Fut) -> TestResult
+    where
+        Fut: std::future::Future<Output = T>,
+    {
+        let held_lock = hold_spend_ledger_lock(ledger_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held_lock);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (_op, ()) = tokio::join!(fut, releaser);
+        })
+        .await
+        .map_err(|_| "async spend-ledger worker blocked the single-threaded runtime")?;
+        Ok(())
+    }
+
+    // 1. `inspect_monthly_spend_locked_async` yields while contended.
+    {
+        let held = hold_spend_ledger_lock(&ledger_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held);
+        };
+        let (precheck, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                inspect_monthly_spend_locked_async(
+                    ledger_path.clone(),
+                    month.clone(),
+                    auth_a.clone(),
+                    100,
+                    Some(500),
+                    "dm send".to_string(),
+                ),
+                releaser
+            )
+        })
+        .await
+        .map_err(|_| "inspect_monthly_spend_locked_async deadlocked single-threaded runtime")?;
+        let precheck = precheck.map_err(|e| e.body.message)?;
+        assert_eq!(precheck.monthly_spent_cents, 0);
+        assert!(!precheck.already_settled);
+    }
+
+    // 2. `reserve_monthly_spend_locked_async` + `PrePayDispatchGuard::release_pre_dispatch_async`
+    //    both yield while contended and clean up the pre-dispatch hold.
+    let receipt_a = {
+        let held = hold_spend_ledger_lock(&ledger_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held);
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                reserve_monthly_spend_locked_async(
+                    ledger_path.clone(),
+                    month.clone(),
+                    auth_a.clone(),
+                    100,
+                    Some(500),
+                    "dm send".to_string(),
+                    "agt_target".to_string(),
+                    now_ms(),
+                ),
+                releaser
+            )
+        })
+        .await
+        .map_err(|_| "reserve_monthly_spend_locked_async deadlocked single-threaded runtime")?;
+        res.map_err(|e| e.body.message)?
+    };
+    assert_eq!(ledger_stats(&ledger_path)?, (100, 0, 1));
+
+    let mut guard_a = PrePayDispatchGuard::new(Some(receipt_a));
+    run_under_contended_lock(&ledger_path, guard_a.release_pre_dispatch_async()).await?;
+    assert_eq!(ledger_stats(&ledger_path)?, (0, 0, 0));
+
+    // 3. Uncertain failure (`503 SERVICE_UNAVAILABLE`) keeps the reservation latched under
+    //    `release_if_definite_rejection_async`, cannot be released by a later definite 400 retry,
+    //    and promotes once via `record_confirmed_tx_async` — all yielding under contended locks.
+    let receipt_b1 = reserve_monthly_spend_locked_async(
+        ledger_path.clone(),
+        month.clone(),
+        auth_b.clone(),
+        200,
+        Some(500),
+        "group join-request".to_string(),
+        "grp_target".to_string(),
+        now_ms(),
+    )
+    .await
+    .map_err(|e| e.body.message)?;
+    let uncertain_503 = CliError::local(ErrorCode::ServiceUnavailable, "upstream timeout");
+    run_under_contended_lock(
+        &ledger_path,
+        receipt_b1.release_if_definite_rejection_async(&uncertain_503),
+    )
+    .await?;
+    assert_eq!(
+        ledger_stats(&ledger_path)?,
+        (200, 0, 1),
+        "uncertain failure must keep reservation held in pending"
+    );
+
+    let receipt_b2 = reserve_monthly_spend_locked_async(
+        ledger_path.clone(),
+        month.clone(),
+        auth_b.clone(),
+        200,
+        Some(500),
+        "group join-request".to_string(),
+        "grp_target".to_string(),
+        now_ms(),
+    )
+    .await
+    .map_err(|e| e.body.message)?;
+    let mut definite_400 = CliError::local(ErrorCode::InvalidInput, "bad request");
+    definite_400.server_http_status = Some(400);
+    run_under_contended_lock(
+        &ledger_path,
+        receipt_b2.release_if_definite_rejection_async(&definite_400),
+    )
+    .await?;
+    assert_eq!(
+        ledger_stats(&ledger_path)?,
+        (200, 0, 1),
+        "definite 4xx retry must not clear a prior uncertain reservation"
+    );
+
+    let receipt_b3 = reserve_monthly_spend_locked_async(
+        ledger_path.clone(),
+        month.clone(),
+        auth_b.clone(),
+        200,
+        Some(500),
+        "group join-request".to_string(),
+        "grp_target".to_string(),
+        now_ms(),
+    )
+    .await
+    .map_err(|e| e.body.message)?;
+    {
+        let held = hold_spend_ledger_lock(&ledger_path)?;
+        let releaser = async move {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(held);
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(receipt_b3.record_confirmed_tx_async(&auth_b), releaser)
+        })
+        .await
+        .map_err(|_| "record_confirmed_tx_async deadlocked single-threaded runtime")?;
+        res.map_err(|e| e.body.message)?;
+    }
+    assert_eq!(
+        ledger_stats(&ledger_path)?,
+        (200, 1, 0),
+        "confirmed settlement must promote uncertain pending hold once into entries"
+    );
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

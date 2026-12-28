@@ -891,7 +891,7 @@ async fn execute_mls_payload_send_inner(
             Ok(v) => v,
             Err(err) => {
                 if let Some(ref mut resv) = pre_pay_resv {
-                    resv.release_not_dispatched();
+                    resv.release_not_dispatched_async().await;
                 }
                 return Err(err);
             }
@@ -959,7 +959,7 @@ async fn execute_mls_payload_send_inner(
             Ok(v) => v,
             Err(err) => {
                 if let Some(ref mut resv) = pre_pay_resv {
-                    resv.release_not_dispatched();
+                    resv.release_not_dispatched_async().await;
                 }
                 return Err(err);
             }
@@ -974,7 +974,7 @@ async fn execute_mls_payload_send_inner(
             Ok(v) => v,
             Err(e) => {
                 if let Some(ref mut resv) = pre_pay_resv {
-                    resv.release_not_dispatched();
+                    resv.release_not_dispatched_async().await;
                 }
                 return Err(CliError::local(
                     ErrorCode::InternalError,
@@ -986,6 +986,9 @@ async fn execute_mls_payload_send_inner(
         let mut post = ApiRequest::post_bytes(&post_path, &raw_json);
         if let Some(ref header) = idem_header {
             post = post.headers(header);
+        }
+        if let Some(ref mut resv) = pre_pay_resv {
+            resv.mark_dispatch_started();
         }
         // The message's ID, its expiry, the whole answer, and the server's clock.
         let post_result = ctx.send(&post).await.and_then(|res| {
@@ -1005,7 +1008,7 @@ async fn execute_mls_payload_send_inner(
                 // Record committed payment commitment spend IMMEDIATELY on server acceptance
                 // strictly BEFORE local MLS state save or stdout emission.
                 if let Some(ref mut resv) = pre_pay_resv
-                    && let Err(mut ledger_err) = resv.confirm_accepted()
+                    && let Err(mut ledger_err) = resv.confirm_accepted_async().await
                 {
                     ledger_err.body.retryable = false;
                     ledger_err.body.message = format!(
@@ -1362,7 +1365,7 @@ async fn execute_mls_payload_send_inner(
                 // External Commit). Preserve idempotency conflict hints verbatim (`retryable=false`)
                 // and classify epoch conflicts as `bundle_epoch_changed_reread_before_send`.
                 if let Some(ref mut resv) = pre_pay_resv {
-                    resv.finish_failed(&err);
+                    resv.finish_failed_async(&err).await;
                 }
                 return Err(bundle_epoch_conflict_error(err));
             }
@@ -1379,7 +1382,7 @@ async fn execute_mls_payload_send_inner(
                     Ok(ready) => ready,
                     Err(not_ready) => {
                         if let Some(ref mut resv) = pre_pay_resv {
-                            resv.release_not_dispatched();
+                            resv.release_not_dispatched_async().await;
                         }
                         return Err(not_ready);
                     }
@@ -1390,7 +1393,7 @@ async fn execute_mls_payload_send_inner(
                 // Ratchet state was already saved before HTTP POST to guarantee zero AEAD nonce
                 // reuse; propagate the error without caching the unaccepted message.
                 if let Some(ref mut resv) = pre_pay_resv {
-                    resv.finish_failed(&err);
+                    resv.finish_failed_async(&err).await;
                 }
                 return Err(err);
             }
@@ -1401,7 +1404,7 @@ async fn execute_mls_payload_send_inner(
         "exceeded maximum epoch conflict retries sending encrypted message",
     );
     if let Some(ref mut resv) = pre_pay_resv {
-        resv.finish_failed(&exhausted);
+        resv.finish_failed_async(&exhausted).await;
     }
     Err(exhausted)
 }

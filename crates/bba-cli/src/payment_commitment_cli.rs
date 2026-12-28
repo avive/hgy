@@ -880,6 +880,7 @@ pub fn payment_commitment_pre_send_terms(pc: &PaymentCommitment) -> Value {
 pub struct CommitmentPrePayReservation {
     guard: PrePayDispatchGuard,
     auth_key: String,
+    dispatched: bool,
     uncertain_latched: bool,
 }
 
@@ -916,8 +917,15 @@ impl CommitmentPrePayReservation {
         Ok(Self {
             guard: PrePayDispatchGuard::new(receipt),
             auth_key,
+            dispatched: false,
             uncertain_latched: false,
         })
+    }
+
+    /// Record that the HTTP request carrying this commitment is about to be transmitted so
+    /// dropping the reservation on cancellation never releases an in-flight or accepted payment.
+    pub fn mark_dispatch_started(&mut self) {
+        self.dispatched = true;
     }
 
     /// Record the committed send immediately once Hyperground accepts the message (BEFORE local
@@ -925,6 +933,15 @@ impl CommitmentPrePayReservation {
     pub fn confirm_accepted(&mut self) -> Result<(), CliError> {
         if let Some(receipt) = self.guard.take() {
             receipt.record_confirmed_tx(&self.auth_key)?;
+        }
+        Ok(())
+    }
+
+    /// Async variant of [`Self::confirm_accepted`] running spend-ledger locking and atomic write
+    /// on a blocking worker.
+    pub async fn confirm_accepted_async(&mut self) -> Result<(), CliError> {
+        if let Some(receipt) = self.guard.take() {
+            receipt.record_confirmed_tx_async(&self.auth_key).await?;
         }
         Ok(())
     }
@@ -938,6 +955,18 @@ impl CommitmentPrePayReservation {
                 receipt.mark_uncertain();
             } else {
                 receipt.release_pre_dispatch();
+            }
+        }
+    }
+
+    /// Async variant of [`Self::release_not_dispatched`] running spend-ledger locking and update
+    /// on a blocking worker.
+    pub async fn release_not_dispatched_async(&mut self) {
+        if let Some(receipt) = self.guard.take() {
+            if self.uncertain_latched {
+                receipt.mark_uncertain_async().await;
+            } else {
+                receipt.release_pre_dispatch_async().await;
             }
         }
     }
@@ -957,7 +986,11 @@ impl CommitmentPrePayReservation {
                 );
             if !definite_4xx {
                 self.uncertain_latched = true;
+            } else {
+                self.dispatched = false;
             }
+        } else {
+            self.dispatched = false;
         }
     }
 
@@ -972,14 +1005,28 @@ impl CommitmentPrePayReservation {
             }
         }
     }
+
+    /// Async variant of [`Self::finish_failed`] running spend-ledger locking and update on a
+    /// blocking worker.
+    pub async fn finish_failed_async(&mut self, err: &CliError) {
+        if let Some(receipt) = self.guard.take() {
+            if self.uncertain_latched {
+                receipt.mark_uncertain_async().await;
+            } else {
+                receipt.release_if_definite_rejection_async(err).await;
+            }
+        }
+    }
 }
 
 impl Drop for CommitmentPrePayReservation {
     fn drop(&mut self) {
-        if self.uncertain_latched
-            && let Some(receipt) = self.guard.take()
-        {
-            receipt.mark_uncertain();
+        if self.dispatched || self.uncertain_latched {
+            // The durable pending reservation (with this attempt's ID in `active_attempts`) is
+            // already persisted in `spend-ledger.json`. Taking the guard without releasing keeps
+            // an in-flight, accepted, or uncertain dispatch counted against the monthly cap
+            // without doing synchronous file I/O on the async thread during drop.
+            let _ = self.guard.take();
         }
     }
 }

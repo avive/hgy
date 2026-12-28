@@ -294,45 +294,6 @@ async fn open_ctx_with_client_async(
     Ok(Ctx::from_parts(opts, pass, client, ks))
 }
 
-async fn release_commitment_reservation_not_dispatched_async(
-    resv: &mut Option<CommitmentPrePayReservation>,
-) {
-    if let Some(mut resv) = resv.take() {
-        let _ = crate::blocking_io::run_blocking("release pre-pay reservation", move || {
-            resv.release_not_dispatched();
-            Ok(())
-        })
-        .await;
-    }
-}
-
-async fn finish_commitment_reservation_failed_async(
-    resv: &mut Option<CommitmentPrePayReservation>,
-    err: &CliError,
-) {
-    if let Some(mut resv) = resv.take() {
-        let err = err.clone();
-        let _ =
-            crate::blocking_io::run_blocking("finalize failed pre-pay reservation", move || {
-                resv.finish_failed(&err);
-                Ok(())
-            })
-            .await;
-    }
-}
-
-async fn confirm_commitment_reservation_accepted_async(
-    resv: &mut Option<CommitmentPrePayReservation>,
-) -> Result<(), CliError> {
-    if let Some(mut resv) = resv.take() {
-        crate::blocking_io::run_blocking("confirm accepted pre-pay reservation", move || {
-            resv.confirm_accepted()
-        })
-        .await?;
-    }
-    Ok(())
-}
-
 fn build_dm_opening_pre_send_fields(
     clean_body: &str,
     extra_fields: Option<&OutboundMetadataFields>,
@@ -493,7 +454,9 @@ async fn open_dm_with_opening_message(
         Some(id) => id,
         None => {
             let err = keystore_err("missing agent_id in keystore");
-            release_commitment_reservation_not_dispatched_async(&mut pre_pay_resv).await;
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched_async().await;
+            }
             return Err(err);
         }
     };
@@ -501,7 +464,9 @@ async fn open_dm_with_opening_message(
         Ok(raw) => raw,
         Err(e) => {
             let err = CliError::local(ErrorCode::InvalidIdPrefix, e.to_string());
-            release_commitment_reservation_not_dispatched_async(&mut pre_pay_resv).await;
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched_async().await;
+            }
             return Err(err);
         }
     };
@@ -575,17 +540,24 @@ async fn open_dm_with_opening_message(
     let (req, recipient, own) = match prep_result {
         Ok(r) => r,
         Err(err) => {
-            release_commitment_reservation_not_dispatched_async(&mut pre_pay_resv).await;
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched_async().await;
+            }
             return Err(err);
         }
     };
     let hint_display = recipient_username
         .as_deref()
         .map_or_else(|| recipient_id.clone(), |u| format!("@{u}"));
+    if let Some(ref mut resv) = pre_pay_resv {
+        resv.mark_dispatch_started();
+    }
     let resp: DmViewDto = match ctx.post_json("/v1/dms/requests", &req).await {
         Ok(resp) => resp,
         Err(err) => {
-            finish_commitment_reservation_failed_async(&mut pre_pay_resv, &err).await;
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.finish_failed_async(&err).await;
+            }
             if err.body.code == ErrorCode::AlreadyExists {
                 return Err(enrich_dm_already_exists_error_with_commitment(
                     &mut ctx,
@@ -627,7 +599,9 @@ async fn open_dm_with_opening_message(
             return Err(err);
         }
     };
-    confirm_commitment_reservation_accepted_async(&mut pre_pay_resv).await?;
+    if let Some(ref mut resv) = pre_pay_resv {
+        resv.confirm_accepted_async().await?;
+    }
     let asked = [sender_raw, recipient_raw];
     let sent = format!("The request was sent, sealed to the devices of `{recipient_id}`.");
     named.remember(&mut ctx).await;

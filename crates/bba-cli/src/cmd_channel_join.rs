@@ -389,6 +389,9 @@ pub(crate) async fn cmd_channel_join_request(
     // The admin that approves adds this device at once, and needs its KeyPackages for that.
     let _ = crate::mls_sync::MlsSession::ensure_key_packages_best_effort(&mut ctx).await;
 
+    if let Some(ref mut res) = reservation {
+        res.mark_dispatch_started();
+    }
     let resp: Value = match ctx
         .post_json(
             &format!(
@@ -401,13 +404,13 @@ pub(crate) async fn cmd_channel_join_request(
     {
         Ok(resp) => {
             if let Some(ref mut res) = reservation {
-                res.confirm_accepted()?;
+                res.confirm_accepted_async().await?;
             }
             resp
         }
         Err(err) => {
             if let Some(ref mut res) = reservation {
-                res.finish_failed(&err);
+                res.finish_failed_async(&err).await;
             }
             if req.invite_token.is_some() && err.body.code == ErrorCode::NotFound {
                 return Err(link_not_found(err, &canonical_channel));

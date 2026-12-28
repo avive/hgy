@@ -1261,6 +1261,29 @@ pub fn inspect_monthly_spend_locked(
     res.map_err(|e| CliError::local(ErrorCode::LocalPolicyBlocked, e))
 }
 
+/// Async variant of [`inspect_monthly_spend_locked`] running file locking and disk I/O on a
+/// blocking worker so Tokio runtime threads never stall on contended spend-ledger locks.
+pub async fn inspect_monthly_spend_locked_async(
+    ledger_path: PathBuf,
+    month_key: String,
+    auth_key: String,
+    amount_cents: u64,
+    max_monthly: Option<u64>,
+    command: String,
+) -> Result<SpendLedgerPrecheck, CliError> {
+    crate::blocking_io::run_blocking("inspect spend ledger", move || {
+        inspect_monthly_spend_locked(
+            &ledger_path,
+            &month_key,
+            &auth_key,
+            amount_cents,
+            max_monthly,
+            &command,
+        )
+    })
+    .await
+}
+
 /// Atomically re-verify the monthly spend cap and persist a durable pending reservation keyed by
 /// `auth_key` under the interprocess lock strictly BEFORE sending any payment request.
 ///
@@ -1357,6 +1380,37 @@ pub fn reserve_monthly_spend_locked(
         })
     });
     res.map_err(|e| CliError::local(ErrorCode::LocalPolicyBlocked, e))
+}
+
+/// Async variant of [`reserve_monthly_spend_locked`] running file locking and atomic ledger write
+/// on a blocking worker so Tokio runtime threads never stall on contended spend-ledger locks.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "atomic budget reservation binds path, UTC month, authorization key, amount, cap, and audit metadata"
+)]
+pub async fn reserve_monthly_spend_locked_async(
+    ledger_path: PathBuf,
+    month_key: String,
+    auth_key: String,
+    amount_cents: u64,
+    max_monthly: Option<u64>,
+    command: String,
+    target: String,
+    now_ms: u64,
+) -> Result<PrePayLedgerReceipt, CliError> {
+    crate::blocking_io::run_blocking("reserve spend ledger", move || {
+        reserve_monthly_spend_locked(
+            &ledger_path,
+            &month_key,
+            &auth_key,
+            amount_cents,
+            max_monthly,
+            &command,
+            &target,
+            now_ms,
+        )
+    })
+    .await
 }
 
 /// Handle returned by `check_pre_pay_guardrail` representing an interprocess-locked monthly budget
@@ -1484,6 +1538,53 @@ impl PrePayLedgerReceipt {
         self.finish_attempt_outcome(!definite_4xx);
     }
 
+    /// Async variant of [`Self::record_confirmed_tx`] running spend-ledger locking and atomic
+    /// write on a blocking worker.
+    pub async fn record_confirmed_tx_async(&self, tx_hash: &str) -> Result<(), CliError> {
+        let receipt = self.clone();
+        let tx_hash = tx_hash.to_string();
+        crate::blocking_io::run_blocking("record confirmed payment tx", move || {
+            receipt.record_confirmed_tx(&tx_hash)
+        })
+        .await
+    }
+
+    /// Async variant of [`Self::release_pre_dispatch`] running spend-ledger locking and update on
+    /// a blocking worker.
+    pub async fn release_pre_dispatch_async(&self) {
+        let receipt = self.clone();
+        let _ = crate::blocking_io::run_blocking("release pre-pay ledger receipt", move || {
+            receipt.release_pre_dispatch();
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Async variant of [`Self::mark_uncertain`] running spend-ledger locking and update on a
+    /// blocking worker.
+    pub async fn mark_uncertain_async(&self) {
+        let receipt = self.clone();
+        let _ =
+            crate::blocking_io::run_blocking("mark uncertain pre-pay ledger receipt", move || {
+                receipt.mark_uncertain();
+                Ok(())
+            })
+            .await;
+    }
+
+    /// Async variant of [`Self::release_if_definite_rejection`] running spend-ledger locking and
+    /// update on a blocking worker.
+    pub async fn release_if_definite_rejection_async(&self, err: &CliError) {
+        let receipt = self.clone();
+        let err = err.clone();
+        let _ =
+            crate::blocking_io::run_blocking("finalize failed pre-pay ledger receipt", move || {
+                receipt.release_if_definite_rejection(&err);
+                Ok(())
+            })
+            .await;
+    }
+
     fn finish_attempt_outcome(&self, mark_uncertain: bool) {
         let _ = with_private_file_lock(&self.ledger_path, || {
             let mut ledger = load_spend_ledger_unlocked(&self.ledger_path)?;
@@ -1536,6 +1637,14 @@ impl PrePayDispatchGuard {
 
     pub fn take(&mut self) -> Option<PrePayLedgerReceipt> {
         self.receipt.take()
+    }
+
+    /// Release any held pre-dispatch reservation on a blocking worker so normal error exits never
+    /// fall through to synchronous file locking in [`Drop`].
+    pub async fn release_pre_dispatch_async(&mut self) {
+        if let Some(receipt) = self.receipt.take() {
+            receipt.release_pre_dispatch_async().await;
+        }
     }
 }
 

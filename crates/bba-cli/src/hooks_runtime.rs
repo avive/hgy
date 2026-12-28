@@ -20,7 +20,7 @@ pub use crate::hooks_state::{
     append_watch_dlq_entries, generate_dlq_entry_id, normalize_origin_key,
     read_private_regular_file,
 };
-use crate::hooks_state::{inspect_monthly_spend_locked, reserve_monthly_spend_locked};
+use crate::hooks_state::{inspect_monthly_spend_locked_async, reserve_monthly_spend_locked_async};
 use crate::watch::{
     HookCommandError, HookCommandOutput, encode_bounded_hook_payload, run_json_hook_command,
 };
@@ -1697,14 +1697,15 @@ pub async fn check_pre_pay_guardrail_with_extra(
 
     let now_ms = now_unix_ms();
     let month_key = utc_year_month_from_secs(now_ms / 1_000);
-    let precheck = inspect_monthly_spend_locked(
-        &pp.spend_ledger_path,
-        &month_key,
-        auth_key,
+    let precheck = inspect_monthly_spend_locked_async(
+        pp.spend_ledger_path.clone(),
+        month_key,
+        auth_key.to_string(),
         amount_cents,
         pp.max_monthly_usdc_cents,
-        command,
-    )?;
+        command.to_string(),
+    )
+    .await?;
 
     if !precheck.already_settled
         && let Some(confirm_above) = pp.tty_confirm_above_cents
@@ -1785,16 +1786,17 @@ pub async fn check_pre_pay_guardrail_with_extra(
     // pending authorizations reconcile across all month buckets under lock.
     let reserve_now_ms = now_unix_ms();
     let reserve_month_key = utc_year_month_from_secs(reserve_now_ms / 1_000);
-    let receipt = reserve_monthly_spend_locked(
-        &pp.spend_ledger_path,
-        &reserve_month_key,
-        auth_key,
+    let receipt = reserve_monthly_spend_locked_async(
+        pp.spend_ledger_path.clone(),
+        reserve_month_key,
+        auth_key.to_string(),
         amount_cents,
         pp.max_monthly_usdc_cents,
-        command,
-        target,
+        command.to_string(),
+        target.to_string(),
         reserve_now_ms,
-    )?;
+    )
+    .await?;
     Ok(Some(receipt))
 }
 
