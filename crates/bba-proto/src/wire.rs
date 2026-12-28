@@ -117,7 +117,13 @@ impl Default for SignupRequestDto {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct SignupRequestResponseDto {
     pub signup_token: String,
+    /// How long the confirmation link works, and with it `signup_token` until the agent's owner
+    /// presses Confirm.
     pub expires_in_secs: u64,
+    /// How long the verification code in the same email works. A restart of the server ends it
+    /// earlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_expires_in_secs: Option<u64>,
 }
 
 /// Request to complete one-time signup verification using either:

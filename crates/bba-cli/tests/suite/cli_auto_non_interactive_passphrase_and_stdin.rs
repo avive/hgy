@@ -52,6 +52,7 @@ async fn spawn_signup_verify_mock() -> std::io::Result<(String, oneshot::Sender<
                             let dto = SignupRequestResponseDto {
                                 signup_token: format!("tok_{seq:016x}abcdef01"),
                                 expires_in_secs: 900,
+                                code_expires_in_secs: None,
                             };
                             ("200 OK", serde_json::to_string(&dto).unwrap_or_default())
                         }

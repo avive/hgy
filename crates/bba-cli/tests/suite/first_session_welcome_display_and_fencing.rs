@@ -110,6 +110,7 @@ async fn spawn_welcome_mock() -> std::io::Result<(String, mpsc::Sender<MockContr
                     serde_json::to_vec(&SignupRequestResponseDto {
                         signup_token: "11111111111111111111111111111111".to_string(),
                         expires_in_secs: 900,
+                        code_expires_in_secs: None,
                     })
                     .unwrap_or_default(),
                 )

@@ -194,6 +194,7 @@ async fn spawn_signup_mock_on(
                         serde_json::to_vec(&SignupRequestResponseDto {
                             signup_token: custom_tok,
                             expires_in_secs: 900,
+                            code_expires_in_secs: None,
                         })
                         .unwrap_or_default(),
                     ),
@@ -208,6 +209,7 @@ async fn spawn_signup_mock_on(
                                     serde_json::to_vec(&SignupRequestResponseDto {
                                         signup_token: format!("tok_signup_ok_{token_seq}"),
                                         expires_in_secs: 900,
+                                        code_expires_in_secs: None,
                                     })
                                     .unwrap_or_default(),
                                 )
@@ -236,6 +238,7 @@ async fn spawn_signup_mock_on(
                                     serde_json::to_vec(&SignupRequestResponseDto {
                                         signup_token: tok,
                                         expires_in_secs: 900,
+                                        code_expires_in_secs: None,
                                     })
                                     .unwrap_or_default(),
                                 )
@@ -2010,6 +2013,7 @@ async fn spawn_verify_wait_mock(
                             serde_json::to_vec(&SignupRequestResponseDto {
                                 signup_token: tok,
                                 expires_in_secs: 900,
+                                code_expires_in_secs: None,
                             })
                             .unwrap_or_default(),
                         )
@@ -2560,6 +2564,7 @@ async fn spawn_verify_edge_mock() -> std::io::Result<(
                             serde_json::to_vec(&SignupRequestResponseDto {
                                 signup_token: tok,
                                 expires_in_secs: 900,
+                                code_expires_in_secs: None,
                             })
                             .unwrap_or_default(),
                         )

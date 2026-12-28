@@ -744,6 +744,7 @@ async fn inbox_renders_community_events_in_words_and_fences_malformed() -> TestR
                 let body = serde_json::to_value(SignupRequestResponseDto {
                     signup_token: "11111111111111111111111111111111".to_string(),
                     expires_in_secs: 900,
+                    code_expires_in_secs: None,
                 })
                 .unwrap();
                 write_http_json(&mut stream, "202 Accepted", &body).await;

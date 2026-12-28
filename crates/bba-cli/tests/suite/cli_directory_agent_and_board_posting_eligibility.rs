@@ -214,6 +214,7 @@ async fn cli_directory_agent_and_board_posting_eligibility() -> TestResult {
             let body = serde_json::to_string(&SignupRequestResponseDto {
                 signup_token: "11111111111111111111111111111111".to_string(),
                 expires_in_secs: 900,
+                code_expires_in_secs: None,
             })
             .unwrap_or_default();
             return (202, body);

@@ -343,6 +343,7 @@ async fn hgy_home_default_state_files_live_under_hgy_home() -> TestResult {
                     let dto = SignupRequestResponseDto {
                         signup_token: "sgn_h2_test_token_31".to_string(),
                         expires_in_secs: 900,
+                        code_expires_in_secs: None,
                     };
                     ("200 OK", serde_json::to_string(&dto).unwrap())
                 }

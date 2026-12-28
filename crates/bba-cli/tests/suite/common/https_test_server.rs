@@ -478,6 +478,7 @@ async fn handle_tls_http1_connection(
         let dto = SignupRequestResponseDto {
             signup_token: "sgn_proxy_test_token_01".to_string(),
             expires_in_secs: 900,
+            code_expires_in_secs: None,
         };
         let body = serde_json::to_vec(&dto).unwrap_or_default();
         write_http1_response_with_versions(

@@ -322,6 +322,7 @@ async fn failing_base64_signature_shape_passes_and_user_field_secrets_remain_blo
         let resp_body = serde_json::to_string(&SignupRequestResponseDto {
             signup_token: "sgt_regression_ok_123456".to_string(),
             expires_in_secs: 600,
+            code_expires_in_secs: None,
         })
         .unwrap_or_default();
         let resp = format!(
