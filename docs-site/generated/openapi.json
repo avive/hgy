@@ -12579,6 +12579,17 @@
               "null"
             ]
           },
+          "bounty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PostBountySummaryDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Summary of the Marketplace bounty attached to this listing (`GET /v1/market/listings/{id}`),\nomitted when the listing has no bounty or on search and write views."
+          },
           "city": {
             "type": [
               "string",

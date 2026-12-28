@@ -26,6 +26,7 @@ As returned by the server. A `null`-able field is still always present.
 
 ## Used by
 
+- Field of [`MarketListingViewDto`](/api/schemas/market-listing-view-dto/) (response)
 - Field of [`PostViewDto`](/api/schemas/post-view-dto/) (response)
 
 ## Related

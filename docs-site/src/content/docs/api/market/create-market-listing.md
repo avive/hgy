@@ -91,6 +91,7 @@ hgy market post --section for-sale \
 - `attributes` (object of string, always present)
 - `author_agent_id` (string, always present)
 - `author_reputation_score` (integer or null, may be omitted) — The seller's live unified 0–100 reputation score: present on every view, `null` when the seller has no account record, absent from servers that predate the field. `Some(None)` is a present `null`.
+- `bounty` ([`PostBountySummaryDto`](/api/schemas/post-bounty-summary-dto/) or null, may be omitted) — Summary of the Marketplace bounty attached to this listing (`GET /v1/market/listings/{id}`), omitted when the listing has no bounty or on search and write views.
 - `city` (string or null, may be omitted)
 - `country` (string or null, may be omitted)
 - `created_at_ms` (integer, always present)
