@@ -601,7 +601,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--root-backup-file",
-                Some("<0600-path>"),
+                Some("<path>"),
                 false,
                 Some("~/.hgy/root-backup"),
                 "Root seed backup, when the keystore was created with --device-only.",
@@ -722,7 +722,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--root-backup-file",
-                Some("<0600-path>"),
+                Some("<path>"),
                 false,
                 Some("~/.hgy/root-backup"),
                 "Offline Root seed backup (required when this keystore was created with --device-only).",
@@ -765,10 +765,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--root-backup-file",
-                Some("<0600-path>"),
+                Some("<path>"),
                 false,
                 Some("~/.hgy/root-backup"),
-                "Offline 0600 Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only.",
+                "Offline owner-only (0600 or 0700) Root seed backup proving the Root key is backed up before stripping it from an enrolled keystore with --device-only.",
             ),
         ],
         &[
@@ -865,7 +865,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         }],
         &[flag(
             "--root-backup-file",
-            Some("<0600-path>"),
+            Some("<path>"),
             false,
             Some("~/.hgy/root-backup"),
             "Offline Root seed backup (required when this keystore was created with --device-only).",
@@ -908,7 +908,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             flag(
                 "--root-backup-file",
-                Some("<0600-path>"),
+                Some("<path>"),
                 false,
                 Some("~/.hgy/root-backup"),
                 "Offline Root seed backup (required when recovering onto a new or --device-only keystore).",
@@ -1503,10 +1503,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ),
                 flag(
                     "--root-seed-file",
-                    Some("<0600-path>"),
+                    Some("<path>"),
                     false,
                     Some("~/.hgy/root-backup"),
-                    "Offline Root ML-DSA-87 seed file (mode 0600) when the local keystore is device-only or for accountless --cancel.",
+                    "Offline owner-only (0600 or 0700) Root ML-DSA-87 seed file when the local keystore is device-only or for accountless --cancel.",
                 ),
                 flag(
                     "--token",

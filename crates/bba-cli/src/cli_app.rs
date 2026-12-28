@@ -27,7 +27,7 @@ use crate::keychain::{
 use crate::keystore::{
     CreateKeystoreError, LocalKeystoreState, PendingSignup, PendingVerifyMode,
     create_keystore_new_and_save_keychain, init_refusal, load_keystore, normalize_server_origin,
-    read_key_hex_file, read_passphrase_fd, read_passphrase_file,
+    read_passphrase_fd, read_passphrase_file, read_root_backup_hex_file,
     replace_keystore_force_and_save_keychain, try_default_keystore_path, update_keystore,
     update_keystore_if_changed, verify_existing_keystore_for_force_replace,
     verify_keystore_and_save_keychain, write_root_backup_file,
@@ -4859,8 +4859,7 @@ async fn cmd_signup(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let (req, certificate, root_pubkey_bytes) = run_blocking("sign signup request", move || {
         let root = match root_backup_file {
             Some(ref path) => {
-                let seed =
-                    read_key_hex_file(path, "offline root backup file").map_err(bad_input)?;
+                let seed = read_root_backup_hex_file(path, "offline root backup file")?;
                 RootIdentity::from_seed(*seed).internal_err()?
             }
             None => ks.root_identity().map_err(keystore_err)?,

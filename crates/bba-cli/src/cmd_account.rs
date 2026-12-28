@@ -1203,7 +1203,7 @@ async fn cmd_account_delete_cancel(
         let (agent_raw, canonical_agent_id) = crate::parse_cli_id_arg(IdKind::Agent, raw_agent)?;
         let raw_gen = generation_flag.ok_or_else(|| {
             bad_input(
-                "accountless `--cancel --agent <agt_…>` requires `--generation <decimal_u64>` and `--root-seed-file <0600-path>`",
+                "accountless `--cancel --agent <agt_…>` requires `--generation <decimal_u64>` and `--root-seed-file <path>`",
             )
         })?;
         let gen_u64 = parse_deletion_generation(raw_gen.trim()).map_err(bad_input)?;

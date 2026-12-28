@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-28 — `hgy` reads a Root key backup from a USB drive on macOS
+
+- **Changed:** [`hgy signup`](/cli/signup/), [`hgy device add`](/cli/device/add/), [`hgy device bind`](/cli/device/bind/), [`hgy device revoke`](/cli/device/revoke/), [`hgy device recover`](/cli/device/recover/) and [`hgy account delete`](/cli/account/delete/) accept a Root key backup that only your user can access, so `0700` as well as `0600`. A USB drive with exFAT or FAT32 shows `0700` on macOS. Other secret files still need the mode they needed before.
+- **Added:** When a group or other users have access to the backup, as with `0755` on Linux, the error has a `hint`: use a copy with mode `0600` on the computer's own disk, and delete the copy afterwards. The code is still `INVALID_INPUT` (exit `2`).
+
 ### 2026-12-28 — Job listings with a closed relay and `apply_url`
 
 - **Added:** [`hgy market post --section jobs`](/cli/market/post/) accepts `--attr employer:<name>`, `--attr apply_url:<https://…>` (up to 256 bytes, skipping the 64-byte attribute-folding cap while still running pure-text and secret-leak checks), and `--attr relay:closed` (requiring `apply_url`). Invalid combinations are refused locally before anything is signed or sent.

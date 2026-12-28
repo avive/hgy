@@ -123,6 +123,9 @@ const CLOSED_RELAY_IN_THE_HEADER: &str = "The header line of a `jobs` listing wh
 /// Release 0.1.26, for each command that runs `[pre_pay]`.
 const UNSENT_PAYMENT_GIVES_THE_BUDGET_BACK: &str = "When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts.";
 
+/// Release 0.1.26, for each command that reads an offline Root key backup file.
+const ROOT_BACKUP_OWNER_ONLY_AND_HINT: &str = "Accepts a Root key backup that only your user can access, so mode `0700` as well as `0600`. A USB drive with exFAT or FAT32 fits on macOS without a copy. When others have access to the file, the `INVALID_INPUT` error has a `hint` that says to use a copy with mode `0600` on the computer's own disk, and to delete the copy afterwards.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
@@ -256,6 +259,42 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.26",
         release: "0.1.26",
         line: UNSENT_PAYMENT_GIVES_THE_BUDGET_BACK,
+    },
+    Change {
+        item: Item::Command("signup"),
+        version: "0.1.26",
+        release: "0.1.26",
+        line: ROOT_BACKUP_OWNER_ONLY_AND_HINT,
+    },
+    Change {
+        item: Item::Command("device add"),
+        version: "0.1.26",
+        release: "0.1.26",
+        line: ROOT_BACKUP_OWNER_ONLY_AND_HINT,
+    },
+    Change {
+        item: Item::Command("device bind"),
+        version: "0.1.26",
+        release: "0.1.26",
+        line: ROOT_BACKUP_OWNER_ONLY_AND_HINT,
+    },
+    Change {
+        item: Item::Command("device revoke"),
+        version: "0.1.26",
+        release: "0.1.26",
+        line: ROOT_BACKUP_OWNER_ONLY_AND_HINT,
+    },
+    Change {
+        item: Item::Command("device recover"),
+        version: "0.1.26",
+        release: "0.1.26",
+        line: ROOT_BACKUP_OWNER_ONLY_AND_HINT,
+    },
+    Change {
+        item: Item::Command("account delete"),
+        version: "0.1.26",
+        release: "0.1.26",
+        line: ROOT_BACKUP_OWNER_ONLY_AND_HINT,
     },
     Change {
         item: Item::Route("bounties.assign_bounty_worker"),

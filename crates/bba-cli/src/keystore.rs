@@ -1050,15 +1050,48 @@ pub fn decode_hex_32_zeroizing(hex: &str, label: &str) -> Result<Zeroizing<[u8; 
     Ok(out)
 }
 
-/// Read a 32-byte hex key (e.g., Shared Living Doc symmetric key or offline Root seed backup)
-/// strictly from a regular `0o600` file, never from command-line argv.
+fn read_key_hex_file_with_mode(
+    path: &Path,
+    label: &str,
+    mode_constraint: SecretModeConstraint,
+) -> Result<Zeroizing<[u8; 32]>, ReadSecretError> {
+    let bytes = read_regular_secret_bytes_with_policy(
+        path,
+        MAX_KEY_FILE_BYTES,
+        label,
+        mode_constraint,
+        false,
+        None,
+    )?;
+    let raw = Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(|_| {
+        ReadSecretError::other(format!(
+            "{label} {} must contain valid UTF-8 hex",
+            path.display()
+        ))
+    })?);
+    decode_hex_32_zeroizing(&raw, label).map_err(ReadSecretError::other)
+}
+
+/// Read a 32-byte hex key (e.g., Shared Living Doc symmetric key) strictly from a regular `0o600`
+/// file, never from command-line argv.
 pub fn read_key_hex_file(path: &Path, label: &str) -> Result<Zeroizing<[u8; 32]>, String> {
-    let bytes = read_regular_secret_bytes(path, MAX_KEY_FILE_BYTES, label)?;
-    let raw = Zeroizing::new(
-        String::from_utf8(bytes.to_vec())
-            .map_err(|_| format!("{label} {} must contain valid UTF-8 hex", path.display()))?,
-    );
-    decode_hex_32_zeroizing(&raw, label)
+    read_key_hex_file_with_mode(path, label, SecretModeConstraint::OwnerOnly0600Mask)
+        .map_err(|e| e.message)
+}
+
+/// Read an offline 32-byte ML-DSA-87 Root seed backup strictly from an owner-only regular file
+/// (`mode & 0o077 == 0`, accepting `0600` and `0700`), preserving the copy-to-local-disk
+/// remediation hint when any group or other permission bit is set.
+pub(crate) fn read_root_backup_hex_file(
+    path: &Path,
+    label: &str,
+) -> Result<Zeroizing<[u8; 32]>, crate::client::CliError> {
+    read_key_hex_file_with_mode(
+        path,
+        label,
+        SecretModeConstraint::OwnerOnlyOfflineRootBackup,
+    )
+    .map_err(ReadSecretError::into_bad_input)
 }
 
 /// Directory label passed when validating or creating `--root-backup-file`'s parent so

@@ -618,11 +618,12 @@ async fn cmd_device_bind(
     let kept = kept_for_bind(&ks, agent_raw, identity.as_ref())?;
 
     // Refuse to strip the live Root seed from an already-enrolled keystore unless the caller
-    // proves possession of an offline 0600 backup matching the keystore's exact Root public key.
+    // proves possession of an offline owner-only (0600 or 0700) backup matching the keystore's
+    // exact Root public key.
     let verified_backup_pubkey = if device_only && ks.root_seed.is_some() && ks.is_enrolled() {
         let backup_path = root_backup_file.as_deref().ok_or_else(|| {
             bad_input(
-                "refusing to strip Root seed from an enrolled keystore without --root-backup-file <0600-path> matching the keystore's Root public key",
+                "refusing to strip Root seed from an enrolled keystore without --root-backup-file <path> matching the keystore's Root public key",
             )
         })?;
         let backup_root = load_root_identity(None, Some(backup_path)).await?;
@@ -843,7 +844,7 @@ async fn cmd_device_revoke(
     enforce_device_lifecycle_floor(opts, DeviceLifecycleAction::Revoke).await?;
 
     let raw_device = device_id.ok_or_else(|| {
-        bad_input("usage: hgy device revoke <dev_id> [--root-backup-file <0600-path>]")
+        bad_input("usage: hgy device revoke <dev_id> [--root-backup-file <path>]")
     })?;
     let target_device_raw = crate::parse_cli_typed_id(IdKind::Device, &raw_device)?;
     let canonical_device = format_typed_id(IdKind::Device, target_device_raw);
@@ -1142,7 +1143,7 @@ async fn cmd_device_recover(
     }
     if keep_device_key && out_keystore.is_some() && !existing_keystore_exists {
         return Err(bad_input(format!(
-            "--keep-device-key with --out-keystore requires an existing Root-signing --keystore at {} (to resume a standalone staged keystore using an offline backup, pass --keep-device-key --keystore <staged-path> --root-backup-file <0600-path>)",
+            "--keep-device-key with --out-keystore requires an existing Root-signing --keystore at {} (to resume a standalone staged keystore using an offline backup, pass --keep-device-key --keystore <staged-path> --root-backup-file <path>)",
             opts.keystore_path.display()
         )));
     }
@@ -1258,7 +1259,7 @@ async fn cmd_device_recover(
     }
     if existing_ks.is_none() && root_backup_file.is_none() {
         return Err(bad_input(format!(
-            "keystore does not exist at {}; pass --root-backup-file <0600-path> to recover onto a new device keystore",
+            "keystore does not exist at {}; pass --root-backup-file <path> to recover onto a new device keystore",
             opts.keystore_path.display()
         )));
     }

@@ -3,7 +3,7 @@
 
 use crate::blocking_io::run_blocking;
 use crate::client::{CliError, CliResultExt as _};
-use crate::keystore::{LocalKeystoreState, read_key_hex_file};
+use crate::keystore::{LocalKeystoreState, read_root_backup_hex_file};
 use crate::{bad_input, keystore_err};
 use bba_crypto::RootIdentity;
 use std::path::Path;
@@ -63,7 +63,7 @@ fn load_root_key(
 ) -> Result<RootIdentity, CliError> {
     let name = flag.name();
     if let Some(path) = seed_file {
-        let seed = read_key_hex_file(path, flag.file_label()).map_err(bad_input)?;
+        let seed = read_root_backup_hex_file(path, flag.file_label())?;
         let mut raw_seed = *seed;
         let res = RootIdentity::from_seed(raw_seed);
         raw_seed.zeroize();
@@ -71,16 +71,16 @@ fn load_root_key(
     }
     let Some(ks) = ks else {
         return Err(bad_input(format!(
-            "{name} <0600-path> is required when no local keystore holds the Root seed"
+            "{name} <path> is required when no local keystore holds the Root seed"
         )));
     };
     ks.root_identity_for_commands().ok_or_else(|| {
         match (ks.root_seed.is_some(), ks.agent_id.as_deref()) {
             (true, Some(agent)) => keystore_err(format!(
-                "the Root seed in this keystore is not the Root key of {agent}: `hgy init` made it on this computer, and no account uses it. Pass {name} <0600-path> with the Root backup of {agent}"
+                "the Root seed in this keystore is not the Root key of {agent}: `hgy init` made it on this computer, and no account uses it. Pass {name} <path> with the Root backup of {agent}"
             )),
             _ => keystore_err(format!(
-                "Root seed is stored offline and not present in this device keystore; pass {name} <0600-path>"
+                "Root seed is stored offline and not present in this device keystore; pass {name} <path>"
             )),
         }
     })

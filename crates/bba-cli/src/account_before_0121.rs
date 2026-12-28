@@ -20,7 +20,7 @@ use crate::hooks_state::{
 };
 use crate::keystore::{
     LocalKeystoreState, MAX_KEYSTORE_FILE_BYTES, account_from_before_0121,
-    acquire_keystore_lock_guard, folder_for_files_from_before_0121, read_key_hex_file,
+    acquire_keystore_lock_guard, folder_for_files_from_before_0121, read_root_backup_hex_file,
 };
 use crate::mls_state::{
     MAX_MLS_STATE_FILE_BYTES, burned_watch_spool_path, decode_mls_state_plain, groups_root_dir,
@@ -112,7 +112,7 @@ impl OldAccount<'_> {
             let root = self.keystore.root_identity().ok()?;
             Some(root.public_key_bytes().to_vec())
         });
-        let in_file = read_key_hex_file(path, "Root backup")
+        let in_file = read_root_backup_hex_file(path, "Root backup")
             .ok()
             .and_then(|seed| RootIdentity::from_seed(*seed).ok());
         match (own, in_file) {

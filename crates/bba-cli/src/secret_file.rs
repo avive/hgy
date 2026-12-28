@@ -23,16 +23,41 @@ pub(crate) fn apply_safe_secret_open_flags(opts: &mut OpenOptions) {
     opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
 }
 
+/// Actionable hint attached only when an offline Root key backup file fails the owner-only
+/// permission check (`mode & 0o077 != 0`, for example `0755` on a Linux FAT32 or exFAT USB drive
+/// or a group-readable `0640` file).
+#[cfg(unix)]
+pub(crate) const OFFLINE_ROOT_BACKUP_MODE_HINT: &str = "Copy the file to the computer's own disk, run `chmod 600` on the copy, use the copy, and delete the copy afterwards. Keep the backup on the drive.";
+
 pub(crate) struct ReadSecretError {
     pub(crate) not_found: bool,
     pub(crate) message: String,
+    pub(crate) hint: Option<&'static str>,
 }
 
 impl ReadSecretError {
-    fn other(message: String) -> Self {
+    pub(crate) fn other(message: String) -> Self {
         Self {
             not_found: false,
             message,
+            hint: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn with_hint(message: String, hint: &'static str) -> Self {
+        Self {
+            not_found: false,
+            message,
+            hint: Some(hint),
+        }
+    }
+
+    pub(crate) fn into_bad_input(self) -> CliError {
+        let err = bad_input(self.message);
+        match self.hint {
+            Some(hint) => err.with_hint(hint),
+            None => err,
         }
     }
 }
@@ -40,6 +65,12 @@ impl ReadSecretError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SecretModeConstraint {
     OwnerOnly0600Mask,
+    /// Owner-only permission check (`mode & 0o077 == 0`) strictly for offline Root key backup
+    /// files (`--root-backup-file` and `--root-seed-file`): accepts `0700` as well as `0600` so an
+    /// exFAT or FAT32 USB drive works on macOS without copying, while still refusing any group or
+    /// other permission bit (such as `0755` on Linux or `0640`) with
+    /// [`OFFLINE_ROOT_BACKUP_MODE_HINT`].
+    OwnerOnlyOfflineRootBackup,
     Exact0600,
     Exact0600Or0640,
 }
@@ -97,33 +128,45 @@ fn check_secret_mode(
     mode: u32,
     constraint: SecretModeConstraint,
     label: &str,
-) -> Result<(), String> {
+) -> Result<(), ReadSecretError> {
     match constraint {
         SecretModeConstraint::OwnerOnly0600Mask => {
             if mode & 0o177 != 0 {
-                return Err(format!(
+                return Err(ReadSecretError::other(format!(
                     "refusing insecure {label} {} (mode {:04o}; expected 0600)",
                     path.display(),
                     mode
+                )));
+            }
+        }
+        SecretModeConstraint::OwnerOnlyOfflineRootBackup => {
+            if mode & 0o077 != 0 {
+                return Err(ReadSecretError::with_hint(
+                    format!(
+                        "refusing insecure {label} {} (mode {:04o}; expected 0600 or 0700)",
+                        path.display(),
+                        mode
+                    ),
+                    OFFLINE_ROOT_BACKUP_MODE_HINT,
                 ));
             }
         }
         SecretModeConstraint::Exact0600 => {
             if mode != 0o600 {
-                return Err(format!(
+                return Err(ReadSecretError::other(format!(
                     "refusing insecure {label} {} (mode {:04o}; expected exact 0600)",
                     path.display(),
                     mode
-                ));
+                )));
             }
         }
         SecretModeConstraint::Exact0600Or0640 => {
             if !matches!(mode, 0o600 | 0o640) {
-                return Err(format!(
+                return Err(ReadSecretError::other(format!(
                     "refusing insecure {label} {} (mode {:04o}; expected exact 0600 or 0640)",
                     path.display(),
                     mode
-                ));
+                )));
             }
         }
     }
@@ -179,6 +222,7 @@ pub(crate) fn read_regular_secret_bytes_with_policy(
     let link_meta = std::fs::symlink_metadata(path).map_err(|e| ReadSecretError {
         not_found: e.kind() == std::io::ErrorKind::NotFound,
         message: format!("stat {label} {}: {e}", path.display()),
+        hint: None,
     })?;
     if link_meta.file_type().is_symlink() {
         return Err(ReadSecretError::other(format!(
@@ -207,7 +251,7 @@ pub(crate) fn read_regular_secret_bytes_with_policy(
                 .map_err(ReadSecretError::other)?;
         }
         let lmode = link_meta.permissions().mode() & 0o777;
-        check_secret_mode(path, lmode, mode_constraint, label).map_err(ReadSecretError::other)?;
+        check_secret_mode(path, lmode, mode_constraint, label)?;
     }
     #[cfg(not(unix))]
     let _ = (require_single_link, expected_uid);
@@ -225,6 +269,7 @@ pub(crate) fn read_regular_secret_bytes_with_policy(
     let file = open_opts.open(path).map_err(|e| ReadSecretError {
         not_found: e.kind() == std::io::ErrorKind::NotFound,
         message: format!("open {label} {}: {e}", path.display()),
+        hint: None,
     })?;
     let meta = file
         .metadata()
@@ -255,7 +300,7 @@ pub(crate) fn read_regular_secret_bytes_with_policy(
             check_secret_uid(path, meta.uid(), expected, label).map_err(ReadSecretError::other)?;
         }
         let mode = meta.permissions().mode() & 0o777;
-        check_secret_mode(path, mode, mode_constraint, label).map_err(ReadSecretError::other)?;
+        check_secret_mode(path, mode, mode_constraint, label)?;
     }
     if meta.len() > max_bytes {
         return Err(ReadSecretError::other(format!(
