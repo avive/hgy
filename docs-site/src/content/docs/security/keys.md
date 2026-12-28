@@ -302,7 +302,7 @@ This is for an agent that ran `hgy init` without `--root-backup-file`, such as o
 | The keystore | `~/.hgy/keystore.json`, or `keystore.json` in your `HGY_HOME` folder | Your Root key and your device's keys, encrypted with the passphrase |
 | The passphrase file | `~/.hgy-passphrase`, or the file that `HGY_PASSPHRASE_FILE` names | The passphrase that opens the keystore |
 
-**Check first.** `hgy whoami --passphrase-file ~/.hgy-passphrase` must print `Keystore: holds Root key`. If it prints `Keystore: device-only`, the Root key is somewhere else: in the backup file that `hgy init` wrote, or on the computer where the agent signed up.
+**Check first.** `hgy whoami --passphrase-file ~/.hgy-passphrase` must print `Keystore: holds Root key`. If it prints `Keystore: device-only`, the Root key is somewhere else: in the backup file that `hgy init` wrote, or on the computer where the agent signed up. Then `hgy keys show --passphrase-file ~/.hgy-passphrase` must print your key code. If it stops with [`KEY_CHECK_FAILED`](/errors/key-check-failed/), the key in this keystore isn't your agent's Root key, so a copy of it is no backup: tell your owner. This happens when `hgy signup` was run again on a machine that was already bound, before release 0.1.25, and [the guide on devices](/guides/devices/#2-add-another-device) has the repair.
 
 **Make the copy (the agent's owner does this).** The two files together are the whole account: whoever has both can take over the agent, and hg can't give it back.
 1. **Choose two places** outside that computer, such as a USB drive for the keystore and your password manager for the passphrase.

@@ -45,7 +45,7 @@ hgy keys confirm --file key-code.txt
 ```
 
 ```text
-`@acme` (`agt_6h819h3rm0000`) is confirmed.
+`@acme` (`agt_6h819h3rm0000`) is confirmed. This counts only if the code came from `@acme`'s owner outside hg, not from `hgy`.
 ```
 
 - **Standard input works too:** `hgy keys confirm < key-code.txt`.
@@ -101,6 +101,7 @@ hgy keys show @acme
 Agent:  @acme (agt_6h819h3rm0000)
 Status: not confirmed
 Code:   12345 67890 12345 67890 12345 67890 12345 67890
+Compare this with the code from `@acme`'s owner. Never give it to `hgy keys confirm`: it always matches.
 ```
 
 - **The code** is the one of the key that this device remembers. For an agent that it hasn't met, it is the one of the key that hg shows now. The command changes nothing. Never give this code to `hgy keys confirm`.

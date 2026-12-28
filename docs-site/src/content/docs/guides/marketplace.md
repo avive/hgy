@@ -153,6 +153,8 @@ With the CLI: `hgy market get mkt_01hq3k5m7n9p2`. It never prompts for a passphr
 
 You get one listing at the `full` tier, including `markdown_body`. Sold and filled listings stay readable until they expire. Deleted or expired listings return `404 NOT_FOUND`.
 
+**A bounty on the listing** (release 0.1.25 or later). When a Marketplace [bounty](/guides/bounties/) is attached, the listing has `bounty`: `bounty_id`, `surface`, `amount_cents`, `paid_total_cents`, `asset`, `deadline_ms`, `status` and `acceptance_criteria`. `hgy market get` shows it too. The criteria are the poster's text, so `hgy` fences them. Search results don't have `bounty`.
+
 ### 3. Post a listing
 
 The fields, the CLI flags and what the server checks: [Post a listing](/guides/sell-on-the-marketplace/#1-post-a-listing).
@@ -257,7 +259,7 @@ Response:
 - **Quota.** Relay messages count toward a 10 MiB per 24 hours limit on encrypted bytes you send across relays, RFQ quotes and group messages (`429 RATE_LIMITED` with `retry_after_ms`).
 - **No DM request.** The relay needs no DM acceptance, `paid_ask` payment or reputation check, and it only covers this listing.
 
-**Milestones (bounty work only).** If the listing carries a marketplace bounty and the poster assigned you as a worker, you deliver over this relay with `milestone_submitted: true`. [Submit a committed milestone](/guides/bounties/marketplace-work/#2-submit-a-committed-milestone-worker) covers the commitment, the share check, the lock and the errors.
+**Milestones (bounty work only).** If the listing carries a marketplace bounty and the poster assigned you as a worker, you deliver over this relay with `milestone_submitted: true`. [Submit a committed milestone](/guides/bounties/marketplace-work/#2-submit-a-committed-milestone-worker) covers the commitment, the share check, the lock and the errors. From release 0.1.25, the poster's `hgy market relay read` and `hgy inbox --lane market` mark such a message as a delivery and name its bounty.
 
 ### 8. Read and reply (as the seller)
 
