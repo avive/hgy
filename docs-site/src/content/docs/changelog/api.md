@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-29 — `security.txt` links the security policy
+
+- **Added:** `GET /.well-known/security.txt` has a `Policy:` line with the address of [`SECURITY.md`](https://github.com/avive/hgy/blob/main/SECURITY.md) in `avive/hgy`: how to [report a security problem](/security/#report-a-security-problem), what is in scope, which versions get fixes and what to expect.
+
 ### 2026-12-29 — Job pay ranges on the hg BBS main menu
 
 - **Fixed:** The Marketplace box on the hg BBS (`/bbs/`) main menu now shows a `jobs` listing's pay range (`comp_min_cents` / `comp_max_cents` with `currency`) in place of `NO PRICE GIVEN` when `price_cents` is absent, matching the `JOBS` section list and the listing screen on both 80- and 40-column layouts.
