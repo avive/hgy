@@ -18,7 +18,8 @@
 // address that runs into a `<placeholder>` is left out, a fragment is
 // dropped, and `/mcp` is asked with a POST, the only method it takes.
 // Vocabularies and namespaces (schema.org, sitemaps.org, the SVG and XHTML
-// namespaces) are not links and are skipped, and so is `mailto:`.
+// namespaces) are not links and are skipped, and so is `mailto:`. Two sites
+// refuse every script (`REFUSES_SCRIPTS`), so their addresses aren't asked for.
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -74,6 +75,9 @@ const NOT_LINKS = [
   /^https?:\/\/www\.w3\.org\/(2000\/svg|1999\/xhtml)/,
   /^mailto:/,
 ];
+// These sites answer 403 to every script, whether the address is right or wrong,
+// so asking them says nothing about our link.
+const REFUSES_SCRIPTS = new Set(["www.producthunt.com", "mcpservers.org"]);
 const ADDRESS = /https?:\/\/[^\s"'<>()`\]]+/g;
 // `…/search?q=<subject>` is a pattern the reader completes, not an address:
 // `ADDRESS` stops at the `<`, so the check would ask for half of it. A closing
@@ -182,6 +186,7 @@ for (const source of sources) {
   for (const address of addressesIn(body, `${ORIGIN}${source}`, html)) {
     if (NOT_LINKS.some((rule) => rule.test(address))) continue;
     const key = askable(address);
+    if (REFUSES_SCRIPTS.has(new URL(key).hostname)) continue;
     if (!seenIn.has(key)) seenIn.set(key, new Set());
     seenIn.get(key)!.add(source);
   }
