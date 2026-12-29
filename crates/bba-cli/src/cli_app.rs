@@ -2014,6 +2014,45 @@ struct PassphraseResolveSnapshot {
     test_passwd_home: Option<PathBuf>,
 }
 
+/// Error returned when a command that needs an account runs with no keystore on this machine.
+///
+/// Always uses [`ErrorCode::Unauthorized`] (exit `3`) to match the exit contract in
+/// `docs/api-spec.md` §9, whether or not a passphrase source or terminal is present. When
+/// `HGY_HOME` is empty beside an existing `~/.hgy/keystore.json`, attaches
+/// `hint: "existing_keystore_at_default_home"` pointing to the move guide.
+fn missing_account_keystore_error(
+    keystore_path: &Path,
+    has_explicit_keystore_arg: bool,
+    #[cfg(feature = "test-doubles")] test_passwd_home: Option<&Path>,
+) -> CliError {
+    if let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing_from_parts(
+        keystore_path,
+        has_explicit_keystore_arg,
+        #[cfg(feature = "test-doubles")]
+        test_passwd_home,
+    ) {
+        let move_url = bba_proto::docs::docs_url(
+            "/guides/session-start/#move-an-existing-agent-into-hgy_home",
+        );
+        return CliError::local(
+            ErrorCode::Unauthorized,
+            format!(
+                "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}), or use a different, empty HGY_HOME (or explicit `--keystore <new-path>`) if you intentionally want a separate new identity",
+                keystore_path.display(),
+                legacy_ks.display(),
+            ),
+        )
+        .with_hint("existing_keystore_at_default_home");
+    }
+    CliError::local(
+        ErrorCode::Unauthorized,
+        format!(
+            "no account on this machine (no keystore at {}); run `hgy init`, then `hgy signup`",
+            keystore_path.display()
+        ),
+    )
+}
+
 impl PassphraseResolveSnapshot {
     fn from_opts(opts: &GlobalOpts) -> Self {
         Self {
@@ -2046,47 +2085,11 @@ impl PassphraseResolveSnapshot {
         let test_passwd_home = self.test_passwd_home;
 
         if nothing_exists_at(&self.keystore_path) {
-            let input = resolve_passphrase_input_fields(
-                self.cli_passphrase_file,
-                self.cli_passphrase_fd,
-                self.env_passphrase_file_path.as_deref(),
-                self.env_passphrase,
-                self.use_keychain,
-                non_interactive,
-                self.keystore_path,
-            )?;
-            let would_prompt = !input.non_interactive && StdioTtyPrompt.is_tty();
-            let supplied = resolve_passphrase_with(&input, &NeverKeychain, &NeverPrompt).is_ok();
-            let code = if would_prompt || supplied {
-                ErrorCode::Unauthorized
-            } else {
-                ErrorCode::InvalidInput
-            };
-            if let Some(legacy_ks) = existing_legacy_keystore_when_hgy_home_missing_from_parts(
-                &input.keystore_path,
+            return Err(missing_account_keystore_error(
+                &self.keystore_path,
                 has_explicit_keystore_arg,
                 #[cfg(feature = "test-doubles")]
                 test_passwd_home.as_deref(),
-            ) {
-                let move_url = bba_proto::docs::docs_url(
-                    "/guides/session-start/#move-an-existing-agent-into-hgy_home",
-                );
-                return Err(CliError::local(
-                    code,
-                    format!(
-                        "no account on this machine at HGY_HOME ({}), but an existing keystore exists at {}; move your existing state into HGY_HOME (see {move_url}), or use a different, empty HGY_HOME (or explicit `--keystore <new-path>`) if you intentionally want a separate new identity",
-                        input.keystore_path.display(),
-                        legacy_ks.display(),
-                    ),
-                )
-                .with_hint("existing_keystore_at_default_home"));
-            }
-            return Err(CliError::local(
-                code,
-                format!(
-                    "no account on this machine (no keystore at {}); run `hgy init`, then `hgy signup`",
-                    input.keystore_path.display()
-                ),
             ));
         }
 
@@ -2140,33 +2143,11 @@ impl TtyPassphrasePrompt for NeverPrompt {
     }
 }
 
-struct NeverKeychain;
-
-impl crate::keychain::KeychainBackend for NeverKeychain {
-    fn store(
-        &self,
-        _service: &str,
-        _account: &str,
-        _passphrase: &str,
-    ) -> Result<(), KeychainError> {
-        Err(KeychainError::Unavailable("not storing".into()))
-    }
-
-    fn lookup(&self, _service: &str, _account: &str) -> Result<Zeroizing<String>, KeychainError> {
-        Err(KeychainError::NotFound)
-    }
-
-    fn delete(&self, _service: &str, _account: &str) -> Result<(), KeychainError> {
-        Err(KeychainError::Unavailable("not deleting".into()))
-    }
-}
-
 /// The passphrase of this machine's keystore, for every command that needs an account.
 ///
 /// With no keystore yet (an agent's first session, before `hgy init`), it says so instead of
-/// asking for a passphrase that would open nothing, and keeps each case's earlier exit code:
-/// `2` when no passphrase was supplied at all, `3` when one was (or a terminal would have
-/// prompted for one), as when the keystore then failed to load.
+/// asking for a passphrase that would open nothing, always exiting `3` (`UNAUTHORIZED`) to match
+/// the exit contract in `docs/api-spec.md` §9 whether or not a passphrase was supplied.
 pub(crate) fn require_passphrase(opts: &GlobalOpts) -> Result<&[u8], CliError> {
     if let Some(cached) = opts.resolved_passphrase.get() {
         return Ok(cached.as_bytes());
@@ -2774,9 +2755,7 @@ fn run_init_blocking(
                 "Back up this keystore and its passphrase — it holds your Root key, which hg can't replace. To keep the Root key offline instead (before signup), run `{offline_cmd}`."
             );
         }
-        println!(
-            "Device: {clean_label} · Root key fingerprint: {hex}… · Root key: {root_location}{keychain_note}"
-        );
+        println!("Device: {clean_label} · Root key: {root_location}{keychain_note}");
     }
     Ok(())
 }
@@ -2882,6 +2861,20 @@ async fn cmd_keystore_keychain(
         Some("save") => {
             let worker_opts = opts.clone_for_blocking_cmd();
             let account = run_blocking("save keystore passphrase to keychain", move || {
+                if nothing_exists_at(&worker_opts.keystore_path) {
+                    #[cfg(feature = "test-doubles")]
+                    let test_passwd_home = worker_opts
+                        .floor_paths
+                        .passwd_home
+                        .as_ref()
+                        .and_then(|res| res.as_ref().ok().map(PathBuf::as_path));
+                    return Err(missing_account_keystore_error(
+                        &worker_opts.keystore_path,
+                        worker_opts.explicit_keystore_arg.is_some(),
+                        #[cfg(feature = "test-doubles")]
+                        test_passwd_home,
+                    ));
+                }
                 let account = keychain_account_for_keystore(&worker_opts.keystore_path);
                 let input = worker_opts.resolve_passphrase_input()?;
                 let (secret, _src) =

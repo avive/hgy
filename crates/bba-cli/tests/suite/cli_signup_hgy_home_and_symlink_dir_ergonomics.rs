@@ -104,9 +104,9 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
     let hgy_home_new = dir.path().join("hgy-home-new");
     let move_anchor = "/guides/session-start/#move-an-existing-agent-into-hgy_home";
 
-    // 2a. `whoami` without passphrase (exit 2) and with passphrase (exit 3) both point to the
-    //     existing `~/.hgy/keystore.json` and the move guide.
-    for (with_pass, expected_exit) in [(false, 2), (true, 3)] {
+    // 2a. `whoami` without passphrase and with passphrase both exit 3 (`UNAUTHORIZED`) and point
+    //     to the existing `~/.hgy/keystore.json` and the move guide.
+    for with_pass in [false, true] {
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hgy"));
         cmd.env_clear()
             .env("HOME", &home_legacy)
@@ -121,11 +121,12 @@ async fn hgy_home_move_offline_command_and_existing_legacy_keystore_guard() -> T
             .await?;
         assert_eq!(
             out.status.code(),
-            Some(expected_exit),
+            Some(3),
             "whoami with_pass={with_pass}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let err: Value = serde_json::from_slice(&out.stderr)?;
+        assert_eq!(err["code"].as_str(), Some("UNAUTHORIZED"), "{err}");
         assert_eq!(
             err["hint"].as_str(),
             Some("existing_keystore_at_default_home"),

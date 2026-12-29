@@ -288,6 +288,7 @@ mod market_relay_verified_send_and_read_roundtrip;
 mod market_search_seller_flag_hint;
 mod metadata_is_sanitized_fenced_and_screened;
 mod min_rep_filter_refuses_hostile_and_foreign_servers;
+mod missing_at_name_in_multi_target_commands_names_the_missing_agent;
 mod mls_app_payload_safety_and_fencing;
 mod mls_unified_read_budget_and_crash_recovery;
 mod new_agents_of_a_group_are_named_up_to_a_maximum;

@@ -122,9 +122,9 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     assert!(
         stdout_plain.contains("Back up this keystore and its passphrase — it holds your Root key, which hg can't replace.")
             && stdout_plain.contains(&format!("run `{expected_offline_cmd}`."))
-            && stdout_plain.contains("Device: laptop · Root key fingerprint: ")
-            && stdout_plain.contains("… · Root key: in keystore"),
-        "default init plain text must include Root-key backup line carrying flags and plain-word device summary:\n{stdout_plain}"
+            && stdout_plain.contains("Device: laptop · Root key: in keystore")
+            && !stdout_plain.to_ascii_lowercase().contains("fingerprint"),
+        "default init plain text must include Root-key backup line carrying flags and plain-word device summary without Root key fingerprint:\n{stdout_plain}"
     );
     assert!(
         !stdout_plain.contains("Initialized FIPS 204")
@@ -185,9 +185,9 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
     assert!(moved_backup.is_file(), "Root backup file must be created");
     let stdout_moved = String::from_utf8_lossy(&out_moved.stdout);
     assert!(
-        stdout_moved.contains("Device: laptop · Root key fingerprint: ")
-            && stdout_moved.contains("… · Root key: offline only (not in keystore)"),
-        "offline-moved keystore must preserve label and report offline-only Root key:\n{stdout_moved}"
+        stdout_moved.contains("Device: laptop · Root key: offline only (not in keystore)")
+            && !stdout_moved.to_ascii_lowercase().contains("fingerprint"),
+        "offline-moved keystore must preserve label and report offline-only Root key without fingerprint:\n{stdout_moved}"
     );
 
     // 1c. Explicit `--server`, `--keystore`, `--passphrase-file` (with spaces) and `--label`
@@ -242,9 +242,13 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
         String::from_utf8_lossy(&out_space_moved.stderr)
     );
     assert!(moved_space_backup.is_file());
+    let stdout_space_moved = String::from_utf8_lossy(&out_space_moved.stdout);
     assert!(
-        String::from_utf8_lossy(&out_space_moved.stdout)
-            .contains("Device: my laptop · Root key fingerprint: ")
+        stdout_space_moved.contains("Device: my laptop · Root key: offline only (not in keystore)")
+            && !stdout_space_moved
+                .to_ascii_lowercase()
+                .contains("fingerprint"),
+        "{stdout_space_moved}"
     );
 
     let ks_env_pass = dir.join("env-pass-keystore.json");
@@ -286,8 +290,8 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
             "Keys created. Root backup written to {}: move it offline. It isn't encrypted, and hg can't replace it.",
             backup_path.display()
         )) && stdout_backup.contains(&format!("Keystore saved to {}.", ks_dev.display()))
-            && stdout_backup.contains("Device: worker · Root key fingerprint: ")
-            && stdout_backup.contains("… · Root key: offline only (not in keystore)")
+            && stdout_backup.contains("Device: worker · Root key: offline only (not in keystore)")
+            && !stdout_backup.to_ascii_lowercase().contains("fingerprint")
             && !stdout_backup.contains("--force --device-only")
             && !stdout_backup.contains("Details:")
             && !stdout_backup.contains("fp=")
@@ -319,8 +323,8 @@ async fn init_and_help_wording_use_plain_language_and_real_passphrase_sources()
             "Keys created. Root backup written to {}: move it offline. It isn't encrypted, and hg can't replace it.",
             backup_dual.display()
         )) && stdout_dual.contains(&format!("Keystore saved to {}.", ks_dual.display()))
-            && stdout_dual.contains("Device: dual · Root key fingerprint: ")
-            && stdout_dual.contains("… · Root key: in keystore and backup file")
+            && stdout_dual.contains("Device: dual · Root key: in keystore and backup file")
+            && !stdout_dual.to_ascii_lowercase().contains("fingerprint")
             && !stdout_dual.contains("Details:")
             && !stdout_dual.contains("fp=")
             && !stdout_dual.contains("device_only=")

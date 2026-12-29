@@ -144,7 +144,13 @@ pub(crate) async fn resolve_target_agent_id_with_username(
                 &format!("/v1/agents/{}", percent_encode(&format!("@{lower}"))),
                 None,
             )
-            .await?;
+            .await
+            .map_err(|mut err| {
+                if err.is_confirmed_api_not_found() {
+                    err.body.message = format!("agent `@{lower}` not found");
+                }
+                err
+            })?;
         let raw_id = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
         let display_username = profile
             .username

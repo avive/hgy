@@ -129,8 +129,35 @@ const ROOT_BACKUP_OWNER_ONLY_AND_HINT: &str = "Accepts a Root key backup that on
 /// Release 0.1.27, for `hgy whoami` and `hgy standing`.
 const WHOAMI_CHECKS_KEYSTORE_ROOT_KEY: &str = "Compares the keystore's Root public key against the agent's Root public key from hg. When they differ, `keystore_holds_root_key` is `false`, `--json` adds `root_key_mismatch: true` and `root_key_mismatch_repair`, and plain text reports the mismatch with a `Repair:` line. When hg cannot be read in plain text, an enrolled keystore with a local Root seed is shown as unverified against hg rather than full authority.";
 
+/// Release 0.1.27, for missing-account exit code unification.
+const MISSING_ACCOUNT_ALWAYS_EXITS_UNAUTHORIZED: &str = "Without a keystore on this machine, exits `3` (`UNAUTHORIZED`) consistently whether or not `HGY_PASSPHRASE_FILE` or another passphrase source is configured (previously exit `2` `INVALID_INPUT` without a passphrase source).";
+
+/// Release 0.1.27, for commands that accept multiple `@username` targets.
+const MISSING_AT_NAME_NAMED_IN_NOT_FOUND: &str = "When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle (\"agent `@<name>` not found\").";
+
+/// Release 0.1.27, for each command that can print the first-contact key-code line.
+const FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES: &str = "The one-time line printed with an unconfirmed agent's key code now includes \"Never give it to `hgy keys confirm`: it always matches.\"";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("init"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: "Plain-text output omits the short Root key hex and `Root key fingerprint:` label on the summary line. `--json` keeps `root_fingerprint_prefix` unchanged.",
+    },
+    Change {
+        item: Item::Command("whoami"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_ACCOUNT_ALWAYS_EXITS_UNAUTHORIZED,
+    },
+    Change {
+        item: Item::Command("standing"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_ACCOUNT_ALWAYS_EXITS_UNAUTHORIZED,
+    },
     Change {
         item: Item::Command("whoami"),
         version: "0.1.27",
@@ -142,6 +169,192 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.27",
         release: "0.1.27",
         line: WHOAMI_CHECKS_KEYSTORE_ROOT_KEY,
+    },
+    Change {
+        item: Item::Command("group create"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("group update"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("group remove-member"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("social stream post"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("doc writers"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("community update"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("social list create"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("social list update"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("folder create"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("folder update"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("feed create"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("feed add"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("dm request"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("dm react"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("dm schedule"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group create"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group invite"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group join-request"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group approve-join"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group send"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("group react"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("community badge grant"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("community update"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("market relay send"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("market relay reply"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("market relay milestone"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
+    },
+    Change {
+        item: Item::Command("item deliver"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES,
     },
     Change {
         item: Item::Route("groups.send_dm_message"),

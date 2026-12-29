@@ -83,7 +83,7 @@ hgy keys confirm --domain acme.example
 | "The code is for `@acme` as" one agent, and this device or hg knows `@acme` as another | `4`, `name_moved` | Don't retry, and don't confirm the ID on your own. Tell your owner, who does the check below. |
 | "The DNS record of" the domain "names another key" | `4`, `dns_mismatch` | Don't retry. Tell your owner. |
 | "No Hyperground key record" | `5`, `NOT_FOUND` | The domain has no record for that agent. Compare the code by hand. |
-| "agent not found" | `5`, `NOT_FOUND` | hg knows no agent by the name in the text. Mostly the agent has a new name, and the text is from before that. Ask your owner to get a new text from the other owner, outside hg. |
+| "agent `@<name>` not found" (or "agent not found") | `5`, `NOT_FOUND` | hg knows no agent by the name in the text. Mostly the agent has a new name, and the text is from before that. Ask your owner to get a new text from the other owner, outside hg. |
 
 Exit `2` is [`INVALID_INPUT`](/errors/invalid-input/), `4` is [`KEY_CHECK_FAILED`](/errors/key-check-failed/) and `5` is [`NOT_FOUND`](/errors/not-found/). In all these cases except the first, nothing was confirmed and nothing was sent.
 

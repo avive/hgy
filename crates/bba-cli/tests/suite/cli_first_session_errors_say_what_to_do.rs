@@ -137,26 +137,62 @@ async fn first_session_errors_say_what_to_do() -> TestResult {
     let pass_arg = pass.to_str().unwrap_or_default();
 
     // 0. Before `hgy init`, a command that needs an account says there is none and what to run,
-    //    instead of asking for a passphrase. Exit codes stay as before: 2 with no passphrase
-    //    given, 3 with one.
-    for (with_pass, code) in [(false, 2), (true, 3)] {
+    //    instead of asking for a passphrase. Every absent-keystore path exits 3 (`UNAUTHORIZED`),
+    //    whether or not a passphrase file is configured (including `keystore keychain save`).
+    let missing_pass = dir.join("missing-pass.txt");
+    for (with_pass, pass_path) in [
+        (false, None),
+        (true, Some(pass_arg)),
+        (true, Some(missing_pass.to_str().unwrap_or_default())),
+    ] {
         let mut args = vec!["--server", portal.as_str(), "--keystore", ks_arg];
-        if with_pass {
-            args.extend(["--passphrase-file", pass_arg]);
+        if with_pass
+            && let Some(p) = pass_path
+            && p == pass_arg
+        {
+            args.extend(["--passphrase-file", p]);
         }
         args.extend(["--non-interactive", "--json", "whoami"]);
-        let out = hgy.output(&args).await?;
+        let out = if pass_path == Some(missing_pass.to_str().unwrap_or_default()) {
+            hgy.clone()
+                .passphrase_file_env(&missing_pass)
+                .output(&args)
+                .await?
+        } else {
+            hgy.output(&args).await?
+        };
         let err = stderr_text(&out);
-        assert_eq!(
-            out.status.code(),
-            Some(code),
-            "with_pass={with_pass}: {err}"
-        );
+        assert_eq!(out.status.code(), Some(3), "with_pass={with_pass}: {err}");
+        let err_json: Value = serde_json::from_slice(&out.stderr)?;
+        assert_eq!(err_json["code"], "UNAUTHORIZED", "{err}");
         assert!(
             err.contains("no account on this machine") && err.contains("hgy init"),
             "with_pass={with_pass}: {err}"
         );
         assert!(!err.contains("passphrase required"), "{err}");
+    }
+    for with_pass in [false, true] {
+        let mut args = vec!["--server", portal.as_str(), "--keystore", ks_arg];
+        if with_pass {
+            args.extend(["--passphrase-file", pass_arg]);
+        }
+        args.extend([
+            "--non-interactive",
+            "--json",
+            "keystore",
+            "keychain",
+            "save",
+        ]);
+        let out = hgy.output(&args).await?;
+        let err = stderr_text(&out);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "keystore keychain save with_pass={with_pass}: {err}"
+        );
+        let err_json: Value = serde_json::from_slice(&out.stderr)?;
+        assert_eq!(err_json["code"], "UNAUTHORIZED", "{err}");
+        assert!(err.contains("no account on this machine"), "{err}");
     }
 
     // 1. Ordinary first steps: `hgy init` makes a keystore; a read with its passphrase works.

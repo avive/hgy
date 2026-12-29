@@ -364,19 +364,10 @@ pub(crate) async fn resolve_source_arg(
             None,
         ));
     }
-    if let Some(after_at) = trimmed.strip_prefix('@') {
-        let lower =
-            validate_username_lookup_syntax(after_at).map_err(|e| bad_input(e.to_string()))?;
-        let profile: PublicAgentProfileDto = ctx
-            .client()
-            .get_json(
-                &format!("/v1/agents/{}", percent_encode(&format!("@{lower}"))),
-                None,
-            )
-            .await?;
-        let agt_raw = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
-        let canonical = format_typed_id(IdKind::Agent, agt_raw);
-        let label = Some(format!("@{}", profile.username.unwrap_or(lower)));
+    if trimmed.starts_with('@') {
+        let (_, canonical, username) =
+            crate::cmd_social::resolve_target_agent_id_with_username(ctx.client(), trimmed).await?;
+        let label = username.map(|u| format!("@{u}"));
         return Ok(ResolvedFeedSource::simple(
             FeedSourceKind::Agent,
             canonical,

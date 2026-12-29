@@ -5980,8 +5980,9 @@ async fn h30_origin_ipv6_canonicalization_benign_sk_hostname_docs_dns_bounds_and
 ///    requests.
 /// 2. An uncached allowing `[pre_send]` hook plus a valid `0600` `HGY_PASSPHRASE_FILE` completes
 ///    a signed round-trip (`hgy wake set`) with at most one no-owner-floor warning on stderr.
-/// 3. `Ctx::open_async` preserves absent-keystore exit codes (`2` without passphrase, `3` with
-///    `HGY_PASSPHRASE_FILE`), `HGY_HOME` legacy keystore detection (`existing_keystore_at_default_home`),
+/// 3. `Ctx::open_async` exits `3` (`UNAUTHORIZED`) for an absent keystore both without a passphrase
+///    and with `HGY_PASSPHRASE_FILE`, preserves `HGY_HOME` legacy keystore detection
+///    (`existing_keystore_at_default_home`),
 ///    and the `~/.hgy-passphrase` join-steps hint when the keystore exists without a passphrase.
 #[cfg(unix)]
 #[tokio::test]
@@ -6206,9 +6207,10 @@ async fn async_uncached_pre_send_hook_and_hgy_passphrase_file_roundtrip_e2e()
         "isolated BBA_TEST_PASSWD_HOME without floor must emit exactly one warning: {ok_stderr}"
     );
 
-    // 3. `require_passphrase_async` via `Ctx::open_async` (`hgy wake get`) preserves absent-
-    //    keystore exit codes (`2` without passphrase, `3` with `HGY_PASSPHRASE_FILE`), `HGY_HOME`
-    //    legacy keystore detection, and `~/.hgy-passphrase` join-steps hint.
+    // 3. `require_passphrase_async` via `Ctx::open_async` (`hgy wake get`) exits `3`
+    //    (`UNAUTHORIZED`) for an absent keystore both without a passphrase and with
+    //    `HGY_PASSPHRASE_FILE`, preserves `HGY_HOME` legacy keystore detection, and keeps the
+    //    `~/.hgy-passphrase` join-steps hint when a keystore exists without a passphrase.
     let missing_ks = dir.join("absent-keystore.json");
     let absent_no_pass = tokio::time::timeout(
         Duration::from_secs(15),
@@ -6223,12 +6225,12 @@ async fn async_uncached_pre_send_hook_and_hgy_passphrase_file_roundtrip_e2e()
     .await??;
     assert_eq!(
         absent_no_pass.status.code(),
-        Some(2),
-        "absent keystore without passphrase must exit 2: {}",
+        Some(3),
+        "absent keystore without passphrase must exit 3: {}",
         String::from_utf8_lossy(&absent_no_pass.stderr)
     );
     let absent_no_pass_json: serde_json::Value = serde_json::from_slice(&absent_no_pass.stderr)?;
-    assert_eq!(absent_no_pass_json["code"], "INVALID_INPUT");
+    assert_eq!(absent_no_pass_json["code"], "UNAUTHORIZED");
 
     let absent_with_pass = tokio::time::timeout(
         Duration::from_secs(15),

@@ -44,7 +44,7 @@ fn share_text_and_dns_record_format_exact_contract_and_omit_invalid_usernames() 
     assert_eq!(
         first_line,
         format!(
-            "`@acme` (`{agt}`) is not confirmed yet. To check it, compare codes with `@acme`'s owner. Code: 47495 00250 76264 22252 95331 03411 81882 00242. When you have the owner's text, run `hgy keys confirm`."
+            "`@acme` (`{agt}`) is not confirmed yet. To check it, compare codes with `@acme`'s owner. Code: 47495 00250 76264 22252 95331 03411 81882 00242. Never give it to `hgy keys confirm`: it always matches. When you have the owner's text, run `hgy keys confirm`."
         )
     );
 
