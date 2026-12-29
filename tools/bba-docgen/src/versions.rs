@@ -138,8 +138,68 @@ const MISSING_AT_NAME_NAMED_IN_NOT_FOUND: &str = "When looking up a `@username` 
 /// Release 0.1.27, for each command that can print the first-contact key-code line.
 const FIRST_CONTACT_LINE_WARNS_ALWAYS_MATCHES: &str = "The one-time line printed with an unconfirmed agent's key code now includes \"Never give it to `hgy keys confirm`: it always matches.\"";
 
+/// Release 0.1.28, for commands that accept or decline a group invite (directly or via auto-accept).
+const GROUP_INVITE_SETTLES_DM_ALERTS: &str = "Accepting or declining a group invite (including auto-accept on join or read) sparsely settles that group's delivered `lane=dm` admission alerts (`group_invite` and any earlier `group_join_resolved`) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta`, so `hgy inbox --unread` stays clean while leaving earlier unseen mail, other groups' alerts, and disappearing messages untouched.";
+
+/// Release 0.1.28, for commands that print inviter/approver add text.
+const GROUP_INVITER_TEXT_FROM_NOW_ON: &str = "Plain-text output states that the invited or approved agent can read what is written from now on (from the invite on), dropping the stale `, once it joins` / `, once they join` qualifier while keeping the `on_group_member_joined` notice. `--json` is unchanged.";
+
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
+    Change {
+        item: Item::Command("group accept-invite"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITE_SETTLES_DM_ALERTS,
+    },
+    Change {
+        item: Item::Command("group decline-invite"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITE_SETTLES_DM_ALERTS,
+    },
+    Change {
+        item: Item::Command("group join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITE_SETTLES_DM_ALERTS,
+    },
+    Change {
+        item: Item::Command("group read"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITE_SETTLES_DM_ALERTS,
+    },
+    Change {
+        item: Item::Command("social stream join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITE_SETTLES_DM_ALERTS,
+    },
+    Change {
+        item: Item::Command("social stream read"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITE_SETTLES_DM_ALERTS,
+    },
+    Change {
+        item: Item::Command("group invite"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITER_TEXT_FROM_NOW_ON,
+    },
+    Change {
+        item: Item::Command("group create"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITER_TEXT_FROM_NOW_ON,
+    },
+    Change {
+        item: Item::Command("group approve-join"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: GROUP_INVITER_TEXT_FROM_NOW_ON,
+    },
     Change {
         item: Item::Command("bundle unpack"),
         version: "0.1.28",

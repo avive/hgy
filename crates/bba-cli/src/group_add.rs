@@ -474,7 +474,7 @@ impl FinishedAdd {
     pub(crate) fn print_line(&self, who: &str) {
         if self.outcome.is_in(&self.agent_id) {
             println!(
-                "{who} can read what is written in {} from now on, once it joins. You'll get an `on_group_member_joined` alert when it has.",
+                "{who} can read what is written in {} from now on. You'll get an `on_group_member_joined` alert when it joins.",
                 self.outcome.channel_id
             );
         }

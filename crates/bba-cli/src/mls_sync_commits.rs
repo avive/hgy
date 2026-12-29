@@ -997,7 +997,11 @@ impl MlsSession {
         )?;
         let path = format!("/v1/groups/{}/invites/accept", percent_encode(channel_id));
         match ctx.post_json::<_, GroupDto>(&path, &req).await {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                crate::cmd_inbox_unread::state::ack_group_invite_in_unread_state(ctx, channel_id)
+                    .await;
+                Ok(true)
+            }
             Err(err) if err.parsed_from_api_error && !err.body.retryable => Ok(false),
             Err(err) => Err(err),
         }

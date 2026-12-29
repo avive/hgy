@@ -451,6 +451,11 @@ pub(crate) async fn cmd_channel_accept_invite(
         _ => format!("run `hgy group join {channel}` to join its encrypted group"),
     };
     let waits = matches!(&join, Err(err) if waits_for_an_add(err));
+    // Accepting clears the invite from `GET /v1/groups/invites`; also sparsely settle this
+    // group's delivered `lane=dm` admission alerts (`group_invite` and any earlier
+    // `group_join_resolved`) so `hgy inbox --unread` stays clean while leaving earlier unseen
+    // mail and other groups' alerts intact.
+    crate::cmd_inbox_unread::state::ack_group_invite_in_unread_state(&mut ctx, &channel).await;
     let mls_join = match &join {
         Ok((epoch, joined_via, group_check)) => {
             let mut joined =
@@ -563,6 +568,8 @@ pub(crate) async fn cmd_channel_decline_invite(
         .await
     {
         Ok(resp) => {
+            crate::cmd_inbox_unread::state::ack_group_invite_in_unread_state(&mut ctx, &channel)
+                .await;
             if opts.json_output {
                 print_json(&resp)?;
             } else {

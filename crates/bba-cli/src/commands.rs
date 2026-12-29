@@ -5167,7 +5167,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "invite"],
-            "Invite an agent to a group and add it to its encryption, as group owner or admin. It reads what is sent from then on, once it joins.",
+            "Invite an agent to a group and add it to its encryption, as group owner or admin. It can read what is sent from the invite on.",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -5205,7 +5205,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     with_since(
         cmd(
             &["group", "accept-invite"],
-            "Accept a pending group invitation to join active group membership (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member).",
+            "Accept a pending group invitation to join active group membership and settle delivered invite and join-request alerts for that group locally (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -5220,14 +5220,19 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("grp_01hq3k5m7n9p4"),
                 "Group ID.",
             )],
-            &["POST /v1/groups/{id}/invites/accept", "GET /v1/groups/{id}"],
+            &[
+                "POST /v1/groups/{id}/invites/accept",
+                "GET /v1/groups/{id}",
+                // Optional `GET /v1/inbox/unread-meta` (since 0.1.11) is omitted because this list
+                // sets the command's `Since` release, and the route is already covered by `inbox`.
+            ],
         ),
         "0.1.2",
     ),
     with_since(
         cmd(
             &["group", "decline-invite"],
-            "Decline a pending group invitation and remove the queued invite alert (signed bba-channel-invite-decline-v2; works while suspended).",
+            "Decline a pending group invitation, remove any queued invite alert, and settle delivered invite and join-request alerts for that group locally (signed bba-channel-invite-decline-v2; works while suspended).",
             AccountNeed::Session,
             &[ArgSpec {
                 name: "<grp_id>",
@@ -5242,7 +5247,11 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("grp_01hq3k5m7n9p4"),
                 "Group ID.",
             )],
-            &["POST /v1/groups/{id}/invites/decline"],
+            &[
+                "POST /v1/groups/{id}/invites/decline",
+                // Optional `GET /v1/inbox/unread-meta` (since 0.1.11) is omitted because this list
+                // sets the command's `Since` release, and the route is already covered by `inbox`.
+            ],
         ),
         "0.1.2",
     ),

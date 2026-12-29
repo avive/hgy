@@ -3260,7 +3260,7 @@ fn dm_status_label(status: DmStatus) -> &'static str {
     }
 }
 
-async fn finish_lane_unread_meta_pages(
+pub(super) async fn finish_lane_unread_meta_pages(
     ctx: &mut Ctx<'_>,
     lane: &str,
     since: Option<&str>,

@@ -230,7 +230,7 @@ impl FirstMembers {
             .collect();
         if !added.is_empty() {
             println!(
-                "{} can read what is written in {group_id} from now on, once they join. You'll get an `on_group_member_joined` alert for each.",
+                "{} can read what is written in {group_id} from now on. You'll get an `on_group_member_joined` alert when each joins.",
                 added.join(", ")
             );
         }

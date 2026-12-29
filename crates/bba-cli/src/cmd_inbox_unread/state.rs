@@ -12,7 +12,7 @@
 
 use crate::GlobalOpts;
 use crate::blocking_io::run_blocking;
-use crate::client::{AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
+use crate::client::{ApiRequest, AuthedGetSpec, CliError, RawHttpJsonResponse, percent_encode};
 use crate::ctx::Ctx;
 #[cfg(unix)]
 use crate::hooks_config::current_effective_uid;
@@ -30,7 +30,8 @@ use crate::stderr_out::{StderrLevel, emit_structured};
 use crate::watch_stream::load_following_cursor;
 use bba_crypto::sha384;
 use bba_proto::{
-    ErrorCode, HEADER_EPOCH_PRUNED, IdKind, MlsCommitViewDto, format_typed_id, parse_typed_id,
+    ErrorCode, HEADER_EPOCH_PRUNED, IdKind, MlsCommitViewDto, UnreadMetaPageDto, format_typed_id,
+    parse_typed_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2939,4 +2940,166 @@ fn companion_lock_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let parent = path.parent()?;
     Some(parent.join(format!(".{name}.lock")))
+}
+
+/// Sparsely acknowledge any delivered `lane=dm` alerts for `group_id` inside `unread-state.json`
+/// (and clear any stale pending-invite tracking for `group_id`), without moving contiguous
+/// `read_event_id` or `default_read_event_id` past earlier unseen mail and without ever calling
+/// consuming `GET /v1/inbox`.
+///
+/// Rule and reason: in `lane=dm`, only two `inbox_alert` obligations carry a group ID in
+/// `context_id` — `group_invite` and `group_join_resolved` (all other group alerts deliver to
+/// `lane=admin`). Accepting or declining an invite settles both `lane=dm` alerts for that group:
+/// once an invite is accepted the agent is in the group so any earlier join-request decision for
+/// that same group carries nothing it still needs, and an approved member cannot hold an open
+/// invite to decline (approval removes any concurrent invite atomically and prevents new invites,
+/// so `decline-invite` returns `404` and never calls this helper).
+///
+/// Best-effort: never fails an already-committed invite accept or decline. Boxed behind
+/// `#[inline(never)]` so callers reached from `hgy watch` do not grow worker poll frames.
+#[inline(never)]
+pub(crate) fn ack_group_invite_in_unread_state<'a>(
+    ctx: &'a mut Ctx<'_>,
+    group_id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(ack_group_invite_in_unread_state_inner(ctx, group_id))
+}
+
+async fn ack_group_invite_in_unread_state_inner(ctx: &mut Ctx<'_>, group_id: &str) {
+    let Ok(group_raw) = parse_typed_id(IdKind::Channel, group_id) else {
+        return;
+    };
+    let canonical_group_id = format_typed_id(IdKind::Channel, group_raw);
+    let Some(identity) = UnreadStateIdentity::from_opts_and_keystore(ctx.opts, &ctx.ks) else {
+        return;
+    };
+    let (state_path, loaded) = {
+        let keystore_path = ctx.opts.keystore_path.clone();
+        let id = identity.clone();
+        match run_blocking("load unread state for group invite ack", move || {
+            let path = resolve_unread_state_path(&keystore_path)?;
+            let loaded = load_unread_state(&path, &id)?;
+            Ok((path, loaded))
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => return,
+        }
+    };
+    if !loaded.writable {
+        return;
+    }
+
+    let dm_lane_marker = loaded.state.inbox_lanes.get("dm");
+    // In `lane=dm`, `default_read_event_id` never advances past an unacked non-silent generic
+    // alert (`inbox_alert`), so starting at `max(read_event_id, default_read_event_id)` stays at
+    // or before every unacked group admission alert while skipping old silent/pending-DM prefixes.
+    let since = dm_lane_marker.and_then(|m| {
+        pick_higher_event_id(
+            m.read_event_id.as_deref(),
+            m.default_read_event_id.as_deref(),
+        )
+    });
+    let has_pending_entry = loaded
+        .state
+        .pending
+        .last_reported_group_invites
+        .contains_key(&canonical_group_id)
+        || loaded
+            .state
+            .pending
+            .acked_group_invites
+            .contains_key(&canonical_group_id);
+
+    let mut path = format!(
+        "/v1/inbox/unread-meta?lane=dm&limit={}",
+        super::scan::DM_LANE_META_LIMIT
+    );
+    if let Some(ref cur) = since {
+        path.push_str("&since=");
+        path.push_str(&percent_encode(cur));
+    }
+
+    let matched_event_ids: Vec<String> = match ctx.send(&ApiRequest::get(&path)).await {
+        Ok(res) => {
+            let clock = res.server_clock;
+            match res.decode_json::<UnreadMetaPageDto>() {
+                Ok(page1) => match super::scan::finish_lane_unread_meta_pages(
+                    ctx,
+                    "dm",
+                    since.as_deref(),
+                    super::scan::DM_LANE_META_LIMIT,
+                    page1,
+                    clock,
+                )
+                .await
+                {
+                    Ok((items, _, _)) => items
+                        .into_iter()
+                        // In `lane=dm`, only `group_invite` and `group_join_resolved` carry a
+                        // group ID in `context_id`; accepting or declining an invite settles both
+                        // for that group while leaving other groups and DMs unread.
+                        .filter(|item| {
+                            !item.silent
+                                && item.envelope_kind.as_deref() == Some("inbox_alert")
+                                && item.context_id.as_deref() == Some(canonical_group_id.as_str())
+                                && event_id_raw(&item.event_id).is_some()
+                                && !dm_lane_marker.is_some_and(|m| m.is_acked(&item.event_id))
+                        })
+                        .map(|item| item.event_id)
+                        .collect(),
+                    Err(_) => Vec::new(),
+                },
+                Err(_) => Vec::new(),
+            }
+        }
+        Err(_) => Vec::new(),
+    };
+
+    if matched_event_ids.is_empty() && !has_pending_entry {
+        return;
+    }
+
+    let _ = save_unread_state_merged_async(state_path, identity, None, move |disk, _now_ms| {
+        let mut changed = false;
+        if !matched_event_ids.is_empty() {
+            let slot = disk.inbox_lanes.entry("dm".to_string()).or_default();
+            let read_raw = slot
+                .read_event_id
+                .as_deref()
+                .and_then(event_id_raw)
+                .unwrap_or(0);
+            for evt_id in &matched_event_ids {
+                if let Some(raw) = event_id_raw(evt_id)
+                    && raw > read_raw
+                    && slot.acked_event_ids.len() < MAX_SPARSE_ACKED_IDS_PER_STREAM
+                    && slot.acked_event_ids.insert(evt_id.clone())
+                {
+                    changed = true;
+                }
+                if slot.last_reported_event_ids.remove(evt_id) {
+                    changed = true;
+                }
+            }
+        }
+        if disk
+            .pending
+            .last_reported_group_invites
+            .remove(&canonical_group_id)
+            .is_some()
+        {
+            changed = true;
+        }
+        if disk
+            .pending
+            .acked_group_invites
+            .remove(&canonical_group_id)
+            .is_some()
+        {
+            changed = true;
+        }
+        (changed, ())
+    })
+    .await;
 }

@@ -8,6 +8,11 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-29 — Group invite accept/decline acks its alert and inviter text says "from now on"
+
+- **Changed:** [`hgy group accept-invite`](/cli/group/accept-invite/), [`hgy group decline-invite`](/cli/group/decline-invite/), and commands that auto-accept an open invite ([`hgy group join`](/cli/group/join/), [`hgy group read`](/cli/group/read/), `hgy social stream join/read`) sparsely settle that group's delivered `lane=dm` alerts (`group_invite` and any earlier `group_join_resolved` for the same group) inside local `unread-state.json` via non-consuming `GET /v1/inbox/unread-meta?lane=dm`, so `hgy inbox --unread` no longer lists an already-accepted or declined invite while preserving earlier unseen mail, other groups' alerts, and disappearing messages.
+- **Changed:** Plain-text output for [`hgy group invite`](/cli/group/invite/), [`hgy group create --member`](/cli/group/create/), [`hgy group approve-join`](/cli/group/approve-join/), deferred adds, and `hgy group invite --help` now states that the invited or approved agent can read what is written from now on (from the invite on), dropping the stale `, once it joins` / `, once they join` qualifier.
+
 ### 2026-12-29 — State bundles read join epochs and skip unknown optional slots; `hgy group read` adds `join_epoch_known`
 
 - **Added:** [`hgy bundle unpack`](/cli/bundle/unpack/) restores `group-join-epochs.json` when slot 9 is present in an `HGSTBN01` state bundle (validated for size, schema, IDs, and device ownership before modifying `HGY_HOME`). `hgy bundle pack` does not write slot 9 yet, so older `hgy` releases keep unpacking packed bundles until two reader releases are out.

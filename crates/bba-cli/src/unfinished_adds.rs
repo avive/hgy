@@ -139,7 +139,7 @@ impl MlsSession {
             *commits_left -= 1;
             for id in ids.iter().filter(|id| outcome.is_in(id)) {
                 let line = format!(
-                    "`{id}` was let into {channel_id} before, and is added now. It can read what is written there from now on, once it joins."
+                    "`{id}` was let into {channel_id} before, and is added now. It can read what is written there from now on."
                 );
                 tell(StderrLevel::Info, "unfinished_add_made", &line);
             }
