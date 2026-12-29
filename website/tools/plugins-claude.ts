@@ -524,6 +524,7 @@ export function renderClaudeReadme(
     'STAGE="$(mktemp -d)" && chmod 700 "$STAGE"',
     'trap \'rm -rf "$STAGE"\' EXIT HUP INT TERM',
     `curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \\`,
+    `  --connect-timeout 15 --max-time 1800 \\`,
     `  "${PROD_ORIGIN}/hgy/\${VER}/\${ARCHIVE}" -o "$STAGE/$ARCHIVE"`,
     "if command -v sha384sum >/dev/null 2>&1; then",
     '  ACTUAL="$(sha384sum "$STAGE/$ARCHIVE" | awk \'{print tolower($1)}\')"',

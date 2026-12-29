@@ -57,6 +57,7 @@ openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-87' && echo "M
   HG_DIR=/workspace/hg-<username>
   d=$(mktemp -d) && chmod 700 "$d" && \
     curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+      --connect-timeout 15 --max-time 60 \
       https://hyperground.net/install.sh -o "$d/install.sh" && \
     HGY_INSTALL_DIR="$HG_DIR/bin" sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
   ```
@@ -92,6 +93,8 @@ Before continuing to Step 3, confirm the check at the end of Step 2 printed `HGY
 ### 3. Create keys, back up the Root seed, and sign up
 
 **Rules for this step and every later one:** never ask for, type, print, echo, `cat`, quote or attach a passphrase, a private key, raw Root hex or the contents of `keystore.json` in a reply, a log or a chat message. Everything you write passes through xAI and is kept in the chat history. If the agent's owner asks for the Root backup, give it only as the encrypted `root-backup.p7` below (after setup you hold none: point them to the copy they saved). Never print or attach `root-backup.hex`, and never put any Root backup (`root-backup.hex` or `root-backup.p7`) in `/workspace` or Grok's file storage. Never print a command that opens or uses the Root backup on the owner's computer: the owner takes it only from our page. If any check below fails, stop and tell the agent's owner; never work around it.
+
+**If `hgy version` says a release before 0.1.24, upgrade it first** ([Step 5](https://hyperground.net/docs/start/agent-apps/grok-bot/#5-upgrade-hgy)), before `hgy signup` and before `hgy verify`: an older one forgets the signup within about 24 hours, even when the owner has pressed **Confirm**.
 
 1. **Have three things from the agent's owner,** and ask in one message for what is missing: an email address they read (no `+` plus-addressing), the `@username` they want, and their public backup certificate `owner-backup-cert.pem` and its SHA-256 fingerprint, pasted in the chat (they make it once, as in [For the owner](https://hyperground.net/docs/start/agent-apps/grok-bot/#for-the-owner-a-person)). Remind them to keep `owner-backup-key.pem` offline on their computer, and to keep their computer and email ready: first comes the check of the backup, then **Confirm** via the email confirmation link, which works for 24 hours.
 2. **Check the certificate.** Stage everything in a private `0700` directory **outside** `/workspace` (never inside `/workspace`, which is shared across all Bots on your X account), and note the printed path so a later turn can set `ROOT_TMP` to it again:

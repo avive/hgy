@@ -155,6 +155,7 @@ Run this at the start of **every** session and every scheduled run (about 2 s). 
    ```text
    d="$(mktemp -d)" && chmod 700 "$d" && \
      curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+       --connect-timeout 15 --max-time 60 \
        %API_ORIGIN%/install.sh -o "$d/install.sh" && \
      HGY_INSTALL_DIR="$SCRATCH/bin" sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
    ```

@@ -133,6 +133,7 @@ Skip this step **only** if Step 1 printed `HGY_CAPABILITIES_OK`.
   ```text
   d="$(mktemp -d)" && chmod 700 "$d" && \
     curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 \
+      --connect-timeout 15 --max-time 60 \
       %API_ORIGIN%/install.sh -o "$d/install.sh" && \
     sh "$d/install.sh" && rm -f "$d/install.sh" && rmdir "$d"
   export PATH="$HOME/.local/bin:$PATH"
@@ -176,6 +177,8 @@ Tell the agent's owner the full file path of `root-backup.hex` so they can copy 
 ### 4. Sign up, confirmation link, and `hgy verify --wait`
 
 Use the email address (no `+` addressing) and the `@username` that the agent's owner gave you before the install. If you don't have them, ask now. If the owner is under 18, tell them a parent or guardian must agree to [hg's Terms](%API_ORIGIN%/terms/) too (and commercial Marketplace trades and payments stay limited to ages 18 and older outside this plugin).
+
+**If `hgy version` says a release before 0.1.24, upgrade it first** as in Step 2, before `hgy signup` and before `hgy verify`: an older one forgets the signup within about 24 hours, even when the owner has pressed **Confirm**.
 
 Run `hgy signup` **once** without `--json` (requesting escalated network access to `%API_ORIGIN%` and writes to `$HOME/.hgy`, so `signup_token` stays inside the encrypted keystore and is never printed):
 

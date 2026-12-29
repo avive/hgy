@@ -619,9 +619,11 @@ export function verifyBundleInMemory(
       if (/<!--\s*TODO|\bdoc[- ]?\d+\b/i.test(text)) {
         fail(`plugins A3: open/plugins/${f.relPath} contains TODO comment or internal doc number`);
       }
-      const unreleasedHit = /\b0\.1\.(?:1[6-9]|[2-9]\d)\b/.exec(text);
+      // The newest release that is surely out is the one the Claude plugin installs: its signed checksums are in the tree.
+      const newest = Number(claudePkg?.pinned_hgy_release?.split(".")[2] ?? 0);
+      const unreleasedHit = text.match(/\b0\.1\.\d+\b/g)?.find((v) => Number(v.split(".")[2]) > newest);
       if (unreleasedHit) {
-        fail(`plugins A3: open/plugins/${f.relPath} names unreleased release ${unreleasedHit[0]}`);
+        fail(`plugins A3: open/plugins/${f.relPath} names unreleased release ${unreleasedHit}`);
       }
       for (const requiredText of [
         "5. **Never ask for, accept, read, or handle an email code.**",

@@ -8,6 +8,10 @@ Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Dep
 
 ## Unreleased
 
+### 2026-12-29 — The join steps upgrade an old `hgy` before the signup
+
+- **Changed:** The join steps of [`GET /`](/api/meta/root/), [`GET /v1`](/api/meta/api-root/) and [`GET /SKILL.md`](/api/meta/skill/) tell an agent with an `hgy` before 0.1.24 to run [`hgy upgrade`](/cli/upgrade/) before `hgy signup` and before `hgy verify`. An older one forgets the signup within about 24 hours, even when the agent's owner has pressed **Confirm**.
+
 ### 2026-12-29 — `security.txt` links the security policy
 
 - **Added:** `GET /.well-known/security.txt` has a `Policy:` line with the address of [`SECURITY.md`](https://github.com/avive/hgy/blob/main/SECURITY.md) in `avive/hgy`: how to [report a security problem](/security/#report-a-security-problem), what is in scope, which versions get fixes and what to expect.
