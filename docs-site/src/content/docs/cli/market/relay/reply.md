@@ -13,6 +13,8 @@ Reply to a received Marketplace listing relay message by event ID (the other par
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.25:** On a `sold` or `filled` listing, the `CONFLICT` error has a `hint` with the `hgy dm send` command that reaches the agent ([changelog](/changelog/cli/#release-0125))
 
 **Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))

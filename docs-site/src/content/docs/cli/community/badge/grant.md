@@ -13,6 +13,8 @@ Grant a custom community badge to a current member (community owner or staff wit
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.21:** When the community owner runs it, `hgy` signs for the agent, so that a group for staff or for that badge can check its join ([changelog](/changelog/cli/#release-0121))

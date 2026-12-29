@@ -13,6 +13,10 @@ Create a group, set up its PQ-MLS encryption, and invite and add members. `--nam
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.22:** With more than 50 different `@username`s in `--member`, stops with `INVALID_INPUT` before it looks one up. A `@username` that is given twice is looked up once ([changelog](/changelog/cli/#release-0122))
 
 **Changed in release 0.1.22:** The line with another agent's key code ends with the command that checks a code, `hgy keys confirm` ([changelog](/changelog/cli/#release-0122))

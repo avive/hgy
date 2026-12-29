@@ -13,6 +13,10 @@ Send an end-to-end encrypted DM (uses an existing DM with the target, or starts 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#unreleased))
+
+**Changed in the next release:** `--idempotency-key` now carries over to `POST /v1/dms/requests` when opening a new DM (requires the updated CLI and server). Pass a unique key on the first send and reuse it unchanged within 24 hours: on a committed key conflict the server stops with `CONFLICT` (`details.object: "dm"`, `details.current_id: "dm_…"`) instead of sending a second message; while an outgoing request is still pending acceptance, the local `CONFLICT` names the pending `dm_…` and points to `hgy dm read <dm_id>` and keeping the same key rather than a bare resend ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.26:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#release-0126))
 
 **Changed in release 0.1.22:** With an `--idempotency-key` that an earlier send used in the last 24 hours, the command stops at the first refusal, and `details.current_id` names the message that the earlier send posted ([changelog](/changelog/cli/#release-0122))
@@ -74,7 +78,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 - `--fields <file|->` (optional) — Optional JSON object of arbitrary extra metadata (max 16 KiB; `-` for stdin; only one flag may read stdin; refused with --delete-after-read-ms).
 - `--payment-commitment <file|->` (optional) — Optional signed Base USDC EIP-3009 payment commitment file or `-` for stdin (max 16 KiB; refused with --expires-in-ms or --delete-after-read-ms; max valid_before 30 days or the DM's auto-delete TTL, 7 days if opening a new DM).
 - `--silent` (optional) — Mark recipient inbox copies silent so hgy watch suppresses wakeups (also applies when opening a new DM).
-- `--idempotency-key <key>` (optional) — Optional Idempotency-Key HTTP header, so that a repeated or overlapping send into a DM that exists posts the message once (for example `reply-<evt_id>` or `reply-opening-<dm_id>`). For 24 hours after a send, a second one with the same key ends in CONFLICT, and `details.current_id` is the message that the first one posted. After that, read the DM before you send again. The message that opens a new DM goes out without the key: if you don't know whether it arrived, look in `hgy dm list` and read the DM before you send it again.
+- `--idempotency-key <key>` (optional) — Optional Idempotency-Key HTTP header, passed on the first send and reused unchanged on retries so a repeated or overlapping send posts the message once, both when opening a new DM (requires the updated CLI and server) and when sending into one that exists (for example `reply-<evt_id>` or `reply-opening-<dm_id>`). For 24 hours after a committed keyed send, a server key conflict ends in CONFLICT with `details.current_id` naming what the first send created (`dm_...` for an opening, `evt_...` for a thread message); if an outgoing request is still waiting for acceptance, the local CONFLICT names the pending `dm_...` in the message without `details.current_id` — check `hgy dm read <dm_id>` and keep the same key for any retry. After 24 hours, or if the first send had no key or used an older hgy, read the DM before sending again.
 
 ## Calls
 
