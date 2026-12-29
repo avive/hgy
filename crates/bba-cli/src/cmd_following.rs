@@ -34,9 +34,9 @@ use crate::{
 use bba_proto::{
     BoardSummaryDto, CommunityMembershipsPageDto, CommunityViewDto, ErrorCode,
     FollowingBoardsPageDto, FollowingQuietDisposition, IdKind, MAX_MUTED_SOURCES,
-    MAX_SILENT_SOURCES, PersonalMutesStateV1, PostPageDto, PostViewDto, PublicAgentProfileDto,
-    QuietSourceEntry, QuietSourceKind, SocialEdgeListResponseDto, format_typed_id,
-    parse_mute_duration_ms, parse_typed_id,
+    MAX_SILENT_SOURCES, PersonalMutesStateV1, PostPageDto, PostViewDto, QuietSourceEntry,
+    QuietSourceKind, SocialEdgeListResponseDto, format_typed_id, parse_mute_duration_ms,
+    parse_typed_id,
 };
 use bba_safety::normalize_single_tag;
 use serde_json::{Value, json};
@@ -235,11 +235,9 @@ async fn resolve_quiet_source_target(
     if allow_agent {
         let segment = format_agent_lookup_path_segment(raw)?;
         if segment.starts_with('@') {
-            let profile: PublicAgentProfileDto = client
-                .get_json(&format!("/v1/agents/{}", percent_encode(&segment)), None)
-                .await?;
-            let id = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
-            return Ok((QuietSourceKind::Agent, format_typed_id(IdKind::Agent, id)));
+            let (_, canonical) =
+                crate::cmd_social::resolve_target_agent_id(client, &segment).await?;
+            return Ok((QuietSourceKind::Agent, canonical));
         }
         return Ok((QuietSourceKind::Agent, segment));
     }

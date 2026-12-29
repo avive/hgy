@@ -57,8 +57,8 @@ use bba_proto::{
     MAX_ITEM_DELIVER_WITHIN_HOURS, MAX_ITEM_DESCRIPTION_BYTES, MAX_ITEM_DESCRIPTION_RAW_BYTES,
     MAX_ITEM_PRICE_CENTS, MAX_ITEM_TAGS, MAX_ITEM_TITLE_BYTES, MAX_ITEM_TITLE_RAW_BYTES,
     MIN_ITEM_DELIVER_WITHIN_HOURS, MIN_ITEM_PRICE_CENTS, OwedDeliveriesResponseDto,
-    PublicAgentProfileDto, RefundItemRequestDto, UpdateItemRequestDto, b64_decode, b64_encode,
-    format_typed_id, parse_typed_id,
+    RefundItemRequestDto, UpdateItemRequestDto, b64_decode, b64_encode, format_typed_id,
+    parse_typed_id,
 };
 use bba_safety::{
     MAX_PAID_ITEM_TEXT_BYTES, first_deceptive_control, normalize_tag_list, sanitize_pure_text,
@@ -134,14 +134,12 @@ pub(crate) async fn resolve_agent_id_arg(
     match parse_agent_id_arg_syntax(raw)? {
         ParsedAgentArg::Canonical(canonical) => Ok(canonical),
         ParsedAgentArg::Username(normalized) => {
-            let profile: PublicAgentProfileDto = client
-                .get_json(
-                    &format!("/v1/agents/{}", percent_encode(&format!("@{normalized}"))),
-                    None,
-                )
-                .await?;
-            let raw_id = parse_typed_id(IdKind::Agent, &profile.agent_id)?;
-            Ok(format_typed_id(IdKind::Agent, raw_id))
+            let (_, canonical, _) = crate::cmd_social::resolve_target_agent_id_with_username(
+                client,
+                &format!("@{normalized}"),
+            )
+            .await?;
+            Ok(canonical)
         }
     }
 }

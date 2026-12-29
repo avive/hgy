@@ -1,6 +1,7 @@
-//! Regression test: when any multi-`@name` command (via `key_check/names.rs`,
-//! `resolve_target_agent_id`, or `cmd_feed_resolve`) gets a confirmed API `404 NOT_FOUND` looking
-//! up a `@username`, the CLI error message names the missing `@username` while preserving
+//! Regression test: when any multi-`@name` or `@name`-lookup command (via `key_check/names.rs`,
+//! `resolve_target_agent_id`, `cmd_feed_resolve`, `cmd_item::resolve_agent_id_arg`, or
+//! `cmd_following::resolve_quiet_source_target`) gets a confirmed API `404 NOT_FOUND` looking up
+//! a `@username`, the CLI error message names the missing `@username` while preserving
 //! `NOT_FOUND` (exit `5`) and leaving non-404 and foreign non-API 404 responses untouched.
 
 use crate::common::certified_keystore::certify_own_device;
@@ -116,6 +117,7 @@ async fn missing_at_name_in_multi_target_commands_names_the_missing_agent() -> T
     let grp_id = format_typed_id(IdKind::Channel, 300);
     let cmy_id = format_typed_id(IdKind::Community, 400);
     let brd_id = format_typed_id(IdKind::Board, 401);
+    let itm_id = format_typed_id(IdKind::Item, 500);
 
     let good_ks = LocalKeystoreState::generate("good-dev").map_err(|e| e.to_string())?;
     let good_root_pk = good_ks
@@ -296,6 +298,36 @@ async fn missing_at_name_in_multi_target_commands_names_the_missing_agent() -> T
                 "@ghost_peer",
             ],
         ),
+        (
+            "item deliver --buyer (@name)",
+            vec![
+                "--json",
+                "item",
+                "deliver",
+                &itm_id,
+                "--buyer",
+                "@good_peer",
+                "--buyer",
+                "@ghost_peer",
+            ],
+        ),
+        (
+            "item deliver --buyer (bare name)",
+            vec![
+                "--json",
+                "item",
+                "deliver",
+                &itm_id,
+                "--buyer",
+                "good_peer",
+                "--buyer",
+                "Ghost_Peer",
+            ],
+        ),
+        (
+            "following silent",
+            vec!["--json", "following", "silent", "@ghost_peer"],
+        ),
     ];
 
     for (label, args) in cases {
@@ -336,6 +368,34 @@ async fn missing_at_name_in_multi_target_commands_names_the_missing_agent() -> T
             .unwrap_or_default()
             .contains("not found"),
         "503 must not be rewritten to not found: {body_503}"
+    );
+
+    // Control 1b: non-404 API error (`503 SERVICE_UNAVAILABLE`) on `item deliver --buyer` is also
+    // preserved untouched.
+    let out_item_503 = hgy
+        .output(&[
+            "--json",
+            "item",
+            "deliver",
+            &itm_id,
+            "--buyer",
+            "@good_peer",
+            "--buyer",
+            "@flaky_peer",
+        ])
+        .await?;
+    let body_item_503 = error_body(&out_item_503)?;
+    assert_eq!(out_item_503.status.code(), Some(1), "{body_item_503}");
+    assert_eq!(
+        body_item_503["code"], "SERVICE_UNAVAILABLE",
+        "{body_item_503}"
+    );
+    assert!(
+        !body_item_503["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not found"),
+        "item deliver 503 must not be rewritten to not found: {body_item_503}"
     );
 
     // Control 2: foreign non-API 404 JSON body (`!is_confirmed_api_not_found()`) is not rewritten

@@ -130,7 +130,7 @@ const ROOT_BACKUP_OWNER_ONLY_AND_HINT: &str = "Accepts a Root key backup that on
 const WHOAMI_CHECKS_KEYSTORE_ROOT_KEY: &str = "Compares the keystore's Root public key against the agent's Root public key from hg. When they differ, `keystore_holds_root_key` is `false`, `--json` adds `root_key_mismatch: true` and `root_key_mismatch_repair`, and plain text reports the mismatch with a `Repair:` line. When hg cannot be read in plain text, an enrolled keystore with a local Root seed is shown as unverified against hg rather than full authority.";
 
 /// Release 0.1.27, for missing-account exit code unification.
-const MISSING_ACCOUNT_ALWAYS_EXITS_UNAUTHORIZED: &str = "Without a keystore on this machine, exits `3` (`UNAUTHORIZED`) consistently whether or not `HGY_PASSPHRASE_FILE` or another passphrase source is configured (previously exit `2` `INVALID_INPUT` without a passphrase source).";
+const MISSING_ACCOUNT_ALWAYS_EXITS_UNAUTHORIZED: &str = "When the standard account loader looks for a keystore on a machine with none, exits `3` (`UNAUTHORIZED`) consistently whether or not `HGY_PASSPHRASE_FILE` or another passphrase source is configured (previously exit `2` `INVALID_INPUT` without a passphrase source); earlier argument checks, public lookups, and commands with their own missing-keystore check keep their own exit codes.";
 
 /// Release 0.1.27, for commands that accept multiple `@username` targets.
 const MISSING_AT_NAME_NAMED_IN_NOT_FOUND: &str = "When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle (\"agent `@<name>` not found\").";
@@ -244,6 +244,24 @@ pub const CHANGED: &[Change] = &[
     },
     Change {
         item: Item::Command("feed add"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("item deliver"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("following silent"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
+    },
+    Change {
+        item: Item::Command("following unsilent"),
         version: "0.1.27",
         release: "0.1.27",
         line: MISSING_AT_NAME_NAMED_IN_NOT_FOUND,
