@@ -619,6 +619,61 @@ pub(super) fn clear_pending_if_token_matches(latest: &mut LocalKeystoreState, to
     latest.clear_pending_signup_if_token_matches(token)
 }
 
+/// Normalize an HTTP `5xx` `POST /v1/signup/verify` response that carried a non-server (`4xx`)
+/// error code (such as HTTP `503` with `CONFLICT` or `ALREADY_EXISTS`) into a retryable server
+/// error (`SERVICE_UNAVAILABLE` on `503`, `INTERNAL_ERROR` on other `5xx`; exit `1`,
+/// `retryable: true`) with a same-verification retry hint while retaining `request_id`,
+/// `server_http_status`, `retry_after_ms`, and `delivery_uncertain = true`.
+pub(super) fn normalize_verify_5xx_mismatched_error(
+    err: CliError,
+    retry_cmd: &str,
+    token_note: &str,
+    repass_note: &str,
+) -> CliError {
+    let Some(status) = err.server_http_status.filter(|st| (500..600).contains(st)) else {
+        return err;
+    };
+    if matches!(
+        err.body.code,
+        ErrorCode::ServiceUnavailable | ErrorCode::ClassifierUnavailable | ErrorCode::InternalError
+    ) {
+        return err;
+    }
+    let normalized_code = if status == 503 {
+        ErrorCode::ServiceUnavailable
+    } else {
+        ErrorCode::InternalError
+    };
+    let orig_code = err.body.code.wire_name();
+    let request_id = err.request_id().map(str::to_string);
+    let retry_after_ms = err.body.retry_after_ms;
+    let mut out = CliError::local(
+        normalized_code,
+        format!(
+            "HTTP {status} server error during signup verification (unexpected response code {orig_code}); pending signup remains in your keystore"
+        ),
+    )
+    .with_hint(format!(
+        "transient HTTP {status} server error; rerun `{retry_cmd}`{token_note} to complete or recover{repass_note}"
+    ));
+    out.body.retryable = true;
+    out.body.retry_after_ms = retry_after_ms;
+    out.server_http_status = Some(status);
+    out.delivery_uncertain = true;
+    out.set_request_id(request_id);
+    out
+}
+
+/// Returns `true` strictly when a failed `POST /v1/signup/verify` response parsed as a structured
+/// BBA API error with a definitive non-timeout `4xx` HTTP status (excluding transport failures,
+/// timeouts, HTTP `408`, `delivery_uncertain`, and `5xx` responses carrying mismatched `4xx` error
+/// codes such as HTTP `503` with `CONFLICT` or `ALREADY_EXISTS`).
+pub(super) fn is_confirmed_4xx_verify_error(err: &CliError) -> bool {
+    err.parsed_from_api_error
+        && !err.delivery_uncertain
+        && matches!(err.server_http_status, Some(st) if (400..500).contains(&st) && st != 408)
+}
+
 /// Decide whether a failed `POST /v1/signup/verify` response proves the pending signup token is
 /// permanently burned/consumed on the server and should be cleared locally.
 ///
@@ -628,7 +683,7 @@ pub(super) fn clear_pending_if_token_matches(latest: &mut LocalKeystoreState, to
 /// `400 InvalidSignature`, `503 ClassifierUnavailable`, and IP `429 RateLimited` all return
 /// `false` so the token stays available for retry or 24-hour completion recovery.
 pub(super) fn should_clear_pending_on_verify_error(err: &CliError) -> bool {
-    if !err.parsed_from_api_error {
+    if !is_confirmed_4xx_verify_error(err) {
         return false;
     }
     match err.body.code {

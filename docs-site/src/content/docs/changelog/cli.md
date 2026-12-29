@@ -8,6 +8,10 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ## Unreleased
 
+### 2026-12-29 — `hgy verify` treats `5xx` responses carrying `4xx` error codes as retryable server errors
+
+- **Fixed:** [`hgy verify`](/cli/verify/) now normalizes an HTTP `5xx` response carrying a mismatched `4xx` error code (such as HTTP `503` with `CONFLICT` or `ALREADY_EXISTS`) into a retryable server error (`SERVICE_UNAVAILABLE` / `INTERNAL_ERROR`, exit `1`, `retryable: true`, keeping `request_id`) with a hint to repeat the same verification, preserving the stored pending signup entry instead of clearing it or reporting `retryable: false`.
+
 ### 2026-12-29 — Unsupported proxy scheme errors suggest `NO_PROXY`
 
 - **Changed:** When `ALL_PROXY` or `HTTPS_PROXY` uses a non-`http://` scheme (such as `socks5://`), the `INVALID_INPUT` (`proxy_scheme_unsupported`) diagnostic now also tells the user they can add the target host to `NO_PROXY` to connect directly without unsetting a global proxy variable.

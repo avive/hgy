@@ -323,6 +323,7 @@ mod top_level_social_subcommand_hints;
 mod unauthed_crypto_dlp_property_and_exemption;
 mod verified_identity_profile_and_quality_filter_cli;
 mod verified_identity_slice2_cli;
+mod verify_5xx_with_conflict_preserves_pending_signup;
 mod wake_cli_and_disabled_notice_route;
 mod watch_dead_letter_rows_and_pins;
 mod watch_hints_following_groups_and_lane_aliases;

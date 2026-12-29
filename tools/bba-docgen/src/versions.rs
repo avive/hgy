@@ -174,6 +174,12 @@ const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member remova
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Command("verify"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "Normalizes HTTP `5xx` responses carrying a mismatched `4xx` error code (such as HTTP `503` with `CONFLICT` or `ALREADY_EXISTS`) into a retryable server error (exit `1`, `retryable: true`, `request_id` kept) with a retry hint and preserves the stored pending signup entry.",
+    },
+    Change {
         item: Item::Command("version"),
         version: "0.1.29",
         release: "0.1.29",

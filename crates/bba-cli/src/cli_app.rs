@@ -5239,11 +5239,17 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
         derive_pubkey_and_sign_request_in_worker(&ks, verify_dto, ()).await?;
 
     let verify_result: Result<SignupVerifyResponseDto, CliError> = match verify_mode {
-        VerifyMode::Code(_) => {
-            client
-                .post_json::<_, SignupVerifyResponseDto>("/v1/signup/verify", &verify_dto, None)
-                .await
-        }
+        VerifyMode::Code(_) => client
+            .post_json::<_, SignupVerifyResponseDto>("/v1/signup/verify", &verify_dto, None)
+            .await
+            .map_err(|err| {
+                signup_pending::normalize_verify_5xx_mismatched_error(
+                    err,
+                    &next_verify.code,
+                    next_verify.token_note,
+                    &next_verify.repass_note,
+                )
+            }),
         VerifyMode::Wait { timeout_secs } => {
             let wait_deadline =
                 std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
@@ -5347,7 +5353,14 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 poll_index += 1;
 
                 let poll_res = match tokio::time::timeout_at(wait_deadline_tokio, poll_fut).await {
-                    Ok(res) => res,
+                    Ok(res) => res.map_err(|err| {
+                        signup_pending::normalize_verify_5xx_mismatched_error(
+                            err,
+                            &next_verify.wait,
+                            next_verify.token_note,
+                            &next_verify.repass_note,
+                        )
+                    }),
                     Err(_elapsed) => {
                         break Err(stopped_wait.error(
                             last_state.as_deref(),
@@ -5359,7 +5372,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
 
                 match poll_res {
                     Ok(ok) => break Ok(ok),
-                    Err(err) if err.body.code == ErrorCode::SignupNotConfirmed => {
+                    Err(err)
+                        if signup_pending::is_confirmed_4xx_verify_error(&err)
+                            && err.body.code == ErrorCode::SignupNotConfirmed =>
+                    {
                         let state = err
                             .body
                             .details
@@ -5487,7 +5503,10 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
     let mut final_expected_enrolled: Option<(String, String)> = initial_enrolled_pair;
     let resp: SignupVerifyResponseDto = match verify_result {
         Ok(ok) => ok,
-        Err(err) if err.body.code == ErrorCode::AlreadyExists => {
+        Err(err)
+            if signup_pending::is_confirmed_4xx_verify_error(&err)
+                && err.body.code == ErrorCode::AlreadyExists =>
+        {
             // Lost-response retry recovery: when registration already committed on a prior
             // attempt, the server returns `409 ALREADY_EXISTS` with `hint: "agent_id=...;device_id=..."`
             // (never replaying a Bearer token). Require that the keystore is already explicitly
@@ -5666,7 +5685,9 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     _ => err.body.clone().with_hint(extra),
                 };
             };
-            if err.parsed_from_api_error && err.body.code == ErrorCode::Unauthorized {
+            if signup_pending::is_confirmed_4xx_verify_error(&err)
+                && err.body.code == ErrorCode::Unauthorized
+            {
                 if matches!(prep_verify_mode, PendingVerifyMode::Code) {
                     // First, because the server doesn't know the options of this run and names the
                     // command without them.
@@ -5679,7 +5700,9 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                     }
                     err = err.with_hint(hint);
                 }
-            } else if err.parsed_from_api_error && err.body.code == ErrorCode::NotFound {
+            } else if signup_pending::is_confirmed_4xx_verify_error(&err)
+                && err.body.code == ErrorCode::NotFound
+            {
                 let mixed_code_note = if matches!(prep_verify_mode, PendingVerifyMode::Wait)
                     && matches!(
                         prior_verify_mode,
@@ -5723,7 +5746,9 @@ async fn cmd_verify(opts: &mut GlobalOpts, parser: &mut lexopt::Parser) -> Resul
                 } else if let Some(code_note) = mixed_code_note {
                     append_hint(&mut err, format!("{code_note}{repass_note}"));
                 }
-            } else if err.parsed_from_api_error && err.body.code == ErrorCode::SessionExpired {
+            } else if signup_pending::is_confirmed_4xx_verify_error(&err)
+                && err.body.code == ErrorCode::SessionExpired
+            {
                 let session_expired_hint = match prep_verify_mode {
                     PendingVerifyMode::Wait => {
                         "the signup verification session has expired; repeat your original `hgy signup` arguments (adding `--resend` if a newer pending signup exists) to request a fresh confirmation link and code"
