@@ -2873,21 +2873,69 @@ pub(crate) fn wipe_unread_state_if_owned(
     Ok((path, outcome))
 }
 
-/// The DM whose messages travel in the group `channel_id`, when this device's unread state knows it.
-pub(crate) fn dm_id_of_group(
+/// Boxed future returned by [`dm_id_of_group_for_identity_async`].
+pub type BoxedDmIdLookupFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
+
+/// The DM whose messages travel in the group `channel_id`, when `unread-state.json` beside
+/// `keystore_path` knows it for `(origin, agent_id, device_id)`. Runs off Tokio.
+#[inline(never)]
+pub fn dm_id_of_group_for_identity_async(
+    keystore_path: PathBuf,
+    origin: &str,
+    agent_id: &str,
+    device_id: &str,
+    channel_id: &str,
+) -> BoxedDmIdLookupFuture {
+    let (agent_id, device_id) = (agent_id.trim(), device_id.trim());
+    if agent_id.is_empty() || device_id.is_empty() || channel_id.is_empty() {
+        return Box::pin(std::future::ready(None));
+    }
+    let id = UnreadStateIdentity {
+        server_url: normalize_origin_key(&normalize_server_origin(origin)),
+        agent_id: agent_id.to_string(),
+        device_id: device_id.to_string(),
+    };
+    let channel_id = channel_id.to_string();
+    Box::pin(async move {
+        run_blocking("lookup dm id of group", move || {
+            let loaded = resolve_unread_state_path(&keystore_path)
+                .and_then(|path| load_unread_state(&path, &id))
+                .ok()
+                .filter(|loaded| loaded.writable);
+            Ok(loaded.and_then(|loaded| {
+                loaded
+                    .state
+                    .dms
+                    .into_iter()
+                    .find(|(_, dm)| dm.group_id.as_deref() == Some(channel_id.as_str()))
+                    .map(|(dm_id, _)| dm_id)
+            }))
+        })
+        .await
+        .ok()
+        .flatten()
+    })
+}
+
+/// The DM whose messages travel in the group `channel_id`, loaded off Tokio.
+pub(crate) fn dm_id_of_group_async(
     opts: &GlobalOpts,
     ks: &LocalKeystoreState,
     channel_id: &str,
-) -> Option<String> {
-    let id = UnreadStateIdentity::from_opts_and_keystore(opts, ks)?;
-    let path = resolve_unread_state_path(&opts.keystore_path).ok()?;
-    let loaded = load_unread_state(&path, &id).ok()?;
-    loaded
-        .state
-        .dms
-        .into_iter()
-        .find(|(_, dm)| dm.group_id.as_deref() == Some(channel_id))
-        .map(|(dm_id, _)| dm_id)
+) -> BoxedDmIdLookupFuture {
+    let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref())
+    else {
+        return Box::pin(std::future::ready(None));
+    };
+    let origin = ks.trusted_origin_str().unwrap_or(&opts.server_url);
+    dm_id_of_group_for_identity_async(
+        opts.keystore_path.clone(),
+        origin,
+        agent_id,
+        device_id,
+        channel_id,
+    )
 }
 
 /// Read-only lookup of a group's or DM's currently persisted MLS ack markers

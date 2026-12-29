@@ -11,7 +11,9 @@
 use crate::blocking_io::load_keystore_async;
 use crate::client::CliError;
 use crate::cmd_dm_opening::opening_counts_as_read;
-use crate::cmd_inbox_unread::state::{dm_id_of_group, explicit_ack_raw, resolve_unread_cursor};
+use crate::cmd_inbox_unread::state::{
+    dm_id_of_group_async, explicit_ack_raw, resolve_unread_cursor,
+};
 use crate::ctx::Ctx;
 use crate::inbox_filter::InboxFilterEngine;
 use crate::key_check::signers::Signers;
@@ -1123,7 +1125,7 @@ pub(crate) async fn run_mls_read_latest(
         let holder_dm = if *holder == channel_id {
             dm_id.clone()
         } else {
-            dm_id_of_group(opts, &ctx.ks, holder)
+            dm_id_of_group_async(opts, &ctx.ks, holder).await
         };
         let (read_holder, ack_target) = match holder_dm {
             Some(d) => (format!("hgy dm read {d}"), format!("dm:{d}")),

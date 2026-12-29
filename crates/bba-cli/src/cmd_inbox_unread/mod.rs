@@ -159,8 +159,15 @@ pub(crate) async fn run_inbox_unread(
             "keystore is not enrolled yet; run `hgy signup` and `hgy verify` first",
         )
     })?;
-    let state_path = resolve_unread_state_path(&opts.keystore_path)?;
-    let loaded = load_unread_state(&state_path, &identity)?;
+    let (state_path, loaded) = {
+        let (keystore_path, id) = (opts.keystore_path.clone(), identity.clone());
+        run_blocking("load unread state", move || {
+            let path = resolve_unread_state_path(&keystore_path)?;
+            let loaded = load_unread_state(&path, &id)?;
+            Ok((path, loaded))
+        })
+        .await?
+    };
     let writable = loaded.writable;
     let first_run = loaded.first_run;
     if args.ack && !writable {

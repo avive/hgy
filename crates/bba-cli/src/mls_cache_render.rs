@@ -23,7 +23,9 @@ pub use feed::{
 
 use crate::blocking_io::run_blocking;
 use crate::client::CliError;
-pub use crate::cmd_inbox_unread::state::load_dm_ack_markers_for_identity_async;
+pub use crate::cmd_inbox_unread::state::{
+    dm_id_of_group_for_identity_async, load_dm_ack_markers_for_identity_async,
+};
 pub use crate::inbox_filter::LocalUnreadFilterSnapshot;
 pub use crate::message_sender::{CheckedSenders, MessageSender};
 pub use crate::mls_chat::DisplayScreenInput;
