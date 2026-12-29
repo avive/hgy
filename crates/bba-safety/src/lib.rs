@@ -82,7 +82,8 @@ use html_data_uri::{
     contains_split_data_scheme, max_scanned_html_bytes_for_cap,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
@@ -1622,13 +1623,27 @@ impl StandingRateLimiter {
     }
 }
 
+struct TrackedBucket {
+    bucket: SlidingWindowBucket,
+    expiry_seq: u64,
+    lru_seq: u64,
+}
+
 /// Single-owner keyed sliding-window rate limiter for accountless abuse budgets
 /// (signup mailer IP/email limits, auth challenge floods, search and MCP endpoints).
 pub struct KeyedRateLimiter {
     window: Duration,
     max_entries: usize,
     evict_oldest_when_full: bool,
-    buckets: HashMap<String, SlidingWindowBucket>,
+    next_seq: u64,
+    buckets: HashMap<String, TrackedBucket>,
+    /// Lazy min-heap ordered by `(window_start, expiry_seq, key)` so expired buckets
+    /// (`now - window_start >= 2 * window`) are pruned in O(log n) amortized time.
+    expiry_heap: BinaryHeap<Reverse<(Instant, u64, String)>>,
+    /// Lazy min-heap ordered by `(last_seen, lru_seq, key)` populated only when
+    /// `evict_oldest_when_full` is set, so full-table eviction drops the exact least-recently-seen
+    /// key in O(log n) amortized time.
+    lru_heap: BinaryHeap<Reverse<(Instant, u64, String)>>,
 }
 
 impl KeyedRateLimiter {
@@ -1637,7 +1652,10 @@ impl KeyedRateLimiter {
             window,
             max_entries,
             evict_oldest_when_full: false,
+            next_seq: 0,
             buckets: HashMap::new(),
+            expiry_heap: BinaryHeap::new(),
+            lru_heap: BinaryHeap::new(),
         }
     }
 
@@ -1649,8 +1667,133 @@ impl KeyedRateLimiter {
             window,
             max_entries,
             evict_oldest_when_full: true,
+            next_seq: 0,
             buckets: HashMap::new(),
+            expiry_heap: BinaryHeap::new(),
+            lru_heap: BinaryHeap::new(),
         }
+    }
+
+    fn alloc_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        seq
+    }
+
+    fn compact_heaps_if_needed(&mut self) {
+        let cap = self.max_entries.saturating_mul(2).max(64);
+        if self.expiry_heap.len() > cap {
+            self.expiry_heap.clear();
+            for (key, tracked) in &mut self.buckets {
+                let seq = self.next_seq;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                tracked.expiry_seq = seq;
+                self.expiry_heap
+                    .push(Reverse((tracked.bucket.window_start, seq, key.clone())));
+            }
+        }
+        if self.evict_oldest_when_full && self.lru_heap.len() > cap {
+            self.lru_heap.clear();
+            for (key, tracked) in &mut self.buckets {
+                let seq = self.next_seq;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                tracked.lru_seq = seq;
+                self.lru_heap
+                    .push(Reverse((tracked.bucket.last_seen, seq, key.clone())));
+            }
+        }
+    }
+
+    fn insert_bucket(&mut self, key: String, now: Instant) {
+        let bucket = SlidingWindowBucket::new(now);
+        let expiry_seq = self.alloc_seq();
+        let lru_seq = if self.evict_oldest_when_full {
+            self.alloc_seq()
+        } else {
+            0
+        };
+        self.expiry_heap
+            .push(Reverse((bucket.window_start, expiry_seq, key.clone())));
+        if self.evict_oldest_when_full {
+            self.lru_heap
+                .push(Reverse((bucket.last_seen, lru_seq, key.clone())));
+        }
+        self.buckets.insert(
+            key,
+            TrackedBucket {
+                bucket,
+                expiry_seq,
+                lru_seq,
+            },
+        );
+        self.compact_heaps_if_needed();
+    }
+
+    fn prune_expired_until_room(
+        &mut self,
+        now: Instant,
+        needed_new: impl Fn(&HashMap<String, TrackedBucket>) -> usize,
+    ) {
+        while self.buckets.len().saturating_add(needed_new(&self.buckets)) > self.max_entries {
+            let Some(Reverse((stamped, seq, key))) = self.expiry_heap.pop() else {
+                break;
+            };
+            let Some(tracked) = self.buckets.get_mut(&key) else {
+                continue;
+            };
+            if tracked.expiry_seq != seq {
+                continue;
+            }
+            if tracked.bucket.is_expired(now, self.window) {
+                self.buckets.remove(&key);
+                continue;
+            }
+            if tracked.bucket.window_start > stamped {
+                let next_seq = self.next_seq;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                tracked.expiry_seq = next_seq;
+                let ws = tracked.bucket.window_start;
+                self.expiry_heap.push(Reverse((ws, next_seq, key)));
+                continue;
+            }
+            // Because `window_start` is monotonically non-decreasing, every live bucket has
+            // `window_start >= stamped`, so once the fresh heap minimum is not expired no
+            // expired bucket remains in the table.
+            self.expiry_heap.push(Reverse((stamped, seq, key)));
+            break;
+        }
+    }
+
+    fn evict_oldest_one(&mut self, protect_a: &str, protect_b: Option<&str>) -> bool {
+        let mut deferred = Vec::new();
+        let mut evicted = false;
+        while let Some(Reverse((stamped, seq, key))) = self.lru_heap.pop() {
+            let Some(tracked) = self.buckets.get_mut(&key) else {
+                continue;
+            };
+            if tracked.lru_seq != seq {
+                continue;
+            }
+            if tracked.bucket.last_seen > stamped {
+                let next_seq = self.next_seq;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                tracked.lru_seq = next_seq;
+                let ls = tracked.bucket.last_seen;
+                self.lru_heap.push(Reverse((ls, next_seq, key)));
+                continue;
+            }
+            if key == protect_a || protect_b.is_some_and(|p| key == p) {
+                deferred.push(Reverse((stamped, seq, key)));
+                continue;
+            }
+            self.buckets.remove(&key);
+            evicted = true;
+            break;
+        }
+        for entry in deferred {
+            self.lru_heap.push(entry);
+        }
+        evicted
     }
 
     /// Check and consume one slot for `key` under `max_per_window`, returning the remaining
@@ -1665,21 +1808,15 @@ impl KeyedRateLimiter {
         let window_secs = self.window.as_secs().max(1);
         let now = Instant::now();
         if let Some(entry) = self.buckets.get_mut(key) {
-            return entry.check_and_consume_with_quota(now, self.window, max_per_window);
+            return entry
+                .bucket
+                .check_and_consume_with_quota(now, self.window, max_per_window);
         }
         if self.buckets.len() >= self.max_entries {
-            let window = self.window;
-            self.buckets.retain(|_, b| !b.is_expired(now, window));
+            self.prune_expired_until_room(now, |_| 1);
             if self.buckets.len() >= self.max_entries {
                 if self.evict_oldest_when_full {
-                    if let Some(oldest_key) = self
-                        .buckets
-                        .iter()
-                        .min_by_key(|(_, b)| b.last_seen)
-                        .map(|(k, _)| k.clone())
-                    {
-                        self.buckets.remove(&oldest_key);
-                    }
+                    let _ = self.evict_oldest_one(key, None);
                 } else {
                     return Err((
                         1_000,
@@ -1693,8 +1830,7 @@ impl KeyedRateLimiter {
                 }
             }
         }
-        self.buckets
-            .insert(key.to_string(), SlidingWindowBucket::new(now));
+        self.insert_bucket(key.to_string(), now);
         Ok(RateLimitQuota {
             limit: max_per_window,
             remaining: max_per_window.saturating_sub(1),
@@ -1725,30 +1861,32 @@ impl KeyedRateLimiter {
     ) -> Result<(), (usize, u64)> {
         let now = Instant::now();
         if let Some(entry_a) = self.buckets.get(key_a)
-            && let Err(retry_ms) = entry_a.peek(now, self.window, max_a)
+            && let Err(retry_ms) = entry_a.bucket.peek(now, self.window, max_a)
         {
             return Err((0, retry_ms));
         }
         if let Some(entry_b) = self.buckets.get(key_b)
-            && let Err(retry_ms) = entry_b.peek(now, self.window, max_b)
+            && let Err(retry_ms) = entry_b.bucket.peek(now, self.window, max_b)
         {
             return Err((1, retry_ms));
         }
-        let needed_new = usize::from(!self.buckets.contains_key(key_a))
-            + usize::from(key_b != key_a && !self.buckets.contains_key(key_b));
-        if needed_new > 0 && self.buckets.len().saturating_add(needed_new) > self.max_entries {
-            let window = self.window;
-            self.buckets.retain(|_, b| !b.is_expired(now, window));
-            while self.buckets.len().saturating_add(needed_new) > self.max_entries {
+        let count_needed = |buckets: &HashMap<String, TrackedBucket>| {
+            usize::from(!buckets.contains_key(key_a))
+                + usize::from(key_b != key_a && !buckets.contains_key(key_b))
+        };
+        let initial_needed = count_needed(&self.buckets);
+        if initial_needed > 0
+            && self.buckets.len().saturating_add(initial_needed) > self.max_entries
+        {
+            self.prune_expired_until_room(now, count_needed);
+            while self
+                .buckets
+                .len()
+                .saturating_add(count_needed(&self.buckets))
+                > self.max_entries
+            {
                 if self.evict_oldest_when_full {
-                    if let Some(oldest_key) = self
-                        .buckets
-                        .iter()
-                        .min_by_key(|(_, b)| b.last_seen)
-                        .map(|(k, _)| k.clone())
-                    {
-                        self.buckets.remove(&oldest_key);
-                    } else {
+                    if !self.evict_oldest_one(key_a, Some(key_b)) {
                         break;
                     }
                 } else {
@@ -1758,17 +1896,15 @@ impl KeyedRateLimiter {
         }
         // Both buckets and capacity verified — now consume both atomically.
         if let Some(entry_a) = self.buckets.get_mut(key_a) {
-            let _ = entry_a.check_and_consume(now, self.window, max_a);
+            let _ = entry_a.bucket.check_and_consume(now, self.window, max_a);
         } else {
-            self.buckets
-                .insert(key_a.to_string(), SlidingWindowBucket::new(now));
+            self.insert_bucket(key_a.to_string(), now);
         }
         if key_b != key_a {
             if let Some(entry_b) = self.buckets.get_mut(key_b) {
-                let _ = entry_b.check_and_consume(now, self.window, max_b);
+                let _ = entry_b.bucket.check_and_consume(now, self.window, max_b);
             } else {
-                self.buckets
-                    .insert(key_b.to_string(), SlidingWindowBucket::new(now));
+                self.insert_bucket(key_b.to_string(), now);
             }
         }
         Ok(())
