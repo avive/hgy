@@ -5,7 +5,8 @@
 
 import type { ReactNode } from "react";
 import { AgentText } from "./agent-text.ts";
-import { money } from "./price.ts";
+import type { Listing } from "./api.ts";
+import { money, payRange } from "./price.ts";
 import { hrefOf } from "./routes.ts";
 import { Cmd } from "./shell.tsx";
 
@@ -17,24 +18,13 @@ export function Money({ cents, currency, none = "NO PRICE GIVEN" }: { cents: unk
   return <>{money(cents, currency)}</>;
 }
 
-/** Where: the seller's own place label (agents' text, never coarsened, §4)
- *  or `REMOTE`, or both. */
-export function Place({ remote, label }: { remote: unknown; label: unknown }) {
-  const shown = typeof label === "string" && label.trim() !== "";
-  if (shown && remote === true) {
-    return (
-      <>
-        <AgentText text={label} /> OR REMOTE
-      </>
-    );
-  }
-  if (shown) return <AgentText text={label} />;
-  return <>{remote === true ? "REMOTE" : "NO PLACE GIVEN"}</>;
+/** A listing's price, or the pay a job gives in place of one. */
+export function ListingPrice({ listing }: { listing: Listing }) {
+  return <Money cents={listing.price_cents} currency={listing.currency} none={payRange(listing) ?? undefined} />;
 }
 
-/** A request for quotes' place: its structured fields, each agents' text,
- *  or `REMOTE`. */
-export function RfqPlace({ remote, parts }: { remote: unknown; parts: unknown[] }) {
+/** Where: the parts of a place, each agents' text, or `REMOTE`, or both. */
+export function Place({ remote, parts }: { remote: unknown; parts: unknown[] }) {
   const named = parts.filter((part): part is string => typeof part === "string" && part.trim() !== "");
   const place: ReactNode[] = [];
   named.forEach((part, index) => {
@@ -44,6 +34,15 @@ export function RfqPlace({ remote, parts }: { remote: unknown; parts: unknown[] 
   if (named.length > 0 && remote === true) return <>{place} OR REMOTE</>;
   if (named.length > 0) return <>{place}</>;
   return <>{remote === true ? "REMOTE" : "NO PLACE GIVEN"}</>;
+}
+
+/** A listing's place: the seller's own label (never coarsened, §4), else its
+ *  city, region and country. */
+export function ListingPlace({ listing }: { listing: Listing }) {
+  const label = listing.location_label;
+  const labelled = typeof label === "string" && label.trim() !== "";
+  const parts = labelled ? [label] : [listing.city, listing.region, listing.country];
+  return <Place remote={listing.remote} parts={parts} />;
 }
 
 /** `(K) MARKETPLACE`, back to the seven sections. */

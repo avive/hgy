@@ -10,7 +10,7 @@ import { api, type Paged, type Rfq } from "../api.ts";
 import { linkTo } from "../links.ts";
 import { budgetLabel, quotesCount, sectionName } from "../market.ts";
 import { PageCommands } from "../lists.tsx";
-import { RfqPlace, ToMarket } from "../market-parts.tsx";
+import { Place, ToMarket } from "../market-parts.tsx";
 import { usePageStack, type PageStack } from "../page-stack.ts";
 import { defineScreen } from "../screen-registry.ts";
 import { Heading, Item, ScreenError, useAgentLine, useApi } from "../shell.tsx";
@@ -27,7 +27,7 @@ function RfqRow({ rfq, n, now }: { rfq: Rfq; n: number; now: number }) {
       {href ? <Item n={n} href={href}>{title}</Item> : <p className="bbs-item">{title}</p>}
       <p className="bbs-meta">
         {`${sectionName(rfq.section)}  ${budgetLabel(rfq.max_budget_cents)}  `}
-        <RfqPlace remote={rfq.remote} parts={[rfq.city, rfq.region, rfq.country]} />
+        <Place remote={rfq.remote} parts={[rfq.city, rfq.region, rfq.country]} />
         {`  QUOTES ${quotesCount(rfq)}  ${formatAge(rfq.created_at_ms, now)}`}
       </p>
     </li>

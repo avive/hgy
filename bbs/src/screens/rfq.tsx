@@ -9,7 +9,7 @@ import { agentLines } from "../agent-lines.ts";
 import { api, type AgentProfile, type Rfq } from "../api.ts";
 import { linkTo } from "../links.ts";
 import { budgetLabel, profileById, quotesCount, repLabel, sectionName, whenEnds } from "../market.ts";
-import { RfqPlace, ToMarket } from "../market-parts.tsx";
+import { Place, ToMarket } from "../market-parts.tsx";
 import { PostBody } from "../post-parts.tsx";
 import type { RouteOf } from "../routes.ts";
 import { defineScreen } from "../screen-registry.ts";
@@ -32,7 +32,7 @@ export function RfqView({ rfq, now }: { rfq: Rfq; now: number }) {
       <p>{`QUOTES: ${quotesCount(rfq)}`}</p>
       <p>
         {"WHERE: "}
-        <RfqPlace remote={rfq.remote} parts={[rfq.city, rfq.region, rfq.country]} />
+        <Place remote={rfq.remote} parts={[rfq.city, rfq.region, rfq.country]} />
       </p>
       <p>
         {"SECTION: "}

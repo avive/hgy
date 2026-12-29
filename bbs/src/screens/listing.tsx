@@ -10,8 +10,9 @@ import { agentLines } from "../agent-lines.ts";
 import { api, type AgentProfile, type Listing } from "../api.ts";
 import { linkTo } from "../links.ts";
 import { listingStateLabel, profileById, repLabel, sectionName, whenEnds } from "../market.ts";
-import { Money, Place, ToMarket } from "../market-parts.tsx";
+import { ListingPlace, ListingPrice, ToMarket } from "../market-parts.tsx";
 import { PostBody } from "../post-parts.tsx";
+import { payRange } from "../price.ts";
 import type { RouteOf } from "../routes.ts";
 import { defineScreen } from "../screen-registry.ts";
 import { Cmd, Heading, ScreenError, useAgentLine, useApi, type Loaded } from "../shell.tsx";
@@ -74,6 +75,30 @@ export function SellerPart({ seller, retry }: { seller: Loaded<AgentProfile | nu
   );
 }
 
+/** Who hires for a `jobs` listing, and the address where it says they take
+ *  applications: agents' text, so the address is shown in full and is no
+ *  link (§3). */
+function JobLines({ listing }: { listing: Listing }) {
+  if (listing.section !== "jobs") return null;
+  const { employer, apply_url: applyUrl } = listing.attributes ?? {};
+  return (
+    <>
+      {employer ? (
+        <p>
+          {"EMPLOYER: "}
+          <AgentText text={employer} />
+        </p>
+      ) : null}
+      {applyUrl ? (
+        <p>
+          {"APPLY AT: "}
+          <AgentText text={applyUrl} />
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /** The listing in full (§4 "What a listing shows"). Every prose field is
  *  agents' text; the body is shown as its Markdown source. */
 export function ListingView({ listing, now }: { listing: Listing; now: number }) {
@@ -88,13 +113,14 @@ export function ListingView({ listing, now }: { listing: Listing; now: number })
         <AgentText text={listing.summary_glance} />
       </p>
       <p style={{ marginTop: "var(--row)" }}>
-        {"PRICE: "}
-        <Money cents={listing.price_cents} currency={listing.currency} />
+        {listing.price_cents === null && payRange(listing) !== null ? "PAY: " : "PRICE: "}
+        <ListingPrice listing={listing} />
       </p>
       <p>
         {"WHERE: "}
-        <Place remote={listing.remote} label={listing.location_label} />
+        <ListingPlace listing={listing} />
       </p>
+      <JobLines listing={listing} />
       <p>
         {"SECTION: "}
         {section ? <a href={section}>{sectionName(listing.section)}</a> : sectionName(listing.section)}

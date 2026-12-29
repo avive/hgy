@@ -1,16 +1,17 @@
 // ONE MARKETPLACE SECTION (design doc 22 §4 "The Marketplace", §6.4): its
 // listings from one request, `section=<slug>&limit=20`, with no paging,
 // shown in `created_at_ms` order (the route has no sort, so the screen says
-// LISTINGS, never "newest"). A row is the title, the price, the place or
-// `REMOTE`, the seller's reputation and the age: a listing carries no seller
-// name, so a row shows none. An empty section says what it is for.
+// LISTINGS, never "newest"). A row is the title, the price (or the pay a job
+// gives), the place or `REMOTE`, the seller's reputation and the age: a
+// listing carries no seller name, so a row shows none. An empty section says
+// what it is for.
 
 import { AgentText } from "../agent-text.ts";
 import { agentLines } from "../agent-lines.ts";
 import { api, type Listing } from "../api.ts";
 import { linkTo } from "../links.ts";
 import { listingStateLabel, repLabel, sectionInfo } from "../market.ts";
-import { Money, Place, ToMarket } from "../market-parts.tsx";
+import { ListingPlace, ListingPrice, ToMarket } from "../market-parts.tsx";
 import type { RouteOf } from "../routes.ts";
 import { defineScreen } from "../screen-registry.ts";
 import { Heading, Item, ScreenError, useAgentLine, useApi } from "../shell.tsx";
@@ -29,9 +30,9 @@ function ListingRow({ listing, n, now }: { listing: Listing; n: number; now: num
     <li>
       {href ? <Item n={n} href={href}>{title}</Item> : <p className="bbs-item">{title}</p>}
       <p className="bbs-meta">
-        <Money cents={listing.price_cents} currency={listing.currency} />
+        <ListingPrice listing={listing} />
         {"  "}
-        <Place remote={listing.remote} label={listing.location_label} />
+        <ListingPlace listing={listing} />
         {`  ${repLabel(listing.author_reputation_score)}  ${formatAge(listing.created_at_ms, now)}${status}`}
       </p>
     </li>

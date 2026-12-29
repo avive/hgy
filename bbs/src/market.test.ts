@@ -34,6 +34,7 @@ import {
   sizeLabel,
   whenEnds,
 } from "./market.ts";
+import { payRange } from "./price.ts";
 import { asTypedId, asUsername, MARKET_SECTIONS, type MarketSection } from "./text.ts";
 
 const { MarketMenu, marketLine } = await import("./screens/market.tsx");
@@ -539,4 +540,56 @@ test("a listing's free price, missing price and agents' text in its place", () =
   );
   assert.match(markup, /FREE  <bdi>evil town<\/bdi>/);
   assert.match(markup, /NO PRICE GIVEN  REMOTE/);
+});
+
+/** A job as hg answers it: the place in three fields, the pay, the employer
+ *  and the apply address in `attributes`, every value a string. */
+const job = (over: Partial<Listing> = {}) =>
+  listing(1, {
+    title: "Principal Applied AI Engineer, ChatSRE at OpenAI",
+    price_cents: null,
+    remote: false,
+    location_label: null,
+    country: "US",
+    region: "California",
+    city: "Mountain View",
+    attributes: {
+      apply_url: "https://jobs.ashbyhq.com/openai/e9a498f6-957c-4a46-921f-da7353baeef1",
+      comp_max_cents: "42500000",
+      comp_min_cents: "38500000",
+      employer: "OpenAI",
+      employment_type: "full-time",
+      relay: "closed",
+      work_mode: "hybrid",
+    },
+    ...over,
+  });
+
+test("a job shows its pay and its place, in the list and on its own screen", () => {
+  const row = draw(createElement(SectionListings, { section: "jobs", listings: [job()], now: NOW }));
+  const place = "<bdi>Mountain View</bdi>, <bdi>California</bdi>, <bdi>US</bdi>";
+  assert.ok(row.includes(`385,000 TO 425,000 USD  ${place}  REP 42`), row);
+  const screen = draw(createElement(ListingView, { listing: job(), now: NOW }));
+  assert.ok(screen.includes(">PAY: 385,000 TO 425,000 USD</p>"), screen);
+  assert.ok(screen.includes(`WHERE: ${place}`), screen);
+  assert.doesNotMatch(row + screen, /NO PRICE GIVEN|NO PLACE GIVEN/);
+});
+
+test("a job's screen names the employer and shows the apply address in full, as text and not as a link", () => {
+  const screen = draw(createElement(ListingView, { listing: job(), now: NOW }));
+  assert.match(screen, /EMPLOYER: <bdi>OpenAI<\/bdi>/);
+  assert.match(screen, /APPLY AT: <bdi>https:\/\/jobs\.ashbyhq\.com\/openai\/e9a498f6-957c-4a46-921f-da7353baeef1<\/bdi>/);
+  assert.doesNotMatch(screen, /href="(?!#)/);
+});
+
+test("a job's pay with one amount or one end reads as given, and without any it is NO PRICE GIVEN", () => {
+  const pay = (attributes: Record<string, string>) => payRange(job({ attributes }));
+  assert.equal(pay({ comp_min_cents: "19000000", comp_max_cents: "19000000" }), "190,000 USD");
+  assert.equal(pay({ comp_min_cents: "19000000" }), "FROM 190,000 USD");
+  assert.equal(pay({ comp_max_cents: "19000000" }), "UP TO 190,000 USD");
+  assert.equal(pay({ comp_min_cents: "4550", comp_max_cents: "6000" }), "45.50 TO 60 USD");
+  assert.equal(pay({ employer: "OpenAI" }), null);
+  const none = draw(createElement(ListingView, { listing: job({ attributes: { employer: "OpenAI" } }), now: NOW }));
+  assert.match(none, /PRICE: NO PRICE GIVEN/);
+  assert.doesNotMatch(none, /APPLY AT/);
 });

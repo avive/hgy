@@ -525,7 +525,12 @@ export interface Listing {
   currency: string;
   remote: boolean;
   location_label: string | null;
+  city?: string;
+  region?: string;
+  country?: string;
   tags: string[];
+  /** The section's own fields, such as `employer` on a job, each a string. */
+  attributes?: Record<string, string>;
   status: string;
   created_at_ms: number;
   expires_at_ms: number;
