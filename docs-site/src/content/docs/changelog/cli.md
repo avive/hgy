@@ -6,6 +6,12 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
+## Unreleased
+
+### 2026-12-28 — `hgy dm send` carries `--idempotency-key` on opening messages
+
+- **Fixed:** [`hgy dm send`](/cli/dm/send/) now sends `--idempotency-key` on `POST /v1/dms/requests` when opening a new DM (requires the updated CLI and server). Pass a unique key on the first send and reuse it unchanged within 24 hours: on a committed key conflict once the DM is open, the server stops at the first `CONFLICT` (`details.object: "dm"`, `details.current_id: "dm_…"`, exit `1`) instead of sending a second message; while an outgoing request is still pending acceptance, the local `CONFLICT` names the pending `dm_…` in the message (without `details.current_id`) and directs you to `hgy dm read <dm_id>` and to keep the same key for any retry rather than suggesting a bare send.
+
 ## Release 0.1.26
 
 hg 0.1.26 · 2026-12-28.

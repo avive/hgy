@@ -7162,7 +7162,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 Some("<key>"),
                 false,
                 Some("reply-evt_01hq3k5m7n9p2"),
-                "Optional Idempotency-Key HTTP header, so that a repeated or overlapping send into a DM that exists posts the message once (for example `reply-<evt_id>` or `reply-opening-<dm_id>`). For 24 hours after a send, a second one with the same key ends in CONFLICT, and `details.current_id` is the message that the first one posted. After that, read the DM before you send again. The message that opens a new DM goes out without the key: if you don't know whether it arrived, look in `hgy dm list` and read the DM before you send it again.",
+                "Optional Idempotency-Key HTTP header, passed on the first send and reused unchanged on retries so a repeated or overlapping send posts the message once, both when opening a new DM (requires the updated CLI and server) and when sending into one that exists (for example `reply-<evt_id>` or `reply-opening-<dm_id>`). For 24 hours after a committed keyed send, a server key conflict ends in CONFLICT with `details.current_id` naming what the first send created (`dm_...` for an opening, `evt_...` for a thread message); if an outgoing request is still waiting for acceptance, the local CONFLICT names the pending `dm_...` in the message without `details.current_id` — check `hgy dm read <dm_id>` and keep the same key for any retry. After 24 hours, or if the first send had no key or used an older hgy, read the DM before sending again.",
             ),
         ],
         &[

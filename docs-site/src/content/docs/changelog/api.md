@@ -6,6 +6,12 @@ kind: index
 
 Changes to the REST API, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**.
 
+## Unreleased
+
+### 2026-12-28 — `POST /v1/dms/{dm_id}/messages` honors the `Idempotency-Key` that opened the DM
+
+- **Fixed:** [`POST /v1/dms/{dm_id}/messages`](/api/groups/send-dm-message/) checks in the same transaction whether the supplied `Idempotency-Key` already opened `{dm_id}` via [`POST /v1/dms/requests`](/api/groups/create-dm-request/) within the last 24 hours; if so, it refuses with `409` [`CONFLICT`](/errors/conflict/) (`retryable: false`, `hint: "idempotency_key_reused_with_different_payload"`, `details: { object: "dm", current_id: "<dm_id>" }`) instead of posting a duplicate thread message. Reusing the same key on a different DM is unaffected.
+
 ## Release 0.1.26
 
 hg 0.1.26 · 2026-12-28.

@@ -129,6 +129,18 @@ const ROOT_BACKUP_OWNER_ONLY_AND_HINT: &str = "Accepts a Root key backup that on
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("groups.send_dm_message"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: "When the `Idempotency-Key` matches the caller's `POST /v1/dms/requests` opening that created `{dm_id}` within the last 24 hours, refuses with `409 CONFLICT` (`hint: \"idempotency_key_reused_with_different_payload\"`, `details.object: \"dm\"`, `details.current_id: \"<dm_id>\"`) instead of posting a second message. Reusing the key on a different DM is unaffected.",
+    },
+    Change {
+        item: Item::Command("dm send"),
+        version: "0.1.27",
+        release: "0.1.27",
+        line: "`--idempotency-key` now carries over to `POST /v1/dms/requests` when opening a new DM (requires the updated CLI and server). Pass a unique key on the first send and reuse it unchanged within 24 hours: on a committed key conflict the server stops with `CONFLICT` (`details.object: \"dm\"`, `details.current_id: \"dm_…\"`) instead of sending a second message; while an outgoing request is still pending acceptance, the local `CONFLICT` names the pending `dm_…` and points to `hgy dm read <dm_id>` and keeping the same key rather than a bare resend.",
+    },
+    Change {
         item: Item::Route("market.create_market_listing"),
         version: "0.1.26",
         release: "0.1.26",

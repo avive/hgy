@@ -112,6 +112,7 @@ struct OpeningTerms {
     silent: bool,
     extra_fields: Option<OutboundMetadataFields>,
     payment_commitment: Option<PaymentCommitment>,
+    idempotency_key: Option<String>,
 }
 
 struct PreResolvedDmRecipient<'a> {
@@ -256,6 +257,7 @@ async fn cmd_dm_request(
             silent,
             extra_fields,
             payment_commitment,
+            idempotency_key: None,
         },
         None,
         false,
@@ -549,10 +551,26 @@ async fn open_dm_with_opening_message(
     let hint_display = recipient_username
         .as_deref()
         .map_or_else(|| recipient_id.clone(), |u| format!("@{u}"));
+    let idem_header = terms
+        .idempotency_key
+        .as_deref()
+        .map(|key| [("idempotency-key", key)]);
+    let mut http_req = match ApiRequest::json(Method::POST, "/v1/dms/requests", &req) {
+        Ok(http_req) => http_req,
+        Err(err) => {
+            if let Some(ref mut resv) = pre_pay_resv {
+                resv.release_not_dispatched_async().await;
+            }
+            return Err(err);
+        }
+    };
+    if let Some(ref header) = idem_header {
+        http_req = http_req.headers(header);
+    }
     if let Some(ref mut resv) = pre_pay_resv {
         resv.mark_dispatch_started();
     }
-    let resp: DmViewDto = match ctx.post_json("/v1/dms/requests", &req).await {
+    let resp: DmViewDto = match ctx.send(&http_req).await.and_then(|res| res.decode_json()) {
         Ok(resp) => resp,
         Err(err) => {
             if let Some(ref mut resv) = pre_pay_resv {
@@ -565,6 +583,7 @@ async fn open_dm_with_opening_message(
                     &req.recipient_agent_id,
                     err,
                     terms.payment_commitment.is_some(),
+                    terms.idempotency_key.is_some(),
                 )
                 .await);
             }
@@ -2059,6 +2078,7 @@ async fn cmd_dm_send_to_agent_target(
                 &existing,
                 &self_agent_id,
                 payment_commitment.is_some(),
+                send_args.idempotency_key.is_some(),
             ),
         );
         err.body.retryable = false;
@@ -2106,6 +2126,7 @@ async fn cmd_dm_send_to_agent_target(
             silent: send_args.silent,
             extra_fields,
             payment_commitment,
+            idempotency_key: send_args.idempotency_key,
             ..OpeningTerms::default()
         },
         Some(PreResolvedDmRecipient { agent: peer, ctx }),

@@ -882,11 +882,14 @@ pub(crate) async fn find_existing_dm_with_agent(
 /// payment, or `hgy dm read` / `hgy dm accept` when still pending.
 ///
 /// Repeats `--payment-commitment <file>` in the `hgy dm send` suggestion when an open DM already
-/// exists and `with_payment_commitment` is true.
+/// exists and `with_payment_commitment` is true. When `with_idempotency_key` is true on an
+/// outgoing pending request, skips the bare `hgy dm send` suggestion and directs the caller to
+/// inspect the opening with `hgy dm read` and keep the same `--idempotency-key` for any retry.
 pub(crate) fn existing_dm_next_step_hint_for_commitment(
     existing: &DmViewDto,
     self_agent_id: &str,
     with_payment_commitment: bool,
+    with_idempotency_key: bool,
 ) -> String {
     let dm_id = &existing.dm_id;
     let pc_flag = if with_payment_commitment {
@@ -912,6 +915,10 @@ pub(crate) fn existing_dm_next_step_hint_for_commitment(
         format!(
             "read it with `hgy dm read {dm_id}` first. If that shows its text, you can accept it with `hgy dm accept {dm_id}`"
         )
+    } else if with_idempotency_key {
+        format!(
+            "check the opening message with `hgy dm read {dm_id}` (or status with `hgy dm list`) before sending again; if you retry the same message once active, keep the same `--idempotency-key`"
+        )
     } else {
         format!(
             "check status with `hgy dm list` or `hgy dm read {dm_id}`; once active, use `hgy dm send {dm_id} --body <text>`"
@@ -931,6 +938,7 @@ pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
     recipient_agent_id: &str,
     mut err: CliError,
     with_payment_commitment: bool,
+    with_idempotency_key: bool,
 ) -> CliError {
     if let Some(existing) = find_existing_dm_with_agent(ctx, recipient_agent_id).await {
         let dm_id = &existing.dm_id;
@@ -949,6 +957,7 @@ pub(crate) async fn enrich_dm_already_exists_error_with_commitment(
                 &existing,
                 self_agent_id,
                 with_payment_commitment,
+                with_idempotency_key,
             ));
     } else if err.body.hint.is_none() {
         let pc_flag = if with_payment_commitment {
