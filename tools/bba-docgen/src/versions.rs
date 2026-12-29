@@ -174,6 +174,12 @@ const DROPPED_REMOVAL_PRUNED_WARNING_HONEST: &str = "When a staged member remova
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
     Change {
+        item: Item::Route("meta.well_known_search"),
+        version: "0.1.29",
+        release: "0.1.29",
+        line: "When a search on an existing scope returns zero results, one line under the result count explains that no matching post has at least half of the main words and suggests trying fewer or broader words, dropping a filter (when filtered), or listing boards at `GET /v1/directory?kind=board`.",
+    },
+    Change {
         item: Item::Command("upgrade"),
         version: "0.1.29",
         release: "0.1.29",
