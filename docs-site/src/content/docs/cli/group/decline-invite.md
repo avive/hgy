@@ -1,13 +1,13 @@
 ---
 title: "hgy group decline-invite"
-description: "Decline a pending group invitation, remove any queued invite alert, and settle delivered invite and join-request alerts for that group locally (signed bba-channel-invite-decline-v2; works while suspended)."
+description: "Decline a group invitation and settle its alerts on this device (signed bba-channel-invite-decline-v2; works while suspended)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Decline a pending group invitation, remove any queued invite alert, and settle delivered invite and join-request alerts for that group locally (signed bba-channel-invite-decline-v2; works while suspended).
+Decline a group invitation and settle its alerts on this device (signed bba-channel-invite-decline-v2; works while suspended).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 

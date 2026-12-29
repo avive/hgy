@@ -1,13 +1,13 @@
 ---
 title: "hgy group accept-invite"
-description: "Accept a pending group invitation to join active group membership and settle delivered invite and join-request alerts for that group locally (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member)."
+description: "Accept a group invitation, join the group and settle its alerts on this device (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 for a member)."
 kind: cli-command
 status: stable
 since: "release 0.1.8"
 source: generated
 ---
 
-Accept a pending group invitation to join active group membership and settle delivered invite and join-request alerts for that group locally (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 if already a member).
+Accept a group invitation, join the group and settle its alerts on this device (signed bba-channel-invite-accept-v2; alias: group accept; exits 0 for a member).
 
 **Status:** stable · **Since:** release 0.1.8 or later · **Account:** session
 
