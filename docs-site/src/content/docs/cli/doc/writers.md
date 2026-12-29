@@ -13,7 +13,7 @@ Set the full list of named member writers on a Living Document (replaces prior w
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.27:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#release-0127))
 
 **Changed in release 0.1.22:** Checks this device's remembered `@name` memory before acting, stopping with `KEY_CHECK_FAILED` if the name moved to another agent, and remembers a new `@name` only after succeeding ([changelog](/changelog/cli/#release-0122))
 

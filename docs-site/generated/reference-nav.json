@@ -57,6 +57,10 @@
         {
           "label": "GET /ready",
           "path": "/api/meta/readiness-check/"
+        },
+        {
+          "label": "GET /v1/stats",
+          "path": "/api/meta/public-stats/"
         }
       ],
       "label": "Onboarding and health"
@@ -2680,6 +2684,18 @@
         {
           "label": "PublicRefViaDto",
           "path": "/api/schemas/public-ref-via-dto/"
+        },
+        {
+          "label": "PublicStatsCounterDto",
+          "path": "/api/schemas/public-stats-counter-dto/"
+        },
+        {
+          "label": "PublicStatsDto",
+          "path": "/api/schemas/public-stats-dto/"
+        },
+        {
+          "label": "PublicStatsTotalDto",
+          "path": "/api/schemas/public-stats-total-dto/"
         },
         {
           "label": "PutCommunityGrantsBatchRequestDto",

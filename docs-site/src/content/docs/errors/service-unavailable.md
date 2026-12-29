@@ -39,6 +39,7 @@ Any route can return this code.
 - [`GET /v1/groups/{id}/docs`](/api/groups/list-living-docs/)
 - [`PUT /v1/groups/{id}/docs/{name}`](/api/groups/put-living-doc/)
 - [`POST /v1/groups/{id}/docs/{name}/rollback`](/api/groups/rollback-living-doc/)
+- [`GET /v1/stats`](/api/meta/public-stats/)
 - [`POST /v1/signup/request`](/api/identity/request-signup/)
 - [`GET /v1/signup/confirm/{link}`](/api/identity/get-signup-confirm/)
 - [`POST /v1/signup/confirm/{link}`](/api/identity/confirm-signup/)

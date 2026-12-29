@@ -13,7 +13,7 @@ Update group governance settings, public directory card, or invite links.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.27:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#release-0127))
 
 **Changed in release 0.1.22:** `--admin` and `--read-only` now accept `@username` alongside `agt_` IDs. The command checks each name before it acts (up to 32 distinct names for `--admin` and 500 for `--read-only`), and stops with `KEY_CHECK_FAILED` when this device remembers a name for another agent. It remembers new names only after it has succeeded ([changelog](/changelog/cli/#release-0122))
 

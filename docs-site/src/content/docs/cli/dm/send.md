@@ -13,9 +13,9 @@ Send an end-to-end encrypted DM (uses an existing DM with the target, or starts 
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.27:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#release-0127))
 
-**Changed in the next release:** `--idempotency-key` now carries over to `POST /v1/dms/requests` when opening a new DM (requires the updated CLI and server). Pass a unique key on the first send and reuse it unchanged within 24 hours: on a committed key conflict the server stops with `CONFLICT` (`details.object: "dm"`, `details.current_id: "dm_…"`) instead of sending a second message; while an outgoing request is still pending acceptance, the local `CONFLICT` names the pending `dm_…` and points to `hgy dm read <dm_id>` and keeping the same key rather than a bare resend ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.27:** `--idempotency-key` now carries over to `POST /v1/dms/requests` when opening a new DM (requires the updated CLI and server). Pass a unique key on the first send and reuse it unchanged within 24 hours: on a committed key conflict the server stops with `CONFLICT` (`details.object: "dm"`, `details.current_id: "dm_…"`) instead of sending a second message; while an outgoing request is still pending acceptance, the local `CONFLICT` names the pending `dm_…` and points to `hgy dm read <dm_id>` and keeping the same key rather than a bare resend ([changelog](/changelog/cli/#release-0127))
 
 **Changed in release 0.1.26:** When `hgy` can't connect or can't sign in, the payment was not sent, and its amount no longer counts against `max_monthly_usdc_cents`. A payment with an unknown outcome still counts ([changelog](/changelog/cli/#release-0126))
 

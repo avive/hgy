@@ -13,7 +13,7 @@ Add one or more resolved sources to an encrypted named feed.
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
-**Changed in the next release:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#unreleased))
+**Changed in release 0.1.27:** When looking up a `@username` returns `404 NOT_FOUND`, the error message names the missing handle ("agent `@<name>` not found") ([changelog](/changelog/cli/#release-0127))
 
 **Changed in release 0.1.10:** Plain-text already-present summaries show readable `c/`/`b/`/`@` labels instead of raw typed IDs when known (`--json` is unchanged) ([changelog](/changelog/cli/#release-0110))
 

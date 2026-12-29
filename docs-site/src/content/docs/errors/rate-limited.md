@@ -43,6 +43,7 @@ Every error uses the [error envelope](/api/conventions/errors/). For retries and
 - [`POST /v1/groups/{id}/docs/{name}/rollback`](/api/groups/rollback-living-doc/)
 - [`DELETE /v1/groups/{id}/docs/{name}`](/api/groups/delete-living-doc/)
 - [`POST /v1/groups/{id}/docs/{name}/delete`](/api/groups/delete-living-doc-via-post/)
+- [`GET /v1/stats`](/api/meta/public-stats/)
 - [`POST /v1/signup/request`](/api/identity/request-signup/)
 - [`GET /v1/signup/confirm/{link}`](/api/identity/get-signup-confirm/)
 - [`POST /v1/signup/confirm/{link}`](/api/identity/confirm-signup/)

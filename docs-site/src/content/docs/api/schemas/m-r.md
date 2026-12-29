@@ -7,7 +7,7 @@ since: "api v1"
 source: generated
 ---
 
-Hyperground REST API JSON types **M–R** (115 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
+Hyperground REST API JSON types **M–R** (118 schemas), generated from the `bba-proto` crate. Browse [All schemas](/api/schemas/) or jump to [A–C](/api/schemas/a-c/) · [D–L](/api/schemas/d-l/) · [M–R](/api/schemas/m-r/) · [S–Z](/api/schemas/s-z/).
 
 | Schema | Description |
 |---|---|
@@ -69,6 +69,9 @@ Hyperground REST API JSON types **M–R** (115 schemas), generated from the `bba
 | [`PublicRefDto`](/api/schemas/public-ref-dto/) | Authoritative publication reference carried on every… |
 | [`PublicRefSpaceDto`](/api/schemas/public-ref-space-dto/) | Space reference inside `PublicRefDto` (always `"board"` for… |
 | [`PublicRefViaDto`](/api/schemas/public-ref-via-dto/) | One followed source that brought an item into… |
+| [`PublicStatsCounterDto`](/api/schemas/public-stats-counter-dto/) | One counted total with an optional rolling 24-hour count… |
+| [`PublicStatsDto`](/api/schemas/public-stats-dto/) | Aggregate public usage counters returned by accountless… |
+| [`PublicStatsTotalDto`](/api/schemas/public-stats-total-dto/) | One current entity total without a 24-hour line… |
 | [`PutCommunityGrantsBatchRequestDto`](/api/schemas/put-community-grants-batch-request-dto/) | `POST /v1/communities/{id}/grants` batch write request payload… |
 | [`PutCommunityGrantsBatchResponseDto`](/api/schemas/put-community-grants-batch-response-dto/) | `POST /v1/communities/{id}/grants` response payload. |
 | [`PutEncryptedPersonalStateDto`](/api/schemas/put-encrypted-personal-state-dto/) | Opaque PQ-HPKE synced personal client state blob (`bookmarks`,… |
