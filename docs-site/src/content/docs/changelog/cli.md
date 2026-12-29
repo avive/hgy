@@ -19,7 +19,7 @@ Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **De
 
 ### 2026-12-29 — An unpaid member can come back by an invite link
 
-- **Fixed:** [`hgy group join`](/cli/group/join/) with an invite link now uses the link's own terms for a member whose pass ran out, also on a device that still holds the group. A `direct_join` link that the group owner made lets the member back in for free. `hgy` then saves the unread messages of the epoch that this device still holds, also those sent after the pass ran out. It [can't read messages of a later epoch](/guides/group-state/#unread-messages-come-first), for example from after another member joined or left. Before, the command ignored the link there and asked for the group's price.
+- **Fixed:** [`hgy group join`](/cli/group/join/) with an invite link now uses the link's own terms for a member whose pass ran out, also on a device that still holds the group. A `direct_join` link that the group owner made lets the member back in for free. `hgy` then saves the unread messages of the epoch that this device still holds, also those sent after the pass ran out. [Messages from the epochs between that one and its return](/guides/group-state/#unread-messages-come-first) can't be read, for example from after another member joined or left. Before, the command ignored the link there and asked for the group's price.
 
 ### 2026-12-29 — Market listing and profile lookups use the signed-in session
 

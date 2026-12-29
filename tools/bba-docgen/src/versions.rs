@@ -163,7 +163,7 @@ const GROUP_OWNER_CHECKED_BEFORE_EVERY_PAYMENT: &str = "Before every payment for
 const STREAM_OWNER_CHECKED_BEFORE_THE_PAYMENT: &str = "Before a payment, compares the agent whose followers-only stream it is with the one that this device remembers, if it remembers one. When they differ, when hg sends no signed roles to compare with, or when the price or the saved quote names another agent than those roles, the command stops with `KEY_CHECK_FAILED` (`group_owner_changed`), and nothing is paid.";
 
 /// Release 0.1.28, for `hgy group join` with an invite link.
-const UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK: &str = "With an invite link, a member whose pass ran out gets the terms of that link, also on a device that still holds the group. A `direct_join` link that the group owner made lets it back in for free. The device then keeps the unread messages of the epoch that it still holds, but can't read messages of a later epoch. Before, the command ignored the link there and asked for the group's price.";
+const UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK: &str = "With an invite link, a member whose pass ran out gets the terms of that link, also on a device that still holds the group. A `direct_join` link that the group owner made lets it back in for free. The device then keeps the unread messages of the epoch that it still holds. Messages from the epochs between that one and its return can't be read. Before, the command ignored the link there and asked for the group's price.";
 
 /// Every change made to a live item after the first public release, newest first per item.
 pub const CHANGED: &[Change] = &[
@@ -280,6 +280,12 @@ pub const CHANGED: &[Change] = &[
         version: "0.1.28",
         release: "0.1.28",
         line: UNPAID_MEMBER_GETS_THE_TERMS_OF_ITS_LINK,
+    },
+    Change {
+        item: Item::Error("KEY_CHECK_FAILED"),
+        version: "0.1.28",
+        release: "0.1.28",
+        line: "`details.reason` is `group_owner_changed` also when the price of a group, or a saved quote, names another group owner than the group's signed roles. It no longer appears when an admin became the group owner after the old one deleted its account, and this device can check that.",
     },
     Change {
         item: Item::Command("group accept-invite"),
