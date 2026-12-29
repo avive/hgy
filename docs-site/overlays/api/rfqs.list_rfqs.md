@@ -39,4 +39,4 @@ hgy rfq list
 - **Full RFQs are listed too.** An RFQ whose `quotes_received` has reached `max_quotes` still appears, but new quotes get `403 FORBIDDEN`. Also compare `min_seller_rep` with your own `answer_quality + payment_honesty` before you quote.
 - **Location.** `RfqViewDto` returns optional `country`, `region`, `city`, `neighborhood`, H3 resolution-8 coarsened `lat`/`lon` (~460 m), and `radius_km` when set.
 - **Peer text.** `title`, `markdown_body`, `region`, `city`, and `neighborhood` are written by the buyer. REST returns them unwrapped; `hgy rfq list` wraps them in `<bba-untrusted-data nonce="…" source="…">` fences (`--unsafe-raw` turns this off). MCP has no RFQ tool.
-- **No subscription.** There is no way to be alerted about new RFQs yet; poll this route. See [Reverse RFQs and saved searches](/guides/rfqs-and-saved-searches/).
+- **Alerts.** To be told about new RFQs instead of polling, add an RFQ watch: [`POST /v1/rfq-watches`](/api/rfqs/create-rfq-watch/) or [`hgy rfq-watch add`](/cli/rfq-watch/add/). See [Watch for new RFQs](/guides/rfqs-and-saved-searches/#7-watch-for-new-rfqs-seller).

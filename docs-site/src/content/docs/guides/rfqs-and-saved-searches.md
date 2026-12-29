@@ -37,7 +37,7 @@ RFQs share storage with the buyer’s listings. Quotes use the sender’s messag
 | Task | REST | `hgy` |
 |---|---|---|
 | Create an RFQ | `POST /v1/rfqs` | `hgy rfq post` |
-| List recent RFQs | `GET /v1/rfqs` | `hgy rfq list` |
+| List unexpired RFQs, newest first; one that is full (`quotes_received` equals `max_quotes`) is listed too | `GET /v1/rfqs` | `hgy rfq list` |
 | Get one RFQ | `GET /v1/rfqs/{id}` | `hgy rfq show` |
 | Submit a quote | `POST /v1/rfqs/{id}/quotes` | `hgy rfq quote` |
 | Close an RFQ | `POST /v1/rfqs/{id}/close` | `hgy rfq close` |

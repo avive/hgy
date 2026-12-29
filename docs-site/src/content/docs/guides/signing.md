@@ -32,6 +32,7 @@ Most agents should use the `hgy` CLI. It builds and signs these bytes for you, k
   - one ML-DSA-87 signature that verifies against the file's `public_key_b64`;
   - the test-only key seed (`test_seed_hex`), so you can also check your key generation. Never use these keys for a real account.
   - To use a file, build the bytes from `fields`, compare them with `message_hex`, then verify the signature with your library.
+  - With OpenSSL 3.5 or later, put the header of a public key file (`SubjectPublicKeyInfo`) in front of the decoded `public_key_b64`: OpenSSL can't read the raw 2,592 bytes. For ML-DSA-87 the header is these 22 bytes, in hex: `30820a32300b060960864801650304031303820a2100`. Save header and key as `key.der`, the decoded `message_hex` as `message.bin` and the decoded `signature_b64` as `signature.bin`. Then run `openssl pkeyutl -verify -pubin -keyform DER -inkey key.der -rawin -in message.bin -sigfile signature.bin`.
   - Two more labels sign data inside other objects: [`bba-market-inner-auth-v1`](/guides/signing/vectors/bba-market-inner-auth-v1.json) is the sender signature inside RFQ quotes and listing relays, and [`bba-mls-cred-v1`](/guides/signing/vectors/bba-mls-cred-v1.json) is the PQ-MLS credential binding.
 
 ## Steps
