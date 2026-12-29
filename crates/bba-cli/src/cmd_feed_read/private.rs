@@ -531,6 +531,86 @@ fn set_aside_bound_rose(prev: Option<u64>, next: Option<u64>) -> bool {
     }
 }
 
+/// A row a source can show from one fetched page: the page's own, or a cached one it unblocked.
+enum StepCItem {
+    FromPage {
+        evt_raw: u64,
+        mid: String,
+        deadline_opt: Option<u64>,
+        val: Value,
+        is_timer: bool,
+        must_print_now: bool,
+    },
+    FromUnblockedCache {
+        evt_raw: u64,
+        cached: CachedMlsMessage,
+        decision: CachedRowDecision,
+    },
+}
+impl StepCItem {
+    fn evt_raw(&self) -> u64 {
+        match self {
+            Self::FromPage { evt_raw, .. } | Self::FromUnblockedCache { evt_raw, .. } => *evt_raw,
+        }
+    }
+}
+
+/// The rows of a fetched page and the cached rows it unblocked, in one ascending list. An expired
+/// row is left out, and a message on both sides is taken from the page.
+///
+/// This is a function of its own, and never inlined, so that `hgy` builds the same every time. Inside
+/// [`read_private_feed_sources`], which is very large, this loop made LLVM keep or drop some register
+/// reloads by the memory addresses of its own data. Two builds of one commit then differed on ARM
+/// Linux, and a release needs two identical builds.
+#[inline(never)]
+fn merge_page_and_unblocked_rows(
+    output_items: Vec<(Option<u64>, Value)>,
+    timer_id_set: &HashSet<String>,
+    unblocked_rows: Vec<(u64, CachedMlsMessage, CachedRowDecision)>,
+) -> Vec<StepCItem> {
+    let emit_now = now_unix_ms();
+    let mut page_item_ids: HashSet<String> = HashSet::new();
+    let mut merged_items: Vec<StepCItem> =
+        Vec::with_capacity(output_items.len() + unblocked_rows.len());
+    for (deadline_opt, val) in output_items {
+        if deadline_opt.is_some_and(|d| emit_now > d)
+            || val["decrypt_status"].as_str() == Some("expired_undecrypted")
+        {
+            continue;
+        }
+        let Some(mid) = val["msg_id"].as_str() else {
+            continue;
+        };
+        let Ok(evt_raw) = parse_typed_id(IdKind::Event, mid) else {
+            continue;
+        };
+        let is_timer = timer_id_set.contains(mid);
+        let must_print_now = is_timer
+            || val["quarantined"].as_bool() == Some(true)
+            || val["decrypt_status"].is_string();
+        page_item_ids.insert(mid.to_string());
+        merged_items.push(StepCItem::FromPage {
+            evt_raw,
+            mid: mid.to_string(),
+            deadline_opt,
+            val,
+            is_timer,
+            must_print_now,
+        });
+    }
+    for (evt_raw, cached, decision) in unblocked_rows {
+        if !page_item_ids.contains(&cached.event_id) {
+            merged_items.push(StepCItem::FromUnblockedCache {
+                evt_raw,
+                cached,
+                decision,
+            });
+        }
+    }
+    merged_items.sort_by_key(StepCItem::evt_raw);
+    merged_items
+}
+
 /// Resolve a `FeedSourceKind::Dm` source to its live [`MlsChatTarget::Dm`] via a metadata-only
 /// cursor lookup (`GET /v1/dms?limit=1&before=<dm+1>`), fetching zero `/messages`.
 async fn resolve_dm_chat_target(
@@ -1294,70 +1374,11 @@ pub(super) async fn read_private_feed_sources(
                         prev_set_aside_raw = oldest_set_aside_raw;
                         ctx.deferred_commits
                             .push(page.commit_handle.into_deferred_commit());
-                        enum StepCItem {
-                            FromPage {
-                                evt_raw: u64,
-                                mid: String,
-                                deadline_opt: Option<u64>,
-                                val: Value,
-                                is_timer: bool,
-                                must_print_now: bool,
-                            },
-                            FromUnblockedCache {
-                                evt_raw: u64,
-                                cached: CachedMlsMessage,
-                                decision: CachedRowDecision,
-                            },
-                        }
-                        impl StepCItem {
-                            fn evt_raw(&self) -> u64 {
-                                match self {
-                                    Self::FromPage { evt_raw, .. }
-                                    | Self::FromUnblockedCache { evt_raw, .. } => *evt_raw,
-                                }
-                            }
-                        }
-
-                        let emit_now = now_unix_ms();
-                        let mut page_item_ids: HashSet<String> = HashSet::new();
-                        let mut merged_items: Vec<StepCItem> =
-                            Vec::with_capacity(page.output_items.len() + unblocked_rows.len());
-                        for (deadline_opt, val) in page.output_items {
-                            if deadline_opt.is_some_and(|d| emit_now > d)
-                                || val["decrypt_status"].as_str() == Some("expired_undecrypted")
-                            {
-                                continue;
-                            }
-                            let Some(mid) = val["msg_id"].as_str() else {
-                                continue;
-                            };
-                            let Ok(evt_raw) = parse_typed_id(IdKind::Event, mid) else {
-                                continue;
-                            };
-                            let is_timer = timer_id_set.contains(mid);
-                            let must_print_now = is_timer
-                                || val["quarantined"].as_bool() == Some(true)
-                                || val["decrypt_status"].is_string();
-                            page_item_ids.insert(mid.to_string());
-                            merged_items.push(StepCItem::FromPage {
-                                evt_raw,
-                                mid: mid.to_string(),
-                                deadline_opt,
-                                val,
-                                is_timer,
-                                must_print_now,
-                            });
-                        }
-                        for (evt_raw, cached, decision) in unblocked_rows {
-                            if !page_item_ids.contains(&cached.event_id) {
-                                merged_items.push(StepCItem::FromUnblockedCache {
-                                    evt_raw,
-                                    cached,
-                                    decision,
-                                });
-                            }
-                        }
-                        merged_items.sort_by_key(StepCItem::evt_raw);
+                        let merged_items = merge_page_and_unblocked_rows(
+                            page.output_items,
+                            &timer_id_set,
+                            unblocked_rows,
+                        );
                         let mut unblocked_shown: BTreeSet<String> = BTreeSet::new();
 
                         let mut first_unprinted_raw: Option<u64> = None;
