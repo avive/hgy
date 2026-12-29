@@ -2936,6 +2936,81 @@ pub(crate) fn load_target_ack_markers_read_only(
     Ok((read_raw, slot.acked_event_ids.clone()))
 }
 
+/// Persisted DM MLS ack markers keyed by `dm_id`: `(contiguous_read_raw, sparse_acked_ids)`.
+pub type DmAckMarkersMap = BTreeMap<String, (u64, BTreeSet<String>)>;
+
+/// Boxed future returned by [`load_dm_ack_markers_for_identity_async`] so async callers keep small
+/// future sizes on the Tokio executor.
+pub type BoxedDmAckMarkersFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<DmAckMarkersMap, CliError>> + Send>>;
+
+/// Read-only snapshot of every DM's persisted MLS ack markers from `unread-state.json` beside
+/// `keystore_path`, executed once inside a bounded `spawn_blocking` leaf worker without modifying
+/// disk.
+///
+/// Returns an empty map immediately when `agent_id` or `device_id` is empty (pre-signup), and
+/// fails closed with `ErrorCode::Conflict` when `unread-state.json` belongs to a different
+/// `(server_url, agent_id, device_id)`.
+#[inline(never)]
+pub fn load_dm_ack_markers_for_identity_async(
+    keystore_path: PathBuf,
+    origin: &str,
+    agent_id: &str,
+    device_id: &str,
+) -> BoxedDmAckMarkersFuture {
+    let agent_id = agent_id.trim();
+    let device_id = device_id.trim();
+    if agent_id.is_empty() || device_id.is_empty() {
+        return Box::pin(std::future::ready(Ok(BTreeMap::new())));
+    }
+    let id = UnreadStateIdentity {
+        server_url: normalize_origin_key(&normalize_server_origin(origin)),
+        agent_id: agent_id.to_string(),
+        device_id: device_id.to_string(),
+    };
+    Box::pin(async move {
+        run_blocking("load dm ack markers", move || {
+            let path = resolve_unread_state_path(&keystore_path)?;
+            let loaded = load_unread_state(&path, &id)?;
+            if !loaded.writable {
+                return Err(CliError::local(
+                    ErrorCode::Conflict,
+                    "unread state belongs to a different server, agent, or device",
+                ));
+            }
+            let by_dm = loaded
+                .state
+                .dms
+                .into_iter()
+                .map(|(dm_id, slot)| {
+                    let read_raw = slot
+                        .read_mls_event_id
+                        .as_deref()
+                        .and_then(event_id_raw)
+                        .unwrap_or(0);
+                    (dm_id, (read_raw, slot.acked_mls_event_ids))
+                })
+                .collect();
+            Ok(by_dm)
+        })
+        .await
+    })
+}
+
+/// Read-only snapshot of every DM's persisted MLS ack markers from `unread-state.json` for
+/// `(opts, ks)`, executed once off the Tokio async worker thread.
+pub(crate) fn load_dm_ack_markers_read_only_async(
+    opts: &GlobalOpts,
+    ks: &LocalKeystoreState,
+) -> BoxedDmAckMarkersFuture {
+    let (Some(agent_id), Some(device_id)) = (ks.agent_id.as_deref(), ks.device_id.as_deref())
+    else {
+        return Box::pin(std::future::ready(Ok(BTreeMap::new())));
+    };
+    let origin = ks.trusted_origin_str().unwrap_or(&opts.server_url);
+    load_dm_ack_markers_for_identity_async(opts.keystore_path.clone(), origin, agent_id, device_id)
+}
+
 fn companion_lock_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let parent = path.parent()?;

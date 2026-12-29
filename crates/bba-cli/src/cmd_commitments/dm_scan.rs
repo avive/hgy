@@ -13,6 +13,7 @@ use crate::mls_cache_render::{
     scan_dm_commitments_local_async,
 };
 use crate::mls_payload_codec::{InboundRenderOptions, render_inbound_sealed_opening_or_note};
+use crate::mls_state::canonical_group_id;
 use crate::screened_message::{ScreenedMessage, screen_mls_message};
 use bba_crypto::open_dm_request;
 use bba_proto::{
@@ -20,7 +21,7 @@ use bba_proto::{
     IdKind, MAX_UNREAD_META_LIMIT, MlsDecodedKind, UnreadMetaPageDto, WhatsNewResponseDto,
     decode_sealed_opening_or_note, format_typed_id, parse_typed_id,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use zeroize::Zeroizing;
 
 const MAX_COMMITMENTS_DM_PAGES: usize = 4;
@@ -321,7 +322,7 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
     let mut cached_snapshots: Vec<DmCommitmentCachedSnapshot> = Vec::new();
     let mut pending_snapshots: Vec<DmCommitmentPendingSnapshot> = Vec::new();
     let mut checked_senders = CheckedSenders::default();
-    if let Some(session) =
+    if let Some(mut session) =
         crate::mls_sync::MlsSession::open_if_exists_async(ctx.opts, &ctx.ks, ctx.passphrase, None)
             .await?
     {
@@ -335,16 +336,24 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                 .commitment_cache_pins
                 .unpinned_count(Some(gid), now_ms);
         }
-        for dm in &dms {
-            if let Some(ref gid) = dm.group_id {
-                // Use strictly interactive foreground read proof (`foreground-reads.enc`), NEVER the
-                // fetch-time `unfiltered_read_watermark`, which can advance past encrypted messages
-                // left pending by a failed commit catch-up before any human read or ack occurred.
-                let fg = session
-                    .group_store
-                    .foreground_read_event_id_raw(gid)
-                    .unwrap_or(0);
-                if fg > 0 {
+        if dms.iter().any(|dm| dm.group_id.is_some()) {
+            // Use strictly interactive foreground read proof (`foreground-reads.enc`), NEVER the
+            // fetch-time `unfiltered_read_watermark`, which can advance past encrypted messages
+            // left pending by a failed commit catch-up before any human read or ack occurred.
+            // Read the sidecar once off the Tokio async thread while holding `.bba-mls-state.lock`.
+            let store = session.group_store.for_worker();
+            let (fg_res, ()) = session
+                .run_locked_disk_op((), "read foreground read proofs", move |(), _lock| {
+                    Ok(store.all_foreground_read_event_ids_raw())
+                })
+                .await?;
+            let fg_by_canon = fg_res?;
+            for dm in &dms {
+                if let Some(ref gid) = dm.group_id
+                    && let Ok(canon) = canonical_group_id(gid)
+                    && let Some(&fg) = fg_by_canon.get(&canon)
+                    && fg > 0
+                {
                     local_wm_by_group.insert(gid.clone(), fg);
                 }
             }
@@ -562,14 +571,13 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             }
             let local_wm = local_wm_by_group.get(grp_id).copied().unwrap_or(0);
             let (state_wm, state_sparse) =
-                crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                    ctx.opts,
-                    &ctx.ks,
-                    Some(dm_id),
-                    grp_id,
+                crate::cmd_inbox_unread::state::load_dm_ack_markers_read_only_async(
+                    ctx.opts, &ctx.ks,
                 )
+                .await
                 .ok()
-                .unwrap_or((0, BTreeSet::new()));
+                .and_then(|mut m| m.remove(dm_id))
+                .unwrap_or_default();
             let (srv_wm, srv_sparse) = state.dm_server_acks.get(dm_id).cloned().unwrap_or_default();
             let effective_wm_raw = local_wm.max(state_wm).max(srv_wm);
             let empty_set = BTreeSet::new();
@@ -671,17 +679,24 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
             }
 
             let pending_unread_dms = std::mem::take(&mut state.whats_new_unread_dms);
+            let need_dm_ack_markers = !pending_unread_dms.is_empty()
+                || local_undecrypted_by_group
+                    .keys()
+                    .any(|grp_id| dm_id_by_group.contains_key(grp_id));
+            let dm_ack_markers = if need_dm_ack_markers {
+                crate::cmd_inbox_unread::state::load_dm_ack_markers_read_only_async(
+                    ctx.opts, &ctx.ks,
+                )
+                .await
+                .ok()
+                .unwrap_or_default()
+            } else {
+                BTreeMap::new()
+            };
             for (dm_id, grp_id) in pending_unread_dms {
                 let local_wm = local_wm_by_group.get(&grp_id).copied().unwrap_or(0);
                 let (state_wm, state_sparse) =
-                    crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                        ctx.opts,
-                        &ctx.ks,
-                        Some(&dm_id),
-                        &grp_id,
-                    )
-                    .ok()
-                    .unwrap_or((0, BTreeSet::new()));
+                    dm_ack_markers.get(&dm_id).cloned().unwrap_or_default();
                 let (srv_wm, srv_sparse) = state
                     .dm_server_acks
                     .get(&dm_id)
@@ -715,24 +730,18 @@ pub(super) async fn collect_dm_commitments_and_join_groups(
                     state.unread_dm_ids.insert(dm_id);
                 }
             }
+            let empty_set = BTreeSet::new();
             for (grp_id, extra_ids) in &local_undecrypted_by_group {
                 if let Some(dm_id) = dm_id_by_group.get(grp_id)
                     && !state.unread_dm_ids.contains(dm_id)
                 {
                     let local_wm = local_wm_by_group.get(grp_id).copied().unwrap_or(0);
-                    let (state_wm, state_sparse) =
-                        crate::cmd_inbox_unread::state::load_target_ack_markers_read_only(
-                            ctx.opts,
-                            &ctx.ks,
-                            Some(dm_id),
-                            grp_id,
-                        )
-                        .ok()
-                        .unwrap_or((0, BTreeSet::new()));
+                    let (state_wm, state_sparse) = dm_ack_markers
+                        .get(dm_id)
+                        .map_or((0, &empty_set), |(wm, sparse)| (*wm, sparse));
                     let (srv_wm, srv_sparse) =
                         state.dm_server_acks.get(dm_id).cloned().unwrap_or_default();
                     let effective_wm_raw = local_wm.max(state_wm).max(srv_wm);
-                    let empty_set = BTreeSet::new();
                     let accounted = locally_accounted_ids_by_group
                         .get(grp_id)
                         .unwrap_or(&empty_set);

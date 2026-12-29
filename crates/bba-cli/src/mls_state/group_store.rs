@@ -1611,6 +1611,32 @@ impl MlsGroupStore {
             .map(|raw| format_typed_id(IdKind::Event, raw))
     }
 
+    /// Return every raw contiguous interactive foreground read event ID (`> 0`) proven on this
+    /// device, keyed by canonical `chn_...` channel ID, in a single read of `foreground-reads.enc`.
+    /// Missing, foreign, oversized, or corrupted sidecars return an empty map (zero proof).
+    #[must_use]
+    pub fn all_foreground_read_event_ids_raw(&self) -> BTreeMap<String, u64> {
+        let path = self.device_dir.join(FOREGROUND_READS_FILE_NAME);
+        match self.try_read_foreground_reads(&path) {
+            Ok(Some(Some(file))) => file
+                .groups
+                .into_iter()
+                .filter_map(|(canon, proof)| {
+                    (proof.max_event_id > 0).then_some((canon, proof.max_event_id))
+                })
+                .collect(),
+            Ok(None) | Ok(Some(None)) => BTreeMap::new(),
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "warning: ignoring unreadable foreground reads file {}: {}",
+                    path.display(),
+                    err.message
+                );
+                BTreeMap::new()
+            }
+        }
+    }
+
     /// Monotonically record a contiguously displayed interactive `hgy group read` / `hgy dm read`
     /// frontier for `channel_id`. Refuses to overwrite an existing foreign/corrupt sidecar.
     pub fn record_foreground_read_proof(

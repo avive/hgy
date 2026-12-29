@@ -145,6 +145,7 @@ mod cli_watch_dlq_disappearing_flag_long_timer_clamp;
 mod cli_watch_dlq_legacy_and_nodate_burn_clock_guards;
 mod cli_watch_overflow_expired_stdout_fallback;
 mod command_help_flag_matches_help_subcommand;
+mod commitments_local_proof_and_ack_loads_run_off_async_thread;
 mod commitments_terms_dm_bounds;
 mod common;
 mod community_grant_numbers_and_checksum;
