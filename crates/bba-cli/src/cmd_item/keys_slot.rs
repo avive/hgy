@@ -13,7 +13,7 @@ use crate::mls_state::resolve_mls_state_path;
 use crate::personal_state_slot::{
     PersonalStateSlot, fetch_slot, json_decode_location, mutate_slot, put_slot,
 };
-use crate::{keystore_err, sign_request_with_device};
+use crate::{keystore_err, sign_request_in_worker};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, item_key_commitment};
 use bba_proto::{
     ErrorCode, IdKind, ItemDto, ItemListResponseDto, ItemReceivedRequestDto,
@@ -406,18 +406,19 @@ pub(crate) async fn send_item_received(
         .ok_or_else(|| keystore_err("missing agent_id in keystore"))?;
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)?;
     let item_raw = parse_typed_id(IdKind::Item, item_id)?;
-    let mut req = ItemReceivedRequestDto {
+    let req = ItemReceivedRequestDto {
         content_sha384_hex: content_sha384_hex.to_ascii_lowercase(),
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &ItemContext {
+        req,
+        ItemContext {
             agent_id: agent_raw,
             item_id: item_raw,
         },
-    )?;
+    )
+    .await?;
     let path = format!("/v1/items/{}/received", percent_encode(item_id));
     ctx.post_json(&path, &req).await
 }

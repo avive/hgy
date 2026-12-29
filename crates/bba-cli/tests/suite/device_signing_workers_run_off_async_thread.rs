@@ -2,6 +2,7 @@
 //! run inside `spawn_blocking` off Tokio worker threads and produce exact public keys and valid
 //! signatures matching the synchronous signing paths.
 
+use bba_cli::group_statements::{local_device_proof, local_device_proof_in_worker};
 use bba_cli::keystore::LocalKeystoreState;
 use bba_cli::{
     derive_pubkey_and_sign_request_in_worker, device_signing_pubkey_in_worker,
@@ -155,4 +156,54 @@ async fn device_key_derivation_and_signing_workers_run_off_async_thread_with_val
         verify_ml_dsa_87(&expected_pk, &part.bytes, &sig_bytes)
             .expect("external commit part ML-DSA-87 verifies");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn local_device_proof_worker_runs_off_async_thread_and_preserves_none() {
+    let mut certified = LocalKeystoreState::generate("worker-proof-dev").expect("generate ks");
+    certified.agent_id = Some(format_typed_id(IdKind::Agent, 88));
+    certified.device_id = Some(format_typed_id(IdKind::Device, 9));
+    crate::common::certified_keystore::certify_own_device(&mut certified)
+        .expect("certify device keystore");
+    let expected = local_device_proof(&certified).expect("sync local_device_proof succeeds");
+
+    let got = run_off_thread_and_yield(
+        local_device_proof_in_worker(&certified),
+        "local_device_proof_in_worker(certified)",
+    )
+    .await
+    .expect("worker join succeeds");
+    assert_eq!(got, Some(expected));
+
+    let mut uncertified = LocalKeystoreState::generate("worker-uncert-dev").expect("generate ks");
+    uncertified.agent_id = Some(format_typed_id(IdKind::Agent, 89));
+    uncertified.device_id = Some(format_typed_id(IdKind::Device, 10));
+    assert_eq!(local_device_proof(&uncertified), None);
+    let got_none = local_device_proof_in_worker(&uncertified)
+        .await
+        .expect("uncertified worker returns Ok(None)");
+    assert_eq!(got_none, None);
+
+    // Flip a byte in the stored certificate signature so key derivation and ML-DSA-87
+    // verification run in the worker and fail closed to `None`.
+    let mut bad_cert = certified.clone();
+    let root_pk = bad_cert
+        .root_pubkey()
+        .expect("certified keystore holds root_pubkey");
+    let mut cert = bad_cert
+        .device_certificate()
+        .expect("certified keystore holds device_certificate")
+        .clone();
+    let mut sig_bytes = b64_decode(&cert.signature_b64).expect("decode cert signature");
+    sig_bytes[0] ^= 0xFF;
+    cert.signature_b64 = b64_encode(&sig_bytes);
+    bad_cert.keep_certificate(&root_pk, cert);
+    assert_eq!(local_device_proof(&bad_cert), None);
+    let got_bad = run_off_thread_and_yield(
+        local_device_proof_in_worker(&bad_cert),
+        "local_device_proof_in_worker(tampered certificate)",
+    )
+    .await
+    .expect("tampered certificate worker returns Ok(None)");
+    assert_eq!(got_bad, None);
 }

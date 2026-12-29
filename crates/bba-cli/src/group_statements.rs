@@ -397,6 +397,51 @@ pub fn local_device_proof(ks: &LocalKeystoreState) -> Option<DeviceProof> {
     Some(proof)
 }
 
+/// [`local_device_proof`] in a blocking worker so ML-DSA-87 device key derivation and certificate
+/// verification stay off Tokio worker threads, copying only the needed certificate fields and the
+/// 32-byte signing seed (wiped on drop) instead of cloning the full keystore.
+pub async fn local_device_proof_in_worker(
+    ks: &LocalKeystoreState,
+) -> Result<Option<DeviceProof>, crate::client::CliError> {
+    let Some(device) = own_device(ks) else {
+        return Ok(None);
+    };
+    let Some(root_pubkey) = ks.root_pubkey() else {
+        return Ok(None);
+    };
+    let Some(kept) = ks.device_certificate() else {
+        return Ok(None);
+    };
+    let Ok(certificate) = b64_decode(&kept.signature_b64) else {
+        return Ok(None);
+    };
+    let hpke_suite = ks.device.hpke_suite;
+    let hpke_public_key = ks.device.hpke_public_key.clone();
+    let protocol_version = kept.protocol_version;
+    let signature_suite = kept.signature_suite;
+    let seed = zeroize::Zeroizing::new(ks.device.signing_seed);
+    crate::blocking_io::run_blocking("verify local device proof", move || {
+        let Ok(signer) = bba_crypto::RootIdentity::from_seed(*seed) else {
+            return Ok(None);
+        };
+        let proof = DeviceProof {
+            device,
+            signing_pubkey: signer.public_key_bytes().to_vec(),
+            hpke_suite,
+            hpke_pubkey_sha384: sha384(&hpke_public_key),
+            root_pubkey,
+            protocol_version,
+            signature_suite,
+            certificate,
+        };
+        if proof.verify(&proof.claimed_agent()).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(proof))
+    })
+    .await
+}
+
 fn own_device(ks: &LocalKeystoreState) -> Option<SigningDevice> {
     Some(SigningDevice {
         agent_id: parse_typed_id(IdKind::Agent, ks.agent_id.as_deref()?).ok()?,

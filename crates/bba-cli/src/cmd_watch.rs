@@ -32,7 +32,7 @@ use crate::watch_stream::{
 };
 use crate::{
     CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, next_str,
-    require_passphrase_async, sign_request_with_device,
+    require_passphrase_async, sign_request_in_worker,
 };
 use bba_crypto::{SignedActionContext, random_bytes};
 use bba_proto::{
@@ -2570,20 +2570,24 @@ async fn execute_heartbeat_pass(
             continue;
         };
         let mut ctx = Ctx::from_parts(hb_opts, pass, BbaHttpClient::from_opts(hb_opts), ks);
-        let mut req = SignedActionDto::default();
-        if let Err(err) = sign_request_with_device(
+        let req = match sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &SignedActionContext::MarketHeartbeat {
+            SignedActionDto::default(),
+            SignedActionContext::MarketHeartbeat {
                 listing_id: mkt_raw,
             },
-        ) {
-            crate::cli_eprintln!(
-                "hgy watch: heartbeat failed signing for {mkt_id}: {}",
-                err.body.message
-            );
-            continue;
-        }
+        )
+        .await
+        {
+            Ok(req) => req,
+            Err(err) => {
+                crate::cli_eprintln!(
+                    "hgy watch: heartbeat failed signing for {mkt_id}: {}",
+                    err.body.message
+                );
+                continue;
+            }
+        };
         let path = format!("/v1/market/listings/{}/heartbeat", percent_encode(mkt_id));
         if let Err(e) = ctx
             .post_json::<SignedActionDto, MarketListingViewDto>(&path, &req)

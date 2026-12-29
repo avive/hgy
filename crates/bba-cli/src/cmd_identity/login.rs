@@ -21,8 +21,8 @@ use crate::stderr_out::{
 };
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, keystore_err, next_cmd_arg, print_json,
-    require_passphrase_async, sign_request_with_device, unexpected_arg_err,
+    CmdArgRef::*, GlobalOpts, bad_input, device_signing_pubkey_in_worker, keystore_err,
+    next_cmd_arg, print_json, require_passphrase_async, sign_request_in_worker, unexpected_arg_err,
 };
 use bba_crypto::{IdentityAnswerContext, SigningAgent};
 use bba_proto::{
@@ -291,28 +291,28 @@ fn expected_server_origin(ks: &LocalKeystoreState, opts: &GlobalOpts) -> String 
     normalize_server_origin(ks.effective_trusted_origin().unwrap_or(&opts.server_url))
 }
 
-fn sign_answer_request(
+async fn sign_answer_request(
     ks: &LocalKeystoreState,
     agent_raw: u64,
     attempt_id: &str,
     approve: bool,
     account: &IdentityLoginAccountDto,
 ) -> Result<AnswerIdentityLoginRequestDto, CliError> {
-    let mut req = AnswerIdentityLoginRequestDto {
+    let req = AnswerIdentityLoginRequestDto {
         approve,
         subject_id: account.subject_id.clone(),
         name: account.name.clone(),
         ..Default::default()
     };
-    sign_request_with_device(
+    sign_request_in_worker(
         ks,
-        &mut req,
-        &IdentityAnswerContext {
+        req,
+        IdentityAnswerContext {
             agent_id: agent_raw,
             attempt_id: attempt_id.to_string(),
         },
-    )?;
-    Ok(req)
+    )
+    .await
 }
 
 fn refusal_reason_word(reason: Option<IdentityLoginRefusalReason>) -> &'static str {
@@ -587,12 +587,35 @@ async fn revalidate_keystore_identity(
     timeout_ctx: AttemptTimeoutCtx<'_>,
     budget: &LoginBudget,
 ) -> Result<LocalKeystoreState, CliError> {
-    let latest_ks = try_load_keystore_within_budget(opts, pass, budget)
-        .await?
-        .ok_or_else(|| budget_timeout_error(timeout_ctx))?;
-    let current_pk = latest_ks
-        .device_signing_pubkey_bytes()
-        .map_err(keystore_err)?;
+    let remaining = budget.remaining();
+    if remaining.is_zero() {
+        return Err(budget_timeout_error(timeout_ctx));
+    }
+    // Bound `.bba-keystore.lock` acquisition, keystore decryption, and ML-DSA-87 key derivation
+    // strictly within `budget.tokio_deadline()` inside one blocking worker.
+    let ks_path = opts.keystore_path.clone();
+    let pass_owned = zeroize::Zeroizing::new(pass.to_vec());
+    let fut = tokio::task::spawn_blocking(
+        move || -> Result<Option<(LocalKeystoreState, Vec<u8>)>, String> {
+            let Some(loaded) = try_load_keystore_within(&ks_path, &pass_owned, remaining)? else {
+                return Ok(None);
+            };
+            let current_pk = loaded.device_signing_pubkey_bytes()?;
+            Ok(Some((loaded, current_pk)))
+        },
+    );
+    let (latest_ks, current_pk) = match tokio::time::timeout_at(budget.tokio_deadline(), fut).await
+    {
+        Ok(Ok(Ok(Some(pair)))) => pair,
+        Ok(Ok(Ok(None))) | Err(_) => return Err(budget_timeout_error(timeout_ctx)),
+        Ok(Ok(Err(e))) => return Err(keystore_err(e)),
+        Ok(Err(join_err)) => {
+            return Err(CliError::local(
+                ErrorCode::InternalError,
+                format!("keystore lock task failed: {join_err}"),
+            ));
+        }
+    };
     let current_origin = expected_server_origin(&latest_ks, opts);
     if current_pk != anchor.signing_pubkey
         || latest_ks.agent_id.as_deref() != Some(anchor.agent_id.as_str())
@@ -1379,8 +1402,15 @@ async fn drive_attempt_to_answer(
                     return Err(budget_timeout_error(timeout_ctx));
                 }
 
-                let answer_req =
-                    sign_answer_request(&ctx.ks, anchor.agent_raw, attempt_id, approve, account)?;
+                let answer_req = match tokio::time::timeout_at(
+                    budget.tokio_deadline(),
+                    sign_answer_request(&ctx.ks, anchor.agent_raw, attempt_id, approve, account),
+                )
+                .await
+                {
+                    Ok(res) => res?,
+                    Err(_elapsed) => return Err(budget_timeout_error(timeout_ctx)),
+                };
                 let remaining = budget.remaining();
                 if remaining.is_zero() {
                     return Err(budget_timeout_error(timeout_ctx));
@@ -1608,11 +1638,24 @@ pub(super) async fn cmd_identity_login(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let expected_origin = expected_server_origin(&ctx.ks, opts);
+    let signing_pubkey = if wait {
+        match tokio::time::timeout_at(
+            budget.tokio_deadline(),
+            device_signing_pubkey_in_worker(&ctx.ks),
+        )
+        .await
+        {
+            Ok(res) => res?,
+            Err(_elapsed) => return Err(budget_timeout_error(pre_link_ctx)),
+        }
+    } else {
+        device_signing_pubkey_in_worker(&ctx.ks).await?
+    };
     let anchor = KeystoreIdentityAnchor {
         agent_id: agent_id.clone(),
         agent_raw,
         expected_origin: expected_origin.clone(),
-        signing_pubkey: ctx.ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
+        signing_pubkey,
     };
 
     let hook_cap = wait.then(|| budget.remaining());
@@ -1637,18 +1680,26 @@ pub(super) async fn cmd_identity_login(
         return Err(budget_timeout_error(pre_link_ctx));
     }
 
-    let mut req = StartIdentityLoginRequestDto {
+    let req = StartIdentityLoginRequestDto {
         kind,
         name: account_name.clone(),
         ..Default::default()
     };
-    sign_request_with_device(
+    let sign_fut = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &SigningAgent {
+        req,
+        SigningAgent {
             agent_id: agent_raw,
         },
-    )?;
+    );
+    let req = if wait {
+        match tokio::time::timeout_at(budget.tokio_deadline(), sign_fut).await {
+            Ok(res) => res?,
+            Err(_elapsed) => return Err(budget_timeout_error(pre_link_ctx)),
+        }
+    } else {
+        sign_fut.await?
+    };
 
     let start = ApiRequest::json(Method::POST, "/v1/agents/me/identities/login", &req)?;
     let (start_resp, start_clock): (StartIdentityLoginResponseDto, Option<ServerClockAnchor>) =
@@ -1843,11 +1894,27 @@ pub(super) async fn cmd_identity_answer(
     let agent_raw = parse_typed_id(IdKind::Agent, &agent_id)
         .map_err(|_| bad_input("invalid agent_id in keystore"))?;
     let expected_origin = expected_server_origin(&ctx.ks, opts);
+    let signing_pubkey = match tokio::time::timeout_at(
+        budget.tokio_deadline(),
+        device_signing_pubkey_in_worker(&ctx.ks),
+    )
+    .await
+    {
+        Ok(res) => res?,
+        Err(_elapsed) => {
+            let mut err = CliError::local(
+                ErrorCode::ServiceUnavailable,
+                "timed out waiting for keystore lock within verification wait budget",
+            );
+            err.body.retryable = true;
+            return Err(err);
+        }
+    };
     let anchor = KeystoreIdentityAnchor {
         agent_id,
         agent_raw,
         expected_origin,
-        signing_pubkey: ctx.ks.device_signing_pubkey_bytes().map_err(keystore_err)?,
+        signing_pubkey,
     };
 
     drive_attempt_to_answer(

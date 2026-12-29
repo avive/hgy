@@ -8,7 +8,7 @@ use crate::cmd_item::keys_slot::{
 use crate::cmd_item::staging::{load_items_deliver_cursor, save_items_deliver_cursor};
 use crate::ctx::Ctx;
 use crate::key_check::recipients::{CheckedAgent, SealTarget, check_agent};
-use crate::{bad_input, keystore_err, print_json, sign_request_with_device};
+use crate::{bad_input, keystore_err, print_json, sign_request_in_worker};
 use bba_crypto::{ITEM_KEY_BYTES, ItemContext, seal_item_key_to_device};
 use bba_proto::{
     DeliverItemBuyerEntryDto, DeliverItemRequestDto, DeliverItemResponseDto, DeliveredBuyerDto,
@@ -241,18 +241,19 @@ async fn submit_delivery_batch(
             device_seals: entry.seals.into_iter().map(|s| s.dto).collect(),
         })
         .collect();
-    let mut req = DeliverItemRequestDto {
+    let req = DeliverItemRequestDto {
         deliveries,
         ..Default::default()
     };
-    sign_request_with_device(
+    let req = sign_request_in_worker(
         &ctx.ks,
-        &mut req,
-        &ItemContext {
+        req,
+        ItemContext {
             agent_id: agent_raw,
             item_id: item_raw,
         },
-    )?;
+    )
+    .await?;
     let path = format!("/v1/items/{}/deliveries", percent_encode(item_id));
     ctx.post_json(&path, &req).await
 }

@@ -12,7 +12,6 @@ use crate::group_invite_check::{
     check_payment_roles_owner, has_known_group_owner,
 };
 use crate::group_join_check::{JoinedByItself, agents_with};
-use crate::group_statements::build_member_commit_carried_parts;
 use crate::hooks_state::PrePayLedgerReceipt;
 use crate::invite_link::{InviteLink, check_before_payment};
 use crate::key_check::refusal;
@@ -25,10 +24,7 @@ use crate::mls_sync::{
     mls_group_mut, mls_group_ref, now_unix_ms, take_mls_group,
 };
 use crate::pay_quotes::signed_payment_on_quote;
-use crate::{
-    keystore_err, sign_request_in_worker, sign_request_parts_in_worker,
-    sign_request_parts_with_device, sign_request_with_device,
-};
+use crate::{keystore_err, sign_request_in_worker, sign_request_parts_in_worker};
 use bba_crypto::{
     ExpectedMlsDeviceIdentity, ExternalCommitContext, GroupTargetContext,
     MlsDeviceBindingCredential, MlsGroup, MlsPart, sha384,
@@ -1123,14 +1119,14 @@ impl MlsSession {
         {
             return Ok(false);
         }
-        let mut req = AcceptGroupInviteDto::default();
-        sign_request_with_device(
+        let req = sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &GroupTargetContext {
+            AcceptGroupInviteDto::default(),
+            GroupTargetContext {
                 channel_id: parse_typed_id(IdKind::Channel, channel_id)?,
             },
-        )?;
+        )
+        .await?;
         let path = format!("/v1/groups/{}/invites/accept", percent_encode(channel_id));
         match ctx.post_json::<_, GroupDto>(&path, &req).await {
             Ok(_) => {
@@ -1279,6 +1275,8 @@ impl MlsSession {
                     .await?
                 }
             };
+            let local_proof =
+                crate::group_statements::local_device_proof_in_worker(&ctx.ks).await?;
             let keys_snapshot = self.device_keys_snapshot();
             let staged_res = if let Some(active) = in_force.as_statements_in_force() {
                 self.mls()?.stage_external_commit_showing(
@@ -1287,14 +1285,17 @@ impl MlsSession {
                     |aid, did| keys_snapshot.get(&(aid, did)).cloned(),
                     bba_crypto::JoinerShows {
                         statements: active.names(),
-                        proof: crate::group_statements::local_device_proof(&ctx.ks),
+                        proof: local_proof,
                         permission,
                     },
                     in_force.group_info_parts(),
                 )
             } else {
                 // The group of a DM.
-                let carried = build_member_commit_carried_parts(&ctx.ks, Vec::new(), Vec::new());
+                let carried = bba_crypto::CarriedParts {
+                    commit: local_proof.into_iter().map(MlsPart::DeviceProof).collect(),
+                    group_info: Vec::new(),
+                };
                 self.mls()?.stage_external_commit_carrying(
                     &gi_bytes,
                     tree_bytes.as_deref(),
@@ -1315,7 +1316,7 @@ impl MlsSession {
                 }
             };
 
-            let mut req = ExternalCommitRequestDto {
+            let req = ExternalCommitRequestDto {
                 expected_epoch,
                 external_commit_b64: b64_encode(&staged.commit_bytes),
                 new_group_info_b64: b64_encode(&staged.group_info_bytes),
@@ -1323,16 +1324,17 @@ impl MlsSession {
                 invite_token: invite_token.map(str::to_string),
                 ..Default::default()
             };
-            sign_request_parts_with_device(
+            let req = sign_request_parts_in_worker(
                 &ctx.ks,
-                &mut req,
-                &ExternalCommitContext {
+                req,
+                ExternalCommitContext {
                     channel_id: chn_raw,
                     agent_id: self.self_agent_raw,
                     header_invite_token: invite_token.map(str::to_string),
                     header_payment_proof: None,
                 },
-            )?;
+            )
+            .await?;
             let mut extra_hdrs: Vec<(&str, &str)> = Vec::new();
             if let Some(tok) = invite_token {
                 extra_hdrs.push(("x-bba-invite-token", tok));

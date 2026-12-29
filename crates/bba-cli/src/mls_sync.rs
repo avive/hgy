@@ -33,7 +33,7 @@ use crate::mls_state::{
     resolve_mls_state_path, run_with_mls_lock, save_mls_state_locked,
 };
 use crate::mls_sync_commits::ExternalJoin;
-use crate::{GlobalOpts, keystore_err, sign_request_parts_with_device, sign_request_with_device};
+use crate::{GlobalOpts, keystore_err, sign_request_in_worker, sign_request_parts_with_device};
 use bba_crypto::{
     CarriedParts, CommitFacts, ExpectedMlsCommitTransition, ExpectedMlsDeviceIdentity,
     GroupTargetContext, JoinSetting, MlsAgentClient, MlsCommitExtV2SignInput,
@@ -3282,18 +3282,19 @@ impl MlsSession {
                 "local device state_generation reached u64::MAX",
             ));
         }
-        let mut req = ClaimDeviceStateGenerationRequestDto {
+        let req = ClaimDeviceStateGenerationRequestDto {
             expected_generation,
             ..Default::default()
         };
-        sign_request_with_device(
+        let req = sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &SigningDevice {
+            req,
+            SigningDevice {
                 agent_id: self.self_agent_raw,
                 device_id: self.self_device_raw,
             },
-        )?;
+        )
+        .await?;
         let res: Result<DeviceStateGenerationViewDto, CliError> =
             ctx.put_json("/v1/devices/me/state-generation", &req).await;
         match res {
@@ -5006,7 +5007,7 @@ impl MlsSession {
         raw_kps: &[(bool, Vec<u8>)],
     ) -> Result<UploadKeyPackagesResponseDto, CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
-        let mut req = UploadKeyPackagesRequestDto {
+        let req = UploadKeyPackagesRequestDto {
             key_packages: raw_kps
                 .iter()
                 .map(|(is_lr, bytes)| UploadKeyPackageItemDto {
@@ -5017,14 +5018,15 @@ impl MlsSession {
                 .collect(),
             ..Default::default()
         };
-        sign_request_with_device(
+        let req = sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &SigningDevice {
+            req,
+            SigningDevice {
                 agent_id: self.self_agent_raw,
                 device_id: self.self_device_raw,
             },
-        )?;
+        )
+        .await?;
         ctx.post_json::<_, UploadKeyPackagesResponseDto>("/v1/mls/key-packages", &req)
             .await
     }
@@ -5424,19 +5426,20 @@ impl MlsSession {
     ) -> Result<(), CliError> {
         crate::hooks_runtime::load_hooks_config_for_opts_inner_async(ctx.opts, false).await?;
         let w_raw = parse_typed_id(IdKind::Event, welcome_id)?;
-        let mut req = AckMlsWelcomeRequestDto {
+        let req = AckMlsWelcomeRequestDto {
             discarded,
             ..Default::default()
         };
-        sign_request_with_device(
+        let req = sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &WelcomeAckContext {
+            req,
+            WelcomeAckContext {
                 agent_id: self.self_agent_raw,
                 device_id: self.self_device_raw,
                 welcome_id: w_raw,
             },
-        )?;
+        )
+        .await?;
         let _: AckMlsWelcomeResponseDto = ctx
             .post_json(
                 &format!("/v1/mls/welcomes/{}/ack", percent_encode(welcome_id)),
@@ -6985,18 +6988,19 @@ impl MlsSession {
             .mls()?
             .export_group_info_and_tree_carrying(&group, &carried)
             .internal_err()?;
-        let mut req = PutGroupInfoRequestDto {
+        let req = PutGroupInfoRequestDto {
             group_info_b64: b64_encode(&gi_bytes),
             ratchet_tree_b64: Some(b64_encode(&tree_bytes)),
             ..Default::default()
         };
-        sign_request_with_device(
+        let req = sign_request_in_worker(
             &ctx.ks,
-            &mut req,
-            &GroupTargetContext {
+            req,
+            GroupTargetContext {
                 channel_id: chn_raw,
             },
-        )?;
+        )
+        .await?;
         let res: Result<GroupInfoViewDto, CliError> = ctx
             .put_json(
                 &format!("/v1/groups/{}/mls/group-info", percent_encode(channel_id)),

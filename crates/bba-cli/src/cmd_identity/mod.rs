@@ -17,8 +17,9 @@ use crate::hooks_runtime::enforce_accountless_read_pre_send;
 use crate::keystore::normalize_server_origin;
 use crate::text_fence::{PeerFieldLabel, TextOutputBuilder};
 use crate::{
-    CmdArgRef::*, GlobalOpts, bad_input, frame_untrusted_field, keystore_err, next_cmd_arg,
-    next_str, parse_cli_id_arg, print_json, sign_request_with_device,
+    CmdArgRef::*, GlobalOpts, bad_input, device_signing_pubkey_in_worker, frame_untrusted_field,
+    keystore_err, next_cmd_arg, next_str, parse_cli_id_arg, print_json, sign_request_in_worker,
+    sign_request_with_device,
 };
 use bba_crypto::SigningAgent;
 use bba_proto::{
@@ -378,30 +379,25 @@ async fn cmd_identity_domain(
     )
     .await?;
 
-    let send_check =
-        |ks: &crate::keystore::LocalKeystoreState| -> Result<CheckIdentityRequestDto, CliError> {
-            let mut req = CheckIdentityRequestDto {
-                kind: VerifiedIdentityKind::Domain,
-                subject: domain.clone(),
-                ..Default::default()
-            };
-            sign_request_with_device(
-                ks,
-                &mut req,
-                &SigningAgent {
-                    agent_id: agent_raw,
-                },
-            )?;
-            Ok(req)
-        };
+    let build_check = || CheckIdentityRequestDto {
+        kind: VerifiedIdentityKind::Domain,
+        subject: domain.clone(),
+        ..Default::default()
+    };
 
     let initial_origin = ctx
         .ks
         .effective_trusted_origin()
         .map(normalize_server_origin);
-    let expected_signing_pubkey = ctx.ks.device_signing_pubkey_bytes().map_err(keystore_err)?;
     let resp: CheckIdentityResponseDto = if !wait {
-        let req = send_check(&ctx.ks)?;
+        let req = sign_request_in_worker(
+            &ctx.ks,
+            build_check(),
+            SigningAgent {
+                agent_id: agent_raw,
+            },
+        )
+        .await?;
         match ctx.post_json("/v1/agents/me/identities", &req).await {
             Ok(r) => r,
             Err(mut err) => {
@@ -420,6 +416,20 @@ async fn cmd_identity_domain(
         let (max_wait, poll_interval) = domain_wait_timings();
         let deadline = Instant::now() + max_wait;
         let deadline_tokio = tokio::time::Instant::from_std(deadline);
+        let expected_signing_pubkey =
+            match tokio::time::timeout_at(deadline_tokio, device_signing_pubkey_in_worker(&ctx.ks))
+                .await
+            {
+                Ok(res) => res?,
+                Err(_elapsed) => {
+                    return Err(domain_wait_timeout_error(
+                        &domain,
+                        &record_line,
+                        None,
+                        false,
+                    ));
+                }
+            };
         let mut poll_index: usize = 0;
         let mut last_result: Option<IdentityCheckResult> = None;
         loop {
@@ -433,38 +443,44 @@ async fn cmd_identity_domain(
                 ));
             }
             if poll_index > 0 {
-                // Bound `.bba-keystore.lock` acquisition and decryption strictly within `deadline`
-                // so a concurrent lock holder cannot stretch `--wait` past its budget.
+                // Bound `.bba-keystore.lock` acquisition, decryption, and ML-DSA-87 key
+                // derivation strictly within `deadline` in one blocking worker so a concurrent
+                // lock holder cannot stretch `--wait` past its budget or block the async thread.
                 let ks_path_recheck = opts.keystore_path.clone();
                 let pass_recheck = zeroize::Zeroizing::new(ctx.passphrase.to_vec());
-                let recheck_fut = tokio::task::spawn_blocking(move || {
-                    crate::keystore::try_load_keystore_within(
-                        &ks_path_recheck,
-                        &pass_recheck,
-                        remaining_before_recheck,
-                    )
-                });
-                let latest_ks = match tokio::time::timeout_at(deadline_tokio, recheck_fut).await {
-                    Ok(Ok(Ok(Some(loaded)))) => loaded,
-                    Ok(Ok(Ok(None))) | Err(_) => {
-                        return Err(domain_wait_timeout_error(
-                            &domain,
-                            &record_line,
-                            last_result,
-                            false,
-                        ));
-                    }
-                    Ok(Ok(Err(e))) => return Err(keystore_err(e)),
-                    Ok(Err(join_err)) => {
-                        return Err(CliError::local(
-                            ErrorCode::InternalError,
-                            format!("keystore revalidation task failed: {join_err}"),
-                        ));
-                    }
-                };
-                let current_pk = latest_ks
-                    .device_signing_pubkey_bytes()
-                    .map_err(keystore_err)?;
+                let recheck_fut = tokio::task::spawn_blocking(
+                    move || -> Result<Option<(crate::keystore::LocalKeystoreState, Vec<u8>)>, String> {
+                        let Some(loaded) = crate::keystore::try_load_keystore_within(
+                            &ks_path_recheck,
+                            &pass_recheck,
+                            remaining_before_recheck,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        let current_pk = loaded.device_signing_pubkey_bytes()?;
+                        Ok(Some((loaded, current_pk)))
+                    },
+                );
+                let (latest_ks, current_pk) =
+                    match tokio::time::timeout_at(deadline_tokio, recheck_fut).await {
+                        Ok(Ok(Ok(Some(pair)))) => pair,
+                        Ok(Ok(Ok(None))) | Err(_) => {
+                            return Err(domain_wait_timeout_error(
+                                &domain,
+                                &record_line,
+                                last_result,
+                                false,
+                            ));
+                        }
+                        Ok(Ok(Err(e))) => return Err(keystore_err(e)),
+                        Ok(Err(join_err)) => {
+                            return Err(CliError::local(
+                                ErrorCode::InternalError,
+                                format!("keystore revalidation task failed: {join_err}"),
+                            ));
+                        }
+                    };
                 let current_origin = latest_ks
                     .effective_trusted_origin()
                     .map(normalize_server_origin);
@@ -489,7 +505,37 @@ async fn cmd_identity_domain(
                     false,
                 ));
             }
-            let req = send_check(&ctx.ks)?;
+            let req = match tokio::time::timeout_at(
+                deadline_tokio,
+                sign_request_in_worker(
+                    &ctx.ks,
+                    build_check(),
+                    SigningAgent {
+                        agent_id: agent_raw,
+                    },
+                ),
+            )
+            .await
+            {
+                Ok(res) => res?,
+                Err(_elapsed) => {
+                    return Err(domain_wait_timeout_error(
+                        &domain,
+                        &record_line,
+                        last_result,
+                        false,
+                    ));
+                }
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(domain_wait_timeout_error(
+                    &domain,
+                    &record_line,
+                    last_result,
+                    false,
+                ));
+            }
             // Give the HTTP client slightly more than `remaining` so `timeout_at` enforces one
             // exact deadline and classifies an in-flight timeout as uncertain (`delivery_uncertain`).
             let per_poll_timeout = remaining
