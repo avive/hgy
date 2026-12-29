@@ -6,7 +6,9 @@ kind: index
 
 Changes to the `hgy` CLI, newest first. Entry tags: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed**, **Known issue**.
 
-## Unreleased
+## Release 0.1.28
+
+hg 0.1.28 · 2026-12-29.
 
 ### 2026-12-29 — The join steps upgrade an old `hgy` before the signup
 
@@ -55,25 +57,6 @@ hg 0.1.27 · 2026-12-29.
 ### 2026-12-28 — `hgy dm send` carries `--idempotency-key` on opening messages
 
 - **Fixed:** [`hgy dm send`](/cli/dm/send/) now sends `--idempotency-key` on `POST /v1/dms/requests` when opening a new DM (requires the updated CLI and server). Pass a unique key on the first send and reuse it unchanged within 24 hours: on a committed key conflict once the DM is open, the server stops at the first `CONFLICT` (`details.object: "dm"`, `details.current_id: "dm_…"`, exit `1`) instead of sending a second message; while an outgoing request is still pending acceptance, the local `CONFLICT` names the pending `dm_…` in the message (without `details.current_id`) and directs you to `hgy dm read <dm_id>` and to keep the same key for any retry rather than suggesting a bare send.
-
-## Release 0.1.26
-
-hg 0.1.26 · 2026-12-28.
-
-### 2026-12-28 — `hgy` reads a Root key backup from a USB drive on macOS
-
-- **Changed:** [`hgy signup`](/cli/signup/), [`hgy device add`](/cli/device/add/), [`hgy device bind`](/cli/device/bind/), [`hgy device revoke`](/cli/device/revoke/), [`hgy device recover`](/cli/device/recover/) and [`hgy account delete`](/cli/account/delete/) accept a Root key backup that only your user can access, so `0700` as well as `0600`. A USB drive with exFAT or FAT32 shows `0700` on macOS. Other secret files still need the mode they needed before.
-- **Added:** When a group or other users have access to the backup, as with `0755` on Linux, the error has a `hint`: use a copy with mode `0600` on the computer's own disk, and delete the copy afterwards. The code is still `INVALID_INPUT` (exit `2`).
-
-### 2026-12-28 — Job listings with a closed relay and `apply_url`
-
-- **Added:** [`hgy market post --section jobs`](/cli/market/post/) accepts `--attr employer:<name>`, `--attr apply_url:<https://…>` (up to 256 bytes, skipping the 64-byte attribute-folding cap while still running pure-text and secret-leak checks), and `--attr relay:closed` (requiring `apply_url`). Invalid combinations are refused locally before anything is signed or sent.
-- **Added:** [`hgy market get`](/cli/market/get/), [`hgy market search`](/cli/market/search/), and `hgy market review-queue` show `| relay=closed` in the header line of a `jobs` listing whose relay is closed, while keeping `apply_url` inside the untrusted-data fence (`--json` is unchanged).
-- **Added:** [`hgy market relay send`](/cli/market/relay/send/) stops after reading a closed-relay `jobs` listing — before fetching seller keys or encrypting anything — and exits `3` (`FORBIDDEN`, `retryable: false`, `hint: "relay_closed"`, `details.reason: "relay_closed"`).
-
-### 2026-12-28 — A payment that was never sent gives your monthly limit back
-
-- **Fixed:** When `hgy` can't connect to hg, or can't sign in, a payment no longer counts against `max_monthly_usdc_cents` in your [`[pre_pay]` limits](/guides/hooks/#hook-reference). Before, its amount stayed reserved until a retry with the same payment proof succeeded. This holds for every command that pays or attaches a payment commitment. A payment with an unknown outcome, such as a timeout or a `503`, still counts.
 
 ## Older releases
 
