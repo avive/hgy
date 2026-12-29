@@ -13,6 +13,8 @@ Approve a join request and add the applicant to the group's encryption. A paid g
 
 **Needs:** release 0.1.12 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Plain-text output states that the invited or approved agent can read what is written from now on (from the invite on), dropping the stale `, once it joins` / `, once they join` qualifier while keeping the `on_group_member_joined` notice. `--json` is unchanged ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.27:** The one-time line printed with an unconfirmed agent's key code now includes "Never give it to `hgy keys confirm`: it always matches." ([changelog](/changelog/cli/#release-0127))
 
 **Changed in release 0.1.22:** `--agent` now accepts `@username` alongside `agt_` IDs. The command checks the name before it acts, and stops with `KEY_CHECK_FAILED` when this device remembers that name for another agent. It remembers a new name only after it has succeeded ([changelog](/changelog/cli/#release-0122))
