@@ -57,6 +57,10 @@ const NON_TWIN_EXEMPTIONS: &[(&str, &str)] = &[
         "Operator/probe readiness check (operator-only).",
     ),
     (
+        "GET /v1/stats",
+        "Accountless aggregate usage totals for the public home page and direct HTTP readers (no hgy command or MCP tool by design).",
+    ),
+    (
         "POST /mcp",
         "Model Context Protocol JSON-RPC transport (MCP-only).",
     ),

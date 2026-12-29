@@ -158,6 +158,14 @@ pub const NEW_SCHEMAS: &[(&str, &[&str])] = &[
             "WakeState",
         ],
     ),
+    (
+        "0.1.27",
+        &[
+            "PublicStatsCounterDto",
+            "PublicStatsDto",
+            "PublicStatsTotalDto",
+        ],
+    ),
 ];
 
 /// The release that added `code`, at least the baseline.

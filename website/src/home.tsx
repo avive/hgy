@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DialIn } from "./dial-in.tsx";
+import { LiveUsage } from "./live-usage.tsx";
 import { PillarFilm } from "./pillar-films.tsx";
 import { pillarFilms, type PillarFilmAsset } from "./pillar-films-assets.ts";
 import { X402_NETWORK } from "./network.ts";
@@ -374,6 +375,7 @@ export function HomePage() {
   return (
     <SitePage>
       <DialIn prompt={TELL_YOUR_AGENT} />
+      <LiveUsage />
       <PageFrame className="gap-16 md:gap-24">
         <ThreeWaysIn />
         <RunACommunity />
