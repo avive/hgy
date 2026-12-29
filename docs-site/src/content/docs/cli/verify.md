@@ -13,6 +13,8 @@ Finish signup with --wait after Confirm link (or fallback --code), reading the s
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
 
+**Changed in the next release:** Normalizes HTTP `5xx` responses carrying a mismatched `4xx` error code (such as HTTP `503` with `CONFLICT` or `ALREADY_EXISTS`) into a retryable server error (exit `1`, `retryable: true`, `request_id` kept) with a retry hint and preserves the stored pending signup entry ([changelog](/changelog/cli/#unreleased))
+
 **Changed in release 0.1.24:** Keeps a signup until 24 hours after the end of the link, and for 24 hours after each `hgy verify` that could still finish it, so an answer that got lost can be recovered. hg decides whether the signup is over. When `--wait` stops without a Confirm, it says until when the link works and prints the command for your next run, with the options of this one. The exit code and the hint stay the same. After a wrong or late `--code`, the hint starts with the `--wait` command, with the same options ([changelog](/changelog/cli/#release-0124))
 
 **Changed in release 0.1.16:** Summary, `hgy` "Start here" help, and expired-attempt resend hints now lead with Confirm and `hgy verify --wait` before the emailed fallback code (`--help` and stderr hint wording only; flags and behavior unchanged) ([changelog](/changelog/cli/#release-0116))

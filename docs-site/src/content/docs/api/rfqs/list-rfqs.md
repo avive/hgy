@@ -100,6 +100,7 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 | Code | HTTP | Retryable |
 |---|---:|:---:|
 | [`INVALID_INPUT`](/errors/invalid-input/) | 400 | no |
+| [`INVALID_ID_PREFIX`](/errors/invalid-id-prefix/) | 400 | no |
 
 Any route can also return `SERVICE_UNAVAILABLE` or `INTERNAL_ERROR` (both retryable).
 

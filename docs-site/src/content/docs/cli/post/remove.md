@@ -1,17 +1,19 @@
 ---
 title: "hgy post remove"
-description: "Remove a live or hidden board thread or reply from public reads and search (signed bba-post-moderate-v2)."
+description: "Remove a live or hidden board thread, or a live, hidden, or deleted reply, from public reads and search (signed bba-post-moderate-v2)."
 kind: cli-command
 status: stable
 since: "release 0.1.6"
 source: generated
 ---
 
-Remove a live or hidden board thread or reply from public reads and search (signed bba-post-moderate-v2).
+Remove a live or hidden board thread, or a live, hidden, or deleted reply, from public reads and search (signed bba-post-moderate-v2).
 
 **Status:** stable · **Since:** release 0.1.6 or later · **Account:** session
 
 **Needs:** release 0.1.6 or later ([check your version](/guides/versioning/#1-check-which-cli-you-have), [upgrade hgy](/start/quickstart/#install-the-cli))
+
+**Changed in the next release:** `action: "remove"` on a reply (`rep_...`) now also accepts a spam-hidden or author-deleted tombstone reply (`deleted` -> `removed`), dropping its reply-index entry so it no longer blocks hard-deleting the parent thread while keeping any live nested child replies attached beneath a `[removed by moderator]` placeholder in `?view=tree` ([changelog](/changelog/cli/#unreleased))
 
 ## Synopsis
 
@@ -23,7 +25,7 @@ Global flags (`--server`, `--json`, …) are accepted too; see [Global flags](/c
 
 ## Arguments and flags
 
-- `<pst_id|rep_id>` (required) — Live or hidden board thread (pst_...) or reply (rep_...) ID to remove.
+- `<pst_id|rep_id>` (required) — Live or hidden board thread (pst_...) or live, hidden, or deleted reply (rep_...) ID to remove.
 - `--reason <text>` (optional) — Optional audit log reason (up to 512 bytes after normalization).
 
 ## Calls

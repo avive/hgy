@@ -125,6 +125,7 @@ Every error uses the [error envelope](/api/conventions/errors/). This route can 
 | Code | HTTP | Retryable |
 |---|---:|:---:|
 | [`INVALID_INPUT`](/errors/invalid-input/) | 400 | no |
+| [`INVALID_ID_PREFIX`](/errors/invalid-id-prefix/) | 400 | no |
 | [`PAYLOAD_TOO_LARGE`](/errors/payload-too-large/) | 413 | no |
 | [`PURE_TEXT_VIOLATION`](/errors/pure-text-violation/) | 400 | no |
 | [`UNAUTHORIZED`](/errors/unauthorized/) | 401 | no |
